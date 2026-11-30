@@ -14,8 +14,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
-#include <amqpcpp.h>
-
 namespace DB
 {
 
@@ -25,9 +23,8 @@ extern const int BAD_ARGUMENTS;
 extern const int CANNOT_CONNECT_RABBITMQ;
 }
 
-/// The connection of a streaming read is driven only by this source, so it sends the heartbeats itself. The interval is
-/// far below the heartbeat timeout that a broker suggests (60 seconds by default), and a heartbeat frame is tiny.
-static constexpr uint64_t HEARTBEAT_INTERVAL_MS = 1000;
+/// Waiting for a message is split into slices of this length, so that a cancelled query does not wait for the whole poll.
+static constexpr uint64_t RECEIVE_SLICE_MS = 100;
 
 /// The columns of the table that the parser fills: the ordinary columns and the requested `MATERIALIZED` ones
 /// (filled with the defaults of their types, as by a direct `SELECT` from the table), including the parents
@@ -71,18 +68,9 @@ RabbitMQStreamSource::RabbitMQStreamSource(
 
 RabbitMQStreamSource::~RabbitMQStreamSource()
 {
-    try
-    {
-        if (channel && channel->usable())
-            channel->close();
-        channel.reset();
-        if (connection)
-            connection->disconnect();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log, "Cannot close the connection of a streaming read from RabbitMQ");
-    }
+    /// Does not throw: it closes the connection gracefully if it is usable, otherwise just closes the socket.
+    if (connection)
+        connection->disconnect();
 }
 
 void RabbitMQStreamSource::start()
@@ -112,53 +100,22 @@ void RabbitMQStreamSource::start()
         last_offsets[queue] = last_offset;
     }
 
-    /// The connection is published only once it is established: the destructor disconnects it, which requires
-    /// the AMQP connection inside, and creating that may throw.
-    auto new_connection = std::make_unique<RabbitMQConnection>(params.configuration, log);
-    if (!new_connection->connect())
-        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "Cannot connect to {}", new_connection->connectionInfoForLog());
-    connection = std::move(new_connection);
-    heartbeat_watch.restart();
-
-    channel = connection->createChannel();
-    channel->onError([this](const char * message)
-    {
-        channel_error = message;
-        connection->getHandler().stopBlockingLoop();
-    });
+    connection = std::make_unique<RabbitMQConnection>(params.configuration, log);
+    connection->connect();
+    auto & amqp = connection->get();
 
     /// A stream queue requires a prefetch limit: it delivers no more than that many unacknowledged messages.
-    channel->setQos(static_cast<uint16_t>(std::clamp<size_t>(params.max_block_size, 1, 1000)));
+    amqp.qos(static_cast<UInt16>(std::clamp<size_t>(params.max_block_size, 1, 1000)));
 
     for (const auto & [queue, last_offset] : last_offsets)
     {
-        AMQP::Table arguments;
+        AMQP::FieldTable arguments;
         if (last_offset >= 0)
-            arguments.set("x-stream-offset", AMQP::LongLong(last_offset + 1));
+            arguments.addInteger("x-stream-offset", last_offset + 1);
         else
-            arguments.set("x-stream-offset", "first");
+            arguments.addString("x-stream-offset", "first");
 
-        channel->consume(queue, arguments)
-            .onReceived([this, queue_name = queue](const AMQP::Message & message, uint64_t delivery_tag, bool redelivered)
-            {
-                Message result{
-                    .queue = queue_name,
-                    .offset = message.headers().contains("x-stream-offset")
-                        ? static_cast<int64_t>(message.headers().get("x-stream-offset")) : -1,
-                    .delivery_tag = delivery_tag,
-                    .body = String(message.body(), message.bodySize()),
-                    .message_id = message.hasMessageID() ? message.messageID() : "",
-                    .timestamp = message.hasTimestamp() ? message.timestamp() : 0,
-                    .redelivered = redelivered,
-                };
-                received.push_back(std::move(result));
-                connection->getHandler().stopBlockingLoop();
-            })
-            .onError([this, queue_name = queue](const char * message)
-            {
-                channel_error = fmt::format("cannot consume from queue {}: {}", queue_name, message);
-                connection->getHandler().stopBlockingLoop();
-            });
+        queue_by_consumer_tag[amqp.consume(queue, arguments)] = queue;
 
         LOG_DEBUG(log, "Streaming RabbitMQ queue {} from offset {}", queue,
             last_offset >= 0 ? std::to_string(last_offset + 1) : "first");
@@ -189,30 +146,39 @@ std::optional<Chunk> RabbitMQStreamSource::tryGenerate()
     return chunk;
 }
 
-bool RabbitMQStreamSource::waitForMessage(uint64_t timeout_ms)
+std::optional<RabbitMQStreamSource::Message> RabbitMQStreamSource::receiveMessage(uint64_t timeout_ms)
 {
+    auto & amqp = connection->get();
     Stopwatch watch;
-    while (received.empty() && !isCancelled())
+    std::optional<AMQP::Delivery> delivery;
+    while (!delivery && !isCancelled())
     {
-        if (heartbeat_watch.elapsedMilliseconds() >= HEARTBEAT_INTERVAL_MS)
-        {
-            connection->heartbeat();
-            heartbeat_watch.restart();
-        }
-
         const uint64_t elapsed_ms = watch.elapsedMilliseconds();
         if (elapsed_ms >= timeout_ms)
             break;
+        const uint64_t wait_ms = std::min(timeout_ms - elapsed_ms, RECEIVE_SLICE_MS);
+        delivery = amqp.receiveDelivery(Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(wait_ms) * 1000));
 
-        /// Drive the event loop of the connection until a message arrives (the callback stops the loop), but not longer
-        /// than until the next heartbeat is due.
-        connection->getHandler().startBlockingLoopWithTimeout(std::min(timeout_ms - elapsed_ms, HEARTBEAT_INTERVAL_MS));
-
-        if (!channel_error.empty())
+        /// The broker closes the channel, but not the connection, e.g. if a queue cannot be consumed.
+        if (const auto & reason = amqp.getChannelCloseReason(); !reason.empty())
             throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ,
-                "Error in the channel of a streaming read from RabbitMQ: {}", channel_error);
+                "The broker closed the channel of a streaming read from RabbitMQ: {}", reason);
     }
-    return !received.empty();
+
+    if (!delivery)
+        return std::nullopt;
+
+    auto queue = queue_by_consumer_tag.find(delivery->consumer_tag);
+    if (queue == queue_by_consumer_tag.end())
+        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ,
+            "A streaming read from RabbitMQ got a message for the unknown consumer {}", delivery->consumer_tag);
+
+    const auto offset = AMQP::findIntegerField(delivery->headers, "x-stream-offset");
+    if (!offset || *offset < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A message of queue {} has no `x-stream-offset` header, so the queue is not a stream queue", queue->second);
+
+    return Message{.queue = queue->second, .offset = *offset, .delivery = std::move(*delivery)};
 }
 
 Chunk RabbitMQStreamSource::generate()
@@ -280,41 +246,35 @@ Chunk RabbitMQStreamSource::generate()
 
     while (!isCancelled() && total_rows < params.max_block_size)
     {
-        if (received.empty())
+        uint64_t timeout_ms = params.poll_timeout_ms;
+        if (total_rows && flush_interval_ms)
         {
-            uint64_t timeout_ms = params.poll_timeout_ms;
-            if (total_rows && flush_interval_ms)
-            {
-                const uint64_t elapsed_ms = flush_watch.elapsedMilliseconds();
-                if (elapsed_ms >= flush_interval_ms)
-                    break;
-                timeout_ms = std::min(timeout_ms, flush_interval_ms - elapsed_ms);
-            }
-
-            if (!waitForMessage(timeout_ms))
-            {
-                if (total_rows || isCancelled())
-                    break;
-
-                /// RabbitMQ does not report the end of a stream queue, so a bounded stream ends when it is idle.
-                if (bounded)
-                {
-                    reportFinalCursor();
-                    stream_finished = true;
-                }
+            const uint64_t elapsed_ms = flush_watch.elapsedMilliseconds();
+            if (elapsed_ms >= flush_interval_ms)
                 break;
-            }
+            timeout_ms = std::min(timeout_ms, flush_interval_ms - elapsed_ms);
         }
 
-        auto message = std::move(received.front());
-        received.pop_front();
+        auto received = receiveMessage(timeout_ms);
+        if (!received)
+        {
+            if (total_rows || isCancelled())
+                break;
 
-        if (message.offset < 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "A message of queue {} has no `x-stream-offset` header, so the queue is not a stream queue", message.queue);
+            /// RabbitMQ does not report the end of a stream queue, so a bounded stream ends when it is idle.
+            if (bounded)
+            {
+                reportFinalCursor();
+                stream_finished = true;
+            }
+            break;
+        }
+
+        const auto & message = *received;
+        const auto & delivery = message.delivery;
 
         /// A stream queue does not remove an acknowledged message; the acknowledgement only grants credit for more messages.
-        channel->ack(message.delivery_tag);
+        connection->get().ack(delivery.delivery_tag, /* multiple */ false);
 
         /// A stream queue starts the delivery at the beginning of the chunk of the requested offset, so the messages
         /// before it may come again.
@@ -323,8 +283,8 @@ Chunk RabbitMQStreamSource::generate()
 
         exception_message.reset();
         is_dead_letter = false;
-        ReadBufferFromMemory buf(message.body.data(), message.body.size());
-        const size_t new_rows = message.body.empty() ? 0 : executor.execute(buf);
+        ReadBufferFromMemory buf(delivery.body.data(), delivery.body.size());
+        const size_t new_rows = delivery.body.empty() ? 0 : executor.execute(buf);
         last_offsets[message.queue] = message.offset;
 
         if (is_dead_letter)
@@ -339,17 +299,17 @@ Chunk RabbitMQStreamSource::generate()
                 if (name == "_exchange_name")
                     column->insert(params.exchange_name);
                 else if (name == "_delivery_tag")
-                    column->insert(message.delivery_tag);
+                    column->insert(delivery.delivery_tag);
                 else if (name == "_redelivered")
-                    column->insert(message.redelivered);
+                    column->insert(delivery.redelivered);
                 else if (name == "_message_id")
-                    column->insert(message.message_id);
+                    column->insert(delivery.message_id);
                 else if (name == "_timestamp")
-                    column->insert(message.timestamp);
+                    column->insert(delivery.timestamp);
                 else if (name == "_table")
                     column->insert(table_name);
                 else if (name == "_raw_message" && exception_message)
-                    column->insertData(message.body.data(), message.body.size());
+                    column->insertData(delivery.body.data(), delivery.body.size());
                 else if (name == "_error" && exception_message)
                     column->insertData(exception_message->data(), exception_message->size());
                 else
@@ -407,15 +367,16 @@ void RabbitMQStreamSource::addToDeadLetterQueue(const Message & message, const S
             .event_time_microseconds = timeInMicroseconds(time_now),
             .database = params.storage_id.database_name,
             .table = params.storage_id.table_name,
-            .raw_message = message.body,
+            .raw_message = message.delivery.body,
             .error = error,
             .details = DeadLetterQueueElement::RabbitMQDetails{
                 .exchange_name = params.exchange_name,
-                .message_id = message.message_id,
-                .timestamp = message.timestamp,
-                .redelivered = message.redelivered,
-                .delivery_tag = message.delivery_tag,
-                .channel_id = std::to_string(channel->id()),
+                .message_id = message.delivery.message_id,
+                .timestamp = message.delivery.timestamp,
+                .redelivered = message.delivery.redelivered,
+                .delivery_tag = message.delivery.delivery_tag,
+                /// The connection of a streaming read has a single channel.
+                .channel_id = "stream",
             },
         };
     });

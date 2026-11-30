@@ -9,9 +9,7 @@
 #include <Interpreters/StorageID.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/Logger.h>
-#include <Common/Stopwatch.h>
 
-#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -68,19 +66,14 @@ private:
     {
         String queue;
         Int64 offset = 0;
-        uint64_t delivery_tag = 0;
-        String body;
-        String message_id;
-        UInt64 timestamp = 0;
-        bool redelivered = false;
+        AMQP::Delivery delivery;
     };
 
     void start();
     void reportFinalCursor() const;
 
-    /// Drives the event loop until a message is received or `timeout_ms` passes, sending heartbeats meanwhile.
-    /// Returns whether a message was received.
-    bool waitForMessage(uint64_t timeout_ms);
+    /// Waits for the next message at most `timeout_ms`, checking for the cancellation of the query meanwhile.
+    std::optional<Message> receiveMessage(uint64_t timeout_ms);
 
     void addToDeadLetterQueue(const Message & message, const String & error) const;
 
@@ -94,13 +87,8 @@ private:
     const Block virtual_header;
 
     std::unique_ptr<RabbitMQConnection> connection;
-    std::unique_ptr<AMQP::TcpChannel> channel;
-    String channel_error;
-    /// Since the last heartbeat sent on the connection.
-    Stopwatch heartbeat_watch;
-
-    /// Filled by the callbacks of the channel, which run while this source drives the event loop.
-    std::deque<Message> received;
+    /// Consumer tag -> the queue it consumes.
+    std::map<String, String> queue_by_consumer_tag;
 
     /// Queue name -> the offset of the last read message (or of the cursor), -1 if nothing was read.
     std::map<String, Int64> last_offsets;
