@@ -16,6 +16,7 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/assert_cast.h>
+#include <Common/FieldVisitorToString.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -524,8 +525,10 @@ std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCrea
                 continue;
             if (const auto * identifier = pair->second->as<ASTIdentifier>())
                 collection_names.push_back(identifier->name());
-            else if (const auto * literal = pair->second->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-                collection_names.push_back(literal->value.safeGet<String>());
+            /// The same conversion as `buildConfigurationFromFunctionWithKeyValueArguments`, which turns any
+            /// scalar literal into the configuration text: `NAME 123` resolves the collection `123`.
+            else if (const auto * literal = pair->second->as<ASTLiteral>(); literal && literal->value.getType() != Field::Types::Array)
+                collection_names.push_back(convertFieldToString(literal->value));
         }
     }
 
