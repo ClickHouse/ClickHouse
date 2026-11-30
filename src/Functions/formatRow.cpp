@@ -65,8 +65,10 @@ VectorWithMemoryTracking<FunctionResultSetting> getFormatRowResultSettings()
 {
     VectorWithMemoryTracking<FunctionResultSetting> result;
     for (const auto & [setting, name] : format_factory_settings)
+    {
         if (!isFormatInputSetting(name))
             result.push_back(setting);
+    }
 
     result.push_back(Setting::allow_special_serialization_kinds_in_output_formats);
     result.push_back(Setting::enable_nullable_tuple_type);
