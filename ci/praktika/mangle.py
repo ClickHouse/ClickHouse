@@ -305,7 +305,8 @@ def _update_workflow_with_native_jobs(workflow):
 
         assert docker_job_names, "Docker job names are empty, BUG?"
         for job in workflow.jobs[len(docker_job_names) :]:
-            job.run_after.extend(docker_job_names)
+            if job.wait_for_dockers:
+                job.run_after.extend(docker_job_names)
 
     if workflow._enabled_workflow_config():
         from .native_jobs import _workflow_config_job
