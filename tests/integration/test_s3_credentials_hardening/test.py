@@ -858,8 +858,10 @@ def test_rest_catalog_jwt_mutation_refresh(bearer_catalog_server, bearer_catalog
 @pytest.mark.parametrize(
     "options, message",
     [
-        ({"jwt_body": "opaque-token"}, "three nonempty segments"),
-        ({"jwt_body": "eyJhbGciOiJSUzI1NiJ9.e30.signature"}, "integer `exp` claim"),
+        ({"jwt_body": "opaque-token"}, "invalid JWT"),
+        ({"jwt_body": "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl"}, "integer `exp` claim"),
+        ({"jwt_body": "eyJhbGciOiJSUzI1NiJ9.e30."}, "invalid JWT"),
+        ({"jwt_body": "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl.extra"}, "invalid JWT"),
         ({"jwt_lifetime": -1}, "expired"),
         ({"jwt_status": 500}, "HTTP status 500"),
         ({"jwt_status": 302}, "HTTP status 302"),

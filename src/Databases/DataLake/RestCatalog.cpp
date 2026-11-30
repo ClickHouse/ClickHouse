@@ -22,8 +22,6 @@
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/Base64.h>
-#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/CurrentThread.h>
@@ -65,6 +63,9 @@
 #include <base/scope_guard.h>
 #include <fmt/ranges.h>
 
+#if USE_JWT_CPP
+#include <jwt-cpp/jwt.h>
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -75,6 +76,7 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
     extern const int ACCESS_DENIED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
 }
 
@@ -1133,6 +1135,9 @@ DB::HTTPHeaderEntries JWTEndpointAuth::getAuthHeaders(bool update_token) const
 
 AccessToken JWTEndpointAuth::retrieveToken() const
 {
+#if !USE_JWT_CPP
+    throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "JWT endpoint authentication requires jwt-cpp support");
+#else
     const auto & context = getContext();
     if (context->shouldRestrictUserQueryS3Credentials(allow_server_credentials_in_user_queries))
         throw DB::Exception(
@@ -1219,30 +1224,19 @@ AccessToken JWTEndpointAuth::retrieveToken() const
         }
     }
 
-    const auto first_dot = raw_token.find('.');
-    const auto second_dot = first_dot == String::npos ? String::npos : raw_token.find('.', first_dot + 1);
-    if (first_dot == String::npos || first_dot == 0 || second_dot == String::npos || second_dot == first_dot + 1
-        || second_dot + 1 == raw_token.size() || raw_token.find('.', second_dot + 1) != String::npos
-        || !std::all_of(raw_token.begin(), raw_token.end(), [](char c)
-        {
-            return isAlphaNumericASCII(c) || c == '-' || c == '_' || c == '.';
-        }))
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint must return a raw JWT with three nonempty segments");
-
     Int64 expires_at = 0;
     try
     {
-        Poco::JSON::Parser parser;
-        auto payload = parser.parse(DB::base64Decode(raw_token.substr(first_dot + 1, second_dot - first_dot - 1), true, true))
-            .extract<Poco::JSON::Object::Ptr>();
-        if (!payload || !payload->has("exp") || !payload->get("exp").isInteger())
-            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT requires an integer `exp` claim");
-        expires_at = payload->getValue<Int64>("exp");
+        const auto decoded_token = jwt::decode(raw_token);
+        if (decoded_token.get_header_base64().empty() || decoded_token.get_payload_base64().empty()
+            || decoded_token.get_signature_base64().empty())
+            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT requires three nonempty segments");
+        expires_at = decoded_token.get_payload_claim("exp").as_integer();
     }
     catch (...)
     {
-        /// JSON parser errors may include the decoded payload.
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned an invalid payload or integer `exp` claim");
+        /// Decoder errors may include the token or decoded payload.
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned an invalid JWT or integer `exp` claim");
     }
     const auto now = std::chrono::system_clock::now();
     const auto now_seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
@@ -1251,6 +1245,7 @@ AccessToken JWTEndpointAuth::retrieveToken() const
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned an expired or out-of-range `exp` claim");
     const auto expiration = std::chrono::system_clock::time_point(std::chrono::seconds(expires_at));
     return {DB::SecretString(raw_token), now + (expiration - now) / 10 * 9};
+#endif
 }
 
 DB::HTTPHeaderEntries BigLakeCatalog::getAuthHeaders(const CatalogState & catalog_state, bool update_token) const

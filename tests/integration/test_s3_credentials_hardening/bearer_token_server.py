@@ -113,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
                 base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
             )
             token = type(self).options.get(
-                "jwt_body", f"eyJhbGciOiJSUzI1NiJ9.{encoded}.signature"
+                "jwt_body", f"eyJhbGciOiJSUzI1NiJ9.{encoded}.c2lnbmF0dXJl"
             )
             type(self).jwt_token = token
             body = token.encode()
