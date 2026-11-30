@@ -127,7 +127,7 @@ public:
     void setAddedEntriesLineage(Int64 snapshot_id, Int64 sequence_number);
 
     /// The schema of the Avro `schema` header; the current schema of the table if unset.
-    void setSchema(Poco::JSON::Object::Ptr schema_);
+    void setSchema(const Poco::JSON::Object::Ptr & schema_);
 
     /// `snapshot` is the snapshot of `metadata` that writes the manifest.
     void write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata, const Poco::JSON::Object::Ptr & snapshot) const;
@@ -138,24 +138,24 @@ public:
         const Poco::JSON::Object::Ptr & snapshot,
         const WriteSettings & write_settings);
 
-    const IcebergPathFromMetadata & getPath() const { return path; }
+    [[nodiscard]] const IcebergPathFromMetadata & getPath() const { return path; }
     /// Known after `writeToObjectStorage`.
-    Int64 getSize() const { return size; }
-    FileContentType getContentType() const { return content_type; }
-    const ManifestPartitioning & getPartitioning() const { return partitioning; }
-    const String & getFormat() const { return format; }
-    const SharedHeader & getSampleBlock() const { return sample_block; }
-    std::optional<Int64> getAddedEntriesSequenceNumber() const { return added_entries_sequence_number; }
-    const std::vector<ManifestEntry> & getEntries() const { return entries; }
+    [[nodiscard]] Int64 getSize() const { return size; }
+    [[nodiscard]] FileContentType getContentType() const { return content_type; }
+    [[nodiscard]] const ManifestPartitioning & getPartitioning() const { return partitioning; }
+    [[nodiscard]] const String & getFormat() const { return format; }
+    [[nodiscard]] const SharedHeader & getSampleBlock() const { return sample_block; }
+    [[nodiscard]] std::optional<Int64> getAddedEntriesSequenceNumber() const { return added_entries_sequence_number; }
+    [[nodiscard]] const std::vector<ManifestEntry> & getEntries() const { return entries; }
     /// Unset if the manifest was created without one.
-    const std::optional<ManifestPartitionSummary> & getPartitionSummary() const { return partition_summary; }
+    [[nodiscard]] const std::optional<ManifestPartitionSummary> & getPartitionSummary() const { return partition_summary; }
 
-    Int64 getAddedFilesCount() const { return added_files_count; }
-    Int64 getAddedRowsCount() const { return added_rows_count; }
-    Int64 getExistingFilesCount() const { return existing_files_count; }
-    Int64 getExistingRowsCount() const { return existing_rows_count; }
+    [[nodiscard]] Int64 getAddedFilesCount() const { return added_files_count; }
+    [[nodiscard]] Int64 getAddedRowsCount() const { return added_rows_count; }
+    [[nodiscard]] Int64 getExistingFilesCount() const { return existing_files_count; }
+    [[nodiscard]] Int64 getExistingRowsCount() const { return existing_rows_count; }
     /// The minimum data sequence number of the existing entries; unset if there are none.
-    std::optional<Int64> getMinExistingSequenceNumber() const { return min_existing_sequence_number; }
+    [[nodiscard]] std::optional<Int64> getMinExistingSequenceNumber() const { return min_existing_sequence_number; }
 
 private:
     IcebergPathFromMetadata path;

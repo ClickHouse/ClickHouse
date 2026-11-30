@@ -56,9 +56,9 @@ bool ManifestListEntry::keepsLineage() const
     return existing_files_count > 0 || added_snapshot_id || sequence_number || min_sequence_number;
 }
 
-Snapshot::Snapshot(Poco::JSON::Object::Ptr metadata_, Poco::JSON::Object::Ptr snapshot_, IcebergPathFromMetadata manifest_list_path_)
-    : metadata(std::move(metadata_))
-    , snapshot(std::move(snapshot_))
+Snapshot::Snapshot(const Poco::JSON::Object::Ptr & metadata_, const Poco::JSON::Object::Ptr & snapshot_, IcebergPathFromMetadata manifest_list_path_)
+    : metadata(metadata_)
+    , snapshot(snapshot_)
     , manifest_list_path(std::move(manifest_list_path_))
 {
 }

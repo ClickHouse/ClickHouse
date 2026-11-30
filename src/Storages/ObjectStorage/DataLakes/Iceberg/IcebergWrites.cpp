@@ -124,7 +124,6 @@ namespace ErrorCodes
     extern const int DATALAKE_DATABASE_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
-    extern const int INCORRECT_DATA;
     extern const int QUERY_WAS_CANCELLED;
 }
 
@@ -170,8 +169,6 @@ String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent)
     Poco::JSON::Stringifier::stringify(json, oss, indent);
     return removeEscapedSlashes(oss.str());
 }
-
-
 
 /// The schema with id `schema_id` among the schemas of `metadata`; null if there is none.
 static Poco::JSON::Object::Ptr getSchemaById(const Poco::JSON::Object::Ptr & metadata, Int64 schema_id)
@@ -255,11 +252,6 @@ Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadat
         "Not found schema with current-schema-id {} in the schemas list",
         current_schema_id);
 }
-
-
-
-
-
 
 /// Adds the entries of the data files that `writer` has written into the partition `partition_value`.
 static void addInsertedFileEntries(
