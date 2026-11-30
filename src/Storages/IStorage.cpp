@@ -1,4 +1,5 @@
 #include <Storages/IStorage.h>
+#include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
@@ -255,7 +256,7 @@ void IStorage::read(
     /// `initializePipeline` and read `BuildQueryPipelineSettings::max_threads`, which is this same helper
     /// applied to the same settings.
     const auto & settings = context->getSettingsRef();
-    const size_t max_threads_execute_query = isRemote() && !settings[Setting::async_socket_for_remote]
+    const size_t max_threads_execute_query = isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
         ? settings[Setting::max_distributed_connections]
         : getEffectiveMaxThreads(*context);
     const size_t resize_to = std::min(num_streams, max_threads_execute_query);

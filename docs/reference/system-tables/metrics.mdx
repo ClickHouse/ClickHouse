@@ -2254,6 +2254,18 @@ Number of queued or active jobs in the distributed query remote task tracker thr
 
 Number of connections to TCP server (clients with native interface), also included server-server distributed query connections
 
+### TCPServerThreads {#tcpserverthreads}
+
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Number of threads in the thread pool of the TCP-based listeners serving a connection.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Number of temporary files created for external aggregation
