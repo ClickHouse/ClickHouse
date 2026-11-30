@@ -261,8 +261,9 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
     }
 
     /// An `ALTER` of any table on the `keeper_path` changes these settings in Keeper, but not the stored definitions
-    /// of the other tables, so a replayed definition takes them from Keeper. A new definition must match Keeper.
-    if (strict)
+    /// of the other tables, so a replayed definition takes them from Keeper. A new definition must match Keeper, and a
+    /// table that reads another source than the queue takes nothing, as the action would apply to its own source.
+    if (strict || (!from_zk.source_hash.empty() && source_hash != from_zk.source_hash))
         return;
 
     auto take_from_keeper = [&](auto & local, const auto & in_keeper, std::string_view name)
@@ -272,6 +273,7 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
         LOG_WARNING(log, "Using `{}` from keeper: {} (local: {})", name, in_keeper.load(), local.load());
         local = in_keeper.load();
     };
+    take_from_keeper(loading_retries, from_zk.loading_retries, "loading_retries");
     /// `move` and `tag` also need the destination or the tag, which are settings of each table, not of the queue.
     const auto action_in_keeper = from_zk.after_processing.load();
     if (action_in_keeper == ObjectStorageQueueAction::KEEP || action_in_keeper == ObjectStorageQueueAction::DELETE)
