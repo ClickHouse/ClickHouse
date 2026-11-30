@@ -276,7 +276,16 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::tryConvertToPacked
 {
     if (!compressed_file || compressed_file->conversion_claimed.exchange(true))
         return nullptr;
-    return convertToPacked();
+    try
+    {
+        return convertToPacked();
+    }
+    catch (...)
+    {
+        /// Let a later reader retry the conversion, for example, after a `MEMORY_LIMIT_EXCEEDED` exception.
+        compressed_file->conversion_claimed.store(false);
+        throw;
+    }
 }
 
 std::unique_ptr<MarksInCompressedFile::Reader> MarksInCompressedFile::createReader() const
