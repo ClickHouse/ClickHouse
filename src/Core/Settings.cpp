@@ -4814,7 +4814,7 @@ Possible values:
 - Any positive integer, starting from 2.
 )", 0) \
     DECLARE(NonZeroUInt64, grace_hash_join_initial_buckets, 1, R"(
-The number of buckets the `grace_hash` join algorithm starts with. The rows of both tables are distributed between the buckets by the hash of the join keys; only one bucket is kept in memory, and the others are written to disk and joined later. When the bucket in memory exceeds the memory limits, the number of buckets is doubled, up to `grace_hash_join_max_buckets`.
+The number of buckets the `grace_hash` join algorithm starts with. The rows of both tables are distributed between the buckets by the hash of the join keys; only one bucket is kept in memory, and the others are written to disk and joined later. When the bucket in memory exceeds the memory limits, the number of buckets is doubled, up to `grace_hash_join_max_buckets`. A `hash` join that switches to `grace_hash` part-way through its build (see `max_bytes_before_external_join`) starts with at least 2 buckets when the rows it holds have at least 2 keys.
 
 The value is rounded up to a power of two. A larger value avoids redistributing rows when the right table is known to be large, at the cost of more temporary files.
 )", 0, \

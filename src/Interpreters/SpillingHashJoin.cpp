@@ -231,12 +231,6 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
         ? ProfileEvents::JoinSpillingHashJoinSwitchedToMergeJoin
         : ProfileEvents::JoinSpillingHashJoinSwitchedToGraceJoin;
 
-    /// A scheduler-requested switch must partition the data, not just rebuild it in one bucket.
-    /// Meaningful only for GraceHashJoin: the MergeJoin fallback always spills immediately by
-    /// construction - `spillRightBlocksToDisk` switches to the disk writer before the first
-    /// drained block.
-    const size_t num_buckets = spill_immediately ? std::max<size_t>(initial_num_buckets, 2) : initial_num_buckets;
-
     const auto make_external_join = [&]() -> JoinPtr
     {
         if (keep_left_block_order)
@@ -249,6 +243,12 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             merge_join->keepLeftPipelineInOrder();
             return merge_join;
         }
+
+        /// The threshold switch comes near the split point of `GraceHashJoin::hasMemoryOverflow`, so one bucket splits
+        /// right after it unless the build is nearly done; a requested spill must free memory. One key cannot be split.
+        const size_t num_buckets = spill_immediately || hash_join->getTotalRowCount() >= 2
+            ? std::max<size_t>(initial_num_buckets, 2)
+            : initial_num_buckets;
 
         grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,
