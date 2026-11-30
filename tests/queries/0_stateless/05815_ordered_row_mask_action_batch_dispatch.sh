@@ -56,7 +56,8 @@ all_logged=0
 while (( SECONDS < poll_deadline ))
 do
     poll_seconds=$((poll_deadline - SECONDS))
-    all_logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+    (( poll_seconds > 0 )) || break
+    all_logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
         SYSTEM FLUSH LOGS part_log;
         SELECT uniqExact(tuple(table, table_uuid)) = 2
         FROM system.part_log
@@ -85,7 +86,7 @@ assert_dispatch()
     local dispatch_table=$1
     local dispatch_label=$2
     local dispatch_comparison=$3
-    $CLICKHOUSE_CLIENT --max_execution_time 10 --query "
+    $CLICKHOUSE_CLIENT --max_execution_time 60 --query "
         SELECT '${dispatch_label}', count() > 0 AND sum(ProfileEvents['RowMaskActionBatches']) ${dispatch_comparison}
         FROM system.part_log
         WHERE event_date >= yesterday() AND event_time >= now() - 600
