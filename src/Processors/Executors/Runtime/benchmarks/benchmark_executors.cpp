@@ -71,7 +71,7 @@ void runShape(benchmark::State & state, ExecutorVersion executor_version, Build 
     UInt64 cpu_ns = 0;
     UInt64 switches = 0;
 
-    for (auto _ : state)
+    for ([[maybe_unused]] auto _ : state)
     {
         auto processors = build(global_context, threads);
 
