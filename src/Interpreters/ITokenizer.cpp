@@ -496,6 +496,15 @@ RegexpMaskedTokenizer::RegexpMaskedTokenizer(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unsupported base tokenizer of '{}': '{}'", getName(), base->getDescription());
 
     masks = std::make_shared<const TokenMasks>(builtin_mask_names, custom_masks, getSeparators());
+    regexps = std::make_unique<TokenMasks::Regexps>(*masks);
+}
+
+RegexpMaskedTokenizer::RegexpMaskedTokenizer(const RegexpMaskedTokenizer & other)
+    : ITokenizerHelper(other)
+    , base(other.base)
+    , masks(other.masks)
+    , regexps(std::make_unique<TokenMasks::Regexps>(*masks))
+{
 }
 
 bool RegexpMaskedTokenizer::isSupportedBase(const ITokenizer & base)

@@ -131,6 +131,12 @@ struct RegexpProgram
     bool anchored_end = false;     /// Whole pattern ends with `$`.
     bool case_insensitive = false;
     bool dot_all = false;          /// `(?s)` - `.` matches newline too.
+
+    /// Set by `tryCompileToTokenProgram`: the matcher returns the longest match at the start of the input that ends
+    /// at a token end, see `getRegexpJITTokenMatcher`.
+    bool token_end = false;
+    /// The separators of the tokens, if `token_end`.
+    CharSet token_separators;
 };
 
 struct ParseFlags
@@ -138,9 +144,18 @@ struct ParseFlags
     bool case_insensitive = false;
     bool dot_all = false;          /// RE2 `DOT_NL` option, i.e. `.` matches `\n`.
     bool utf8 = false;             /// If the surrounding engine runs RE2 in UTF-8 mode, we must bail out.
+    /// RE2 runs in Latin-1 mode, where the case of an ASCII letter folds only to ASCII (in UTF-8 mode, `k` and `s` also
+    /// fold to non-ASCII code points).
+    bool latin1 = false;
 };
 
 /// Parse `pattern` into a `RegexpProgram`, or return nullopt if it is outside the supported subset.
 std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags);
+
+/// Parse `pattern` for a matcher of the longest match at the start of the input that ends at a token end: its last
+/// byte is not in `separators`, and a byte of `separators` or the end of the input follows it. Returns nullopt if the
+/// pattern is outside the supported subset or has an anchor. Without `flags.latin1`, only patterns that match ASCII
+/// bytes only are accepted, so that the matcher equals RE2 in UTF-8 mode on any input, not only on valid UTF-8.
+std::optional<RegexpProgram> tryCompileToTokenProgram(std::string_view pattern, const ParseFlags & flags, const CharSet & separators);
 
 }

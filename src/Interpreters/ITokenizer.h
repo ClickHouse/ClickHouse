@@ -756,6 +756,11 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
     };
 
     RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, const std::vector<String> & builtin_mask_names, const std::vector<String> & custom_masks);
+    /// Shares the masks, but not their RE2 objects, see `TokenMasks::Regexps`.
+    RegexpMaskedTokenizer(const RegexpMaskedTokenizer & other);
+
+    /// Not mutable, but callers must clone it per thread to get its own RE2 objects, see the copy constructor.
+    [[nodiscard]] bool isStateful() const override { return true; }
 
     /// `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer` with single-byte ASCII separators.
     static bool isSupportedBase(const ITokenizer & base);
@@ -788,7 +793,7 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
     void forEachSpan(const char * data, size_t length, Callback && callback) const
     {
         const ByteSetLookup & separators = getSeparators();
-        TokenMasks::ScanState scan_state;
+        TokenMasks::ScanState scan_state(*regexps);
         size_t previous_token_end = 0;
 
         /// Returns true to stop.
@@ -864,6 +869,8 @@ private:
 
     std::shared_ptr<const ITokenizer> base;
     std::shared_ptr<const TokenMasks> masks;
+    /// Compiled on first use by `forEachSpan`, which is not reentrant.
+    std::unique_ptr<TokenMasks::Regexps> regexps;
 };
 
 /// The Japanese (MeCab) tokenizer is declared in its own header (`JapaneseTokenizer.h`) so that this

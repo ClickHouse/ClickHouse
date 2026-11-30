@@ -26,6 +26,8 @@ constexpr int MAX_DEPTH = 16;
 /// Maximum total number of alternation branches. Like an `Optional`, every branch duplicates the continuation
 /// in the generated code, see `emittedSize`.
 constexpr int MAX_ALTERNATION_BRANCHES = 16;
+/// The maximum count of a bounded repetition of a group, which is expanded into copies of the group.
+constexpr uint32_t MAX_GROUP_REPETITIONS = 16;
 
 bool isAscii(uint8_t c) { return c < 0x80; }
 
@@ -33,8 +35,9 @@ bool isAscii(uint8_t c) { return c < 0x80; }
 class Parser
 {
 public:
-    Parser(std::string_view pattern_, const ParseFlags & flags_)
+    Parser(std::string_view pattern_, const ParseFlags & flags_, int max_optionals_)
         : pattern(pattern_)
+        , max_optionals(max_optionals_)
         , case_insensitive(flags_.case_insensitive)
         , dot_all(flags_.dot_all)
     {
@@ -64,7 +67,7 @@ public:
 
         if (failed || pos != pattern.size())
             return std::nullopt;
-        if (optionals_count > MAX_OPTIONALS || alternation_branches_count > MAX_ALTERNATION_BRANCHES)
+        if (optionals_count > max_optionals || alternation_branches_count > MAX_ALTERNATION_BRANCHES)
             return std::nullopt;
 
         /// `^a|b` is `(?:^a)|b` and `a|b$` is `a|(?:b$)`, but the anchors are recorded for the whole program.
@@ -81,6 +84,7 @@ public:
 private:
     std::string_view pattern;
     size_t pos = 0;
+    int max_optionals = 0;
     int next_capture_index = 1; /// group 0 is the whole match, reserved.
     int optionals_count = 0;
     int alternation_branches_count = 0;
@@ -450,19 +454,37 @@ private:
             return false;
         ++pos; /// consume ')'.
 
-        /// Optional quantifier on the group: only `?` is supported (turns into `Optional`).
+        /// A quantifier on the group: `?`, or a bounded repetition `{n}` / `{n,m}`. An unbounded repetition is not
+        /// supported yet.
         char q = peek();
-        bool is_optional = false;
+        uint32_t min_count = 1;
+        uint32_t max_count = 1;
         if (q == '?')
         {
             ++pos;
+            min_count = 0;
+        }
+        else if (q == '{')
+        {
+            Op counts;
+            if (!parseBraceQuantifier(counts) || counts.max == UNBOUNDED || counts.max > MAX_GROUP_REPETITIONS)
+                return false;
+            min_count = counts.min;
+            max_count = counts.max;
+            /// A repeated group keeps the capture of its last iteration in RE2, while a skipped optional copy would
+            /// reset it.
+            if (capturing && max_count > 1)
+                return false;
+        }
+        else if (q == '*' || q == '+')
+        {
+            return false;
+        }
+
+        if (q == '?' || q == '{')
+        {
             if (peek() == '?' || peek() == '+')
                 return false; /// non-greedy / possessive.
-            is_optional = true;
-        }
-        else if (q == '*' || q == '+' || q == '{')
-        {
-            return false; /// Repetition of a group is not supported yet.
         }
 
         std::vector<Op> group_ops;
@@ -483,19 +505,23 @@ private:
             group_ops.push_back(std::move(end_op));
         }
 
-        if (is_optional)
+        /// `G{n,m}` is `n` copies of `G`, then `m - n` optional copies. They are nested, `(?:G(?:G)?)?`, so that each of
+        /// them emits the rest of the program once, and the greedy order prefers more copies, as RE2 does.
+        for (uint32_t i = 0; i < min_count; ++i)
+            ops.insert(ops.end(), group_ops.begin(), group_ops.end());
+
+        std::vector<Op> optional_copies;
+        for (uint32_t i = min_count; i < max_count; ++i)
         {
             ++optionals_count;
             Op op;
             op.kind = OpKind::Optional;
-            op.body = std::move(group_ops);
-            ops.push_back(std::move(op));
+            op.body = group_ops;
+            op.body.insert(op.body.end(), optional_copies.begin(), optional_copies.end());
+            optional_copies.clear();
+            optional_copies.push_back(std::move(op));
         }
-        else
-        {
-            for (auto & op : group_ops)
-                ops.push_back(std::move(op));
-        }
+        ops.insert(ops.end(), optional_copies.begin(), optional_copies.end());
         return true;
     }
 
@@ -822,7 +848,40 @@ static size_t emittedSize(const std::vector<Op> & ops, size_t follow_size)
     return size;
 }
 
-std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
+/// True if every byte the program can match is ASCII.
+static bool matchesAsciiOnly(const std::vector<Op> & ops)
+{
+    for (const Op & op : ops)
+    {
+        switch (op.kind)
+        {
+            case OpKind::Literal:
+                for (uint8_t c : op.literal)
+                    if (!isAscii(c))
+                        return false;
+                break;
+            case OpKind::CharQuant:
+                if (!op.set.isAsciiOnly())
+                    return false;
+                break;
+            case OpKind::Optional:
+                if (!matchesAsciiOnly(op.body))
+                    return false;
+                break;
+            case OpKind::Alternate:
+                for (const auto & branch : op.branches)
+                    if (!matchesAsciiOnly(branch))
+                        return false;
+                break;
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
+/// The checks shared by `tryCompileToProgram` and `tryCompileToTokenProgram`, before the analysis of backtracking.
+static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const ParseFlags & flags, int max_optionals)
 {
     if (pattern.empty())
         return std::nullopt;
@@ -833,7 +892,7 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
             if (!isAscii(c))
                 return std::nullopt;
 
-    Parser parser(pattern, flags);
+    Parser parser(pattern, flags, max_optionals);
     auto program = parser.parse();
     if (!program)
         return std::nullopt;
@@ -847,14 +906,7 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
 
     /// See `caseInsensitiveTouchesNonAsciiFold`: a case-insensitive `k`/`s` folds across the ASCII
     /// boundary in RE2's UTF-8 mode, which our ASCII-only folding cannot reproduce.
-    if (program->case_insensitive && caseInsensitiveTouchesNonAsciiFold(program->ops))
-        return std::nullopt;
-
-    /// A pure unanchored literal (e.g. `abc`, `\.com`) is already handled optimally by the
-    /// substring searcher inside `OptimizedRegularExpression`; the JIT's position-by-position scan
-    /// would be slower, so defer such patterns to the general engine.
-    if (!program->anchored_start && !program->anchored_end && program->ops.size() == 1
-        && program->ops[0].kind == OpKind::Literal)
+    if (program->case_insensitive && !flags.latin1 && caseInsensitiveTouchesNonAsciiFold(program->ops))
         return std::nullopt;
 
     /// Bound the generated code size: `emitLiteral` emits one comparison per literal byte, so a pattern
@@ -866,6 +918,22 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
     if (programSize(program->ops) > MAX_PROGRAM_SIZE || emittedSize(program->ops, 0) > MAX_EMITTED_SIZE)
         return std::nullopt;
 
+    return program;
+}
+
+std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
+{
+    auto program = parseProgram(pattern, flags, MAX_OPTIONALS);
+    if (!program)
+        return std::nullopt;
+
+    /// A pure unanchored literal (e.g. `abc`, `\.com`) is already handled optimally by the
+    /// substring searcher inside `OptimizedRegularExpression`; the JIT's position-by-position scan
+    /// would be slower, so defer such patterns to the general engine.
+    if (!program->anchored_start && !program->anchored_end && program->ops.size() == 1
+        && program->ops[0].kind == OpKind::Literal)
+        return std::nullopt;
+
     /// Mark deterministic quantifiers and bound backtracking to keep matching linear (avoid ReDoS):
     /// at most one non-deterministic quantifier (a single O(n) give-back) and a small number of
     /// optional groups (a constant 2^k factor). Anything heavier falls back to the general engine.
@@ -873,6 +941,33 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
     int fork_count = 0;
     analyzeFirst(program->ops, /* follow */ CharSet{}, nondet_quant, fork_count);
     if (nondet_quant > MAX_NONDET_QUANTIFIERS || fork_count > MAX_OPTIONALS)
+        return std::nullopt;
+
+    return program;
+}
+
+std::optional<RegexpProgram> tryCompileToTokenProgram(std::string_view pattern, const ParseFlags & flags, const CharSet & separators)
+{
+    /// The search tries every path of an anchored match, and `MAX_EMITTED_SIZE` bounds their number, so more optional
+    /// groups are allowed, as in a repeated group.
+    constexpr int MAX_TOKEN_OPTIONALS = 16;
+    auto program = parseProgram(pattern, flags, MAX_TOKEN_OPTIONALS);
+    if (!program || program->anchored_start || program->anchored_end)
+        return std::nullopt;
+
+    if (!flags.latin1 && !matchesAsciiOnly(program->ops))
+        return std::nullopt;
+
+    program->token_end = true;
+    program->token_separators = separators;
+
+    /// The match is anchored at the start of the input, so one quantifier that gives back is linear. What can follow the
+    /// match is a separator or the end of the input.
+    constexpr int MAX_TOKEN_NONDET_QUANTIFIERS = 1;
+    int nondet_quant = 0;
+    int fork_count = 0;
+    analyzeFirst(program->ops, separators, nondet_quant, fork_count);
+    if (nondet_quant > MAX_TOKEN_NONDET_QUANTIFIERS || fork_count > MAX_TOKEN_OPTIONALS)
         return std::nullopt;
 
     return program;

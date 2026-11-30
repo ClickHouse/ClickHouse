@@ -3,12 +3,16 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/re2.h>
+#include <Interpreters/JIT/CompileRegexp.h>
 
 #include <fmt/ranges.h>
 
 #include <algorithm>
 #include <bit>
 #include <bitset>
+#include <cstring>
+#include <limits>
+#include <optional>
 #include <string_view>
 
 namespace DB
@@ -20,65 +24,57 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+/// A built-in or custom mask pattern. The fields used by every match come first.
+struct TokenMasks::Pattern
+{
+    /// The JIT-compiled matcher of the pattern for the separators, or nullptr: then RE2 matches it.
+    JITRegexpTokenMatcherFunc jit_func = nullptr;
+    /// The match is accepted only if it contains a decimal digit.
+    bool needs_digit = false;
+
+    /// A pattern that begins with a run: `S+`, `S*` or `S{n,}` (`offset = 0`), or a character of `first` followed by one of
+    /// these (`offset = 1`), then the rest `R`, where `S` is a set of characters. Within a run of `S` that follows a
+    /// start `t`, a later start has a subset of the matches of `t`, because every way to split its run into `S` and `R`
+    /// is also one for `t`. So if `t` has no match, the starts up to the end of the run have none either. The run is
+    /// taken over the ASCII characters of `S` only, which are single bytes in both encodings; it may end earlier than the
+    /// run of RE2, which is still correct, because fewer starts are skipped.
+    struct LeadingRun
+    {
+        bool exists = false;
+        /// Whether the checks below can reject a start, so the run is worth scanning before the match. Otherwise it is
+        /// scanned only after a failed match, for the skip.
+        bool can_reject = false;
+        /// If `R` does not match the empty string and cannot begin with a character of `S`, it begins right after the
+        /// run, with a byte of `follow`.
+        bool has_follow = false;
+        UInt8 offset = 0;
+        UInt32 min_length = 0;
+        /// The ASCII characters of the first character, if `offset = 1`.
+        std::bitset<256> first;
+        std::bitset<256> follow;
+        /// The ASCII characters of `S`, which are scanned with SIMD.
+        ByteSetLookup bytes;
+    };
+
+    LeadingRun leading_run;
+
+    /// Not used by the matching itself.
+    RegexpJITTokenMatcher jit;
+    String regexp;
+    bool latin1 = false;
+    ByteSetLookup first_bytes;
+};
+
+struct TokenMasks::CompiledRegexp
+{
+    std::unique_ptr<re2::RE2> re;
+    /// `re` followed by a separator, or nullptr if there are no separators. It is needed only if the longest match does
+    /// not end at a base-token end, which is rare.
+    std::unique_ptr<re2::RE2> re_before_separator;
+};
+
 namespace
 {
-
-/// Cheap byte prechecks of the built-in patterns, so that most candidate positions run no regular expression.
-/// Each one is a necessary condition for a match at `data`; the first byte is already checked by the first-byte table.
-
-bool precheckIsoTimestamp(const char * data, size_t length)
-{
-    return length >= 10 && isNumericASCII(data[0]) && isNumericASCII(data[1]) && isNumericASCII(data[2]) && isNumericASCII(data[3])
-        && data[4] == '-';
-}
-
-bool precheckAccessLogTimestamp(const char * data, size_t length)
-{
-    /// 04/Nov/2026:10:15:30 +0000
-    return length >= 26 && data[2] == '/' && data[6] == '/';
-}
-
-bool precheckSyslogTimestamp(const char * data, size_t length)
-{
-    /// Nov 15 10:15:30
-    return length >= 15 && data[3] == ' ';
-}
-
-bool precheckIPv4(const char * data, size_t length)
-{
-    size_t i = 0;
-    while (i < length && i < 3 && isNumericASCII(data[i]))
-        ++i;
-    return i > 0 && i < length && data[i] == '.';
-}
-
-bool precheckIPv6(const char * data, size_t length)
-{
-    size_t i = 0;
-    while (i < length && i < 4 && isHexDigit(data[i]))
-        ++i;
-    return i > 0 && i < length && data[i] == ':';
-}
-
-bool precheckUUID(const char * data, size_t length)
-{
-    return length >= 36 && data[8] == '-';
-}
-
-bool precheckHexWithPrefix(const char * data, size_t length)
-{
-    return length >= 3 && (data[1] == 'x' || data[1] == 'X') && isHexDigit(data[2]);
-}
-
-constexpr ByteSetLookup path_segment_chars = ByteSetLookup::fromPredicate([](char c)
-{
-    return isAlphaNumericASCII(c) || c == '.' || c == '_' || c == '-' || c == '~' || c == '%' || c == '+' || c == '@';
-});
-
-constexpr ByteSetLookup url_scheme_chars = ByteSetLookup::fromPredicate([](char c)
-{
-    return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
-});
 
 /// The end of the run of bytes in `set` from `pos`.
 size_t skipBytes(const ByteSetLookup & set, const char * data, size_t length, size_t pos)
@@ -86,34 +82,22 @@ size_t skipBytes(const ByteSetLookup & set, const char * data, size_t length, si
     return set.find<false>(data + pos, data + length) - data;
 }
 
-/// True if a match of length `end` at `data` ends where a base token ends: its last byte is not a separator, and it is
-/// followed by a separator or by the end of the input. A piece of text cut at a token boundary has the same base-token
-/// ends before the cut: a token that ends at the cut ends at a base-token end, and a token that starts at the cut
-/// follows a separator.
+/// True if a match of length `end` at `data` ends where a base token ends:
+/// its last byte is not a separator, and it is followed by a separator or by the end of the input.
 bool endsAtBaseTokenEnd(const ByteSetLookup & separators, const char * data, size_t length, size_t end)
 {
     return end > 0 && !separators.contains(data[end - 1]) && (end == length || separators.contains(data[end]));
 }
 
-/// The largest `end` in `[from, to]` for which `endsAtBaseTokenEnd` holds, or 0. `from` must be positive.
-size_t lastBaseTokenEnd(const ByteSetLookup & separators, const char * data, size_t length, size_t from, size_t to)
+/// Returns the length of the longest match of `re` at `data` that ends at a base-token end, or 0. Not inlined, so that
+/// the locals that RE2 takes by address do not add a stack protector to the caller.
+NO_INLINE size_t matchToBaseTokenEnd(const TokenMasks::CompiledRegexp & compiled, const ByteSetLookup & separators, const char * data, size_t length)
 {
-    chassert(from > 0);
-    for (size_t end = to; end >= from; --end)
-    {
-        if (endsAtBaseTokenEnd(separators, data, length, end))
-            return end;
-    }
-    return 0;
-}
-
-/// Returns the length of the longest match of `re` at `data` that ends at a base-token end, or 0.
-/// `re_before_separator` is `re` followed by a separator, or nullptr if there are no separators. It is needed only
-/// if the longest match does not end at a base-token end, which is rare.
-size_t matchToBaseTokenEnd(const re2::RE2 & re, const re2::RE2 * re_before_separator, const ByteSetLookup & separators, const char * data, size_t length)
-{
+    const re2::RE2 & re = *compiled.re;
+    const re2::RE2 * re_before_separator = compiled.re_before_separator.get();
     const std::string_view text(data, length);
     std::string_view match;
+
     if (!re.Match(text, 0, length, re2::RE2::ANCHOR_START, &match, 1))
         return 0;
 
@@ -146,243 +130,200 @@ size_t matchToBaseTokenEnd(const re2::RE2 & re, const re2::RE2 * re_before_separ
     return 0;
 }
 
-/// What the matcher of a built-in pattern needs.
-struct MatchContext
-{
-    const re2::RE2 * re;
-    /// `re` followed by a separator, or nullptr. Only for the patterns matched with `matchRegexp`.
-    const re2::RE2 * re_before_separator;
-    const ByteSetLookup & separators;
-};
-
-bool precheckWindowsPath(const char * data, size_t length)
-{
-    return length >= 4 && data[1] == ':' && data[2] == '\\';
-}
-
-/// Hand-written matchers of the built-in patterns that can scan far without matching, or are tried at many positions.
-/// They return exactly the length of the longest match of the pattern that ends at a base-token end, or 0. Each one
-/// finds the longest match and then the last position within it where a match can end and a base token ends. On
-/// failure, they may set `no_match_until` to a position before which every later start fails too, so that the scan of
-/// an input stays linear.
-
-/// `[a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,}`. A match ends anywhere in a segment after the second slash.
-/// The first segment ends at the first byte that is not a segment character, from any start within it, and the rest
-/// does not depend on the start, so all these starts give the same result.
-size_t matchPath(const MatchContext & context, const char * data, size_t length, const char *& no_match_until)
-{
-    const size_t first_segment_end = skipBytes(path_segment_chars, data, length, 0);
-
-    if (first_segment_end == 0)
-        return 0;
-
-    size_t pos = first_segment_end;
-    size_t slashes = 0;
-    size_t match_end = 0;
-
-    while (pos < length && (data[pos] == '/' || data[pos] == '\\'))
-    {
-        const size_t segment_end = skipBytes(path_segment_chars, data, length, pos + 1);
-
-        if (segment_end == pos + 1)
-            break;
-
-        if (++slashes >= 2)
-        {
-            if (size_t end = lastBaseTokenEnd(context.separators, data, length, pos + 2, segment_end))
-                match_end = end;
-        }
-
-        pos = segment_end;
-    }
-
-    if (match_end == 0)
-        no_match_until = data + first_segment_end;
-
-    return match_end;
-}
-
-bool isRE2Space(char c)
-{
-    return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
-}
-
-/// `[a-z][a-z0-9+.\-]*://[^\s]+`. A match ends anywhere after the first byte after `://`. The scheme ends at the first
-/// byte that is not a scheme character, from any start within it, so all these starts fail if the first one fails after
-/// the scheme.
-size_t matchURL(const MatchContext & context, const char * data, size_t length, const char *& no_match_until)
-{
-    if (!isAlphaASCII(data[0]))
-        return 0;
-
-    const size_t scheme_end = skipBytes(url_scheme_chars, data, length, 1);
-
-    if (scheme_end + 3 < length && data[scheme_end] == ':' && data[scheme_end + 1] == '/' && data[scheme_end + 2] == '/'
-        && !isRE2Space(data[scheme_end + 3]))
-    {
-        size_t end = scheme_end + 4;
-        while (end < length && !isRE2Space(data[end]))
-            ++end;
-
-        if (size_t match_end = lastBaseTokenEnd(context.separators, data, length, scheme_end + 4, end))
-            return match_end;
-    }
-
-    no_match_until = data + scheme_end;
-    return 0;
-}
-
-/// `\d+(?:\.\d+)?(?:e[-+]?\d+)?(?:[a-z]+|%)?`. Taking each optional part as far as it goes gives the longest match:
-/// the later parts cannot consume the digits of an earlier one, and a valid exponent is longer than the letter `e` alone.
-/// Every shorter prefix of it is a match too, except one that ends with the decimal point or with the sign of the
-/// exponent: a later part follows only the whole of an earlier one, and the letter `e` alone is a unit.
-size_t matchNumber(const MatchContext & context, const char * data, size_t length, const char *& /*no_match_until*/)
-{
-    auto skip_digits = [&](size_t pos)
-    {
-        while (pos < length && isNumericASCII(data[pos]))
-            ++pos;
-        return pos;
-    };
-
-    size_t pos = skip_digits(0);
-    if (pos == 0)
-        return 0;
-
-    /// The lengths of the prefixes that end with the decimal point and with the sign of the exponent, or 0.
-    size_t with_point = 0;
-    size_t with_sign = 0;
-
-    if (pos + 1 < length && data[pos] == '.' && isNumericASCII(data[pos + 1]))
-    {
-        with_point = pos + 1;
-        pos = skip_digits(pos + 1);
-    }
-
-    if (pos < length && (data[pos] == 'e' || data[pos] == 'E'))
-    {
-        size_t exponent = pos + 1;
-        const bool has_sign = exponent < length && (data[exponent] == '+' || data[exponent] == '-');
-        if (has_sign)
-            ++exponent;
-
-        if (exponent < length && isNumericASCII(data[exponent]))
-        {
-            if (has_sign)
-                with_sign = exponent;
-            pos = skip_digits(exponent);
-        }
-    }
-
-    if (pos < length && data[pos] == '%')
-    {
-        ++pos;
-    }
-    else
-    {
-        while (pos < length && isAlphaASCII(data[pos]))
-            ++pos;
-    }
-
-    for (size_t end = pos; end > 0; --end)
-    {
-        if (end != with_point && end != with_sign && endsAtBaseTokenEnd(context.separators, data, length, end))
-            return end;
-    }
-
-    return 0;
-}
-
-constexpr ByteSetLookup hex_digit_chars = ByteSetLookup::fromPredicate([](char c)
-{
-    return isNumericASCII(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-});
-
-constexpr ByteSetLookup decimal_digit_chars = ByteSetLookup::fromPredicate([](char c) { return isNumericASCII(c); });
-
-/// `[0-9a-f]{8,}`, accepted only if it contains a decimal digit. A match is a prefix of the run of hexadecimal digits of
-/// at least 8 bytes that contains a decimal digit. A later start within a rejected run has no more such prefixes, so it is
-/// rejected too. Without this, separators of `splitByString` that are hexadecimal digits would make each base token
-/// rescan the rest of the run.
-size_t matchHex(const MatchContext & context, const char * data, size_t length, const char *& no_match_until)
-{
-    const size_t run_end = skipBytes(hex_digit_chars, data, length, 0);
-    const size_t first_digit = decimal_digit_chars.find<true>(data, data + run_end) - data;
-
-    if (run_end >= 8 && first_digit != run_end)
-    {
-        if (size_t end = lastBaseTokenEnd(context.separators, data, length, std::max<size_t>(8, first_digit + 1), run_end))
-            return end;
-    }
-
-    no_match_until = data + run_end;
-    return 0;
-}
-
 bool containsDigit(std::string_view text)
 {
     return std::ranges::any_of(text, [](char c) { return isNumericASCII(c); });
 }
 
-/// Returns the length of the longest accepted match of a built-in pattern at `data` that ends at a base-token end,
-/// or 0. On failure, may set `no_match_until`, see `TokenMasks::ScanState`.
-using MatchFunction = size_t (*)(const MatchContext & context, const char * data, size_t length, const char *& no_match_until);
-
-/// Matches with RE2 after a necessary condition `precheck`. With `needs_digit`, a match is accepted only if it contains
-/// a decimal digit (so that `deadbeef` is not `hex` and `DB::Add` is not `ip`). A shorter match has no more digits, so
-/// checking the longest match that ends at a base-token end is enough.
-template <bool (*precheck)(const char * data, size_t length), bool needs_digit>
-size_t matchRegexp(const MatchContext & context, const char * data, size_t length, const char *& /*no_match_until*/)
+/// The indexes of the built-in patterns in `builtin_pattern_definitions`, which are also their indexes in
+/// `TokenMasks::patterns`.
+enum BuiltinPatternIndex : size_t
 {
-    if (!precheck(data, length))
-        return 0;
-
-    const size_t match_length = matchToBaseTokenEnd(*context.re, context.re_before_separator, context.separators, data, length);
-
-    if (needs_digit && !containsDigit(std::string_view(data, match_length)))
-        return 0;
-
-    return match_length;
-}
+    ISO_TIMESTAMP,
+    ACCESS_LOG_TIMESTAMP,
+    SYSLOG_TIMESTAMP,
+    IPV4,
+    IPV6,
+    UUID,
+    HEX_WITH_PREFIX,
+    HEX,
+    NUMBER,
+    PATH,
+    WINDOWS_PATH,
+    URL,
+    BUILTIN_PATTERN_COUNT,
+};
 
 struct BuiltinPatternDefinition
 {
+    BuiltinPatternIndex index;
     std::string_view mask;
-    /// The definition of the pattern: `match` returns the length of its longest match that ends at a base-token end.
+    /// The definition of the pattern.
     std::string_view pattern;
-    MatchFunction match;
-    /// For tests: whether `match` accepts only matches with a decimal digit.
+    /// The match is accepted only if it contains a decimal digit (so that `deadbeef` is not `hex` and `DB::Add` is not
+    /// `ip`). A shorter match has no more digits, so checking the longest match that ends at a base-token end is enough.
     bool needs_digit;
-    /// Whether `match` is `matchRegexp`, which needs the pattern followed by a separator.
-    bool uses_regexp;
 };
 
 /// The built-in masks. Tokens in index parts depend on these patterns: a changed pattern needs a new mask name.
 /// No pattern can begin with a separator of `splitByNonAlpha`, because masks are tried only at base-token starts.
 constexpr BuiltinPatternDefinition builtin_pattern_definitions[] = {
     /// ISO 8601.
-    {"timestamp", R"(\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?)", matchRegexp<precheckIsoTimestamp, false>, false, true},
+    {ISO_TIMESTAMP, "timestamp", R"(\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?)", false},
     /// Access log, without the brackets.
-    {"timestamp", R"(\d{2}/[a-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})", matchRegexp<precheckAccessLogTimestamp, false>, false, true},
+    {ACCESS_LOG_TIMESTAMP, "timestamp", R"(\d{2}/[a-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})", false},
     /// Syslog.
-    {"timestamp", R"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [ \d]\d \d{2}:\d{2}:\d{2})", matchRegexp<precheckSyslogTimestamp, false>, false, true},
+    {SYSLOG_TIMESTAMP, "timestamp", R"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [ \d]\d \d{2}:\d{2}:\d{2})", false},
     /// IPv4, without the port.
-    {"ip", R"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", matchRegexp<precheckIPv4, false>, false, true},
+    {IPV4, "ip", R"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", false},
     /// IPv6, the forms beginning with a hexadecimal group.
-    {"ip", R"((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})", matchRegexp<precheckIPv6, true>, true, true},
-    {"uuid", R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", matchRegexp<precheckUUID, false>, false, true},
-    {"hex", R"(0x[0-9a-f]+)", matchRegexp<precheckHexWithPrefix, false>, false, true},
-    {"hex", R"([0-9a-f]{8,})", matchHex, true, false},
+    {IPV6, "ip", R"((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})", true},
+    {UUID, "uuid", R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", false},
+    {HEX_WITH_PREFIX, "hex", R"(0x[0-9a-f]+)", false},
+    {HEX, "hex", R"([0-9a-f]{8,})", true},
     /// No sign: a sign is a separator.
-    {"number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?(?:[a-z]+|%)?)", matchNumber, false, false},
+    {NUMBER, "number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?(?:[a-z]+|%)?)", false},
     /// Segments joined by two or more slashes, from the first segment.
-    {"path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})", matchPath, false, false},
+    {PATH, "path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})", false},
     /// Windows drive.
-    {"path", R"([a-z]:\\[a-z0-9._\-~%+@/\\]+)", matchRegexp<precheckWindowsPath, false>, false, true},
-    {"url", R"([a-z][a-z0-9+.\-]*://[^\s]+)", matchURL, false, false},
+    {WINDOWS_PATH, "path", R"([a-z]:\\[a-z0-9._\-~%+@/\\]+)", false},
+    {URL, "url", R"([a-z][a-z0-9+.\-]*://[^\s]+)", false},
 };
 
-static_assert(std::size(builtin_pattern_definitions) <= TokenMasks::MAX_BUILTIN_PATTERNS);
+static_assert(std::size(builtin_pattern_definitions) == BUILTIN_PATTERN_COUNT);
+static_assert(BUILTIN_PATTERN_COUNT <= TokenMasks::MAX_BUILTIN_PATTERNS);
+static_assert(std::ranges::all_of(builtin_pattern_definitions, [](const auto & definition)
+{
+    return &definition - builtin_pattern_definitions == static_cast<ptrdiff_t>(definition.index);
+}));
+
+constexpr ByteSetLookup path_segment_chars = ByteSetLookup::fromPredicate([](char c)
+{
+    return isAlphaNumericASCII(c) || c == '.' || c == '_' || c == '-' || c == '~' || c == '%' || c == '+' || c == '@';
+});
+
+constexpr ByteSetLookup url_scheme_chars = ByteSetLookup::fromPredicate([](char c)
+{
+    return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
+});
+
+/// The runs of `path` and `url` are first measured in a window of this many bytes with SIMD, and beyond it only if they
+/// fill it.
+constexpr size_t RUN_WINDOW = 2 * ByteSetLookup::BLOCK_SIZE;
+
+/// Copies the `length < RUN_WINDOW` bytes at `data` into the zeroed `window` with fixed-size copies, which are inlined,
+/// unlike a copy of a variable size.
+ALWAYS_INLINE void copyShortInput(char * __restrict window, const char * __restrict data, size_t length)
+{
+    static_assert(RUN_WINDOW == 32);
+    if (length >= 16)
+    {
+        memcpy(window, data, 16);
+        memcpy(window + length - 16, data + length - 16, 16);
+    }
+    else if (length >= 8)
+    {
+        memcpy(window, data, 8);
+        memcpy(window + length - 8, data + length - 8, 8);
+    }
+    else if (length >= 4)
+    {
+        memcpy(window, data, 4);
+        memcpy(window + length - 4, data + length - 4, 4);
+    }
+    else
+    {
+        for (size_t i = 0; i < length; ++i)
+            window[i] = data[i];
+    }
+}
+
+/// The end of the run of `set` from `from` at `data`. The bytes of `window` are those of `data`, zeros past its end.
+ALWAYS_INLINE size_t runEnd(const ByteSetLookup & set, const char * window, const char * data, size_t length, size_t from)
+{
+    const UInt32 bits = set.matchBlock(window) | (set.matchBlock(window + ByteSetLookup::BLOCK_SIZE) << ByteSetLookup::BLOCK_SIZE);
+    const size_t end = from + std::countr_one(bits >> from);
+    return end == RUN_WINDOW ? skipBytes(set, data, length, RUN_WINDOW) : end;
+}
+
+/// Necessary conditions for a match of the built-in patterns in `candidates` at once, so that most of them run no
+/// matcher: bit `i` is cleared if `builtin_pattern_definitions[i]` cannot match at `data`. The first byte is already
+/// checked by the first-byte table. The rejection of `path` and `url` is the check of the byte after their leading run
+/// (see `TokenMasks::Pattern::LeadingRun`), so it sets `no_match_until`, which keeps a scan linear.
+UInt64 precheckBuiltinPatterns(const char * data, size_t length, UInt64 candidates, const char ** no_match_until)
+{
+    auto at = [&](size_t i) { return i < length ? data[i] : '\0'; };
+    auto has = [&](BuiltinPatternIndex index) { return (candidates >> index) & 1; };
+    auto skipped = [&](BuiltinPatternIndex index) { return no_match_until[index] && data < no_match_until[index]; };
+
+    /// A start with a digit is a number.
+    UInt64 result = candidates & (1ull << NUMBER);
+    auto set = [&](BuiltinPatternIndex index, bool condition) { result |= static_cast<UInt64>(condition) << index; };
+
+    /// The length of the run of bytes satisfying `predicate` from 1, up to `limit`.
+    auto run = [&](auto && predicate, size_t limit)
+    {
+        size_t i = 1;
+        while (i < limit && predicate(at(i)))
+            ++i;
+        return i;
+    };
+
+    if (has(ISO_TIMESTAMP))
+        set(ISO_TIMESTAMP, length >= 10 && at(4) == '-' && run(isNumericASCII, 4) == 4);
+    /// 04/Nov/2026:10:15:30 +0000
+    if (has(ACCESS_LOG_TIMESTAMP))
+        set(ACCESS_LOG_TIMESTAMP, length >= 26 && at(2) == '/' && at(6) == '/' && isNumericASCII(at(1)));
+    /// Nov 15 10:15:30
+    if (has(SYSLOG_TIMESTAMP))
+        set(SYSLOG_TIMESTAMP, length >= 15 && at(3) == ' ');
+    if (has(IPV4))
+        set(IPV4, at(run(isNumericASCII, 3)) == '.');
+    if (has(IPV6))
+        set(IPV6, at(run(isHexDigit, 4)) == ':');
+    if (has(UUID))
+        set(UUID, length >= 36 && at(8) == '-');
+    if (has(HEX_WITH_PREFIX))
+        set(HEX_WITH_PREFIX, (at(1) == 'x' || at(1) == 'X') && isHexDigit(at(2)));
+    if (has(HEX))
+        set(HEX, run(isHexDigit, 8) == 8);
+    if (has(WINDOWS_PATH))
+        set(WINDOWS_PATH, length >= 4 && at(1) == ':' && at(2) == '\\');
+
+    const bool check_path = has(PATH) && !skipped(PATH);
+    const bool check_url = has(URL) && !skipped(URL);
+    if (!check_path && !check_url)
+        return result;
+
+    /// The bytes past the end are zeros, which are in no set.
+    char padded[RUN_WINDOW] = {};
+    const char * window = data;
+    if (length < RUN_WINDOW)
+    {
+        copyShortInput(padded, data, length);
+        window = padded;
+    }
+
+    if (check_path)
+    {
+        const size_t segment_end = runEnd(path_segment_chars, window, data, length, 0);
+        const bool possible = segment_end < length && (data[segment_end] == '/' || data[segment_end] == '\\');
+        set(PATH, possible);
+        if (!possible)
+            no_match_until[PATH] = data + segment_end;
+    }
+
+    if (check_url)
+    {
+        const size_t scheme_end = runEnd(url_scheme_chars, window, data, length, 1);
+        const bool possible = scheme_end < length && data[scheme_end] == ':';
+        set(URL, possible);
+        if (!possible)
+            no_match_until[URL] = data + scheme_end;
+    }
+
+    return result;
+}
 
 /// RE2 needs memory for the compiled program and the DFA cache. The limit is fixed, so that a definition of custom masks
 /// is accepted or rejected the same way on every server.
@@ -584,35 +525,261 @@ ByteSetLookup toByteSetLookup(const std::bitset<256> & bytes)
 
 }
 
-struct TokenMasks::BuiltinPattern
-{
-    const BuiltinPatternDefinition & definition;
-    MatchFunction match;
-    std::unique_ptr<re2::RE2> re;
-    ByteSetLookup first_bytes;
-};
-
 namespace
 {
 
-const std::vector<TokenMasks::BuiltinPattern> & getBuiltinPatterns()
+/// The ASCII characters that `re`, a regular expression for one character, can match, or nullopt if it is not one.
+std::optional<ByteSetLookup> getAsciiCharacters(re2::Regexp * re)
 {
-    static const std::vector<TokenMasks::BuiltinPattern> patterns = []
+    ByteSetLookup result;
+    switch (re->op())
     {
-        std::vector<TokenMasks::BuiltinPattern> result;
+        case re2::kRegexpLiteral:
+        {
+            const int rune = re->rune();
+            const bool fold_case = (re->parse_flags() & re2::Regexp::FoldCase) != 0;
+            if (rune >= 0x80)
+            {
+                /// A non-ASCII letter may fold to an ASCII one, like the Kelvin sign to `k`.
+                if (fold_case)
+                    return std::nullopt;
+                return result;
+            }
+
+            const char c = static_cast<char>(rune);
+            result.add(c);
+            if (fold_case)
+            {
+                result.add(toLowerASCII(c));
+                result.add(toUpperASCII(c));
+            }
+            return result;
+        }
+        case re2::kRegexpCharClass:
+        {
+            /// The parser has already added the other cases of the letters to the class.
+            auto * char_class = re->cc();
+            if (!char_class)
+                return std::nullopt;
+
+            for (const auto & range : *char_class)
+            {
+                for (int rune = range.lo; rune <= std::min(range.hi, 0x7F); ++rune)
+                    result.add(static_cast<char>(rune));
+            }
+            return result;
+        }
+        case re2::kRegexpAnyChar:
+        case re2::kRegexpAnyByte:
+            for (size_t byte = 0; byte < 0x80; ++byte)
+                result.add(static_cast<char>(byte));
+            return result;
+        default:
+            return std::nullopt;
+    }
+}
+
+/// If `re` is `S*`, `S+` or `S{n,}` for one character `S`, sets the run of `leading_run` and returns true.
+bool getRun(re2::Regexp * re, TokenMasks::Pattern::LeadingRun & leading_run)
+{
+    size_t min_length = 0;
+    switch (re->op())
+    {
+        case re2::kRegexpStar:
+            min_length = 0;
+            break;
+        case re2::kRegexpPlus:
+            min_length = 1;
+            break;
+        case re2::kRegexpRepeat:
+            if (re->max() != -1)
+                return false;
+            min_length = static_cast<size_t>(re->min());
+            break;
+        default:
+            return false;
+    }
+
+    const auto characters = getAsciiCharacters(re->sub()[0]);
+    if (!characters)
+        return false;
+
+    leading_run.bytes = *characters;
+    leading_run.min_length = static_cast<UInt32>(std::min<size_t>(min_length, std::numeric_limits<UInt32>::max()));
+    return true;
+}
+
+/// See `TokenMasks::Pattern::LeadingRun`.
+TokenMasks::Pattern::LeadingRun getLeadingRun(const re2::RE2 & pattern)
+{
+    re2::Regexp * re = pattern.Regexp();
+    VectorWithMemoryTracking<re2::Regexp *> elements;
+    if (re->op() == re2::kRegexpConcat)
+        elements.assign(re->sub(), re->sub() + re->nsub());
+    else
+        elements.push_back(re);
+
+    TokenMasks::Pattern::LeadingRun leading_run;
+    size_t rest = 0;
+
+    if (getRun(elements[0], leading_run))
+    {
+        rest = 1;
+    }
+    else if (const auto first = getAsciiCharacters(elements[0]); first && elements.size() > 1 && getRun(elements[1], leading_run))
+    {
+        leading_run.offset = 1;
+        for (size_t byte = 0; byte < 0x80; ++byte)
+            leading_run.first[byte] = first->contains(static_cast<char>(byte));
+        rest = 2;
+    }
+    else
+    {
+        return {};
+    }
+
+    leading_run.exists = true;
+    /// With `offset = 0`, a start holds a character of `S`, so a minimum length of 1 rejects nothing.
+    leading_run.can_reject = leading_run.offset == 1 || leading_run.min_length > 1;
+
+    /// The bytes `R` can begin with, while the elements before are nullable.
+    FirstBytesInfo info;
+    info.nullable = true;
+    for (size_t i = rest; i < elements.size() && info.nullable; ++i)
+    {
+        FirstBytesWalker walker(pattern.options().encoding() == re2::RE2::Options::EncodingLatin1);
+        const auto element_info = walker.Walk(elements[i], FirstBytesInfo{});
+        info.bytes |= element_info.bytes;
+        info.nullable = element_info.nullable;
+    }
+
+    if (info.nullable)
+        return leading_run;
+
+    for (size_t byte = 0; byte < 0x80; ++byte)
+    {
+        if (info.bytes.test(byte) && leading_run.bytes.contains(static_cast<char>(byte)))
+            return leading_run;
+    }
+
+    leading_run.has_follow = true;
+    leading_run.follow = info.bytes;
+    leading_run.can_reject = true;
+    return leading_run;
+}
+
+/// Checks the pattern and computes everything but the RE2 objects, which each thread compiles on first use.
+TokenMasks::Pattern makePattern(String regexp, bool latin1, bool needs_digit)
+{
+    re2::RE2 re(regexp, getOptions(latin1));
+    if (!re.ok())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile mask '{}': {}", regexp, re.error());
+
+    TokenMasks::Pattern pattern;
+    pattern.first_bytes = TokenMasks::getFirstBytes(re);
+    pattern.leading_run = getLeadingRun(re);
+    pattern.regexp = std::move(regexp);
+    pattern.latin1 = latin1;
+    pattern.needs_digit = needs_digit;
+    return pattern;
+}
+
+const std::vector<TokenMasks::Pattern> & getBuiltinPatterns()
+{
+    static const std::vector<TokenMasks::Pattern> patterns = []
+    {
+        std::vector<TokenMasks::Pattern> result;
         for (const auto & definition : builtin_pattern_definitions)
         {
-            auto re = std::make_unique<re2::RE2>(definition.pattern, getOptions(/*latin1=*/ true));
-            if (!re->ok())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot compile built-in mask '{}': {}", definition.mask, re->error());
-
-            auto first_bytes = TokenMasks::getFirstBytes(*re);
-            result.push_back({definition, definition.match, std::move(re), first_bytes});
+            auto pattern = makePattern(String(definition.pattern), /*latin1=*/ true, definition.needs_digit);
+            /// The fused precheck checks the run already.
+            pattern.leading_run.can_reject = false;
+            result.push_back(std::move(pattern));
         }
         return result;
     }();
 
     return patterns;
+}
+
+NO_INLINE void compileRegexp(const TokenMasks::Pattern & pattern, TokenMasks::CompiledRegexp & compiled, const ByteSetLookup & separators)
+{
+    const auto options = getOptions(pattern.latin1);
+    auto re = std::make_unique<re2::RE2>(pattern.regexp, options);
+    auto re_before_separator = compileBeforeSeparator(pattern.regexp, separators, options);
+    if (!re->ok() || (re_before_separator && !re_before_separator->ok()))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot compile mask '{}', which was checked before", pattern.regexp);
+
+    compiled.re = std::move(re);
+    compiled.re_before_separator = std::move(re_before_separator);
+}
+
+/// The end of the leading run of a start at `data`, which no later start before it can match if `data` cannot, or 0.
+size_t getRunEnd(const TokenMasks::Pattern::LeadingRun & leading_run, const char * data, size_t length)
+{
+    if (leading_run.offset == 1 && !leading_run.first.test(static_cast<UInt8>(data[0])))
+        return 0;
+    return skipBytes(leading_run.bytes, data, length, leading_run.offset);
+}
+
+/// Returns the length of the longest accepted match of `pattern` at `data` that ends at a base-token end, or 0.
+/// On failure, may set `no_match_until`, see `TokenMasks::ScanState`.
+size_t matchPattern(
+    const TokenMasks::Pattern & pattern,
+    TokenMasks::CompiledRegexp & compiled,
+    const ByteSetLookup & separators,
+    const char * data,
+    size_t length,
+    const char *& no_match_until)
+{
+    const auto & leading_run = pattern.leading_run;
+    size_t run_end = 0;
+
+    if (leading_run.can_reject)
+    {
+        /// A non-ASCII byte may still begin the first character.
+        if (leading_run.offset == 1 && !leading_run.first.test(static_cast<UInt8>(data[0])) && isASCII(data[0]))
+            return 0;
+
+        run_end = getRunEnd(leading_run, data, length);
+
+        /// The run of RE2 ends here too, unless a non-ASCII character of `S` follows.
+        const bool is_whole_run = run_end == length || isASCII(data[run_end]);
+        if (is_whole_run
+            && (run_end - leading_run.offset < leading_run.min_length
+                || (leading_run.has_follow && (run_end == length || !leading_run.follow.test(static_cast<UInt8>(data[run_end]))))))
+        {
+            no_match_until = data + run_end;
+            return 0;
+        }
+    }
+
+    size_t match_length = 0;
+    if (pattern.jit_func)
+    {
+        const auto * begin = reinterpret_cast<const uint8_t *>(data);
+        match_length = callJITFunction(pattern.jit_func, begin, begin + length);
+    }
+    else
+    {
+        if (!compiled.re) [[unlikely]]
+            compileRegexp(pattern, compiled, separators);
+
+        match_length = matchToBaseTokenEnd(compiled, separators, data, length);
+    }
+
+    if (pattern.needs_digit && !containsDigit(std::string_view(data, match_length)))
+        match_length = 0;
+
+    if (match_length == 0 && leading_run.exists)
+    {
+        if (run_end == 0)
+            run_end = getRunEnd(leading_run, data, length);
+        if (run_end > 0)
+            no_match_until = data + run_end;
+    }
+
+    return match_length;
 }
 
 }
@@ -670,76 +837,78 @@ TokenMasks::TokenMasks(const std::vector<String> & builtin_names_, const std::ve
             builtin_names.push_back(name);
     }
 
-    for (const auto & pattern : getBuiltinPatterns())
+    /// The built-in patterns keep their indexes, which `precheckBuiltinPatterns` uses. The ones that are not selected are
+    /// empty and never candidates.
+    const auto & builtin_patterns = getBuiltinPatterns();
+    for (size_t i = 0; i < builtin_patterns.size(); ++i)
     {
-        if (std::ranges::find(builtin_names, pattern.definition.mask) == builtin_names.end())
-            continue;
-
-        for (size_t byte = 0; byte < 256; ++byte)
-        {
-            if (pattern.first_bytes.contains(static_cast<char>(byte)))
-                builtin_candidates[byte] |= static_cast<UInt16>(1u << builtin_patterns.size());
-        }
-
-        std::unique_ptr<re2::RE2> before_separator;
-        if (pattern.definition.uses_regexp)
-        {
-            before_separator = compileBeforeSeparator(pattern.definition.pattern, separators, getOptions(/*latin1=*/ true));
-            if (before_separator && !before_separator->ok())
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR, "Cannot compile built-in mask '{}': {}", pattern.definition.mask, before_separator->error());
-        }
-
-        builtin_patterns.push_back(&pattern);
-        builtin_patterns_before_separator.push_back(std::move(before_separator));
+        if (std::ranges::find(builtin_names, builtin_pattern_definitions[i].mask) != builtin_names.end())
+            patterns.push_back(builtin_patterns[i]);
+        else
+            patterns.emplace_back();
     }
 
     custom_patterns = custom_patterns_;
     std::ranges::sort(custom_patterns);
     custom_patterns.erase(std::unique(custom_patterns.begin(), custom_patterns.end()), custom_patterns.end());
 
-    if (custom_patterns.empty())
-        return;
-
     if (custom_patterns.size() > MAX_CUSTOM_MASKS)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many custom masks: {}, the maximum is {}", custom_patterns.size(), MAX_CUSTOM_MASKS);
 
     const auto options = getOptions(/*latin1=*/ false);
-    String alternation;
-
     for (const auto & pattern : custom_patterns)
     {
         if (pattern.size() > MAX_CUSTOM_MASK_SIZE)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Custom mask is too long: {} bytes, the maximum is {}", pattern.size(), MAX_CUSTOM_MASK_SIZE);
 
-        /// Each pattern is compiled alone first, for the error message.
         re2::RE2 re(pattern, options);
         if (!re.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom mask '{}': {}", pattern, re.error());
 
-        getFirstBytes(re);
-
         if (re2::RE2::FullMatch("", re))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Custom mask '{}' matches the empty string, which is not supported", pattern);
 
-        if (!alternation.empty())
-            alternation += '|';
-        alternation += "(?:";
-        alternation += pattern;
-        alternation += ')';
+        /// Each thread compiles it followed by a separator too, so a definition is accepted only if that compiles.
+        auto re_before_separator = compileBeforeSeparator(pattern, separators, options);
+        if (re_before_separator && !re_before_separator->ok())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom mask '{}': {}", pattern, re_before_separator->error());
+
+        patterns.push_back(makePattern(pattern, /*latin1=*/ false, false));
     }
 
-    custom = std::make_unique<re2::RE2>(alternation, options);
-    if (!custom->ok())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom masks: {}", custom->error());
+    RegexpJIT::CharSet jit_separators;
+    for (size_t byte = 0; byte < 256; ++byte)
+    {
+        if (separators.contains(static_cast<char>(byte)))
+            jit_separators.add(static_cast<uint8_t>(byte));
+    }
 
-    custom_before_separator = compileBeforeSeparator(alternation, separators, options);
-    if (custom_before_separator && !custom_before_separator->ok())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom masks: {}", custom_before_separator->error());
+    for (auto & pattern : patterns)
+    {
+        if (pattern.regexp.empty())
+            continue;
 
-    custom_first_bytes = getFirstBytes(*custom);
+        pattern.jit = getRegexpJITTokenMatcher(pattern.regexp, /*case_insensitive=*/ true, pattern.latin1, jit_separators);
+        pattern.jit_func = pattern.jit.func;
+    }
+
+    for (size_t i = 0; i < patterns.size(); ++i)
+    {
+        for (size_t byte = 0; byte < 256; ++byte)
+        {
+            if (patterns[i].first_bytes.contains(static_cast<char>(byte)))
+                candidates[byte][i / 64] |= 1ull << (i % 64);
+        }
+    }
 }
+
+TokenMasks::Regexps::Regexps(const TokenMasks & masks)
+    : compiled(masks.patterns.size())
+{
+}
+
+TokenMasks::Regexps::~Regexps() = default;
 
 TokenMasks::~TokenMasks() = default;
 
@@ -753,25 +922,30 @@ std::vector<TokenMasks::BuiltinPatternSpec> TokenMasks::getBuiltinPatternSpecs()
 
 size_t TokenMasks::matchAt(const char * data, size_t length, ScanState & state) const
 {
-    const char first_byte = data[0];
-    const BuiltinPattern * const * patterns = builtin_patterns.data();
+    const auto first_byte = static_cast<UInt8>(data[0]);
+    auto & compiled = state.regexps.compiled;
     size_t longest = 0;
 
-    /// Built-in patterns are matched one by one, because a failed post-check must not hide the match of another pattern.
-    for (UInt32 candidates = builtin_candidates[static_cast<UInt8>(first_byte)]; candidates != 0; candidates &= candidates - 1)
+    UInt64 words[CANDIDATE_WORDS];
+    std::copy_n(candidates[first_byte], CANDIDATE_WORDS, words);
+
+    constexpr UInt64 builtin_bits = (1ull << BUILTIN_PATTERN_COUNT) - 1;
+    if (words[0] & builtin_bits)
+        words[0] = (words[0] & ~builtin_bits) | precheckBuiltinPatterns(data, length, words[0] & builtin_bits, state.no_match_until);
+
+    /// The patterns are matched one by one, because a failed post-check must not hide the match of another pattern.
+    for (size_t word = 0; word < CANDIDATE_WORDS; ++word)
     {
-        const size_t i = std::countr_zero(candidates);
-        const char *& no_match_until = state.no_match_until[i];
-        if (no_match_until && data < no_match_until)
-            continue;
+        for (UInt64 bits = words[word]; bits != 0; bits &= bits - 1)
+        {
+            const size_t i = word * 64 + std::countr_zero(bits);
+            const char *& no_match_until = state.no_match_until[i];
+            if (no_match_until && data < no_match_until)
+                continue;
 
-        const BuiltinPattern & pattern = *patterns[i];
-        const MatchContext context{pattern.re.get(), builtin_patterns_before_separator[i].get(), separators};
-        longest = std::max(longest, pattern.match(context, data, length, no_match_until));
+            longest = std::max(longest, matchPattern(patterns[i], compiled[i], separators, data, length, no_match_until));
+        }
     }
-
-    if (custom && custom_first_bytes.contains(first_byte))
-        longest = std::max(longest, matchToBaseTokenEnd(*custom, custom_before_separator.get(), separators, data, length));
 
     return longest;
 }

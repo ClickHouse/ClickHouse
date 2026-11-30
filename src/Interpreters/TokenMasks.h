@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/ByteSetLookup.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 #include <base/types.h>
 
@@ -24,15 +25,20 @@ namespace DB
 /// There are two groups of masks:
 ///   - built-in masks, selected by name (`getBuiltinMaskNames`). A name may stand for several patterns.
 ///     They are ASCII-only (compiled in Latin-1 mode), so they fold the case of ASCII letters only.
-///   - custom masks, an array of RE2 patterns, matched case-insensitively in UTF-8 mode. They are compiled into one
-///     alternation, so that one DFA pass finds the longest match over all of them.
+///   - custom masks, an array of RE2 patterns, matched case-insensitively in UTF-8 mode.
 ///
-/// The object is immutable and can be shared between threads.
+/// A pattern is matched after cheap necessary conditions: one precheck written for all built-in patterns at once, and for
+/// a custom pattern that begins with a run of a character class, a minimum length of the run and the byte after it,
+/// derived from the parse tree. A failed match of such a pattern also rules out the starts within its run, which keeps a scan linear (see
+/// `Pattern::LeadingRun`). The match itself is found by a JIT-compiled matcher if the pattern is in its subset (see
+/// `getRegexpJITTokenMatcher`), otherwise by RE2.
+///
+/// The object is immutable and can be shared between threads, but RE2 guards the DFA cache of an `RE2` object with a
+/// lock, which makes the threads that share it wait for each other. So each thread passes its own `Regexps`.
 class TokenMasks
 {
 public:
-    /// `separators_` are the separators of the base tokenizer. They must be ASCII: a separator is matched by RE2 after
-    /// a custom mask, and a single byte above 0x7F is not a character in UTF-8 mode.
+    /// `separators_` are the separators of the base tokenizer, which must be ASCII.
     TokenMasks(const std::vector<String> & builtin_names_, const std::vector<String> & custom_patterns_, const ByteSetLookup & separators_);
     ~TokenMasks();
 
@@ -44,25 +50,43 @@ public:
     /// The custom patterns, sorted and deduplicated.
     [[nodiscard]] const std::vector<String> & getCustomPatterns() const { return custom_patterns; }
 
-    [[nodiscard]] bool empty() const { return builtin_patterns.empty() && !custom; }
+    [[nodiscard]] bool empty() const { return builtin_names.empty() && custom_patterns.empty(); }
 
-    /// The width of `builtin_candidates`.
     static constexpr size_t MAX_BUILTIN_PATTERNS = 16;
+    static constexpr size_t MAX_CUSTOM_MASKS = 64;
+    static constexpr size_t MAX_CUSTOM_MASK_SIZE = 1024;
+    static constexpr size_t MAX_PATTERNS = MAX_BUILTIN_PATTERNS + MAX_CUSTOM_MASKS;
 
-    /// The state of a left-to-right scan of one input. For each built-in pattern, the position before which it is known
-    /// not to match: a failed match can show that every later start up to some position fails the same way, as for the
-    /// starts within the first segment of a would-be path. Skipping them keeps a scan linear.
+    struct Pattern;
+    struct CompiledRegexp;
+
+    /// The RE2 objects of one thread, compiled on first use.
+    class Regexps
+    {
+    public:
+        explicit Regexps(const TokenMasks & masks);
+        ~Regexps();
+
+    private:
+        friend class TokenMasks;
+        /// Indexed as `TokenMasks::patterns`.
+        VectorWithMemoryTracking<CompiledRegexp> compiled;
+    };
+
+    /// The state of a left-to-right scan of one input. For each pattern, the position before which it is known not to
+    /// match: a failed match can show that every later start up to some position fails the same way, as for the starts
+    /// within the first segment of a would-be path. Skipping them keeps a scan linear.
     struct ScanState
     {
-        const char * no_match_until[MAX_BUILTIN_PATTERNS] = {};
+        explicit ScanState(Regexps & regexps_) : regexps(regexps_) {}
+
+        Regexps & regexps;
+        const char * no_match_until[MAX_PATTERNS] = {};
     };
 
     /// Returns the length of the longest match of any mask that starts at `data` and ends at a base-token end, or 0 if
     /// there is none. The calls of one scan pass the same `state` and increasing `data`.
     size_t matchAt(const char * data, size_t length, ScanState & state) const;
-
-    static constexpr size_t MAX_CUSTOM_MASKS = 64;
-    static constexpr size_t MAX_CUSTOM_MASK_SIZE = 1024;
 
     /// The definition of a built-in pattern, for tests.
     struct BuiltinPatternSpec
@@ -80,25 +104,18 @@ public:
     /// Exposed for tests.
     static ByteSetLookup getFirstBytes(const re2::RE2 & pattern);
 
-    struct BuiltinPattern;
-
 private:
     std::vector<String> builtin_names;
     std::vector<String> custom_patterns;
 
     ByteSetLookup separators;
 
-    /// The patterns of the selected built-in masks. They are compiled once per process.
-    std::vector<const BuiltinPattern *> builtin_patterns;
-    /// For the built-in patterns matched by RE2, the pattern followed by a separator, or nullptr.
-    std::vector<std::unique_ptr<re2::RE2>> builtin_patterns_before_separator;
-    /// For each byte, bit `i` is set if `builtin_patterns[i]` can match at a position holding it.
-    UInt16 builtin_candidates[256] = {};
+    /// The built-in patterns, in the order of their definitions (empty if the mask is not selected), then the custom ones.
+    VectorWithMemoryTracking<Pattern> patterns;
 
-    /// The alternation of all custom patterns, and the alternation followed by a separator, or nullptr.
-    std::unique_ptr<re2::RE2> custom;
-    std::unique_ptr<re2::RE2> custom_before_separator;
-    ByteSetLookup custom_first_bytes;
+    static constexpr size_t CANDIDATE_WORDS = (MAX_PATTERNS + 63) / 64;
+    /// For each byte, bit `i` is set if `patterns[i]` can match at a position holding it.
+    UInt64 candidates[256][CANDIDATE_WORDS] = {};
 };
 
 }

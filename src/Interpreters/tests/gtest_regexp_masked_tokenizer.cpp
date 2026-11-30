@@ -1,6 +1,7 @@
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
+#include <Interpreters/JIT/CompileRegexp.h>
 #include <Interpreters/TokenMasks.h>
 
 #include <Common/Exception.h>
@@ -10,6 +11,8 @@
 #include <Common/re2.h>
 
 #include <gtest/gtest.h>
+
+#include "config.h"
 
 #include <random>
 #include <string>
@@ -123,6 +126,37 @@ bool consistsOfSeparators(const ITokenizer & base, std::string_view input, size_
     }
     return true;
 }
+
+/// The longest match of `re` at the start of `text` that ends at a base-token end, by brute force: the longest match is
+/// found first, then every shorter prefix of it that ends at a base-token end is tried as a whole match.
+size_t longestToBaseTokenEnd(const re2::RE2 & re, bool needs_digit, std::string_view text, const ByteSetLookup & separators)
+{
+    std::string_view match;
+    if (!re.Match(text, 0, text.size(), re2::RE2::ANCHOR_START, &match, 1))
+        return 0;
+
+    for (size_t end = match.size(); end > 0; --end)
+    {
+        if (!separators.contains(text[end - 1]) && (end == text.size() || separators.contains(text[end]))
+            && re.Match(text, 0, end, re2::RE2::ANCHOR_BOTH, nullptr, 0)
+            && (!needs_digit || std::ranges::any_of(text.substr(0, end), [](char c) { return isNumericASCII(c); })))
+            return end;
+    }
+    return 0;
+}
+
+#if USE_EMBEDDED_COMPILER
+RegexpJIT::CharSet toCharSet(const ByteSetLookup & bytes)
+{
+    RegexpJIT::CharSet result;
+    for (size_t byte = 0; byte < 256; ++byte)
+    {
+        if (bytes.contains(static_cast<char>(byte)))
+            result.add(static_cast<uint8_t>(byte));
+    }
+    return result;
+}
+#endif
 
 String randomString(std::mt19937 & rng, size_t max_length)
 {
@@ -570,23 +604,6 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
         ASSERT_TRUE(patterns.back().second->ok()) << spec.pattern;
     }
 
-    /// The longest match is found first, then every shorter prefix of it that ends at a base-token end is tried as a whole match.
-    auto longest_to_base_token_end = [](const re2::RE2 & re, bool needs_digit, std::string_view text, const ByteSetLookup & separators)
-    {
-        std::string_view match;
-        if (!re.Match(text, 0, text.size(), re2::RE2::ANCHOR_START, &match, 1))
-            return size_t{0};
-
-        for (size_t end = match.size(); end > 0; --end)
-        {
-            if (!separators.contains(text[end - 1]) && (end == text.size() || separators.contains(text[end]))
-                && re.Match(text, 0, end, re2::RE2::ANCHOR_BOTH, nullptr, 0)
-                && (!needs_digit || std::ranges::any_of(text.substr(0, end), [](char c) { return isNumericASCII(c); })))
-                return end;
-        }
-        return size_t{0};
-    };
-
     const std::vector<std::pair<String, ByteSetLookup>> separator_sets = {
         {"splitByNonAlpha", SplitByNonAlphaTokenizer::separator_chars},
         {"' ,'", ByteSetLookup::fromPredicate([](char c) { return c == ' ' || c == ','; })},
@@ -605,9 +622,10 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
         for (const auto & mask : TokenMasks::getBuiltinMaskNames())
         {
             TokenMasks masks({mask}, {}, separators);
+            TokenMasks::Regexps regexps(masks);
             for (const auto & input : inputs)
             {
-                TokenMasks::ScanState scan_state;
+                TokenMasks::ScanState scan_state(regexps);
                 for (size_t pos = 0; pos < input.size(); ++pos)
                 {
                     const std::string_view text = std::string_view(input).substr(pos);
@@ -615,7 +633,7 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
                     for (const auto & [spec, re] : patterns)
                     {
                         if (spec.mask == mask)
-                            expected = std::max(expected, longest_to_base_token_end(*re, spec.needs_digit, text, separators));
+                            expected = std::max(expected, longestToBaseTokenEnd(*re, spec.needs_digit, text, separators));
                     }
 
                     EXPECT_EQ(masks.matchAt(text.data(), text.size(), scan_state), expected)
@@ -625,6 +643,151 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
         }
     }
 }
+
+/// Each custom mask gives exactly the longest match of RE2 that ends at a base-token end, at every position, from any scan
+/// state reached by scanning from the left, on any bytes: the run skips and the derived prechecks are exact.
+TEST(RegexpMaskedTokenizer, CustomMasksMatchTheirRegexps)
+{
+    const std::vector<String> patterns = {
+        /// A leading run followed by a byte outside it.
+        "[a-z.]+/x", "[a-z]+\\.[a-z]+", "\\d+\\s+\\d+", "[.]+x", "[0-9a-f]{3,}-", "\\w{2,}=\\d", "[^ ]+/",
+        /// A leading run followed by a nullable rest, or by a rest that can begin with the run.
+        "x+[:.]*x?", "[0-9]+[a-z]*", "_+", "[a-z.]+[.]x", "k+", ".+x",
+        /// A character, then a run.
+        "a[, ]*b?", "[a-z][a-z0-9+.]*://[a-z]+", "s[a-z]*=", "\xC5\xBF[a-z]+",
+        /// No leading run.
+        "ab-+(?:cd)?", "sess_[0-9a-f]{4}", "(?:a)?(?:ab)?b",
+    };
+
+    const std::vector<std::pair<String, ByteSetLookup>> separator_sets = {
+        {"splitByNonAlpha", SplitByNonAlphaTokenizer::separator_chars},
+        {"' ,'", ByteSetLookup::fromPredicate([](char c) { return c == ' ' || c == ','; })},
+        {"'a0.:-'", ByteSetLookup::fromPredicate([](char c) { return c == 'a' || c == '0' || c == '.' || c == ':' || c == '-'; })},
+        {"none", ByteSetLookup{}},
+    };
+
+    re2::RE2::Options options;
+    options.set_case_sensitive(false);
+    options.set_longest_match(true);
+
+    std::mt19937 rng(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic test data
+    std::vector<String> inputs = corpus();
+    for (size_t i = 0; i < 2000; ++i)
+        inputs.push_back(randomString(rng, 30));
+
+    /// Case folding of `k` and `s` reaches the Kelvin sign and the long s in UTF-8 mode.
+    for (const auto & input : {"\xE2\x84\xAA\xE2\x84\xAAk x", "\xC5\xBF\x65ss=1 s\xC5\xBF=2", "a.\xC5\xBF/x b\xE2\x84\xAA.c/x", "\xC5\xBF" "ab.c"})
+        inputs.emplace_back(input);
+
+    for (const auto & [separators_name, separators] : separator_sets)
+    {
+        for (const auto & pattern : patterns)
+        {
+            re2::RE2 re(pattern, options);
+            ASSERT_TRUE(re.ok()) << pattern;
+
+            TokenMasks masks({}, {pattern}, separators);
+            TokenMasks::Regexps regexps(masks);
+            for (const auto & input : inputs)
+            {
+                TokenMasks::ScanState scan_state(regexps);
+                for (size_t pos = 0; pos < input.size(); ++pos)
+                {
+                    const std::string_view text = std::string_view(input).substr(pos);
+                    EXPECT_EQ(masks.matchAt(text.data(), text.size(), scan_state), longestToBaseTokenEnd(re, false, text, separators))
+                        << "'" << pattern << "' with separators " << separators_name << " at " << pos << " of '" << input << "'";
+                }
+            }
+        }
+    }
+}
+
+#if USE_EMBEDDED_COMPILER
+/// The JIT-compiled token matcher gives exactly the longest match of RE2 that ends at a base-token end, in Latin-1 and in
+/// UTF-8 mode, on any bytes, including invalid UTF-8.
+TEST(RegexpMaskedTokenizer, JITTokenMatcherMatchesRE2)
+{
+    std::vector<String> patterns = {
+        "0x[0-9a-f]+", "req-\\d+", "[a-z]+\\.[a-z]+", "x+[:.]*x?", "a\\.*b?", "a[, ]*b?", "ab?", "foo,? ?b?", "ab-+(?:cd)?",
+        "id=\\d+(?:\\.\\d+)?", "[0-9a-f]{8}-[0-9a-f]{4}", "\\d{1,3}\\.\\d{1,3}", "[0-9]+[a-z]*", "_+", "[.]+x", "a,?,?",
+        /// The first match is not the longest one.
+        "(?:a)?(?:ab)?b", "(?:ab)?(?:a)?b?", "x(?:yz)?(?:y)?",
+        /// Alternation.
+        "(?:ab|a)(?:b|bc)?", "x(?:yz|y)?(?:z|zz)?", "(?:jan|feb) \\d", "a(?:z|[+-]\\d{2}(?::?\\d{2})?)?", "(?:a|ab|abc)(?:,|c)",
+        /// Bounded repetition of a group.
+        "(?:ab){2}", "(?:a|b){0,3}c", "(?:x[.,]){1,3}x", "(?:[0-9a-f]{1,4}:){1,3}[0-9a-f]{1,4}", "(?:a,){0,2}(?:,a){1,2}",
+        /// Case folding of `k` and `s` reaches non-ASCII code points in UTF-8 mode.
+        "sess_[0-9a-f]{4}", "k+",
+        /// Not in the subset.
+        "[a-z]+[0-9]+[a-z]+", ".+", "[^ ]+x", "(?:ab)+", "(ab){2}",
+    };
+    for (const auto & spec : TokenMasks::getBuiltinPatternSpecs())
+        patterns.emplace_back(spec.pattern);
+
+    const std::vector<std::pair<String, ByteSetLookup>> separator_sets = {
+        {"splitByNonAlpha", SplitByNonAlphaTokenizer::separator_chars},
+        {"' ,'", ByteSetLookup::fromPredicate([](char c) { return c == ' ' || c == ','; })},
+        {"'a0.:-'", ByteSetLookup::fromPredicate([](char c) { return c == 'a' || c == '0' || c == '.' || c == ':' || c == '-'; })},
+        {"none", ByteSetLookup{}},
+    };
+
+    std::mt19937 rng(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic test data
+    std::vector<String> inputs = corpus();
+    for (size_t i = 0; i < 2000; ++i)
+        inputs.push_back(randomString(rng, 30));
+
+    size_t compiled = 0;
+    for (bool latin1 : {false, true})
+    {
+        re2::RE2::Options options;
+        options.set_encoding(latin1 ? re2::RE2::Options::EncodingLatin1 : re2::RE2::Options::EncodingUTF8);
+        options.set_case_sensitive(false);
+        options.set_longest_match(true);
+
+        for (const auto & [separators_name, separators] : separator_sets)
+        {
+            const RegexpJIT::CharSet jit_separators = toCharSet(separators);
+            for (const auto & pattern : patterns)
+            {
+                auto matcher = getRegexpJITTokenMatcher(pattern, /*case_insensitive=*/ true, latin1, jit_separators);
+                if (!matcher)
+                    continue;
+                ++compiled;
+
+                re2::RE2 re(pattern, options);
+                ASSERT_TRUE(re.ok()) << pattern;
+
+                for (const auto & input : inputs)
+                {
+                    for (size_t pos = 0; pos < input.size(); ++pos)
+                    {
+                        const std::string_view text = std::string_view(input).substr(pos);
+                        const auto * begin = reinterpret_cast<const uint8_t *>(text.data());
+                        EXPECT_EQ(callJITFunction(matcher.func, begin, begin + text.size()), longestToBaseTokenEnd(re, false, text, separators))
+                            << "'" << pattern << "' latin1 = " << latin1 << " with separators " << separators_name << " at " << pos << " of '"
+                            << input << "'";
+                    }
+                }
+            }
+        }
+    }
+
+    /// Without this the test would also pass if the JIT accepted nothing.
+    EXPECT_GT(compiled, 200u);
+
+    const RegexpJIT::CharSet non_alpha = toCharSet(SplitByNonAlphaTokenizer::separator_chars);
+    EXPECT_TRUE(getRegexpJITTokenMatcher("(?:a|ab|abc)(?:,|c)", true, false, non_alpha));
+    EXPECT_TRUE(getRegexpJITTokenMatcher("(?:[0-9a-f]{1,4}:){1,3}[0-9a-f]{1,4}", true, false, non_alpha));
+    EXPECT_TRUE(getRegexpJITTokenMatcher("sess_[0-9a-f]{4}", true, true, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher("sess_[0-9a-f]{4}", true, false, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher(".+", true, false, non_alpha));
+
+    /// All built-in patterns but the Unix path, which repeats a group without a bound.
+    for (const auto & spec : TokenMasks::getBuiltinPatternSpecs())
+        EXPECT_EQ(static_cast<bool>(getRegexpJITTokenMatcher(String(spec.pattern), true, true, non_alpha)), !spec.pattern.contains("{2,}"))
+            << spec.pattern;
+}
+#endif
 
 /// Inputs on which a scan that retried a mask at every start would be quadratic.
 TEST(RegexpMaskedTokenizer, LinearTime)
@@ -677,6 +840,21 @@ TEST(RegexpMaskedTokenizer, LinearTime)
         VectorWithMemoryTracking<String> tokens;
         hex_tokenizer->stringToTokens(hex_run.data(), hex_run.size(), tokens);
         EXPECT_EQ(tokens.size(), n / 4) << definition;
+    }
+
+    /// A custom mask whose leading run contains the separators: every base token in the run starts a candidate that spans
+    /// the rest of the run and is rejected.
+    {
+        auto custom_tokenizer = makeTokenizer("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['[a-z.]+/x'])");
+        const String input = repeated + "/y";
+        size_t custom_count = 0;
+        asMasked(*custom_tokenizer).forEachSpan(input.data(), input.size(), [&](const TokenSpan & span)
+        {
+            EXPECT_FALSE(span.masked);
+            ++custom_count;
+            return false;
+        });
+        EXPECT_EQ(custom_count, n + 1);
     }
 
     /// A URL whose scheme contains the separators, not followed by a separator: every base token in the scheme starts
