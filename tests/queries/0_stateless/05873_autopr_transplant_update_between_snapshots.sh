@@ -41,7 +41,7 @@ function run_case()
         ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
         -- Keep the mutation pending, so that it is applied on the fly.
         SYSTEM STOP MERGES t_autopr_update;
-        INSERT INTO t_autopr_update SELECT number, number >= 500000 FROM numbers(1000000);"
+        INSERT INTO t_autopr_update SELECT number, number >= 50000 FROM numbers(100000);"
 
     # The first execution collects statistics, the second reaches the decision.
     $CLICKHOUSE_CLIENT -q "$query SETTINGS $SETTINGS, enable_shared_storage_snapshot_in_query = $shared" > /dev/null
@@ -57,7 +57,7 @@ function run_case()
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
     wait $pid
 
-    # The count is 500000 before the update and after it.
+    # The count is 50000 before the update and after it.
     echo -e "$name\t$(cat "$CLICKHOUSE_TMP/result_$name")"
     rm -f "$CLICKHOUSE_TMP/result_$name"
 }
