@@ -95,6 +95,9 @@ struct SelectQueryOptions
     /// The plan is built only to be inspected not to be executed. Such a plan must not wait for a concurrent execution.
     bool is_inspection_only = false;
 
+    /// Overrides `Context::isCompoundTableIdentifierQualificationAllowed` for a query analyzed from an AST; unset keeps the context's value.
+    std::optional<bool> allow_compound_table_identifier_qualification;
+
     SelectQueryOptions( /// NOLINT(google-explicit-constructor)
         QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,
         size_t subquery_depth_ = 0,
@@ -242,6 +245,12 @@ struct SelectQueryOptions
     SelectQueryOptions & secondaryQueryRoot(bool value = true)
     {
         is_secondary_query_root = value;
+        return *this;
+    }
+
+    SelectQueryOptions & allowCompoundTableIdentifierQualification(bool value = true)
+    {
+        allow_compound_table_identifier_qualification = value;
         return *this;
     }
 };
