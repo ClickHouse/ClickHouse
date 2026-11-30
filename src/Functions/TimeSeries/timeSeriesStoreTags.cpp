@@ -136,7 +136,7 @@ can be used to access this mapping later during the query execution.
     FunctionDocumentation::Syntax syntax = "timeSeriesStoreTags(id, tags_array, separate_tag_name_1, separate_tag_value_1, ...)";
     FunctionDocumentation::Arguments arguments = {
         {"id", "Identifier of a time series. Can be of any comparable type. Rows with NULL identifiers are skipped.", {"Any"}},
-        {"tags_array", "Array of pairs (tag_name, tag_value).", {"Array(Tuple(String, String))", "NULL"}},
+        {"tags_array", "Array of pairs (tag_name, tag_value) or a map of tag names to tag values.", {"Array(Tuple(String, String))", "Map(String, String)", "NULL"}},
         {"separate_tag_name_i", "The name of a tag.", {"String", "FixedString"}},
         {"separate_tag_value_i", "The value of a tag.", {"String", "FixedString", "Nullable(String)"}}\
     };
@@ -154,9 +154,9 @@ SELECT 8374283493092 AS id,
        timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))
         )",
         R"(
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))──────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────┘
         )"
     }
     };

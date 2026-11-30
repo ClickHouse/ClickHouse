@@ -5,8 +5,8 @@
 1
 1
 -- label_replace treats an invalid UTF-8 source label as missing even if a stored tag has that name
-[('5F5F6E616D655F5F','m_invalid'),('FF','value')]
-[('5F5F6E616D655F5F','m_invalid'),('647374','missing'),('FF','value')]
+{'5F5F6E616D655F5F':'m_invalid','FF':'value'}
+{'5F5F6E616D655F5F':'m_invalid','647374':'missing','FF':'value'}
 -- subquery with an empty inner range
 0
 0

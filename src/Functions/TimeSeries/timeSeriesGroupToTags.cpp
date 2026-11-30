@@ -1,8 +1,7 @@
 #include <Functions/FunctionFactory.h>
 
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
@@ -16,7 +15,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-/// Function timeSeriesGroupToTags(group) returns Array(Tuple(String, String))
+/// Function timeSeriesGroupToTags(group) returns Map(String, String)
 /// containing the names and values of tags associated with a specified group.
 class FunctionTimeSeriesGroupToTags final : public IFunction
 {
@@ -44,13 +43,13 @@ public:
 
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(UInt64) -> Array(Tuple(String, String))";
+        return "(UInt64) -> Map(String, String)";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}));
+        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -89,10 +88,10 @@ See also function [timeSeriesTagsToGroup()](/reference/functions/regular-functio
     FunctionDocumentation::Arguments arguments = {{"group", "A group of tags.", {"UInt64"}}};
     FunctionDocumentation::ReturnedValue returned_value = {
         R"(
-Returns an array of pairs `(tag_name, tag_value)`.
-The returned array is always sorted by `tag_name` and never contains the same `tag_name` more than once.
+Returns a map of tag names to tag values.
+The returned map is always sorted by tag name and never contains the same tag name more than once.
         )",
-        {"Array(Tuple(String, String))"}
+        {"Map(String, String)"}
     };
     FunctionDocumentation::Examples examples = {
     {
@@ -104,9 +103,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
        throwIf(same_group != group)
         )",
         R"(
-┌─group─┬─sorted_tags────────────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
-│     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │          1 │                                     0 │
-└───────┴────────────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
+┌─group─┬─sorted_tags──────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
+│     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │          1 │                                     0 │
+└───────┴──────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
         )"
     }
     };

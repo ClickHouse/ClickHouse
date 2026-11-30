@@ -741,14 +741,11 @@ def normalize_labels(metric: str, labels: dict[str, str]) -> dict[str, str]:
 
 
 def parse_sql_labels(cell: str) -> dict[str, str]:
-    pairs = re.findall(r"\('(?:\\'|[^'])*','(?:\\'|[^'])*'\)", cell.replace('"', "'"))
-    if not pairs:
-        pairs = re.findall(r"\('([^']*)','([^']*)'\)", cell)
-        return {k: v for k, v in pairs}
-    out = {}
-    for item in re.findall(r"\('((?:\\'|[^'])*)','((?:\\'|[^'])*)'\)", cell):
-        out[item[0]] = item[1]
-    return out
+    # The cell is a `Map(String, String)` in the text format: {'name':'value',...}
+    return {
+        name: value
+        for name, value in re.findall(r"'((?:\\'|[^'])*)':'((?:\\'|[^'])*)'", cell)
+    }
 
 
 def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
@@ -758,7 +755,7 @@ def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
             continue
         parts = line.split("\t")
         if len(parts) == 2:
-            if parts[0].lstrip().startswith("["):
+            if parts[0].lstrip().startswith("{"):
                 labels = parse_sql_labels(parts[0])
                 for ts, val in re.findall(
                     rf"\('([^']+)',({_NUMBER_RE})\)", parts[1], re.IGNORECASE

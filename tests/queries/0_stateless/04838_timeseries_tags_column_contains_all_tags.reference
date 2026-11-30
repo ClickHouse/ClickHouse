@@ -6,5 +6,5 @@ http_requests	crawler	host2:8080	{'__name__':'http_requests','instance':'host2:8
 id is calculated from the stored columns:
 2	2
 prometheusQuery:
-[('__name__','http_requests'),('instance','host1:8080'),('job','crawler'),('region','eu')]	1.5
-[('__name__','http_requests'),('instance','host2:8080'),('job','crawler')]	2.5
+{'__name__':'http_requests','instance':'host1:8080','job':'crawler','region':'eu'}	1.5
+{'__name__':'http_requests','instance':'host2:8080','job':'crawler'}	2.5

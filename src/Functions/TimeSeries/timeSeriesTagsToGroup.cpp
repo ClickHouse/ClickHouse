@@ -135,7 +135,7 @@ See also function [timeSeriesGroupToTags()](/reference/functions/regular-functio
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesTagsToGroup(tags_array, tag_name_1, tag_value_1, tag_name2, tag_value2, ...)";
     FunctionDocumentation::Arguments arguments = {
-        {"tags_array", "Array of pairs (tag_name, tag_value).", {"Array(Tuple(String, String))", "NULL"}},
+        {"tags_array", "Array of pairs (tag_name, tag_value) or a map of tag names to tag values.", {"Array(Tuple(String, String))", "Map(String, String)", "NULL"}},
         {"tag_name_i", "The name of a tag.", {"String", "FixedString"}},
         {"tag_value_i", "The value of a tag.", {"String", "FixedString", "Nullable(String)"}}
     };
@@ -154,9 +154,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
        timeSeriesGroupToTags(group2)
         )",
         R"(
-┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)──┐
-│      1 │      2 │           0 │           2 │                                       0 │ [('__name__','http_failures')] │
-└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴────────────────────────────────┘
+┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)─┐
+│      1 │      2 │           0 │           2 │                                       0 │ {'__name__':'http_failures'}  │
+└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴───────────────────────────────┘
         )"
     }
     };
