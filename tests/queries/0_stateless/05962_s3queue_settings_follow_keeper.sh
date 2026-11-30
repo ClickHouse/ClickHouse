@@ -63,8 +63,9 @@ $CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}"
 
-# A queue keeps one watch on its `metadata` node however often its table is detached and attached. Its definition is
-# never changed in keeper, so this table can be in the database of the test.
+# A queue keeps one watch on its `metadata` node however often its table is detached and attached, and the watch
+# reaches the table attached last. Only `loading_retries` is changed in keeper, which is not compared when a table
+# attaches, so this table can be in the database of the test.
 w_path="/clickhouse/${CLICKHOUSE_DATABASE}/w"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE w (x UInt64) ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_w/', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '${w_path}'"
 for _ in {1..5}; do
@@ -75,4 +76,16 @@ for _ in {1..300}; do
     sleep 0.1
 done
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_watches WHERE path = '${w_path}/metadata'"
+function change_w_loading_retries()
+{
+    $CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceOne(value, '\"loading_retries\":$1', '\"loading_retries\":$2') FROM system.zookeeper WHERE path = '${w_path}' AND name = 'metadata'"
+    for _ in {1..300}; do
+        [ "$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 'w' AND name = 'loading_retries'")" = "$2" ] && return
+        sleep 0.1
+    done
+}
+# The second change can only arrive through the watch, after the task of the last `ATTACH` has read the node.
+change_w_loading_retries 10 5
+change_w_loading_retries 5 3
+$CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 'w' AND name = 'loading_retries'"
 $CLICKHOUSE_CLIENT -q "DROP TABLE w"
