@@ -173,6 +173,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -180,6 +181,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
@@ -4236,7 +4238,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 
     auto disks = getStoragePolicy()->getDisks();
     PartLoadingTree::PartLoadingInfos parts_to_load;
-    NameSet scanned_disks;
+    UnorderedSetWithMemoryTracking<String> scanned_disks;
 
     for (const auto & disk_ptr : disks)
     {
@@ -4260,7 +4262,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     }
 
     /// The disks each listed part is on.
-    std::map<MergeTreePartInfo, NameSet> listed_parts;
+    MapWithMemoryTracking<MergeTreePartInfo, UnorderedSetWithMemoryTracking<String>> listed_parts;
     ActiveDataPartSet top_listed_parts(format_version);
     for (const auto & part : parts_to_load)
     {
