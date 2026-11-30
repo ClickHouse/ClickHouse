@@ -440,6 +440,15 @@ public:
     bool canOutputEachPartitionThroughSeparatePortForWindow() const;
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
 
+    /// Row counts of the parts to read, grouped by partition.
+    struct PartitionRows
+    {
+        size_t partitions = 0;
+        size_t max_rows = 0;
+        size_t sum_rows = 0;
+    };
+    PartitionRows getPartitionRows() const;
+
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
 
     /// Signal that downstream needs multiple output streams (e.g. aggregation-in-order).
@@ -518,6 +527,8 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
+    /// The streams the read outputs; also what an in-order request leaves, see `requestReadingInOrder`.
+    size_t getNumOutputStreams() const { return output_streams_limit ? output_streams_limit : requested_num_streams; }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;

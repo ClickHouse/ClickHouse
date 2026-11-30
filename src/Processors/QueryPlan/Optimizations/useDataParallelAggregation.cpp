@@ -70,6 +70,21 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
         appendExpression(dag, DB::QueryPlanOptimizations::buildArrayJoinDAG(*array_join));
 }
 
+bool keysArePartitionColumns(const ActionsDAG & dag, const Names & keys, const KeyDescription & partition_key)
+{
+    for (const auto & key : keys)
+    {
+        const auto * node = &dag.findInOutputs(key);
+        while (node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+
+        if (node->type != ActionsDAG::ActionType::INPUT
+            || std::ranges::find(partition_key.column_names, node->result_name) == partition_key.column_names.end())
+            return false;
+    }
+    return true;
+}
+
 }
 
 namespace DB::QueryPlanOptimizations
@@ -214,11 +229,37 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
     if (!dag)
         return;
 
+    const auto & partition_key = reading->getStorageMetadata()->getPartitionKey();
     if (!reading->willOutputEachPartitionThroughSeparatePort()
-        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns()))
+        && isPartitionKeyFunctionOfKeys(partition_key, *dag, limit_by_step->getColumns()))
     {
+        /// One group per partition. With fewer partitions than streams, reading per partition leaves threads idle and
+        /// reads and hashes the largest partition through one port.
+        bool split_partitions = false;
+        if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), partition_key))
+        {
+            const auto rows = reading->getPartitionRows();
+            const size_t streams = std::max<size_t>(1, reading->getNumOutputStreams());
+            if (rows.partitions > 0 && rows.partitions < streams)
+            {
+                /// A `LimitByTransform` per stream of the ordinary read leaves at most streams x partitions x (n + m)
+                /// rows, fewer than the largest partition.
+                if (limit_by_step->getGroupLimitEnd() < rows.max_rows / streams / rows.partitions)
+                {
+                    limit_by_step->prefilterEachStream();
+                    return;
+                }
+                /// Several streams per partition, the quotient of `groupStreamsByPartition`.
+                split_partitions = streams / rows.partitions > 1;
+            }
+        }
+
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
+        {
             limit_by_step->skipStreamMerging();
+            if (split_partitions)
+                limit_by_step->disableReadingInOrder();
+        }
     }
 }
 

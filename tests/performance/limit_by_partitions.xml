@@ -45,4 +45,14 @@
 
     <drop_query>DROP TABLE t_{size}_{partitions}</drop_query>
     <drop_query>DROP TABLE t_skew_{size}_{partitions}</drop_query>
+
+    <!-- Wide rows, one partition with 96% of them, LIMIT BY the partition column. -->
+    <create_query>CREATE TABLE t_wide_skew (k LowCardinality(String), s String, payload String) ENGINE = MergeTree PARTITION BY k ORDER BY (k, s)</create_query>
+    <fill_query>INSERT INTO t_wide_skew SELECT multiIf(number % 50 &lt; 48, 'p1', number % 50 = 48, 'p2', 'p3'), toString(cityHash64(number)), concat(toString(cityHash64(number, 1)), repeat('x', 200)) FROM numbers_mt(10000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE t_wide_skew FINAL</fill_query>
+
+    <query>SELECT k, payload FROM t_wide_skew LIMIT 3 BY k FORMAT Null</query>
+    <query>SELECT k, payload FROM t_wide_skew LIMIT 3 BY k SETTINGS optimize_limit_by_in_order = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE t_wide_skew</drop_query>
 </test>

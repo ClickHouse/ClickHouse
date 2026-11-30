@@ -2491,6 +2491,10 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     if (!limit_by)
         return;
 
+    /// Each port holds one group and several streams: reading in order would only merge them.
+    if (limit_by->readingInOrderDisabled())
+        return;
+
     auto order_info = buildInputOrderInfo(*limit_by, *node.children.front(), optimization_settings);
     if (!order_info.input_order)
         return;
