@@ -28,21 +28,21 @@ SET join_algorithm = 'sorted_merge,hash';
 
 SELECT '--- INNER ALL: merge join is selected, no runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l INNER JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- LEFT SEMI: not supported by the merge algorithm, hash with a runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l LEFT SEMI JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- LEFT ANTI: not supported by the merge algorithm, hash with a runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l LEFT ANTI JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
@@ -51,14 +51,14 @@ SELECT '--- Earlier `default` and `auto` win before `sorted_merge`, with a runti
 
 SET join_algorithm = 'default,sorted_merge,hash';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l INNER JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SET join_algorithm = 'auto,sorted_merge,hash';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l INNER JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
@@ -67,14 +67,14 @@ SELECT '--- Earlier `partial_merge` wins before `sorted_merge` ---';
 
 SET join_algorithm = 'partial_merge,sorted_merge,hash';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l INNER JOIN smj_rf_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- Unsupported earlier `partial_merge` falls through to `hash` with a runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_rf_left AS l INNER JOIN smj_rf_right AS r ON l.id = r.id AND l.a > r.b
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';

@@ -23,7 +23,7 @@ SELECT '--- grace_hash,sorted_merge: merge join, no runtime filter ---';
 
 SET join_algorithm = 'grace_hash,sorted_merge';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_gh_left AS l INNER JOIN smj_gh_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
@@ -34,7 +34,7 @@ SELECT '--- grace_hash,full_sorting_merge: merge join, no runtime filter ---';
 
 SET join_algorithm = 'grace_hash,full_sorting_merge';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_gh_left AS l INNER JOIN smj_gh_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
@@ -45,7 +45,7 @@ SELECT '--- grace_hash,hash: hash with a runtime filter ---';
 
 SET join_algorithm = 'grace_hash,hash';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_gh_left AS l INNER JOIN smj_gh_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';

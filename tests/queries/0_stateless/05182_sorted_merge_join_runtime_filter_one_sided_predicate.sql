@@ -31,42 +31,42 @@ SET join_algorithm = 'partial_merge,sorted_merge,hash';
 
 SELECT '--- INNER ANY with a one-sided unary `ON` predicate: `partial_merge`, no runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l INNER ANY JOIN smj_os_right AS r ON l.id = r.id AND isNotNull(r.flag)
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- INNER ALL with the same predicate: `partial_merge`, no runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l INNER JOIN smj_os_right AS r ON l.id = r.id AND isNotNull(r.flag)
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- LEFT ALL with the same predicate: `partial_merge`, no runtime filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l LEFT JOIN smj_os_right AS r ON l.id = r.id AND isNotNull(r.flag)
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- A one-sided binary predicate behaves the same way ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l INNER ANY JOIN smj_os_right AS r ON l.id = r.id AND r.b > 10
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- A cross-side non-equality condition is not `partial_merge`-selectable: `hash` with the filter ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l INNER ANY JOIN smj_os_right AS r ON l.id = r.id AND l.a > r.b
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';
 
 SELECT '--- A disjunctive `ON` section is not `partial_merge`-selectable either ---';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_os_left AS l INNER JOIN smj_os_right AS r ON l.id = r.id OR l.a = r.b
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%RuntimeFilter%';

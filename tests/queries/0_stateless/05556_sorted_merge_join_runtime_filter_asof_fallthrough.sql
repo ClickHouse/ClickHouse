@@ -27,28 +27,28 @@ SET optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_join_sh
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
 SELECT '--- hash ---';
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT sum(a.v + b.v) FROM smj_asof_a AS a ASOF INNER JOIN smj_asof_b AS b ON a.id = b.id AND a.ts >= b.ts
 SETTINGS join_algorithm = 'hash'
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%BuildRuntimeFilter%';
 
 SELECT '--- sorted_merge,hash: unsorted inputs, hash with a runtime filter ---';
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT sum(a.v + b.v) FROM smj_asof_a AS a ASOF INNER JOIN smj_asof_b AS b ON a.id = b.id AND a.ts >= b.ts
 SETTINGS join_algorithm = 'sorted_merge,hash'
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%BuildRuntimeFilter%';
 
 SELECT '--- parallel_sorted_merge,hash: unsorted inputs, hash with a runtime filter ---';
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT sum(a.v + b.v) FROM smj_asof_a AS a ASOF INNER JOIN smj_asof_b AS b ON a.id = b.id AND a.ts >= b.ts
 SETTINGS join_algorithm = 'parallel_sorted_merge,hash'
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%BuildRuntimeFilter%';
 
 SELECT '--- sorted_merge,hash: sorted inputs, merge join without a runtime filter ---';
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT sum(a.v + b.v) FROM smj_asof_sorted_a AS a ASOF INNER JOIN smj_asof_sorted_b AS b ON a.id = b.id AND a.ts >= b.ts
 SETTINGS join_algorithm = 'sorted_merge,hash'

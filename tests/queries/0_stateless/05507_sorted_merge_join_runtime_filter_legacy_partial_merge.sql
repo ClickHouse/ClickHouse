@@ -21,7 +21,7 @@ SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0
 
 SET join_algorithm = 'partial_merge,hash';
 
-SELECT * FROM (
+SELECT trimLeft(explain) FROM (
 EXPLAIN actions = 1
 SELECT count() FROM smj_lpm_left AS l INNER JOIN smj_lpm_right AS r ON l.id = r.id
 ) WHERE explain LIKE '%Algorithm: %Join%' OR explain LIKE '%BuildRuntimeFilter%';
