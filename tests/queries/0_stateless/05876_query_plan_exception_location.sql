@@ -45,7 +45,8 @@ FROM
         JSONExtractString(plan, 'Failure', 'Processor') AS processor,
         JSONExtractUInt(plan, 'Failure', 'GroupId') AS group_id,
         arrayFirst(
-            node -> JSONExtractString(node, 'NodeId') = JSONExtractString(plan, 'Failure', 'NodeId'),
+            -- Ids are numbers, and 0 is one of them, so a missing `NodeId` must not read as 0.
+            node -> JSONHas(plan, 'Failure', 'NodeId') AND JSONExtractUInt(node, 'NodeId') = JSONExtractUInt(plan, 'Failure', 'NodeId'),
             JSONExtractArrayRaw(plan, 'Nodes')) AS failed_node
     FROM
     (

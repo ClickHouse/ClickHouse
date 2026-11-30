@@ -1,12 +1,13 @@
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Settings.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
@@ -175,6 +176,18 @@ void QueryPlanLogCapture::declineCapture(const ContextPtr & context, const char 
         reason);
 }
 
+QueryPlanLogCapture::~QueryPlanLogCapture()
+{
+    dropCapturedPlan();
+}
+
+void QueryPlanLogCapture::dropCapturedPlan()
+{
+    /// Captured as the server's, in `QueryPlan::buildQueryPipeline`, so that it does not take from the memory of the query.
+    ServerOwnedMemoryScope server_owned;
+    captured.reset();
+}
+
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)
 {
     /// One plan per query, and nothing is asked of this before it.
@@ -195,7 +208,7 @@ void QueryPlanLogCapture::captureStatistics(const QueryPipeline & pipeline)
     /// Runs on the logging path of a query that has finished or failed. An exception here would
     /// replace the query's own outcome, so diagnostics must not propagate.
     ///
-    /// The memory is tracked: with work intervals collected, the analysis allocates in proportion to
+    /// The memory of the analysis is tracked: with work intervals collected, it allocates in proportion to
     /// the number of tasks the query ran, so it must stay within the query and user limits. Running
     /// out of them fails only the statistics, never the query.
     try
@@ -208,6 +221,8 @@ void QueryPlanLogCapture::captureStatistics(const QueryPipeline & pipeline)
             profiler->getExecutionStartNs(),
             profiler->getExecutionTimeNs());
 
+        /// The captured plan is the server's, see `dropCapturedPlan`.
+        ServerOwnedMemoryScope server_owned;
         const auto masker = SensitiveDataMasker::getInstance();
         for (auto & node : captured->nodes)
         {
@@ -237,21 +252,24 @@ void QueryPlanLogCapture::captureFailure(const QueryPipeline & pipeline)
         captureStatistics(pipeline);
 
     /// Runs on the exception path, which must report the query's own exception rather than one of
-    /// its diagnostics. The query may also have failed because it ran out of memory.
-    MemoryTrackerBlockerInThread block_memory_tracker;
-
+    /// its diagnostics.
     try
     {
+        /// The captured plan is the server's, see `dropCapturedPlan`. This also keeps the query's
+        /// limits, which it may have failed by exceeding, from applying to it.
+        ServerOwnedMemoryScope server_owned;
+
         auto failure = profiler->getFailure();
         if (!failure)
             return;
 
         /// The document references nodes by id, so an id that is not one of them is not written.
-        const bool is_node = !failure->step_id.empty()
-            && std::ranges::any_of(captured->nodes, [&](const CapturedStep & node) { return node.id == failure->step_id; });
+        const UInt64 step_index = failure->step_index;
+        const bool is_node = step_index != PlanStepIndex::NONE
+            && std::ranges::any_of(captured->nodes, [&](const CapturedStep & node) { return node.id == step_index; });
 
         captured->failure = CapturedFailure{
-            .node_id = is_node ? std::move(failure->step_id) : String{},
+            .node_id = is_node ? std::optional<UInt64>(step_index) : std::nullopt,
             .group_id = failure->step_group,
             .processor_name = std::move(failure->processor_name)};
     }

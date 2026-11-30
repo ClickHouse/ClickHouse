@@ -2,17 +2,21 @@
 
 #include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
-#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
 
 #include <Common/Stopwatch.h>
 #include <base/types.h>
+
+#include <boost/container_hash/hash.hpp>
 
 #include <atomic>
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <optional>
 #include <utility>
 
@@ -20,11 +24,11 @@ namespace DB
 {
 
 
-/// Keyed by the step's uniq id: the clocks are read while the query runs and once it has finished,
-/// and by then the plan the steps belonged to may be long gone. The processors carry the same id,
-/// so they can find their clock without the step.
-using PlanStepGroup = std::pair<String, size_t>;
-using StepWallClocks = MapWithMemoryTracking<PlanStepGroup, std::unique_ptr<StepWallClock>>;
+/// Keyed by the step's index: the clocks are read while the query runs and once it has finished,
+/// and by then the plan the steps belonged to may be long gone. The processors carry the same
+/// index, so they can find their clock without the step.
+using PlanStepGroup = std::pair<UInt64, size_t>;
+using StepWallClocks = UnorderedMapWithMemoryTracking<PlanStepGroup, std::unique_ptr<StepWallClock>, boost::hash<PlanStepGroup>>;
 
 /// The processor whose work threw the exception that failed the query, as values: the processor
 /// is gone by the time the failure is logged.
@@ -32,8 +36,9 @@ class IProcessor;
 
 struct StepFailure
 {
-    /// Uniq id of the plan step the processor belongs to; empty for a processor without one.
-    String step_id;
+    /// `IQueryPlanStep::getStepIndex` of the step the processor belongs to, or `PlanStepIndex::NONE`
+    /// for a processor without one.
+    UInt64 step_index = PlanStepIndex::NONE;
     /// The stage of the step the processor belongs to, `GroupId` in the statistics.
     size_t step_group = 0;
     String processor_name;
@@ -52,7 +57,7 @@ class StepProfiler
 public:
     StepProfiler(const PlanWalk & walk, bool collect_work_intervals_);
 
-    [[nodiscard]] StepWallClock * findClockForStep(const String & step_id, size_t group) const;
+    [[nodiscard]] StepWallClock * findClockForStep(UInt64 step_id, size_t group) const;
 
     [[nodiscard]] const PlanAnalysisSnapshot & getPlanSnapshot() const { return plan_snapshot; }
 

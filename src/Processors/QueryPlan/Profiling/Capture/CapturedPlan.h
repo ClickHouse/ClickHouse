@@ -22,14 +22,14 @@ struct PrettyNamesPerPlan;
 
 struct CapturedStep
 {
-    String id;
+    UInt64 id = 0;
     String type;
     String description;
     VectorWithMemoryTracking<String> details;
 
     /// Ids of this step's children, and of the roots of any plans it has already built
     /// (`getBuiltChildPlans`).
-    VectorWithMemoryTracking<String> children;
+    VectorWithMemoryTracking<UInt64> children;
 
     std::optional<AnalyzedStepData> statistics;
 
@@ -41,10 +41,10 @@ struct CapturedStep
 /// Where a query that threw while executing failed.
 struct CapturedFailure
 {
-    /// Id of the node the failing processor belongs to. Empty when that is not a node of the plan:
+    /// Id of the node the failing processor belongs to. Absent when that is not a node of the plan:
     /// a processor added after the plan was built has no step, and a step of a plan that is not
     /// captured (such as a subquery's) has no node.
-    String node_id;
+    std::optional<UInt64> node_id;
     /// The stage of that node, matching a `GroupId` of its statistics. Meaningful only with `node_id`.
     size_t group_id = 0;
     String processor_name;
@@ -63,7 +63,7 @@ struct CollectedStatistics
 struct CapturedPlan
 {
     /// Id of the root node
-    String root_id;
+    UInt64 root_id = 0;
     /// Output columns
     VectorWithMemoryTracking<String> output;
     /// Execution totals

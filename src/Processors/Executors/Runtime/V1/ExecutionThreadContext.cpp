@@ -14,7 +14,7 @@
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
 #include <Common/MemorySpillScheduler.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
@@ -214,7 +214,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)
-            cached_clock = step_profiler->findClockForStep(processor->getStepUniqID(), group);
+            cached_clock = step_profiler->findClockForStep(processor->getQueryPlanStepIndex(), group);
 
         clock = cached_clock;
         if (clock)
@@ -246,8 +246,9 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     if (step_profiler && processor->hasPassedOnException())
     {
         /// A diagnostic: the exception is already on its way, and is what the query must fail with,
-        /// even if it is the one of running out of memory.
-        MemoryTrackerBlockerInThread block_memory_tracker;
+        /// even if it is the one of running out of memory. The memory is the query's, as is the
+        /// profiler that keeps it, so it stays counted; only its limits are not to fail this.
+        LockMemoryExceptionInThread lock_memory_exception;
         try
         {
             step_profiler->addPassedOnException(processor->takePassedOnException(), *processor);
@@ -272,7 +273,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         clock->onLeave();
 
     if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getStepUniqID());
+        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();

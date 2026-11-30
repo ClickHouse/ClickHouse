@@ -286,9 +286,9 @@ JSONBuilder::ItemPtr capturedPlanToJSON(const CapturedPlan & captured)
     if (captured.failure)
     {
         auto failure = std::make_unique<JSONBuilder::JSONMap>();
-        if (!captured.failure->node_id.empty())
+        if (captured.failure->node_id)
         {
-            failure->add("NodeId", captured.failure->node_id);
+            failure->add("NodeId", *captured.failure->node_id);
             failure->add("GroupId", captured.failure->group_id);
         }
         failure->add("Processor", captured.failure->processor_name);
