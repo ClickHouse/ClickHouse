@@ -1,3 +1,4 @@
+#include <Common/AsyncTaskExecutor.h>
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <ranges>
@@ -2790,7 +2791,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
      *
      */
     bool is_sync_remote = false;
-    if (storage && storage->isRemote() && !settings[Setting::async_socket_for_remote])
+    if (storage && storage->isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]))
     {
         is_sync_remote = true;
         max_threads_execute_query = max_streams = settings[Setting::max_distributed_connections];

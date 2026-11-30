@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """A fake Keeper four letter command endpoint which responds to `mntr`,
 `srvr`, `dirs` and `lgif` with values above 2^31 - 1, as on a Keeper which has
-committed more than 2^31 - 1 transactions."""
+committed more than 2^31 - 1 transactions (port 9998), and endpoints which
+answer only `mntr`, each like a real server:
+9994 - a ZooKeeper 3.6+ quorum leader whose metrics provider prints no gauges,
+9995 - a ClickHouse Keeper observer,
+9997 - a ZooKeeper 3.4/3.5 leader with one follower, one observer and three pending syncs."""
 
 import socket
+import threading
 
 RESPONSES = {
     b"ruok": "imok",
@@ -44,18 +49,63 @@ RESPONSES = {
 }
 
 
-def main():
+ZOOKEEPER_LEADER_WITHOUT_METRICS_RESPONSES = {
+    b"mntr": (
+        "zk_version\t3.6.2-mock\n"
+        "zk_server_state\tleader\n"
+        "zk_peer_state\tleading - broadcast\n"
+    ),
+}
+
+KEEPER_OBSERVER_RESPONSES = {
+    b"mntr": (
+        "zk_version\tv26.6.1.1-testing\n"
+        "zk_avg_latency\t0\n"
+        "zk_server_state\tstandalone\n"
+    ),
+}
+
+ZOOKEEPER_LEADER_WITH_OBSERVER_RESPONSES = {
+    b"mntr": (
+        "zk_version\t3.4.9-mock\n"
+        "zk_avg_latency\t0\n"
+        "zk_server_state\tleader\n"
+        "zk_followers\t2\n"
+        "zk_synced_followers\t1\n"
+        "zk_pending_syncs\t3\n"
+    ),
+}
+
+
+def listen(port):
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("0.0.0.0", 9998))
+    server.bind(("0.0.0.0", port))
     server.listen(10)
+    return server
+
+
+def serve(server, responses):
     while True:
         connection, _ = server.accept()
         try:
             command = connection.recv(4)
-            connection.sendall(RESPONSES.get(command, "").encode())
+            connection.sendall(responses.get(command, "").encode())
         finally:
             connection.close()
+
+
+def main():
+    # The fixture waits for 9998, so every other endpoint listens before it.
+    extra_servers = [
+        (listen(9994), ZOOKEEPER_LEADER_WITHOUT_METRICS_RESPONSES),
+        (listen(9995), KEEPER_OBSERVER_RESPONSES),
+        (listen(9997), ZOOKEEPER_LEADER_WITH_OBSERVER_RESPONSES),
+    ]
+    server = listen(9998)
+    for extra_server, responses in extra_servers:
+        threading.Thread(target=serve, args=(extra_server, responses), daemon=True).start()
+    serve(server, RESPONSES)
 
 
 if __name__ == "__main__":

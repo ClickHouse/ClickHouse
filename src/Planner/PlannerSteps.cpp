@@ -1709,6 +1709,9 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
         return;
     }
 
+    /// The second-stage DISTINCT needs all distinct rows of each shard for an exact `rows_before_limit_at_least`.
+    if (query_node.isDistinct() && settings[Setting::exact_rows_before_limit])
+        return;
 
     /// Note: Preliminary Limits mustn't be added if there is a fractional limit/offset
     /// because in order to correctly calculate the number of rows to be produced
