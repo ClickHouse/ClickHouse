@@ -367,6 +367,11 @@ namespace
         if (!query.cluster.empty())
             return false;
 
+        /// `CREATE TOKEN` does not select a storage. With `IN <storage>` the name may resolve to a different
+        /// account than the authenticated one, which shares only its name.
+        if (!query.storage_name.empty())
+            return false;
+
         const auto names = query.names->toStrings();
         return (names.size() == 1) && (names.front() == current_user_name);
     }
