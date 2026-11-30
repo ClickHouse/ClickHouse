@@ -53,6 +53,9 @@ CREATE TABLE quantize_turboquant_large (id UInt8, vec Array(Float32) CODEC(Quant
 INSERT INTO quantize_turboquant_large VALUES (1, [1, 0, 0, 0, 0, 0, 0, 0]), (2, [-1, 0, 0, 0, 0, 0, 0, 0]);
 SELECT 'large_reference', id FROM quantize_turboquant_large
 ORDER BY cosineDistance(vec, [2e37, 0, 0, 0, 0, 0, 0, 0]::Array(Float32)) LIMIT 1 SETTINGS vector_search_index_fetch_multiplier = 1;
+SELECT 'large_reference_shortlist', countIf(explain ILIKE '%quantized shortlist%') > 0
+FROM (EXPLAIN PLAN SELECT id FROM quantize_turboquant_large
+    ORDER BY cosineDistance(vec, [2e37, 0, 0, 0, 0, 0, 0, 0]::Array(Float32)) LIMIT 1 SETTINGS vector_search_index_fetch_multiplier = 1);
 DROP TABLE quantize_turboquant_large;
 
 -- On clustered data, a shortlist of 5 * k from turboquant codes finds clearly more true neighbours than from rabitq codes.
