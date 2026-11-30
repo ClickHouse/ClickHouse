@@ -2838,6 +2838,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             sample_block,
                             table_name,
                             table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                        reading_from_table->setColumnIdentifiers(table_expression_query_info.getColumnIdentifiers());
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
@@ -2861,6 +2862,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             sample_block,
                             std::move(table_function_serialized_ast),
                             table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                        reading_from_table_function->setColumnIdentifiers(table_expression_query_info.getColumnIdentifiers());
 
                         query_plan.addStep(std::move(reading_from_table_function));
                     }

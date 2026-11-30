@@ -660,7 +660,7 @@ void ReadFromFormatInfo::serialize(IQueryPlanStep::Serialization & ctx) const
     }
     writeBinary(prewhere_info != nullptr, ctx.out);
     if (prewhere_info != nullptr)
-        prewhere_info->serialize(ctx);
+        prewhere_info->serialize(ctx, ActionsDAG::IndexHintActions::Refuse);
 
     ctx.out << "\n";
 }
