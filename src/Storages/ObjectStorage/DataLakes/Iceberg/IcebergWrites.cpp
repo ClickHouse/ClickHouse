@@ -264,9 +264,9 @@ Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadat
 
 
 
-/// The entries of the data files that `writer` has written into the partition `partition_value`.
-static std::vector<Iceberg::ManifestEntry> getInsertedFileEntries(
-    const Row & partition_value, const MultipleFileWriter & writer, std::optional<Int32> sort_order_id)
+/// Adds the entries of the data files that `writer` has written into the partition `partition_value`.
+static void addInsertedFileEntries(
+    Iceberg::Manifest & manifest, const Row & partition_value, const MultipleFileWriter & writer, std::optional<Int32> sort_order_id)
 {
     const auto & files = writer.getDataFiles();
     const auto & row_counts = writer.getDataFileRowCounts();
@@ -281,17 +281,14 @@ static std::vector<Iceberg::ManifestEntry> getInsertedFileEntries(
             byte_counts.size(),
             statistics.size());
 
-    std::vector<Iceberg::ManifestEntry> entries;
-    entries.reserve(files.size());
     for (size_t i = 0; i < files.size(); ++i)
-        entries.push_back(Iceberg::ManifestEntry{
+        manifest.addEntry(Iceberg::ManifestEntry{
             .path = files[i],
             .record_count = row_counts[i],
             .file_size_in_bytes = byte_counts[i],
             .partition_value = partition_value,
             .sort_order_id = sort_order_id,
             .statistics = statistics[i].get()});
-    return entries;
 }
 
 /// Drops the key columns `sortBlockByKeyDescription` appended after the first `num_columns`.
@@ -745,9 +742,9 @@ void IcebergStorageSink::removeDataFilesAndManifests()
     }
 }
 
-void IcebergStorageSink::writeManifest(std::vector<Iceberg::ManifestEntry> entries, const Poco::JSON::Object::Ptr & snapshot)
+Iceberg::Manifest & IcebergStorageSink::createManifest()
 {
-    auto & manifest = written_manifests.emplace_back(
+    return written_manifests.emplace_back(
         filename_generator.generateManifestEntryName(),
         Iceberg::FileContentType::DATA,
         Iceberg::ManifestPartitioning{
@@ -758,9 +755,10 @@ void IcebergStorageSink::writeManifest(std::vector<Iceberg::ManifestEntry> entri
         write_format,
         sample_block,
         /*with_partition_summary=*/ partitioner.has_value());
-    for (auto & entry : entries)
-        manifest.addEntry(std::move(entry));
+}
 
+void IcebergStorageSink::writeManifest(Iceberg::Manifest & manifest, const Poco::JSON::Object::Ptr & snapshot)
+{
     const auto & resolver = persistent_table_components.path_resolver;
     manifest_entries_in_storage.push_back(resolver.resolve(manifest.getPath()));
     manifest.writeToObjectStorage(object_storage, resolver, metadata, snapshot, context->getWriteSettings());
@@ -875,35 +873,38 @@ bool IcebergStorageSink::initializeMetadata()
                 parent_manifests, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
 
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
-            const bool single_manifest = context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions];
-            std::vector<Iceberg::ManifestEntry> entries;
-            for (const auto & [partition_key, writer] : writer_per_partition_key)
+            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions])
             {
-                for (auto & entry : getInsertedFileEntries(partition_key, writer, data_file_sort_order_id))
-                    entries.push_back(std::move(entry));
-                if (single_manifest)
-                    continue;
-
-                if (merge_settings)
-                {
-                    auto merged = Iceberg::selectManifestsToMerge(
-                        *merge_settings,
-                        parent_manifests_by_partition.get(partition_key),
-                        partition_key,
-                        static_cast<Int32>(current_schema_id),
-                        write_format,
-                        persistent_table_components,
-                        object_storage,
-                        context);
-                    replaced_parent_manifests.insert(
-                        replaced_parent_manifests.end(), merged.manifest_paths.begin(), merged.manifest_paths.end());
-                    for (auto & entry : merged.entries)
-                        entries.push_back(std::move(entry));
-                }
-                writeManifest(std::exchange(entries, {}), new_snapshot);
+                auto & manifest = createManifest();
+                for (const auto & [partition_key, writer] : writer_per_partition_key)
+                    addInsertedFileEntries(manifest, partition_key, writer, data_file_sort_order_id);
+                writeManifest(manifest, new_snapshot);
             }
-            if (single_manifest)
-                writeManifest(std::move(entries), new_snapshot);
+            else
+            {
+                for (const auto & [partition_key, writer] : writer_per_partition_key)
+                {
+                    auto & manifest = createManifest();
+                    addInsertedFileEntries(manifest, partition_key, writer, data_file_sort_order_id);
+                    if (merge_settings)
+                    {
+                        auto merged = Iceberg::selectManifestsToMerge(
+                            *merge_settings,
+                            parent_manifests_by_partition.get(partition_key),
+                            partition_key,
+                            static_cast<Int32>(current_schema_id),
+                            write_format,
+                            persistent_table_components,
+                            object_storage,
+                            context);
+                        replaced_parent_manifests.insert(
+                            replaced_parent_manifests.end(), merged.manifest_paths.begin(), merged.manifest_paths.end());
+                        for (auto & entry : merged.entries)
+                            manifest.addEntry(std::move(entry));
+                    }
+                    writeManifest(manifest, new_snapshot);
+                }
+            }
         }
         {
             /// Each manifest keeps its partition spec, because after a conflict the default spec may differ from the one the
