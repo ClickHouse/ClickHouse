@@ -1,10 +1,10 @@
 #pragma once
 
 #include <memory>
-#include <vector>
 
 #include <base/types.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/TypeId.h>
 #include <Interpreters/AggregateDescription.h>
 
@@ -32,7 +32,7 @@ struct AdaptiveRowSelection
     /// Whether the best row has the largest ordering value, or the smallest.
     bool largest = true;
     /// The `count` aggregates, in query order.
-    std::vector<size_t> count_aggregates;
+    VectorWithMemoryTracking<size_t> count_aggregates;
 
     /// Whether a record carries the number of rows it stands for, which a `count` needs.
     [[nodiscard]] bool countsRows() const { return !count_aggregates.empty(); }

@@ -87,7 +87,7 @@ Int64 ALWAYS_INLINE orderedImage(T value)
 std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const AggregateDescriptions & aggregates)
 {
     std::optional<AdaptiveRowSelection> selection;
-    std::vector<size_t> count_aggregates;
+    VectorWithMemoryTracking<size_t> count_aggregates;
     for (size_t i = 0; i < aggregates.size(); ++i)
     {
         const AggregateFunctionRowSelection function_selection = aggregates[i].function->getRowSelection();
