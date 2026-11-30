@@ -9,6 +9,7 @@
 namespace DB::ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 using namespace DB;
@@ -223,5 +224,22 @@ TEST(ColumnString, InsertRangeFromDippingIntermediateOffsetThrows)
     {
         ASSERT_EQ(e.code(), DB::ErrorCodes::INCORRECT_DATA);
         ASSERT_NE(std::string::npos, std::string(e.message()).find("inconsistent with chars"));
+    }
+}
+
+TEST(ColumnString, InsertManyFromRejectsSizeOverflow)
+{
+    auto source = ColumnString::create();
+    source->insertData("ab", 2);
+    auto destination = ColumnString::create();
+
+    try
+    {
+        destination->insertManyFrom(*source, 0, size_t{1} << 63);
+        FAIL() << "insertManyFrom did not detect the size overflow";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::TOO_LARGE_STRING_SIZE);
     }
 }
