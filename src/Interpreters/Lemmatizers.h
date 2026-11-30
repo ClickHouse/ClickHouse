@@ -36,14 +36,14 @@ public:
         std::string_view suffix;
     };
 
-    Lemma lemmatize(std::string_view word) const;
+    [[nodiscard]] Lemma lemmatize(std::string_view word) const;
 
 private:
     /// The tree without the leading 4-byte length.
     String model;
 
-    UInt8 readByte(size_t pos) const;
-    size_t readAddress(size_t pos) const;
+    [[nodiscard]] UInt8 readByte(size_t pos) const;
+    [[nodiscard]] size_t readAddress(size_t pos) const;
 };
 
 
