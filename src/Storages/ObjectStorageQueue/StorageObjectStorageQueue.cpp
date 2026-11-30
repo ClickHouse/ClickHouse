@@ -1143,9 +1143,16 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         if (!streaming_file_iterator || streaming_file_iterator->isFinished())
         {
             auto previous_file_iterator = std::move(streaming_file_iterator);
-            streaming_file_iterator = createFileIterator(queue_context, nullptr);
+            /// The replacement is initialized before it is published: if taking over the pending
+            /// rechecks throws in the middle (e.g. on a memory limit), a partially initialized
+            /// replacement could commit an inherited file of an ordering domain before its listing
+            /// pass reaches a smaller file whose inheritance was lost, and advance the `processed`
+            /// pointer past it. On an exception no iterator is retained, and the next cycle starts
+            /// a fresh listing pass, which lists every unprocessed file again in order.
+            auto new_file_iterator = createFileIterator(queue_context, nullptr);
             if (previous_file_iterator)
-                streaming_file_iterator->inheritForeignProcessingRechecks(*previous_file_iterator);
+                new_file_iterator->inheritForeignProcessingRechecks(*previous_file_iterator);
+            streaming_file_iterator = std::move(new_file_iterator);
         }
         file_iterator = streaming_file_iterator;
     }

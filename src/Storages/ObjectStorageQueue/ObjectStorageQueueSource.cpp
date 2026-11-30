@@ -337,6 +337,23 @@ ObjectStorageQueueSource::FileIterator::next()
             try
             {
                 filterProcessableFiles(new_batch);
+
+                /// The taken replays which did not survive the filtering are not handed out,
+                /// so they are not ordering barriers any more (if a replay was queued again or
+                /// retained behind a blocker, that keeps its domain ordered instead).
+                if (!taken_replays.empty())
+                {
+                    std::unordered_multiset<std::string> survived;
+                    for (const auto & object_info : new_batch)
+                        survived.insert(object_info->getPath());
+                    for (const auto & path : taken_replays)
+                    {
+                        if (const auto it = survived.find(path); it != survived.end())
+                            survived.erase(it);
+                        else
+                            forgetInFlightReplay(path);
+                    }
+                }
             }
             catch (...)
             {
@@ -349,23 +366,6 @@ ObjectStorageQueueSource::FileIterator::next()
                 if (mode == ObjectStorageQueueMode::ORDERED)
                     iterator_invalidated = true;
                 throw;
-            }
-
-            /// The taken replays which did not survive the filtering are not handed out,
-            /// so they are not ordering barriers any more (if a replay was queued again or
-            /// retained behind a blocker, that keeps its domain ordered instead).
-            if (!taken_replays.empty())
-            {
-                std::unordered_multiset<std::string> survived;
-                for (const auto & object_info : new_batch)
-                    survived.insert(object_info->getPath());
-                for (const auto & path : taken_replays)
-                {
-                    if (const auto it = survived.find(path); it != survived.end())
-                        survived.erase(it);
-                    else
-                        forgetInFlightReplay(path);
-                }
             }
 
             LOG_TEST(log, "Filtered processed and failed files: {} -> {}", previous_size, new_batch.size());
@@ -813,7 +813,10 @@ ObjectInfos ObjectStorageQueueSource::FileIterator::takeDueForeignProcessingRech
     /// reserved space and splices already allocated nodes, so it cannot fail in the middle.
     const size_t pending_count = foreign_processing_files_to_recheck.size();
     std::vector<char> is_taken(pending_count);
-    size_t taken_count = 0;
+    /// The taken files in the order in which they are handed out, as pairs of a path and an index
+    /// in the queue. The paths are copied here because `ObjectInfo::getPath` returns a copy, and
+    /// comparing the paths in the transfer phase could allocate.
+    std::vector<std::pair<std::string, size_t>> taken_order;
     /// The replays among the taken files, grouped the same way as `in_flight_replays_per_domain`.
     std::map<OrderingDomain, std::multiset<std::string>> taken_replays_per_domain;
     std::vector<std::string> new_taken_replays;
@@ -831,7 +834,7 @@ ObjectInfos ObjectStorageQueueSource::FileIterator::takeDueForeignProcessingRech
             continue;
 
         is_taken[i] = true;
-        ++taken_count;
+        taken_order.emplace_back(path, i);
         if (pending.is_replay)
         {
             taken_replays_per_domain[getOrderingDomain(path)].insert(path);
@@ -839,8 +842,16 @@ ObjectInfos ObjectStorageQueueSource::FileIterator::takeDueForeignProcessingRech
         }
     }
 
+    const size_t taken_count = taken_order.size();
     if (!taken_count)
         return {};
+
+    /// Ordered mode: hand out the files in path order. The queue is not ordered (e.g. files
+    /// unblocked by a resolved blocker are appended behind other pending rechecks), and a
+    /// larger file handed out first could commit and advance the `processed` pointer past
+    /// a smaller file of its domain before the smaller one is claimed.
+    if (mode == ObjectStorageQueueMode::ORDERED)
+        std::ranges::sort(taken_order);
 
     ObjectInfos due;
     due.reserve(taken_count);
@@ -871,32 +882,22 @@ ObjectInfos ObjectStorageQueueSource::FileIterator::takeDueForeignProcessingRech
     /// The path of a taken file stays in `inherited_foreign_processing_rechecks` until this pass
     /// lists it again: if the file is still foreign-held, `recheckForeignProcessingLater` queues it
     /// again, and the relisted copy must replace that entry instead of being added next to it.
+    for (const auto & [_, i] : taken_order)
+        due.push_back(std::move(foreign_processing_files_to_recheck[i].object));
+
     static_assert(std::is_nothrow_move_assignable_v<PendingRecheck>);
     size_t remaining_count = 0;
     for (size_t i = 0; i < pending_count; ++i)
     {
-        auto & pending = foreign_processing_files_to_recheck[i];
         if (is_taken[i])
-        {
-            due.push_back(std::move(pending.object));
-        }
-        else
-        {
-            if (remaining_count != i)
-                foreign_processing_files_to_recheck[remaining_count] = std::move(pending);
-            ++remaining_count;
-        }
+            continue;
+        if (remaining_count != i)
+            foreign_processing_files_to_recheck[remaining_count] = std::move(foreign_processing_files_to_recheck[i]);
+        ++remaining_count;
     }
     /// Erasing the tail of a deque does not allocate.
     foreign_processing_files_to_recheck.erase(
         foreign_processing_files_to_recheck.begin() + remaining_count, foreign_processing_files_to_recheck.end());
-
-    /// Ordered mode: hand out the files in path order. The queue is not ordered (e.g. files
-    /// unblocked by a resolved blocker are appended behind other pending rechecks), and a
-    /// larger file handed out first could commit and advance the `processed` pointer past
-    /// a smaller file of its domain before the smaller one is claimed.
-    if (mode == ObjectStorageQueueMode::ORDERED)
-        std::ranges::sort(due, [](const ObjectInfoPtr & lhs, const ObjectInfoPtr & rhs) { return lhs->getPath() < rhs->getPath(); });
 
     return due;
 }
