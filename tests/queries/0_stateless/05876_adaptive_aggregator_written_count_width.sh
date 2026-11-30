@@ -48,6 +48,8 @@ SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_grou
 SET optimize_aggregation_in_order = 0;
 -- The string keys stay keys of their own rather than functions of the other keys or of their arguments.
 SET optimize_injective_functions_in_group_by = 0, optimize_group_by_function_keys = 0;
+-- The if of the empty string stays a String, because the adaptive aggregator refuses a LowCardinality key.
+SET optimize_if_transform_const_strings_to_lowcardinality = 0;
 ${queries}
 " | awk -F'\t' '
     # A shape prints its result with the adaptive aggregator off, then on, and the cumulative combined-row counter.
