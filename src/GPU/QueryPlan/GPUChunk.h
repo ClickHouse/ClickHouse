@@ -11,6 +11,7 @@
 #include <Core/Block_fwd.h>
 #include <Core/Names.h>
 #include <Processors/Chunk.h>
+#include <Processors/QueryPlan/ITransformingStep.h>
 
 #include <cuda/stream_ref>
 
@@ -95,6 +96,10 @@ Chunk chunkOf(GPUChunkPtr chunk);
 
 /// The rows on the device that `chunk` carries; `processor` takes them.
 GPUChunkPtr gpuChunkOf(Chunk & chunk, std::string_view processor);
+
+/// Of a step on the GPU: one that takes each stream on its own, a chunk after a chunk, keeps the streams and the order of
+/// the rows; one that does not, as the lanes and the merges of `GPUAggregatingStep`, keeps neither.
+ITransformingStep::Traits gpuStepTraits(bool per_stream, bool preserves_number_of_rows);
 
 /// The header of the ports between the processors of the steps on the GPU, of no columns.
 SharedHeader gpuPortHeader();

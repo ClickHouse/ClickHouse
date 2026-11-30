@@ -25,19 +25,6 @@ namespace ErrorCodes
 namespace
 {
 
-ITransformingStep::Traits filterTraits()
-{
-    return ITransformingStep::Traits{
-        {
-            .returns_single_stream = false,
-            .preserves_number_of_streams = true,
-            .preserves_sorting = true,
-        },
-        {
-            .preserves_number_of_rows = false,
-        }};
-}
-
 Names namesOf(const std::vector<NameAndTypePair> & columns)
 {
     Names names;
@@ -92,7 +79,7 @@ private:
 }
 
 GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_)
-    : ITransformingStep(input_header_, input_header_, filterTraits())
+    : ITransformingStep(input_header_, input_header_, gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/false))
     , filter(std::move(filter_))
     , description(std::move(description_))
 {

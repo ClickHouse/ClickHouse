@@ -24,19 +24,6 @@ namespace ErrorCodes
 namespace
 {
 
-ITransformingStep::Traits toHostTraits()
-{
-    return ITransformingStep::Traits{
-        {
-            .returns_single_stream = false,
-            .preserves_number_of_streams = true,
-            .preserves_sorting = true,
-        },
-        {
-            .preserves_number_of_rows = true,
-        }};
-}
-
 /// Leaves out of each chunk the rows its filter left out, and copies the rest to the host, on the stream of the chunk.
 class GPUToHostTransform : public ISimpleTransform
 {
@@ -98,7 +85,7 @@ private:
 }
 
 GPUToHostStep::GPUToHostStep(SharedHeader input_header_, SharedHeader output_header_)
-    : ITransformingStep(std::move(input_header_), std::move(output_header_), toHostTraits())
+    : ITransformingStep(std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/true))
 {
     const Block & input = *input_headers.front();
     for (const auto & column : *output_header)
