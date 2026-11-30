@@ -653,8 +653,8 @@ void FileCache::initializeImpl(bool load_metadata)
     }
 
     is_initialized = true;
-    /// Started last, so that the jobs run only on an initialized cache. No earlier `wake` is lost:
-    /// the first run calls every job, and the cleanup job checks the number of invalidated entries itself.
+    /// Started last, so that the jobs run only on an initialized cache. No earlier `wake` is lost: the first run
+    /// calls every job.
     maintenance_task.start();
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
@@ -1903,7 +1903,7 @@ void FileCache::evictIdleClientsIfDue(MaintenanceTimePoint now, MaintenanceTimeP
     const auto ttl_sec = idle_client_ttl_sec.load();
     if (shutdown || ttl_sec == 0)
     {
-        next_due_time = FileCacheMaintenanceTask::never;
+        next_due_time = FileCacheMaintenanceTask::until_next_wake;
         return;
     }
 
@@ -2985,7 +2985,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
         /// The idle client job computes its next run from the TTL, or asks for none while the TTL is 0.
-        else if (new_ttl > 0 && client_tracking_possible)
+        else if (new_ttl > 0)
             maintenance_task.wake();
     }
 

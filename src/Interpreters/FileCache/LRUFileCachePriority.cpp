@@ -1,5 +1,6 @@
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/FileCache.h>
+#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 #include <Interpreters/FileCache/LRUFileCachePriority.h>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
