@@ -189,9 +189,22 @@ public:
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
 
+        /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
+        /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
+        /// Zero disables. Kept out of the constructor and off the wire, like `bucket_top_k`.
+        size_t result_bucket_top_k = 0;
+        int result_bucket_top_k_direction = 1;
+        int result_bucket_top_k_nulls_direction = 1;
+        size_t result_bucket_top_k_rank_index = 0;
+
         /// The largest `bucket_top_k` the plan optimization sets. The per-bucket selection scans every cell anyway; past
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
+
+        /// `result_bucket_top_k` selects in every bucket up to this n, and above it only in a bucket with at least
+        /// `result_bucket_top_k_min_groups_per_row` groups per selected row. A smaller bucket converts as usual.
+        static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
+        static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
@@ -1031,7 +1044,7 @@ private:
     };
 
     template <typename Method>
-    void trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const;
+    [[gnu::hot]] void trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const;
 
     /// A set method has no aggregate states: the batch only registers the keys.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
@@ -1048,6 +1061,30 @@ private:
         bool all_keys_are_const,
         bool use_compiled_functions,
         AggregateDataPtr overflow_row) const;
+
+    /// The map methods' batch when the only aggregate is `count()`, kept in the hash table cell.
+    template <bool prefetch, bool top_k, typename Method, typename State>
+    void executeImplBatchSimpleCount(
+        Method & method,
+        State & state,
+        const ColumnRawPtrs & key_columns,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row) const;
+
+    template <bool prefetch, typename Method, typename State>
+    void executeImplBatchCountPositions(
+        Method & method,
+        State & state,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        bool no_more_keys,
+        AggregateDataPtr overflow_row,
+        size_t prefetch_look_ahead) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.
@@ -1797,6 +1834,16 @@ private:
         UntruncatedAggregationKeys * untruncated_keys,
         bool keep_table_buffer,
         std::optional<UInt64> top_k_threshold) const;
+
+    /// See `Params::result_bucket_top_k`. Destroys the states of the groups it does not select.
+    template <typename Method>
+    requires MapAggregationMethod<Method>
+    AggregatedChunk convertOneBucketToChunkResultTopK(
+        Method & method,
+        Arena * arena,
+        Arenas & pools_for_output,
+        Int32 bucket,
+        bool keep_table_buffer) const;
 
     /// The rank count of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact` or
     /// `uniqExactIf`: the aggregate's result, finalized into `scratch`, a `ColumnUInt64` emptied first.
