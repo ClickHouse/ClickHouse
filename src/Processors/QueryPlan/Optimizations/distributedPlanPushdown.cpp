@@ -51,8 +51,9 @@ bool planReadsFromRemote(QueryPlan::Node & root)
         for (auto * child : node->children)
             stack.push_back(child);
 
-        /// A plan-level remote read in a child plan also fixes the distributed split.
-        for (auto * child_plan : step->getChildPlans(/*for_explain=*/ false))
+        /// A plan-level remote read in a child plan also fixes the distributed split. This only observes
+        /// the plan, so it must not build child plans that a step builds on demand (`getChildPlans` would).
+        for (auto * child_plan : step->getBuiltChildPlans())
             stack.push_back(child_plan->getRootNode());
     }
     return false;
@@ -380,10 +381,12 @@ void finalizeReadFromRemotePlan(QueryPlan::Node & root, bool walk_child_plans)
         for (auto * child : node->children)
             stack.push_back(child);
 
-        /// Do not call `getChildPlans` when disabled because it may materialize lazy child plans.
+        /// Only child plans that are already built: `getChildPlans` may build a plan the query never runs,
+        /// such as the plan `LazyReadReplacingFinalStep` keeps for `EXPLAIN`. A child plan that a step builds
+        /// later, such as one of `ReadFromMerge`, is optimized on its own and finalized then.
         if (walk_child_plans)
         {
-            for (auto * child_plan : node->step->getChildPlans(/*for_explain=*/ false))
+            for (auto * child_plan : node->step->getBuiltChildPlans())
                 stack.push_back(child_plan->getRootNode());
         }
     }
