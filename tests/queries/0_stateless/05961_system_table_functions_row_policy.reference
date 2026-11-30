@@ -1,0 +1,30 @@
+--- grant, no row policy
+1
+1
+1
+--- grant, row policy USING 0
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+0
+--- grant, selective row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+--- grant, row policy USING 1
+1
+1
+1
+--- no grant, row policy USING 0
+ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: not enough privileges

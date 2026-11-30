@@ -1,6 +1,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
 #include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/FieldToDataType.h>
@@ -29,18 +30,20 @@ public:
     static constexpr auto name = "getMergeTreeSetting";
 
     /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads.
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.merge_tree_settings`, so it is rejected if one applies.
     static FunctionPtr create(ContextPtr context_)
     {
         return std::make_shared<FunctionGetMergeTreeSetting>(context_);
     }
-    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_) {}
+    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_), access_check(context_) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
     void checkAccessOnBuild() const override
     {
-        getContext()->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
+        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
+        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings");
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -71,6 +74,8 @@ public:
     }
 
 private:
+    FunctionAccessCheck access_check;
+
     [[nodiscard]] Field getValue(const ColumnsWithTypeAndName & arguments) const
     {
         if (arguments.size() != 1)
@@ -104,6 +109,7 @@ REGISTER_FUNCTION(GetMergeTreeSetting)
 Returns the current value of a MergeTree setting.
 
 Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
+Throws `ACCESS_DENIED` if a `SELECT` row policy that is not always true applies to `system.merge_tree_settings` for the current user.
 )";
     FunctionDocumentation::Syntax syntax = "getMergeTreeSetting(setting_name)";
     FunctionDocumentation::Arguments arguments = {
