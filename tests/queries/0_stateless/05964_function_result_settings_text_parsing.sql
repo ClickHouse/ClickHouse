@@ -5,6 +5,9 @@
 DROP TABLE IF EXISTS t_bool_equals;
 DROP TABLE IF EXISTS t_text_equals;
 DROP TABLE IF EXISTS t_json_duplicated_key;
+DROP TABLE IF EXISTS t_float_equals;
+DROP TABLE IF EXISTS t_case_bool;
+DROP TABLE IF EXISTS t_json_depth;
 
 CREATE TABLE t_bool_equals (b Bool, INDEX idx equals(b, 'true') TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 1;
@@ -13,11 +16,23 @@ CREATE TABLE t_text_equals (s String) ENGINE = MergeTree ORDER BY equals(s, 'tru
 INSERT INTO t_text_equals SELECT if(number % 2, 'true', 'false') FROM numbers(8);
 CREATE TABLE t_json_duplicated_key (s String) ENGINE = MergeTree ORDER BY length(toString(CAST(s AS JSON))) SETTINGS index_granularity = 1;
 INSERT INTO t_json_duplicated_key SELECT concat('{"a":', toString(number + 10), ',"a":{"b":42}}') FROM numbers(20);
+-- Text compared with a number is parsed with `precise_float_parsing`, and `CASE` compares its expression with each `WHEN` value.
+CREATE TABLE t_float_equals (v Float64) ENGINE = MergeTree ORDER BY (17 + equals(v, '1.6725')) SETTINGS index_granularity = 1;
+INSERT INTO t_float_equals SELECT reinterpretAsFloat64(toUInt64(4610211089549424067)) FROM numbers(4);
+CREATE TABLE t_case_bool (b Bool, n UInt8, INDEX idx caseWithExpression(b, 'true', n, 0) TYPE minmax GRANULARITY 1)
+    ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_case_bool SELECT toBool(number > 3), toUInt8(if(number > 3, 10, 20)) FROM numbers(8);
+-- A `JSON` value nested deeper than `input_format_json_max_depth` is not parsed.
+CREATE TABLE t_json_depth (s String) ENGINE = MergeTree ORDER BY (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON'))))
+    SETTINGS index_granularity = 1;
+INSERT INTO t_json_depth SELECT concat(repeat('{"x":', 50), '0', repeat('}', 50)) FROM numbers(10);
 
 SET bool_true_representation = 'false', bool_false_representation = 'true';
 SELECT 'bool equals expected', count() FROM t_bool_equals WHERE equals(b, 'true') SETTINGS use_skip_indexes = 0;
 SELECT 'bool equals', count() FROM t_bool_equals WHERE equals(b, 'true');
 -- Text compared with text is not parsed.
+SELECT 'case bool expected', count() FROM t_case_bool WHERE caseWithExpression(b, 'true', n, 0) = 20 SETTINGS use_skip_indexes = 0;
+SELECT 'case bool', count() FROM t_case_bool WHERE caseWithExpression(b, 'true', n, 0) = 20;
 SELECT 'text equals uses the index', count() FROM t_text_equals WHERE equals(s, 'true') = 1 SETTINGS force_primary_key = 1;
 SET bool_true_representation = 'true', bool_false_representation = 'false';
 
@@ -26,6 +41,21 @@ SELECT 'json duplicated key expected', count() FROM t_json_duplicated_key WHERE 
 SETTINGS use_primary_key = 0;
 SELECT 'json duplicated key', count() FROM t_json_duplicated_key WHERE length(toString(CAST(s AS JSON))) <= 10;
 
+SET type_json_skip_duplicated_paths = 0, type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
+SET precise_float_parsing = 0;
+SELECT 'float equals expected', count() FROM t_float_equals WHERE (17 + equals(v, '1.6725')) = 17 SETTINGS use_primary_key = 0;
+SELECT 'float equals', count() FROM t_float_equals WHERE (17 + equals(v, '1.6725')) = 17;
+SET precise_float_parsing = 1;
+
+SET input_format_json_max_depth = 20;
+SELECT 'json depth expected', count() FROM t_json_depth WHERE (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON')))) = 18
+SETTINGS use_primary_key = 0;
+SELECT 'json depth', count() FROM t_json_depth WHERE (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON')))) = 18;
+
 DROP TABLE t_bool_equals;
 DROP TABLE t_text_equals;
 DROP TABLE t_json_duplicated_key;
+DROP TABLE t_float_equals;
+DROP TABLE t_case_bool;
+DROP TABLE t_json_depth;

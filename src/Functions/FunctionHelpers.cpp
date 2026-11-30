@@ -49,6 +49,7 @@ namespace Setting
     extern const SettingsBool type_json_skip_duplicated_paths;
     extern const SettingsBool type_json_allow_duplicated_key_with_literal_and_nested_object;
     extern const SettingsBool type_json_skip_duplicate_key_detection;
+    extern const SettingsUInt64 input_format_json_max_depth;
     extern const SettingsBool type_json_use_partial_match_to_skip_paths_by_regexp;
     extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool cast_string_to_variant_use_inference;
@@ -555,7 +556,8 @@ bool conversionResultDependsOnSetting(
     static const FunctionResultSetting json_settings[] = {
         Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_invalid_typed_paths,
         Setting::type_json_use_partial_match_to_skip_paths_by_regexp, Setting::type_json_skip_duplicated_paths,
-        Setting::type_json_allow_duplicated_key_with_literal_and_nested_object, Setting::type_json_skip_duplicate_key_detection};
+        Setting::type_json_allow_duplicated_key_with_literal_and_nested_object, Setting::type_json_skip_duplicate_key_detection,
+        Setting::input_format_json_max_depth};
 
     auto has_type = [](const DataTypePtr & type, auto && predicate)
     {
