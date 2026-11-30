@@ -1350,6 +1350,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             mv_context->setCurrentDatabase(create.getDatabase());
             select_context = mv_context;
         }
+        /// The query of a view is a stored definition; `CREATE TABLE ... AS SELECT` is not.
+        if (create.isView())
+        {
+            auto view_context = Context::createCopy(select_context);
+            view_context->setAllowCompoundTableIdentifierQualification(false);
+            select_context = view_context;
+        }
 
         SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(create.select->clone(),
             select_context,
@@ -1375,7 +1382,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// Table function without columns list.
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()));
+            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         /// Classify the table function before inferring the structure from it: the inference opens and
@@ -1425,6 +1432,34 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         for (const auto & index : properties.indices)
             checkTextIndexPreAndPostProcessorPermissions(index, getContext());
+    }
+
+    /// An internal CREATE repeats a stored or already checked definition, e.g. the target a refreshable view re-creates.
+    if (!internal && !isReplayedTableDefinition(mode, create, getContext()))
+    {
+        for (const auto & [name, _] : properties.columns.getColumnTTLs())
+            if (!properties.columns.hasPhysical(name))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",
+                    toString(properties.columns.get(name).default_desc.kind), backQuote(name));
+
+        /// The inner tables of a `TimeSeries` table are created from these declarations by internal CREATEs.
+        if (create.targets)
+        {
+            for (const auto & target : create.targets->targets)
+            {
+                const auto * inner_columns = target.inner_columns ? target.inner_columns->as<ASTColumns>() : nullptr;
+                if (!inner_columns || !inner_columns->columns)
+                    continue;
+                for (const auto & child : inner_columns->columns->children)
+                {
+                    const auto & column = child->as<ASTColumnDeclaration &>();
+                    if (column.getTTL()
+                        && (column.default_specifier == ColumnDefaultSpecifier::Alias || column.default_specifier == ColumnDefaultSpecifier::Ephemeral))
+                        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",
+                            toString(column.default_specifier), backQuote(column.name));
+                }
+            }
+        }
     }
 
     ASTPtr new_columns = formatColumns(properties.columns);
@@ -1478,6 +1513,7 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     /// We should treat SELECT as an initial query in order to properly analyze it.
     auto context = Context::createCopy(getContext());
     context->setQueryKindInitial();
+    context->setAllowCompoundTableIdentifierQualification(false);
 
     /// For refreshable materialized views, use the MV's database as context.
     /// This ensures unqualified references resolve in the MV's database, not session's database.
@@ -2922,9 +2958,10 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         {
             database->checkMetadataFilenameAvailability(create.getTable());
         }
-        catch (const Exception &)
+        catch (const Exception & e)
         {
-            if (create.if_not_exists)
+            /// Only a taken name makes `IF NOT EXISTS` a no-op; other errors (e.g. an invalid name) propagate.
+            if (create.if_not_exists && e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
                 return false;
             throw;
         }
@@ -3037,7 +3074,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()));
+            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -3351,9 +3388,10 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
                 {
                     database->checkMetadataFilenameAvailability(table_to_replace_name);
                 }
-                catch (const Exception &)
+                catch (const Exception & e)
                 {
-                    if (create.if_not_exists)
+                    /// Only a taken name makes `IF NOT EXISTS` a no-op; other errors (e.g. an invalid name) propagate.
+                    if (create.if_not_exists && e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
                         return {};
                     throw;
                 }
@@ -3700,7 +3738,15 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             local_context->setSetting("parallel_distributed_insert_select", Field{0});
             local_context->setSetting("enable_parallel_replicas", Field{0});
             removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
+            if (create.is_materialized_view)
+                local_context->setAllowCompoundTableIdentifierQualification(false);
             insert_context = local_context;
+        }
+        else if (create.is_materialized_view)
+        {
+            /// The `POPULATE` query is the stored definition of the view.
+            insert_context = Context::createCopy(getContext());
+            insert_context->setAllowCompoundTableIdentifierQualification(false);
         }
 
         InterpreterInsertQuery interpreter(
@@ -4030,6 +4076,8 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// disabling `parallel_distributed_insert_select` and parallel-replica reading for this insert.
     populate_context->setSetting("parallel_distributed_insert_select", Field{0});
     populate_context->setSetting("enable_parallel_replicas", Field{0});
+    /// The population runs the stored definition of the view.
+    populate_context->setAllowCompoundTableIdentifierQualification(false);
 
     StorageSnapshotPtr snapshot;
     {

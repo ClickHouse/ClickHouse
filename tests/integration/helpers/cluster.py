@@ -6458,6 +6458,12 @@ class ClickHouseInstance:
                 if not wait_start:
                     return exec_id
                 if expected_to_fail:
+                    # The exec is detached, so the server process may not exist yet. Without
+                    # waiting for the exec, `wait_start_failed` could see no process and
+                    # return before the server has started, let alone failed.
+                    self.wait_exec_finished(
+                        exec_id, start_wait_sec + start_time - time.time()
+                    )
                     self.wait_start_failed(start_wait_sec + start_time - time.time())
                     return
                 time.sleep(1)
@@ -6530,6 +6536,16 @@ class ClickHouseInstance:
         self.dump_backtrace("on start timeout")
         if last_err is not None:
             raise last_err
+
+    def wait_exec_finished(self, exec_id, timeout_sec):
+        """Wait until the exec is no longer running. Returns False on timeout."""
+        deadline = time.time() + timeout_sec
+        while True:
+            if not self.cluster.docker_client.api.exec_inspect(exec_id)["Running"]:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def wait_start_failed(self, start_wait_sec):
         start_time = time.time()
