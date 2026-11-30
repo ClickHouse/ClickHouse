@@ -408,7 +408,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         {
             const size_t byte_width = (bit_width + 7) / 8;
             chassert(byte_width <= sizeof(T));
-            const T value_mask = T((1ul << bit_width) - 1);
+            const T value_mask = T((UInt64{1} << bit_width) - 1);
 
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
@@ -453,7 +453,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         [[maybe_unused]] size_t zeros_acc = 0;
         [[maybe_unused]] size_t filter_pos = 0;
 
-        const T value_mask = T((1ul << bit_width) - 1);
+        const T value_mask = T((UInt64{1} << bit_width) - 1);
 
         /// (Some stats from hits.parquet, in case it helps with optimization:
         ///  bit-packed runs: 64879089, total 2548822304 values (~39 values/run),
@@ -2340,7 +2340,7 @@ std::optional<Field> IntConverter::convertField(std::span<const char> data, bool
 
     /// Sign-extend.
     if (input_signed && input_size < 8 && (val >> (input_size * 8 - 1)) != 0)
-        val |= common::negateIgnoreOverflow(1ul << (input_size * 8));
+        val |= common::negateIgnoreOverflow(UInt64{1} << (input_size * 8));
 
     /// A day outside the requested date type's window is saturated or rejected by the read: the former bounds
     /// nothing, the latter makes the chunk unreadable. Before the sign check, as a negative day is outside `Date` too.
