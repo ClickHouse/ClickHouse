@@ -1457,7 +1457,7 @@ public:
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = &cond_nullable->getNullMapData();
+            cond_null_map = cond_nullable->tryGetNullMapData();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
