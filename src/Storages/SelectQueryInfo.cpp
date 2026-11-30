@@ -8,6 +8,8 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageSnapshot.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 
 #include <algorithm>
 
@@ -114,12 +116,10 @@ PrewhereInfo PrewhereInfo::clone() const
     prewhere_info.prewhere_column_name = prewhere_column_name;
     prewhere_info.remove_prewhere_column = remove_prewhere_column;
     prewhere_info.need_filter = need_filter;
-    prewhere_info.query_condition_cache_attribution = query_condition_cache_attribution;
 
     return prewhere_info;
 }
 
-/// `query_condition_cache_attribution` is not serialized: a deserialized plan does not attribute.
 void PrewhereInfo::serialize(IQueryPlanStep::Serialization & ctx, ActionsDAG::IndexHintActions index_hint_actions) const
 {
     prewhere_actions.serialize(ctx.out, ctx.registry, index_hint_actions);
