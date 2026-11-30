@@ -27,6 +27,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
@@ -78,6 +81,12 @@ bool isExpressionNonDeterministic(const QueryTreeNodePtr & node)
             return true;
 
     return false;
+}
+
+bool isOrFunction(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    return function_node && function_node->getFunctionName() == "or";
 }
 
 /// Stores information about a single LIKE/ILIKE/match pattern
@@ -260,7 +269,9 @@ public:
         : Base(std::move(context))
         , or_function_resolver(std::move(or_function_resolver_))
         , and_function_resolver(std::move(and_function_resolver_))
-    {}
+    {
+        group_by_keys_stack.emplace_back();
+    }
 
     bool needChildVisit(VisitQueryTreeNodeType & parent, VisitQueryTreeNodeType &)
     {
@@ -278,10 +289,40 @@ public:
         return true;
     }
 
+    void enterImpl(QueryTreeNodePtr & node)
+    {
+        const bool is_argument_of_or = isArgumentOfOr();
+        visit_stack.push_back(node.get());
+
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            group_by_keys_stack.push_back(getGroupByKeys(*query_node));
+            return;
+        }
+
+        if (isOrFunction(node))
+            or_stack.push_back({is_argument_of_or, is_argument_of_or ? or_stack.back().flatten : canFlattenChain(node)});
+    }
+
     void leaveImpl(QueryTreeNodePtr & node)
     {
+        visit_stack.pop_back();
+
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        {
+            group_by_keys_stack.pop_back();
+            return;
+        }
+
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
+            return;
+
+        const auto chain = or_stack.back();
+        or_stack.pop_back();
+
+        /// The outermost `or` takes the arguments of the `or`s nested in it.
+        if (chain.flatten && chain.is_argument_of_or)
             return;
 
         /// A node shared by several references is reached once per reference.
@@ -307,7 +348,13 @@ public:
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
 
-        for (auto & argument : function_node->getArguments())
+        QueryTreeNodes arguments;
+        if (chain.flatten)
+            collectFlattenedLogicalArguments(*function_node, "or", arguments);
+        else
+            arguments = function_node->getArguments().getNodes();
+
+        for (auto & argument : arguments)
         {
             auto * argument_function = argument->as<FunctionNode>();
             if (!argument_function)
@@ -610,6 +657,51 @@ public:
         }
     }
 private:
+    /// The node being entered/left is an argument of an `or`: the top of `visit_stack` is that `or`'s argument list.
+    bool isArgumentOfOr() const
+    {
+        if (visit_stack.size() < 2)
+            return false;
+        const auto * parent = visit_stack[visit_stack.size() - 2]->as<FunctionNode>();
+        return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
+    }
+
+    bool canFlattenChain(const QueryTreeNodePtr & or_node) const
+    {
+        const auto & or_function = or_node->as<FunctionNode &>();
+        auto flattened = getFlattenedLogicalExpression(or_function, getContext());
+        if (!flattened)
+            return true;
+
+        /// `or` is `Bool` only for a bare `Bool` argument, so lifting one out of a `Nullable` nested `or` changes the type.
+        /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
+        if (flattened->getResultType()->getName() != or_function.getResultType()->getName())
+            return false;
+
+        /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
+        const auto & keys = group_by_keys_stack.back();
+        if (keys.empty())
+            return true;
+        QueryTreeNodes nodes{or_node};
+        while (!nodes.empty())
+        {
+            auto current = std::move(nodes.back());
+            nodes.pop_back();
+            if (isGroupByKeyAfterAggregation(current, keys))
+                return false;
+            if (isOrFunction(current))
+                for (const auto & argument : current->as<FunctionNode &>().getArguments())
+                    nodes.push_back(argument);
+        }
+        return true;
+    }
+
+    struct OrChain
+    {
+        bool is_argument_of_or = false;
+        bool flatten = true;
+    };
+
     struct Rewrite
     {
         QueryTreeNodePtr node;
@@ -621,6 +713,9 @@ private:
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
+    std::vector<const IQueryTreeNode *> visit_stack;
+    std::vector<OrChain> or_stack;
+    std::vector<QueryTreeNodes> group_by_keys_stack;
 };
 
 }

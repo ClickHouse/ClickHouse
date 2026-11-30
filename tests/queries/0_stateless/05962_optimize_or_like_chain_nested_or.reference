@@ -1,0 +1,47 @@
+balanced
+1
+1
+function form
+1
+left-deep
+1
+two columns
+2
+mixed
+1
+0
+results
+64
+64
+92
+92
+group by keys
+0	36
+1	8
+1	28
+1	28
+0	36
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	13
+1	13
+1	13
+1	13
+1
+result type
+0	0
+1	1
+2	1
+3	1
+4	1
+5	1
+0	0
+1	1
+2	1
+3	1
+4	1
+5	1

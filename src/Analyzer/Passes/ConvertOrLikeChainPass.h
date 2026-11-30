@@ -12,6 +12,8 @@ namespace DB
   *   x LIKE 'foo%' OR x LIKE 'bar%' --> multiMatchAny(x, ['^foo', '^bar'])  (with allow_hyperscan = 1)
   *   x LIKE '%foo%' OR x LIKE 'bar%' --> multiMatchAny(x, ['foo', '^bar'])  (with allow_hyperscan = 1)
   *
+  * A nested `OR` is part of the chain: `(x LIKE '%a%' OR x LIKE '%b%') OR (x LIKE '%c%' OR x LIKE '%d%')` is rewritten like the flat chain.
+  *
   * If all patterns are simple substring searches (`%substring%`) with the same case sensitivity,
   * the rewrite uses the faster `multiSearchAny`/`multiSearchAnyCaseInsensitiveUTF8`. Otherwise it
   * uses `multiMatchAny` (Vectorscan/Hyperscan) when `allow_hyperscan = 1`, Vectorscan is available,

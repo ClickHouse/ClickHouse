@@ -1230,6 +1230,47 @@ void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const Stri
     function_node.resolveAsAggregateFunction(resolveAggregateFunction(function_node, function_name));
 }
 
+void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
+{
+    for (const auto & argument : node.getArguments().getNodes())
+    {
+        auto * maybe_function = argument->as<FunctionNode>();
+        if (maybe_function && maybe_function->getFunctionName() == function_name)
+            collectFlattenedLogicalArguments(*maybe_function, function_name, result);
+        else
+            result.push_back(argument);
+    }
+}
+
+std::shared_ptr<FunctionNode> getFlattenedLogicalExpression(const FunctionNode & node, const ContextPtr & context)
+{
+    const auto & function_name = node.getFunctionName();
+    if (function_name != "or" && function_name != "and")
+        return nullptr;
+
+    const auto & arguments = node.getArguments().getNodes();
+    bool flattened_anything = std::ranges::any_of(arguments, [&](const QueryTreeNodePtr & argument)
+    {
+        const auto * maybe_function = argument->as<FunctionNode>();
+        return maybe_function && maybe_function->getFunctionName() == function_name;
+    });
+
+    // Nothing has changed, let's no create a flattened node
+    if (!flattened_anything)
+        return {};
+
+    QueryTreeNodes new_arguments;
+    collectFlattenedLogicalArguments(node, function_name, new_arguments);
+
+    auto flattened = std::make_shared<FunctionNode>(function_name);
+
+    flattened->getArguments().getNodes() = std::move(new_arguments);
+
+    resolveOrdinaryFunctionNodeByName(*flattened, function_name, context);
+
+    return flattened;
+}
+
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node)
 {
     if (const auto * column = node->as<ColumnNode>())
