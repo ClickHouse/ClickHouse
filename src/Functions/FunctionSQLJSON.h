@@ -134,6 +134,22 @@ private:
 class FunctionSQLJSONHelpers
 {
 public:
+    template <class JSONParser>
+    static bool parseJSON(
+        JSONParser & parser, std::string_view json, const ColumnString * strings, size_t row, typename JSONParser::Element & document)
+    {
+        if constexpr (requires { parser.parse(json, size_t{}, document); })
+        {
+            if (strings)
+            {
+                /// Only initialized bytes after this row count; allocated capacity and column padding do not.
+                const size_t readable_bytes_after = strings->getChars().size() - strings->getOffsets()[row];
+                return parser.parse(json, readable_bytes_after, document);
+            }
+        }
+        return parser.parse(json, document);
+    }
+
     /// Reads the first argument row by row: a `String` is parsed, a `JSON` is read from the column by `ObjectColumnJSONParser`.
     template <class JSONParser>
     class DocumentReader
@@ -160,6 +176,8 @@ public:
                 parser.prepare(
                     assert_cast<const ColumnObject &>(*data), assert_cast<const DataTypeObject &>(*json.type), format_settings, function_name);
             }
+            else
+                strings = checkAndGetColumn<ColumnString>(&column);
         }
 
         bool read(size_t row, Element & document)
@@ -170,11 +188,12 @@ public:
                 return true;
             }
             else
-                return parser.parse(column.getDataAt(row), document);
+                return parseJSON(parser, column.getDataAt(row), strings, row, document);
         }
 
     private:
         const IColumn & column;
+        const ColumnString * strings = nullptr;
         bool is_const = false;
         JSONParser parser;
     };

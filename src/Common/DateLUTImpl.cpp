@@ -167,13 +167,7 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
     if (&inside_main)
         chassert(inside_main);
 
-    if (!isSupportedTimeZoneName(time_zone))
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
-            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
-            "further from UTC than 14 hours",
-            time_zone_);
+    chassert(isSupportedTimeZoneName(time_zone));
 
     /// The loaded time zone is kept as a member, so the out-of-range escape paths can use cctz directly.
     cctz_time_zone = std::make_unique<cctz::time_zone>();
@@ -739,9 +733,8 @@ namespace cctz_extension
 
             /// `cctz`'s own fallback is deliberately not used. It resolves a name as a path under the
             /// time zone database directory - or, for a `file:` prefix, as an arbitrary path - so it
-            /// accepts unboundedly many spellings of the same zone, opens files outside that directory,
-            /// and does the open while `DateLUT::getImplementation` holds its global mutex, where a
-            /// FIFO or a hung network mount would block every time zone lookup server-wide. The
+            /// accepts unboundedly many spellings of the same zone and opens files outside that directory,
+            /// where a FIFO or a hung network mount would hang the query that loads the zone. The
             /// supported set is the database linked into the binary, see `isSupportedTimeZoneName`.
             if (tz_file.empty())
                 return nullptr;
