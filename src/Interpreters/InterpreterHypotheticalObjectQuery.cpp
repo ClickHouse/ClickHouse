@@ -123,12 +123,7 @@ BlockIO createHypotheticalIndex(
     if (index_desc.expression)
         context->checkAccess(AccessType::SELECT, table_id, index_desc.expression->getRequiredColumns());
 
-    /// validate() must run before get(): index creators assume their arguments were already
-    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
-    /// so calling get() on an unvalidated user AST can dereference absent arguments.
-    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree.getSettings());
-
-    /// fail closed, a newly registered index type is rejected until someone checks it
+    /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
     if (!std::ranges::contains(supported_types, index_desc.type))
@@ -137,6 +132,11 @@ BlockIO createHypotheticalIndex(
             "Hypothetical indexes of type '{}' are not supported. Supported types: {}",
             index_desc.type,
             fmt::join(supported_types, ", "));
+
+    /// validate() must run before get(): index creators assume their arguments were already
+    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
+    /// so calling get() on an unvalidated user AST can dereference absent arguments.
+    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree.getSettings());
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
