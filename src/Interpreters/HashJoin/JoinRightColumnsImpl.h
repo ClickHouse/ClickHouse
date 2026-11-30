@@ -75,7 +75,8 @@ bool addFoundRowAll(
         return addFoundRowAllWithFlagPerRow(mapped, added, current_offset, known_rows, claim_flags, is_last_disjunct, new_known_rows);
     else
     {
-        /// A single ref lives inline in the cell word, and the iterator decodes it without touching the arena node.
+        /// No fast path for a single row is needed: a single ref lives inline in the cell word, and the iterator decodes it
+        /// without touching the arena node.
         for (const UInt64 ref_word : refsOf(mapped.word))
         {
             added.appendFromBlock(ref_word);
@@ -313,10 +314,9 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
-/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. For a row whose
-/// key was found, it applies the used flag action to the key's cell offset and picks the ASOF row. A lost claim, or no ASOF
-/// row, makes the row a miss. Then it writes the filter, the replication offset and the row ref. The row refs are kept in
-/// order at the front of `JoinRightColumnsData::match_words`.
+/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. A found row
+/// that loses its claim or has no ASOF row is a miss. The row refs are kept in order at the front of
+/// `JoinRightColumnsData::match_words`.
 template <typename Handling>
 class MatchAdder
 {
@@ -492,7 +492,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
 {
     using Features = typename Rules::Features;
     constexpr bool need_filter = Features::need_filter;
-    constexpr bool maps_all = std::is_same_v<typename Rules::Maps, HashJoin::MapsAll>;
+    constexpr bool maps_all = Features::is_maps_all;
     static_assert(Rules::on_match != OnMatch::AsofRow, "An ASOF join has one disjunct");
 
     AddedColumns & added_columns = data.added_columns;
@@ -557,11 +557,9 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
                 JoinStuff::JoinUsedFlags * claim_flags = Rules::used_flag_action == UsedFlagAction::SetUsedOnce ? &used_flags : nullptr;
                 /// The call takes the address of `offset`, so `current_offset` can stay in a register.
                 IColumn::Offset offset = current_offset;
-                const bool added = addFoundRowAll(
+                addFoundRowAll(
                     RowRefList::fromWord(word), added_columns, offset, known_rows, claim_flags, k + 1 == num_disjuncts, new_known_rows);
                 current_offset = offset;
-                if (Rules::used_flag_action != UsedFlagAction::SetUsedOnce || added)
-                    setUsed<need_filter>(added_columns.filter, row, added_columns.matched_rows);
             }
             else if constexpr (Rules::on_match == OnMatch::FirstRowOfKey)
             {
@@ -607,7 +605,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     return j;
 }
 
-/// A mixed ON expression: first collects all the right rows that match a left row of the batch on the keys, then filters out
+/// An additional filter: first collects all the right rows that match a left row of the batch on the keys, then filters out
 /// the pairs for which the additional filter expression is not true. Stops before a row once the pairs of the call have
 /// reached the row limit, and returns how many rows of the batch it finished.
 template <typename Rules, bool need_filter>
@@ -853,8 +851,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 }
 
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
-/// stored and loaded again. It searches the block in search batches, with one adder for the whole block. There is one
-/// instance per key type and match handling. Join kinds with the same handling share it.
+/// stored and loaded again. It searches the block in search batches, with one adder for the whole block.
 template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup>
 NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
 {
@@ -897,6 +894,9 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
     UNREACHABLE();
 }
 
+/// With several disjuncts, the most rows of a batch of `runProbe`.
+constexpr size_t max_disjunct_batch_rows = 8192;
+
 /// Picks the functions of a join for one block, with `fast_path` from `canUseFastPath` and `need_filter` from
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
 /// build filled the tables.
@@ -925,8 +925,7 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
             functions.find_keys_first = select_find_keys(
                 functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
             functions.find_keys_later = select_find_keys(FindKeysMode::Words);
-            /// The filter runs once per batch, so the batches have no cap of their own. The first batch of a call still has at
-            /// most as many rows as the limit, and each later batch doubles.
+            /// The filter runs once per batch, so the batches have no cap of their own.
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
             if constexpr (Features::need_filter)
                 functions.add_matches = need_filter ? &addMatchesWithAdditionalFilter<Rules, true> : nullptr;
@@ -948,8 +947,8 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
             functions.find_keys_first
                 = select_find_keys(Features::need_replication ? FindKeysMode::WordsUpToRowLimit : FindKeysMode::Words);
             functions.find_keys_later = select_find_keys(Rules::stops_at_first_match ? FindKeysMode::WordsOfRowList : FindKeysMode::Words);
-            /// Several disjuncts have no required right keys (see the `HashJoin` constructor), so only the copy with the join
-            /// kind's own `need_filter` can run.
+            /// Several disjuncts have no required right keys (see the `HashJoin` constructor), so `need_filter` is the join
+            /// kind's own, which `addMatchesOfDisjuncts` assumes.
             if (need_filter == Features::need_filter)
                 functions.add_matches = &addMatchesOfDisjuncts<Rules>;
             functions.max_batch_rows = max_disjunct_batch_rows;
@@ -960,7 +959,6 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
-    functions.words_in_row_refs = true;
     functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type)
                                        : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type);
     return functions;

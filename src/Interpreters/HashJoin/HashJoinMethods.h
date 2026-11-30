@@ -1,11 +1,9 @@
 #pragma once
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
-#include <Interpreters//HashJoin/JoinUsedFlags.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>

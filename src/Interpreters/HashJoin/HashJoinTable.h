@@ -485,8 +485,7 @@ private:
         /// The skip bytes of the block, for the inserts of all slots.
         const UInt8 * skip = nullptr;
         if constexpr (PreparedKeyGetter<KeyGetter>)
-            skip = key_getter.skipOrAllSelected(
-                buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer, 0, key_getter.num_rows));
+            skip = key_getter.skipOrAllSelected(buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer));
 
         /// No other call allocates in `arena` meanwhile. The guard also counts what was allocated before a throw, as the slots do below.
         const size_t arena_bytes_before = arena.allocatedBytes();

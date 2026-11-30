@@ -52,6 +52,7 @@ public:
     static bool setUsedOnceAt(UInt8 * flags, size_t offset)
     {
         std::atomic_ref<UInt8> flag(flags[offset]);
+        /// fast check to prevent heavy CAS with seq_cst order
         if (flag.load(std::memory_order_relaxed))
             return false;
         UInt8 expected = 0;
@@ -165,6 +166,7 @@ public:
 
         auto & flag = per_row_flags[block_no][row_num];
 
+        /// fast check to prevent heavy CAS with seq_cst order
         if (flag.load(std::memory_order_relaxed))
             return false;
 

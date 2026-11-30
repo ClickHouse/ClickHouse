@@ -17,6 +17,13 @@ namespace JoinProbe
 namespace
 {
 
+/// With one disjunct and no additional filter, the pass searches a block in search batches: consecutive ranges of at most
+/// this many rows, of about equal size. The lookup method sets up each search batch: for a prepared key getter it builds
+/// the first chunk of the batch's keys (`PreparedJoinKeys::prepareRange`), and it creates a prefetcher, which measures its
+/// look-ahead on the first rows and prefetches no row past the batch. A short batch would pay all of this for a few rows,
+/// so the batches of a block have about equal size.
+constexpr size_t max_search_batch_rows = 4096;
+
 size_t firstRowOf(const ScatteredBlock::Selector & selector)
 {
     /// The probe always gets one continuous range of rows: a whole block, or the rest of one that the row limit cut. Only the
@@ -31,23 +38,13 @@ void startBatch(JoinRightColumnsData & data, size_t done, size_t batch_rows)
 {
     data.batch_first_row = data.first_row + done;
     data.batch_rows = batch_rows;
-    if (data.functions.words_in_row_refs)
-    {
-        /// The batch is the whole block, and the row refs of a block start empty.
-        auto & row_refs = data.added_columns.lazy_output.row_refs;
-        chassert(row_refs.empty());
-        row_refs.resize(batch_rows);
-        data.match_words = row_refs.data();
-    }
-    else
-    {
-        data.match_words = data.left_block_state.match_words.data();
-        data.words_stride = batch_rows;
-        data.key_offsets = data.functions.records_key_offsets ? data.left_block_state.key_offsets.data() : nullptr;
-    }
+    data.match_words = data.left_block_state.match_words.data();
+    data.words_stride = batch_rows;
+    data.key_offsets = data.functions.records_key_offsets ? data.left_block_state.key_offsets.data() : nullptr;
 }
 
-/// The first call of a block has the most rows left, so it sizes the match words and key offsets for all the calls of the block.
+/// Sizes the match words and key offsets for the batches of this call. The first call of a block has the most rows, so the
+/// later calls do not allocate.
 void sizeBuffers(JoinRightColumnsData & data, size_t max_batch_rows)
 {
     auto & key_offsets = data.left_block_state.key_offsets;
@@ -152,8 +149,6 @@ size_t runProbe(
     const ScatteredBlock::Selector & selector)
 {
     const size_t rows = selector.size();
-    const size_t max_joined_rows
-        = added_columns.max_joined_block_rows ? added_columns.max_joined_block_rows : std::numeric_limits<size_t>::max();
     JoinRightColumnsData data{
         .functions = functions,
         .tables = tables,
@@ -162,22 +157,8 @@ size_t runProbe(
         .used_flags = used_flags,
         .first_row = firstRowOf(selector),
         .rows = rows,
-        .max_joined_rows = max_joined_rows,
+        .max_joined_rows = added_columns.max_joined_block_rows,
     };
-    const size_t max_batch_rows = functions.max_batch_rows ? std::min(rows, functions.max_batch_rows) : rows;
-    size_t next_batch_rows = functions.max_batch_rows ? std::min(max_batch_rows, max_joined_rows) : rows;
-
-    if (functions.words_in_row_refs)
-    {
-        /// The batch is the whole block, and `add_matches` finds the keys itself, on search batches of about equal size.
-        const size_t num_search_batches = (rows + max_search_batch_rows - 1) / max_search_batch_rows;
-        data.search_batch_rows = num_search_batches ? (rows + num_search_batches - 1) / num_search_batches : 0;
-    }
-    else if (!functions.find_keys_first || !functions.find_keys_later)
-    {
-        /// A lookup method may have no key search for this key type.
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());
-    }
     if (!functions.add_matches)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -185,34 +166,48 @@ size_t runProbe(
             tables.size(),
             added_columns.need_filter);
 
-    size_t done = 0;
-    if (!functions.words_in_row_refs)
+    if (!functions.max_batch_rows)
     {
-        if (startLookedUpBatch(data))
-        {
-            done = functions.add_matches(data);
-            if (done < data.batch_rows || done == rows)
-                return done;
-        }
-        /// Sized only after the looked-up rows are finished: until then their match words and key offsets are in these buffers.
-        sizeBuffers(data, max_batch_rows);
+        /// The pass writes its row refs in place, and the row refs of a block start empty.
+        auto & row_refs = added_columns.lazy_output.row_refs;
+        chassert(row_refs.empty());
+        row_refs.resize(rows);
+        data.match_words = row_refs.data();
+        data.batch_first_row = data.first_row;
+        data.batch_rows = rows;
+        const size_t num_search_batches = (rows + max_search_batch_rows - 1) / max_search_batch_rows;
+        data.search_batch_rows = num_search_batches ? (rows + num_search_batches - 1) / num_search_batches : 0;
+        return functions.add_matches(data);
     }
+
+    if (!functions.find_keys_first || !functions.find_keys_later)
+    {
+        /// A lookup method may have no key search for this key type.
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());
+    }
+
+    size_t done = 0;
+    if (startLookedUpBatch(data))
+    {
+        done = functions.add_matches(data);
+        if (done < data.batch_rows || done == rows)
+            return done;
+    }
+    const size_t max_batch_rows = std::min(rows, functions.max_batch_rows);
+    /// Sized only after the looked-up rows are finished: until then their match words and key offsets are in these buffers.
+    sizeBuffers(data, max_batch_rows);
     do
     {
-        startBatch(data, done, std::min(next_batch_rows, rows - done));
-        next_batch_rows = std::min(max_batch_rows, 2 * next_batch_rows);
-        if (!functions.words_in_row_refs)
+        startBatch(data, done, std::min(max_batch_rows, rows - done));
+        for (size_t k = 0; k < tables.size(); ++k)
         {
-            for (size_t k = 0; k < tables.size(); ++k)
-            {
-                /// The first disjunct may stop at the row limit. The later ones look up only the rows it reached.
-                const size_t visited = findKeysOfDisjunct(data, k);
-                if (k == 0)
-                    data.batch_rows = data.words_stride = visited;
-                keepUnmatchedRows(data, k);
-            }
-            left_block_state.looked_up = {.first_row = data.batch_first_row, .end_row = data.batch_first_row + data.batch_rows};
+            /// The first disjunct may stop at the row limit. The later ones look up only the rows it reached.
+            const size_t visited = findKeysOfDisjunct(data, k);
+            if (k == 0)
+                data.batch_rows = data.words_stride = visited;
+            keepUnmatchedRows(data, k);
         }
+        left_block_state.looked_up = {.first_row = data.batch_first_row, .end_row = data.batch_first_row + data.batch_rows};
         /// The keys of every disjunct are found before any match is added: the output of a left row must be contiguous
         /// and in row order, and a right row that two disjuncts reach is added once.
         const size_t finished = functions.add_matches(data);

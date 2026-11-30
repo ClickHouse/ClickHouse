@@ -8,8 +8,7 @@
 #include <concepts>
 #include <memory>
 
-/// What a lookup method of the hash join probe implements, and the arguments of a key search. A new lookup method includes
-/// this header, not `FindKeys.h`.
+/// What a lookup method of the hash join probe implements, and the arguments of a key search.
 namespace DB::JoinProbe
 {
 
@@ -42,7 +41,7 @@ struct FindKeysArgs
     ProbeRows rows;
     bool enable_prefetch = false;
     /// The search writes the result of block row `ind` to `words[ind - base]`, and with
-    /// `FindKeysMode::WordsAndKeyOffsetsUpToRowLimit` also to `key_offsets[ind - base]`.
+    /// `FindKeysMode::WordsAndKeyOffsetsUpToRowLimit` also to `key_offsets[ind - base]`. A range of `rows` starts at `base`.
     size_t base = 0;
     MatchWord * words = nullptr;
     size_t * key_offsets = nullptr;
@@ -60,10 +59,9 @@ using FindKeysFn = size_t (*)(const FindKeysArgs &);
 /// A lookup method has a `run` that visits every row of `args.rows`, finds its key, and calls `on_row(i, ind, find_result)`
 /// for the position `i` and the block row `ind`. `on_row` may return false to stop after that row. `run` returns how many
 /// rows it visited. A row with a NULL key, or one that the ON-section mask filters out, gets a result that is not found;
-/// `fast_path` assumes there is no such row. A block is searched in several calls of `run`, so a key getter that is costly to
-/// build may be kept and used again in the later calls, as `keyGetterOf` does.
-/// `retires_rows_in_order`: whether the method calls `on_row` in increasing `i`. The single pass and the row limit of
-/// `findKeys` need that, because they count the output in row order.
+/// `fast_path` assumes there is no such row.
+/// `retires_rows_in_order`: whether the method calls `on_row` in increasing `i`. The single pass adds the output in row
+/// order, and the row limit of `findKeys` counts it in row order.
 template <typename Lookup>
 concept LookupMethod = requires(const FindKeysArgs & args)
 {
@@ -83,8 +81,6 @@ NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args)
         createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange()));
 }
 
-/// The key getter of a single LowCardinality key. It deduplicates the lookups of a block per dictionary index through its own
-/// cache.
 template <typename T>
 inline constexpr bool is_low_cardinality_join_key_getter = false;
 template <typename BaseMethod, typename Mapped>
@@ -115,7 +111,7 @@ inline const UInt8 * skipBytesOf(const FindKeysArgs & args)
 {
     DisjunctState & disjunct = args.disjunct;
     if (!disjunct.skip)
-        disjunct.skip = args.keys().buildRowSkipData(disjunct.skip_buffer, 0, args.keys().join_mask_column.getSize());
+        disjunct.skip = args.keys().buildRowSkipData(disjunct.skip_buffer);
     return *disjunct.skip;
 }
 
@@ -132,7 +128,6 @@ ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args)
     else
         return createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange());
 }
-
 
 /// Returns the `findKeys` of `key_type` that searches with `Lookup`, or null if `Lookup` has none: for a key type that it
 /// does not support, or for a mode that stops at the row limit when `Lookup` does not retire rows in order. Defined in

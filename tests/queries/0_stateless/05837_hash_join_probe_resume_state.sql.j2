@@ -2,6 +2,8 @@
 
 SET max_threads = 1, join_algorithm = 'hash', join_use_nulls = 0, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, joined_block_split_single_row = 0;
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+-- Keeps the left blocks at `max_block_size` rows: by default the join squashes small blocks before the probe.
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
 CREATE TABLE r
 (
@@ -18,7 +20,7 @@ CREATE TABLE r
 INSERT INTO r SELECT intDiv(number, 4) AS k, toUInt32(k % 100), toUInt32(intDiv(k, 100)), toString(k), toString(k), toString(k), 5, toUInt32(number % 4), number
 FROM numbers(24000);
 
-CREATE TABLE results (name String, block UInt32, rows UInt64, checksum UInt64) ENGINE = Memory;
+CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory;
 
 {% set l = '(SELECT intHash64(number) % 7000 AS k, toUInt32(k % 100) AS k2, toUInt32(intDiv(k, 100)) AS a, toString(k) AS s, toLowCardinality(s) AS lc, toLowCardinality(toString(k + 1)) AS lc_next, toLowCardinality(if(number % 17 = 0, NULL, s)) AS lcn, if(number % 11 = 0, NULL, k) AS nk, if(number % 13 = 0, NULL, k2) AS nk2, if(number % 7 = 0, NULL, toUInt8(number % 5 != 0)) AS cond, 5 AS c, toUInt32(number % 4) AS t, number AS x FROM numbers(25000)) AS l' -%}
 
@@ -53,13 +55,14 @@ CREATE TABLE results (name String, block UInt32, rows UInt64, checksum UInt64) E
 {% for block, limit in [(4097, 0), (4097, 499), (20001, 997), (65409, 8192)] -%}
 SET max_block_size = {{ block }}, max_joined_block_size_rows = {{ limit }};
 {% for name, columns, join, settings in cases -%}
-INSERT INTO results SELECT '{{ name }}', {{ block }}, {{ columns }} FROM {{ l }} {{ join }}{% if settings %} SETTINGS {{ settings }}{% endif %};
+INSERT INTO results SELECT '{{ name }}', {{ columns }} FROM {{ l }} {{ join }}{% if settings %} SETTINGS {{ settings }}{% endif %};
 {% endfor -%}
 {% endfor %}
 SELECT name, count(), uniqExact((rows, checksum)), any(rows), any(checksum) FROM results GROUP BY name ORDER BY name;
 
 SET max_block_size = 4097, max_joined_block_size_rows = 61;
 
+-- `LIMIT 3` stops the query in the middle of the first left block.
 SELECT count() FROM (SELECT l.x FROM {{ l }} LEFT JOIN r ON l.k = r.k AND l.k2 = r.k2 AND l.t <= r.t LIMIT 3);
 
 -- A match word counts at most 32767 right rows of a key, so with keys of 40000 rows the key search of `ANY INNER` with a
@@ -73,7 +76,8 @@ ANY INNER JOIN r_many AS r ON l.k = r.k AND l.t <= r.t
 SETTINGS max_joined_block_size_rows = {{ limit }};
 {% endfor %}
 
--- Referencing `r.t` keeps `throwIf` in the join filter instead of pre-filtering `l` before probing.
+-- `throwIf` throws in a later call of the first left block. Referencing `r.t` keeps it in the join filter instead of
+-- pre-filtering `l` before probing.
 SELECT count()
 FROM (SELECT intHash64(number) % 6000 AS k, toUInt32(number % 4) AS t, number AS x FROM numbers(25000)) AS l
 LEFT JOIN r ON l.k = r.k AND l.t <= r.t AND throwIf(l.x = 4000 AND r.t < 100) = 0; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }

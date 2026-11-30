@@ -200,10 +200,10 @@ struct LowCardinalityKeyGetterForJoin
 ///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
 /// - after `prepareRows` or `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read
 ///   goes past the built ones. The build insert prepares its rows with `prepareRows`. Each key search of the probe
-///   prepares its rows before it creates its prefetcher, so each key is built once for both the prefetch and the lookup:
-///   a range with `prepareRange`, a row list with `prepareAscendingRows`. A search that is likely to stop early at
-///   `max_joined_block_rows` starts with chunks of 8 rows that double up to 256, so that it pays only for the chunks it
-///   reached. `prepareAscendingRows` builds the keys of all the listed rows at once.
+///   prepares a range with `prepareRange` or a row list with `prepareAscendingRows`, so that each key is built once for
+///   both the prefetch and the lookup. A search that is likely to stop early at `max_joined_block_rows` starts with
+///   chunks of 8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows`
+///   builds the keys of all the listed rows at once.
 template <typename Derived>
 struct PreparedJoinKeys
 {
@@ -224,7 +224,7 @@ struct PreparedJoinKeys
     const UInt8 * skip_rows = nullptr;
     /// A caller can build the skip bytes for `prepareRows` here. They must stay valid while the key getter reads keys.
     IColumn::Filter skip_buffer;
-    /// After `prepareAscendingRows`: the skip bytes of the rows that are not listed, or that `skip` marks.
+    /// See `skipUnlisted`.
     IColumn::Filter unlisted_skip;
     /// See `skipOrAllSelected`.
     IColumn::Filter all_selected;
@@ -304,6 +304,7 @@ struct PreparedJoinKeys
             prepareAscendingRows(selector.getData(), skip);
     }
 
+    /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
     void prepareAscendingRows(std::span<const UInt64> rows, const UInt8 * skip)
     {
         prepared_keys.clear();

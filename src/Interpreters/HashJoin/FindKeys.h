@@ -41,8 +41,6 @@ struct PrefetchingLookup
                 return first + i;
         };
 
-        /// The skip pointer is a local so that it can stay in a register across the calls in
-        /// the loop body (see `skipBytesOf`).
         const UInt8 * skip_data = nullptr;
         if constexpr (!fast_path)
         {
@@ -52,7 +50,6 @@ struct PrefetchingLookup
 
         Arena pool;
 
-        /// Software prefetch during the probe phase.
         constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
 
         bool use_prefetch = false;
@@ -170,13 +167,11 @@ NO_INLINE size_t findKeys(const FindKeysArgs & args)
         });
 }
 
-/// See `LookupMethod.h`. Only `MapsAll` records key offsets and stops at the row limit, and only a join with several
-/// disjuncts, which never has an ASOF map, visits a row list.
+/// See `LookupMethod.h`. Only `MapsAll` records key offsets and stops at the row limit.
 template <typename Maps, LookupMethod Lookup>
 FindKeysFn selectFindKeys(HashJoin::Type key_type, FindKeysMode mode, bool fast_path)
 {
     constexpr bool maps_all = std::is_same_v<Maps, HashJoin::MapsAll>;
-    constexpr bool asof = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
     const auto of_type = [&]<HashJoin::Type TYPE>() -> FindKeysFn
     {
@@ -205,9 +200,7 @@ FindKeysFn selectFindKeys(HashJoin::Type key_type, FindKeysMode mode, bool fast_
                         return with.template operator()<FindKeysMode::WordsAndKeyOffsetsUpToRowLimit>();
                     break;
                 case FindKeysMode::WordsOfRowList:
-                    if constexpr (!asof)
-                        return with.template operator()<FindKeysMode::WordsOfRowList>();
-                    break;
+                    return with.template operator()<FindKeysMode::WordsOfRowList>();
             }
             UNREACHABLE();
         }

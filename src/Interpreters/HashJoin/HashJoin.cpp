@@ -1477,8 +1477,8 @@ class HashJoin::ContinuationResult final : public IJoinResult
 public:
     ContinuationResult(HashJoin & join_, ScatteredBlock block)
         : join(join_)
-        , current_result(probe(std::move(block)))
     {
+        current_result = probe(std::move(block));
     }
 
     JoinResultBlock next() override
@@ -1524,7 +1524,6 @@ private:
     }
 
     HashJoin & join;
-    /// Declared before `current_result`, because the constructor uses it to make `current_result`.
     JoinProbe::LeftBlockState left_block_state;
     JoinResultPtr current_result;
     std::optional<size_t> matched_right_rows = 0;

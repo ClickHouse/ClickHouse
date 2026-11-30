@@ -44,15 +44,13 @@ struct JoinOnKeyColumns
     /// row instead of two checks. Returns the skip bytes (indexed by source-block row,
     /// 1 = skip). Without an ON-section condition it returns the null map itself, with no
     /// copy, or nullptr when the keys are not nullable either: then no row is skipped.
-    /// With a condition it resizes `buffer` to the size of the block and writes the merged
-    /// null-and-mask bytes of the rows `[range_begin, range_begin + range_size)`. The
-    /// other bytes of `buffer` are not initialized and must not be read.
-    const UInt8 * buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const;
+    /// With a condition it fills `buffer` with the merged null-and-mask bytes of every
+    /// row of the block.
+    const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(
-    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, size_t range_begin, size_t range_size);
+const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {
@@ -149,7 +147,6 @@ public:
         const IColumn * left_asof_key_,
         ExpressionActionsPtr additional_filter_expression_,
         const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos_,
-        bool is_asof_join,
         bool is_join_get_,
         bool record_refs_for_stats)
         : left_block(left_block_.getSourceBlock())
@@ -160,7 +157,7 @@ public:
         , is_join_get(is_join_get_)
     {
         size_t num_columns_to_add = block_with_columns_to_add.columns();
-        if (is_asof_join)
+        if (left_asof_key_)
             ++num_columns_to_add;
 
         record_row_refs = num_columns_to_add > 0 || record_refs_for_stats;
@@ -185,9 +182,8 @@ public:
                 addColumn(src_column);
         }
 
-        if (is_asof_join)
+        if (left_asof_key_)
         {
-            chassert(left_asof_key_);
             const ColumnWithTypeAndName & right_asof_column = join.rightAsofKeyColumn();
             addColumn(right_asof_column);
             left_asof_key = left_asof_key_;

@@ -125,10 +125,9 @@ private:
 /// - `Any`/`Semi`/`Anti`: legal only when the strictness filters the pushed side itself
 ///   (kind == pushed side): each pushed row is then emitted at most once, kept or dropped by a
 ///   predicate on its join-condition columns only. `Inner` + `Any` is excluded: it emits at
-///   most one row per join *key*, so a
-///   group of `m` raw rows contributes one raw row originally but its whole `m`-row state when
-///   pushed. `RightAny` (deduplicate right keys) is excluded for the same per-key reason, and
-///   `Asof` resolves the closest match per individual row.
+///   most one row per join *key*, so a group of `m` raw rows contributes one raw row originally
+///   but its whole `m`-row state when pushed. `RightAny` (deduplicate right keys) is excluded
+///   for the same per-key reason, and `Asof` resolves the closest match per individual row.
 bool isPushdownAllowed(JoinKind kind, JoinStrictness strictness, JoinTableSide side)
 {
     const JoinKind pushed_side_kind = side == JoinTableSide::Left ? JoinKind::Left : JoinKind::Right;
