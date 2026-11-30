@@ -117,6 +117,10 @@ private:
     UInt64 last_skipped_delivery_tag = 0;
     /// The last delivery of the current channel, to know when the prefetch window is used up.
     UInt64 last_received_delivery_tag = 0;
+    /// The last message of the current channel that any reader consumed: an empty commit acknowledges what earlier readers
+    /// (e.g. direct `SELECT`s without `rabbitmq_commit_on_select`) left unacknowledged, as with the previous client.
+    /// Otherwise a full prefetch window of such messages would stop the deliveries for good.
+    UInt64 last_consumed_delivery_tag = 0;
 };
 
 }
