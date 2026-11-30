@@ -3368,7 +3368,7 @@ static const Strings & tokenizerRegexps()
     static const Strings tokenizer_regexps = {"\\s+", "[,;]", "[^a-zA-Z0-9]+", "-+", "\\d", "|", "a*", "("};
     return tokenizer_regexps;
 }
-/// `icu` is the one tokenizer with a mandatory argument. ICU accepts any well-formed tag,
+/// The mandatory locale of `icu`. ICU accepts any well-formed tag,
 /// including one naming no real locale, so `xx_YY` is a valid value rather than a bad one.
 static const Strings & tokenizerIcuLocales()
 {
@@ -3380,13 +3380,36 @@ static const Strings & tokenizerChineseGranularities()
     static const Strings tokenizer_chinese_granularities = {"coarse_grained", "fine_grained"};
     return tokenizer_chinese_granularities;
 }
+/// Built-in masks of `regexpMasked`, plus an unknown name to reach the rejection.
+static const Strings & tokenizerBuiltinMasks()
+{
+    static const Strings tokenizer_builtin_masks = {"timestamp", "ip", "uuid", "hex", "number", "path", "url", "unknown"};
+    return tokenizer_builtin_masks;
+}
+/// Custom masks of `regexpMasked`. `a*` matches the empty string, `^a` has an anchor and `(` does not
+/// compile - all three are rejected.
+static const Strings & tokenizerCustomMasks()
+{
+    static const Strings tokenizer_custom_masks = {"sess_[0-9a-f]+", "user_id=\\d+", "[a-z]+-\\d+", "a.b", "a*", "^a", "("};
+    return tokenizer_custom_masks;
+}
 
 /// Build a value for the `tokenizer` parameter of a text index. The argument shapes are keyed by
 /// name, so a tokenizer added to the list above without one is simply emitted bare - which every
-/// tokenizer except `icu` accepts, since the parameter count is only an upper bound.
+/// tokenizer except `icu`, `splitByRegexp` and `regexpMasked` accepts, since the parameter count is
+/// only an upper bound.
 ASTPtr QueryFuzzer::makeTextIndexTokenizer()
 {
     const String name = pickRandomly(fuzz_rand, textIndexTokenizers());
+
+    auto make_separators = [&]
+    {
+        Array separators;
+        const size_t num_separators = fuzz_rand() % 3 + 1;
+        for (size_t i = 0; i < num_separators; ++i)
+            separators.push_back(pickRandomly(fuzz_rand, tokenizerSeparators()));
+        return make_intrusive<ASTLiteral>(std::move(separators));
+    };
 
     auto args = make_intrusive<ASTExpressionList>();
     if (name == "ngrams" || name == "ngrambf_v1")
@@ -3407,11 +3430,39 @@ ASTPtr QueryFuzzer::makeTextIndexTokenizer()
     }
     else if (name == "splitByString")
     {
-        Array separators;
-        const size_t num_separators = fuzz_rand() % 3 + 1;
-        for (size_t i = 0; i < num_separators; ++i)
-            separators.push_back(pickRandomly(fuzz_rand, tokenizerSeparators()));
-        args->children.push_back(make_intrusive<ASTLiteral>(std::move(separators)));
+        args->children.push_back(make_separators());
+    }
+    else if (name == "regexpMasked")
+    {
+        /// The base tokenizer is mandatory and comes first. `splitByString` with a multi-byte
+        /// separator is rejected.
+        if (fuzz_rand() % 2 == 0)
+        {
+            args->children.push_back(make_intrusive<ASTIdentifier>("splitByNonAlpha"));
+        }
+        else
+        {
+            auto base = make_intrusive<ASTFunction>();
+            base->name = "splitByString";
+            base->arguments = make_intrusive<ASTExpressionList>();
+            base->arguments->children.push_back(make_separators());
+            base->children.push_back(base->arguments);
+            args->children.push_back(base);
+        }
+
+        auto add_named_argument = [&](const String & key, const Strings & values)
+        {
+            Array elements;
+            const size_t num_elements = fuzz_rand() % 3;
+            for (size_t i = 0; i < num_elements; ++i)
+                elements.push_back(pickRandomly(fuzz_rand, values));
+            args->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>(key), make_intrusive<ASTLiteral>(std::move(elements))));
+        };
+
+        if (fuzz_rand() % 2 == 0)
+            add_named_argument("masks", tokenizerBuiltinMasks());
+        if (fuzz_rand() % 2 == 0)
+            add_named_argument("custom_masks", tokenizerCustomMasks());
     }
     else if (name == "splitByRegexp")
     {
@@ -3427,8 +3478,9 @@ ASTPtr QueryFuzzer::makeTextIndexTokenizer()
     }
 
     /// Prefer the bare string form half the time, and always for the tokenizers taking no
-    /// arguments. `icu` and `splitByRegexp` are the exceptions: both throw unless given theirs.
-    if (args->children.empty() || (name != "icu" && name != "splitByRegexp" && fuzz_rand() % 2 == 0))
+    /// arguments. `icu`, `splitByRegexp` and `regexpMasked` are the exceptions: they throw unless
+    /// given theirs.
+    if (args->children.empty() || (name != "icu" && name != "splitByRegexp" && name != "regexpMasked" && fuzz_rand() % 2 == 0))
         return make_intrusive<ASTLiteral>(name);
 
     auto tokenizer_fn = make_intrusive<ASTFunction>();

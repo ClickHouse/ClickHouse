@@ -10,9 +10,9 @@
     <create_query>CREATE TABLE tib_log_non_alpha (s String, INDEX idx s TYPE text(tokenizer = splitByNonAlpha)) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <create_query>CREATE TABLE tib_log_by_string (s String, INDEX idx s TYPE text(tokenizer = splitByString([' ', '=', ',', '"']))) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <create_query>CREATE TABLE tib_log_by_string_multi (s String, INDEX idx s TYPE text(tokenizer = splitByString([', ', '="', ' ', '=']))) ENGINE = MergeTree ORDER BY tuple()</create_query>
-    <create_query>CREATE TABLE tib_log_regexp_masked (s String, INDEX idx s TYPE text(tokenizer = regexpMasked)) ENGINE = MergeTree ORDER BY tuple()</create_query>
-    <create_query>CREATE TABLE tib_log_regexp_masked_none (s String, INDEX idx s TYPE text(tokenizer = regexpMasked(masks = []))) ENGINE = MergeTree ORDER BY tuple()</create_query>
-    <create_query>CREATE TABLE tib_log_regexp_masked_custom (s String, INDEX idx s TYPE text(tokenizer = regexpMasked(masks = [], custom_masks = ['user_id=\\d+']))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE tib_log_regexp_masked (s String, INDEX idx s TYPE text(tokenizer = regexpMasked(splitByNonAlpha))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE tib_log_regexp_masked_none (s String, INDEX idx s TYPE text(tokenizer = regexpMasked(splitByNonAlpha, masks = []))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE tib_log_regexp_masked_custom (s String, INDEX idx s TYPE text(tokenizer = regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['user_id=\\d+']))) ENGINE = MergeTree ORDER BY tuple()</create_query>
 
     <fill_query>INSERT INTO tib_log_src SELECT concat('2024-01-01 12:00:00.', toString(number % 1000), ' [thread-', toString(number % 64), '] INFO Request processed user_id=', toString(number), ' method=GET path=/api/v1/items/', hex(cityHash64(number)), ' status=200 latency_ms=', toString(number % 500), ' ua="Mozilla/5.0 (X11; Linux x86_64)" ok') FROM numbers(500000)</fill_query>
 
