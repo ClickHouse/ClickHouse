@@ -1,3 +1,6 @@
 INSERT succeeded
-hint: not-a-version
+hint: 3
 [1,2]
+ALTER succeeded
+hint: 4
+[2]

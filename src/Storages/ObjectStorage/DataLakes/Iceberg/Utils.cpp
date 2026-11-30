@@ -41,7 +41,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -231,20 +230,22 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
     return String(std::filesystem::path(named).filename());
 }
 
-/// Parse an all-digit version string into Int32, mapping overflow/garbage to BAD_ARGUMENTS.
-/// std::stoi throws std::out_of_range for values above INT_MAX, which would surface as an
-/// opaque STD_EXCEPTION (see issue #109612) instead of a clean BAD_ARGUMENTS.
-static Int32 parseMetadataVersion(const String & version_str, const String & file_name)
+/// The version of a metadata file named `vN.metadata.json`, `vN-<uuid>.metadata.json` (what
+/// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs write) or `N-<uuid>.metadata.json`.
+static std::optional<Int32> tryParseMetadataFileVersion(const String & file_name)
 {
+    if (isTemporaryMetadataFile(file_name))
+        return {};
+    const bool has_prefix = file_name.starts_with('v');
+    const size_t begin = has_prefix ? 1 : 0;
+    const size_t end = file_name.find_first_of(has_prefix ? ".-" : "-");
+    if (end == String::npos || end == begin)
+        return {};
     Int32 version = 0;
-    const char * begin = version_str.data();
-    const char * end = begin + version_str.size();
-    auto [ptr, ec] = std::from_chars(begin, end, version);
-    if (ec != std::errc{} || ptr != end)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Version number is not a valid 32-bit integer",
-            file_name);
+    const char * last = file_name.data() + end;
+    auto [ptr, ec] = std::from_chars(file_name.data() + begin, last, version);
+    if (ec != std::errc{} || ptr != last)
+        return {};
     return version;
 }
 
@@ -258,40 +259,16 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
             "Temporary metadata file '{}' should not be used for reading. It is created during commit operation and should be ignored",
             path);
     }
-    String version_str;
-    /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
-    /// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs
-    /// write when committing a new metadata file).
-    if (file_name.starts_with('v'))
-    {
-        auto end_pos = file_name.find_first_of(".-");
-        if (end_pos == String::npos || end_pos <= 1)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin() + 1, file_name.begin() + end_pos);
-    }
-    /// <V>-<random-uuid>.metadata.json
-    else
-    {
-        auto dash_pos = file_name.find_first_of('-');
-        if (dash_pos == String::npos || dash_pos == 0)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin(), file_name.begin() + dash_pos);
-    }
-
-    if (!std::all_of(version_str.begin(), version_str.end(), isdigit))
+    auto version = tryParseMetadataFileVersion(file_name);
+    if (!version)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Expected `vN.metadata.json`, `vN-<uuid>.metadata.json`, or `N-<uuid>.metadata.json` where N is a version number",
+            "Bad metadata file name: '{}'. Expected `vN.metadata.json`, `vN-<uuid>.metadata.json`, or `N-<uuid>.metadata.json` "
+            "where N is a 32-bit version number",
             file_name);
 
     return MetadataFileWithInfo{
-        .version = parseMetadataVersion(version_str, file_name),
+        .version = *version,
         .path = path,
         .compression_method = getCompressionMethodFromMetadataFile(path)};
 }
@@ -509,12 +486,17 @@ bool tryWriteVersionHintFile(
         else if (!create)
             return true;
 
-        if (!version_hint_value.empty())
+        /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+        if (auto target = metadataPointerTargetName(version_hint_value))
         {
-            if (std::all_of(version_hint_value.begin(), version_hint_value.end(), isdigit))
-                old_version = parseMetadataVersion(version_hint_value, version_hint_value);
+            if (auto version = tryParseMetadataFileVersion(*target))
+                old_version = *version;
             else
-                old_version = getMetadataFileAndVersion(version_hint_value).version;
+                LOG_WARNING(
+                    getLogger("IcebergWrites"),
+                    "Version hint {} holds '{}', which names no metadata file version, so it is overwritten",
+                    storage_version_hint_path,
+                    version_hint_value);
         }
 
         /// second, let's check exit conditions on the hint's state
@@ -751,35 +733,22 @@ bool commitMetadataFile(
     /// The commit succeeded, so its files stay referenced even if advancing the version hint throws.
     commit_outcome_unknown = true;
     /// The version hint is not a part of the commit: if writing it fails, the next writer advances it.
-    if (!catalog_writes_metadata_file)
+    if (!catalog_writes_metadata_file
+        && !tryWriteVersionHintFile(
+            resolver,
+            metadata_file_info,
+            version_hint_path,
+            object_storage,
+            context,
+            create_version_hint,
+            /* assert_version_exactly */ false))
     {
-        bool version_hint_advanced = false;
-        String version_hint_error;
-        try
-        {
-            version_hint_advanced = tryWriteVersionHintFile(
-                resolver,
-                metadata_file_info,
-                version_hint_path,
-                object_storage,
-                context,
-                create_version_hint,
-                /* assert_version_exactly */ false);
-        }
-        catch (...)
-        {
-            LockMemoryExceptionInThread lock(VariableContext::Global);
-            version_hint_error = ". " + getCurrentExceptionMessage(/* with_stacktrace */ false);
-        }
-
-        if (!version_hint_advanced)
-            LOG_WARNING(
-                log,
-                "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
-                "until the hint is advanced{}",
-                metadata_file_info.path,
-                metadata_file_info.version,
-                version_hint_error);
+        LOG_WARNING(
+            log,
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
+            "until the next commit",
+            metadata_file_info.path,
+            metadata_file_info.version);
     }
     commit_outcome_unknown = false;
     LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
