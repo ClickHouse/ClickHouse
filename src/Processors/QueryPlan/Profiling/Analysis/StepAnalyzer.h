@@ -15,27 +15,20 @@ class IProcessor;
 /// The processors that ran one step.
 using StepProcessors = std::span<IProcessor * const>;
 
-/// Builds the raw report of one step from the processors that ran it. Counters that live in an
-/// object shared with the processors, such as an `IJoin`, are reached through a captured
-/// `shared_ptr` to it.
-using StepReporter = std::function<StepAnalysisReport(StepProcessors)>;
 
 struct StepStatsContext;
 
-/// One stage of a step's execution, as `getStepGroups` numbers them and `getStepGroupName` names
-/// them. Most steps have the single unnamed stage; a join has a build and a probe.
+/// Also known as step's stage of execution
+/// Example: build stage for joins
+///          probe stage for joins
 struct StepGroup
 {
     size_t id = 0;
     String name;
 };
 
-/// Shapes a step's raw report into its analysis, adding what the step itself knows -- a join's
-/// estimation and input columns, for instance -- to what was measured.
+using StepReporter = std::function<StepAnalysisReport(StepProcessors)>;
 using StepFinisher = std::function<AnalyzedStepData(const StepStatsContext &, StepAnalysisReport)>;
-
-/// The rows a join matched, read from its raw report and the rows it output. Branch costs are
-/// accumulated from these, so a step that sets this is a step that takes part in that pass.
 using JoinCardinalityReader = std::function<std::optional<UInt64>(const StepAnalysisReport &, UInt64)>;
 
 /// Analyses one step. Built by the step while the plan is alive, run after the plan is gone, so
@@ -54,25 +47,25 @@ struct StepAnalyzer
 
     /// The steps below this one: its own children, then the roots of the child plans it holds.
     /// Filled by the walk, which is the only thing that knows the shape.
+    /// KIRILL DELETE ME: do we actually need children for an analyzer?
     VectorWithMemoryTracking<String> children;
 
-    /// What the passes that run across steps need to know about this one.
-    ///
-    /// Joins of one cluster share their cost. Zero means the join belongs to no cluster.
+    /// Join reordering cluster id
+    /// KIRILL DELETE ME: I am not sure -- should we keep the information about cluster here? It is something join specific
     UInt64 cluster_id = 0;
     /// A set's builder and its consumers share one spill scope, and the total is attributed to
     /// the builder when there is one.
     bool is_creating_set = false;
 
-    /// Every step has at least the one unnamed stage.
     VectorWithMemoryTracking<StepGroup> groups{{}};
 
-    /// Empty when the step has nothing to report of its own.
+    /// Collects raw report from a step
     StepReporter reporter;
-
+    /// Transforms raw report into report with derived metrics
     StepFinisher finish;
 
     /// Set by joins only; its presence is what puts a step in the branch-cost phase.
+    /// KIRILL DELETE ME: Also I don't quite like it -- it is something join specific, not general
     JoinCardinalityReader join_cardinality;
 
     /// What a pass across steps asks of a step.
