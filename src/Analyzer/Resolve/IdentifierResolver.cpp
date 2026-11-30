@@ -513,6 +513,7 @@ static void checkAccessThroughAliasChain(
     const String & alias_name)
 {
     /// Each table decides a subcolumn by its column unless it has a grant or revoke on the subcolumn itself, as `read` does.
+    /// A `SHOW COLUMNS` grant on the exact subcolumn name counts too, as in `hasAccessToTableMetadata`.
     const auto & columns = storage_snapshot->metadata->getColumns();
     const auto is_visible = [&](const String & database, const String & table, const String & column_name)
     {
@@ -521,7 +522,9 @@ static void checkAccessThroughAliasChain(
                 || access_rights.isGranted(AccessType::SHOW_COLUMNS, database, table);
         const auto name = columns.getColumnNamesForSelectAccessCheck({column_name}, context, StorageID(database, table)).front();
         return access_rights.isGranted(AccessType::SELECT, database, table, name)
-            || access_rights.isGranted(AccessType::SHOW_COLUMNS, database, table, name);
+            || access_rights.isGranted(AccessType::SHOW_COLUMNS, database, table, name)
+            || (access_rights.isGranted(AccessType::SHOW_COLUMNS, database, table, column_name)
+                && !access_rights.isGrantedInherited(AccessType::SHOW_COLUMNS, database, table, column_name));
     };
 
     /// That column may differ from the one visible on the alias (an `ALIAS` column reads others).

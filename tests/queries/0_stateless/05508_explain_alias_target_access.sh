@@ -12,6 +12,7 @@ u_showcol="u_showcol_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_both="u_both_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_sub="u_sub_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_showsub="u_showsub_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_virt="u_virt_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_json="u_json_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_revoke="u_revoke_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -24,7 +25,7 @@ db_atomic="${CLICKHOUSE_DATABASE}_atomic"
 
 drop_users()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${u_alias}, ${u_col}, ${u_showcol}, ${u_both}, ${u_show}, ${u_sub}, ${u_virt}, ${u_json}, ${u_revoke}, ${u_computed}, ${u_bogus}, ${u_mvdef}, ${u_create}"
+    ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${u_alias}, ${u_col}, ${u_showcol}, ${u_both}, ${u_show}, ${u_sub}, ${u_showsub}, ${u_virt}, ${u_json}, ${u_revoke}, ${u_computed}, ${u_bogus}, ${u_mvdef}, ${u_create}"
 }
 
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${db_atomic}"
@@ -72,6 +73,10 @@ ${CLICKHOUSE_CLIENT} -m --query "
     CREATE USER ${u_sub} NOT IDENTIFIED;
     GRANT SELECT ON alias_t TO ${u_sub};
     GRANT SELECT(\`secret_column_2.null\`) ON hidden_target TO ${u_sub};
+
+    CREATE USER ${u_showsub} NOT IDENTIFIED;
+    GRANT SELECT ON alias_t TO ${u_showsub};
+    GRANT SHOW COLUMNS(\`secret_column_2.null\`) ON hidden_target TO ${u_showsub};
 
     CREATE USER ${u_virt} NOT IDENTIFIED;
     GRANT SELECT ON alias_t TO ${u_virt};
@@ -149,6 +154,7 @@ check_ok "$(as_user "${u_show}" "EXPLAIN QUERY TREE SELECT * FROM alias_t")"
 
 echo "-- grants on the alias and on a subcolumn or a virtual column of the target"
 as_user "${u_sub}" "SELECT secret_column_2.null FROM alias_t"
+check_ok "$(as_user "${u_showsub}" "EXPLAIN QUERY TREE SELECT * FROM alias_t")"
 as_user "${u_virt}" "SELECT notEmpty(_part) FROM alias_t"
 as_user "${u_json}" "SELECT secret_column_3.k FROM alias_t"
 as_user "${u_revoke}" "SELECT notEmpty(_part) FROM alias_t"
