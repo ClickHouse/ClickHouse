@@ -2,10 +2,16 @@
 dump rc=0
 replay rc=0
 re-dump equal
+SET data_type_default_nullable = 0;
+SET flatten_nested = 0;
 CREATE DATABASE d_a
 CREATE DATABASE d_b
 CREATE TABLE d_a.`.inner.fake`
+CREATE VIEW d_a.bad_merge
+CREATE VIEW d_a.bad_merge_pv
 CREATE TABLE d_a.kv
+CREATE TABLE d_a.loop
+CREATE TABLE d_a.nested
 CREATE TABLE d_a.rtgt
 CREATE TABLE d_a.tgt
 CREATE TABLE d_a.zzy_join
@@ -20,19 +26,29 @@ CREATE MATERIALIZED VIEW d_a.rmv
 CREATE TABLE d_a.uses_kv
 CREATE VIEW d_a.v1
 CREATE VIEW d_b.v
+CREATE DICTIONARY d_a.dict_where
 CREATE VIEW d_a.over_pv
 CREATE TABLE d_a.uses_dict
+CREATE TABLE d_a.uses_structure
 CREATE VIEW d_a.v0
+CREATE MATERIALIZED VIEW d_a.a_mv
+CREATE DICTIONARY d_a.dict_query
+CREATE MATERIALIZED VIEW d_a.mv_merge_db
+CREATE MATERIALIZED VIEW d_a.mv_merge_re
+Warning: d_a.dict_query may depend on default.v0, which is outside the dumped database(s).
 Warning: d_a.uses_kv may depend on default.kv, which is outside the dumped database(s).
 Warning: d_a.rmv runs as definer user default, which the dump does not create; create it before replaying.
 Warning: d_a.over_pv has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.
 Warning: re-run with a session allowed to see secrets to dump those objects faithfully.
 refreshable view dumped with EMPTY: 1
 rows in its target after replay: 0
---- settings that reshape results leave the dump unchanged
+--- session settings that shape or limit results leave the dump unchanged
 --limit=1: same
 --format=Null: same
 --additional_result_filter=0: same
+--max_result_rows=1: same
+--use_query_cache=1: same
+--max_query_size=250: same
 --- selectors
 CREATE DATABASE `d_x,y`
 Warning: d_b.v may depend on d_a.zzz_src, which is outside the dumped database(s).
@@ -52,6 +68,8 @@ Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'. (BA
 rc=36
 Option '--dump-schema' cannot be combined with '--query' or '--queries-file'. (BAD_ARGUMENTS)
 rc=36
+Option '--dump-schema-dir' needs a directory. (BAD_ARGUMENTS)
+rc=36
 --- a cycle through remote() is written last, with a warning
 dump rc=0
 replay rc=0
@@ -64,4 +82,17 @@ CREATE VIEW d_c.v2
 Warning: cyclic dependencies between dumped objects: d_c.v1, d_c.a3, d_c.v2; they are written last and may fail to replay.
 --- an object naming the UUID-named inner table of a materialized view is refused
 Cannot dump d_u.reads_inner for --dump-schema: it references d_u.`.inner_id.UUID`, the generated inner storage of d_u.mv, and that name embeds a UUID which will not match the object recreated on replay. Reference the owning object instead. (NOT_IMPLEMENTED)
+rc=48
+--- a table named like a TimeSeries helper that its table does not have is dumped
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_t
+CREATE TABLE d_t.`.inner_id.timeranges.UUID`
+CREATE TABLE d_t.ts
+--- a user granted only on its databases
+rc=0
+CREATE DATABASE d_p
+CREATE TABLE d_p.t
+Cannot dump for --dump-schema: the server returned an empty CREATE for d_e.t (missing SHOW grants?). (NOT_IMPLEMENTED)
 rc=48

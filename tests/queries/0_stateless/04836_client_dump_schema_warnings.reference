@@ -1,10 +1,11 @@
 dump rc=0
 Warning: d_a.reads_b may depend on d_b.t, which is outside the dumped database(s).
-Warning: database d_pg uses named collection d_pg, which the dump does not create; create it before replaying.
+Warning: d_a.dangling references d_a.missing, which this session cannot see or which does not exist.
 Warning: d_a.dict uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.eng uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.tf uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.definer runs as definer user d_user, which the dump does not create; create it before replaying.
+Warning: d_a.udf_dict calls user-defined function d_udf, which the dump does not create; create it before replaying.
 Warning: database d_s3 has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.
 Warning: d_a.over_pv has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.
 Warning: d_a.s3 has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.

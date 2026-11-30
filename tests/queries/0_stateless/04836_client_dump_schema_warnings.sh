@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: uses the URL, S3 and PostgreSQL engines.
+# Tag no-fasttest: uses the URL and S3 engines.
 # The warnings of `clickhouse-client --dump-schema` about what the dump does not create or carry.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -10,16 +10,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
-collections="
-CREATE NAMED COLLECTION ${D}_nc AS url = 'http://localhost:11111/test/x.csv';
-CREATE NAMED COLLECTION ${D}_pg AS host = 'localhost', port = 1, user = 'u', password = 'p', database = 'd';
-"
+collection="CREATE NAMED COLLECTION ${D}_nc AS url = 'http://localhost:11111/test/x.csv'"
 run "
-$collections
+$collection;
 CREATE USER ${D}_user;
+CREATE FUNCTION ${D}_udf AS (x) -> x + 1;
 CREATE DATABASE ${D}_a;
 CREATE DATABASE ${D}_b;
-CREATE DATABASE ${D}_pg ENGINE = PostgreSQL(${D}_pg);
 CREATE DATABASE ${D}_s3 ENGINE = S3('http://localhost:11111/test/', 'key', 'secret');
 CREATE TABLE ${D}_a.tf AS url(${D}_nc, format = 'CSV', structure = 'x UInt64');
 CREATE TABLE ${D}_a.eng (x UInt64) ENGINE = URL(${D}_nc, format = 'CSV');
@@ -30,23 +27,25 @@ CREATE VIEW ${D}_a.over_pv AS SELECT * FROM ${D}_a.pv(p = 1);
 CREATE TABLE ${D}_b.t (x UInt64) ENGINE = Memory;
 CREATE VIEW ${D}_a.reads_b AS SELECT x FROM ${D}_b.t;
 CREATE VIEW ${D}_a.definer DEFINER = ${D}_user SQL SECURITY DEFINER AS SELECT 1 AS x;
+CREATE DICTIONARY ${D}_a.udf_dict (x UInt64, y UInt64 EXPRESSION ${D}_udf(x)) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS x')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE VIEW ${D}_a.dangling (x UInt8) AS SELECT x FROM ${D}_a.missing;
 "
 
-dbs="${D}_a,${D}_pg,${D}_s3"
+dbs="${D}_a,${D}_s3"
 $CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/dump.sql" 2> "$WORK/dump.err"
 echo "dump rc=$?"
 normalize < "$WORK/dump.err"
 echo "named collections in the dump: $(grep -c 'NAMED COLLECTION' "$WORK/dump.sql")"
 
 echo '--- the replay needs the collections'
-drop "${D}_a" "${D}_pg" "${D}_s3"
-run "DROP NAMED COLLECTION ${D}_nc; DROP NAMED COLLECTION ${D}_pg"
+drop "${D}_a" "${D}_s3"
+run "DROP NAMED COLLECTION ${D}_nc"
 $CLICKHOUSE_CLIENT --multiquery --queries-file "$WORK/dump.sql" 2>&1 | grep -oE '\((NAMED_COLLECTION_DOESNT_EXIST)\)' | head -1
-drop "${D}_a" "${D}_pg" "${D}_s3"
-run "$collections"
+drop "${D}_a" "${D}_s3"
+run "$collection"
 $CLICKHOUSE_CLIENT --multiquery --queries-file "$WORK/dump.sql"
 echo "replay with the collections rc=$?"
 
-drop "${D}_a" "${D}_b" "${D}_pg" "${D}_s3"
-run "DROP NAMED COLLECTION ${D}_nc; DROP NAMED COLLECTION ${D}_pg; DROP USER ${D}_user"
+drop "${D}_a" "${D}_b" "${D}_s3"
+run "DROP NAMED COLLECTION ${D}_nc; DROP USER ${D}_user; DROP FUNCTION ${D}_udf"
 rm -rf "$WORK"

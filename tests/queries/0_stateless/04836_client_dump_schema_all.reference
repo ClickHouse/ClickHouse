@@ -1,0 +1,4 @@
+rc=0
+CREATE DATABASE d_a
+CREATE TABLE d_a.t
+default: 0

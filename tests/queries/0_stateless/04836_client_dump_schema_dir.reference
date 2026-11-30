@@ -15,12 +15,19 @@ d_o.sql:
 CREATE DATABASE d_o
 d_b.sql:
 CREATE DATABASE d_b
+CREATE MATERIALIZED VIEW d_b.mv
 CREATE VIEW d_b.v
---- stdout writes an Overlay after its source
+--- stdout writes an Overlay after its source, and a reader of the Overlay after the source table
 CREATE DATABASE d_a
 CREATE DATABASE d_b
 CREATE DATABASE d_z
 CREATE DATABASE d_o
+CREATE TABLE d_a.tgt
+CREATE TABLE d_z.t
+CREATE MATERIALIZED VIEW d_a.mv
+CREATE MATERIALIZED VIEW d_b.mv
+CREATE VIEW d_b.v
+replay rc=0
 --- replaying the files in that order gives the same dump
 equal
 --- a cycle between databases is refused in dir mode only
@@ -30,7 +37,3 @@ Warning: cyclic dependencies between dumped objects: d_c1.v, d_c2.v; they are wr
 --- a file that cannot be opened
 Cannot open WORK/bad/d_z.sql for writing. (CANNOT_OPEN_FILE)
 rc=76
---- every database except the excluded ones
-rc=0
-test databases: 6
-default: 0
