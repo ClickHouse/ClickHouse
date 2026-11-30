@@ -220,8 +220,25 @@ static void applyCurrentTimeOrderToAggregation(QueryPlan::Node & node, Aggregati
         if (used_keys.emplace(key).second)
             group_by_sort_description.push_back(SortColumnDescription(key));
 
+    const bool unbounded_input = readsStream(node);
+
+    /// If the order does not cover all the keys, `AggregatingInOrderTransform` keeps the groups of the other keys
+    /// of the current order key in a hash table, which checks neither `max_rows_to_group_by` nor the threshold of
+    /// the external aggregation. Do not bypass the limit on the number of groups when exceeding it throws an exception
+    /// or stops the query. With `group_by_overflow_mode = 'any'` (also set by the planner for `GROUP BY ... LIMIT`)
+    /// any subset of the groups is a correct result, and every group emitted in order is exact. For a bounded input
+    /// do not lose the spilling to disk of the usual aggregation either. For an unbounded input the aggregation in
+    /// order is the only way to execute the query, and the groups of a single value of the time are kept in memory.
+    if (order.size() < params.keys.size())
+    {
+        if (params.max_rows_to_group_by && params.group_by_overflow_mode != OverflowMode::ANY)
+            return;
+        if (!unbounded_input && params.max_bytes_before_external_group_by)
+            return;
+    }
+
     aggregating_step.applyOrder(std::move(order), std::move(group_by_sort_description));
-    aggregating_step.enableFlushOnOrderKeyChange(readsStream(node));
+    aggregating_step.enableFlushOnOrderKeyChange(unbounded_input);
 }
 
 /// Whether `step` is a join that emits the rows of its probe side (`children.front()`) in their

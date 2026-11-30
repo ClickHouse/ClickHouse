@@ -2,6 +2,8 @@
 
 SET enable_analyzer = 1;
 SET optimize_aggregation_in_order_by_current_time = 1;
+-- The aggregation in order is not used with other keys if the external aggregation is enabled, see below.
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
 SELECT '-- plain';
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM numbers(10) GROUP BY t)
@@ -53,3 +55,19 @@ SELECT count() FROM (SELECT nowInBlock() AS t, count() FROM system.numbers_mt GR
 SETTINGS max_threads = 4, max_execution_time = 300, max_rows_to_read = 0, max_bytes_to_read = 0;
 SELECT count() FROM (SELECT nowInBlock() AS t, number % 10 AS k, count() FROM system.numbers_mt GROUP BY t, k LIMIT 10)
 SETTINGS max_threads = 4, max_execution_time = 300, max_rows_to_read = 0, max_bytes_to_read = 0;
+
+SELECT '-- limits with other keys';
+-- The groups of other keys are kept in a hash table that checks neither `max_rows_to_group_by` nor the threshold
+-- of the external aggregation, so the aggregation in order is not used if they are set.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, number AS k, count() FROM numbers(10) GROUP BY t, k SETTINGS max_rows_to_group_by = 1)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (SELECT nowInBlock() AS t, number, count() FROM numbers(10) GROUP BY t, number)
+SETTINGS max_rows_to_group_by = 1, max_block_size = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
+-- With `group_by_overflow_mode = 'any'` any subset of the groups is a correct result.
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, number AS k, count() FROM numbers(10) GROUP BY t, k SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'any')
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, number AS k, count() FROM numbers(10) GROUP BY t, k SETTINGS max_bytes_before_external_group_by = 10000000)
+WHERE explain ILIKE '%Order:%';
+-- Only the time as the key keeps a single group at a time.
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM numbers(10) GROUP BY t SETTINGS max_bytes_before_external_group_by = 10000000)
+WHERE explain ILIKE '%Order:%';

@@ -22,3 +22,8 @@ Order: nowInBlock() ASC
 1
 1
 10
+-- limits with other keys
+0
+Order: nowInBlock() ASC
+0
+Order: nowInBlock() ASC
