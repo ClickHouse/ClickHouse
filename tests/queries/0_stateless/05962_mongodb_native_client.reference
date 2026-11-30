@@ -70,37 +70,59 @@ undefined:
 number_as_string:     0
 missing:              ᴺᵁᴸᴸ
 missing_with_default: 0
-{"server": "standalone", "command": {"find": "types", "filter": {}, "projection": {"_id": 1, "double": 1, "string": 1, "document": 1, "array": 1, "nested_array": 1, "strings": 1, "binary": 1, "uuid": 1, "bool": 1, "date": 1, "nothing": 1, "int32": 1, "int64": 1, "decimal": 1, "timestamp": 1, "regex": 1, "undefined": 1, "number_as_string": 1, "missing": 1, "missing_with_default": 1}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "types", "filter": {}, "projection": {"_id": 1, "double": 1, "string": 1, "document": 1, "array": 1, "nested_array": 1, "strings": 1, "binary": 1, "uuid": 1, "bool": 1, "date": 1, "nothing": 1, "int32": 1, "int64": 1, "decimal": 1, "timestamp": 1, "regex": 1, "undefined": 1, "number_as_string": 1, "missing": 1, "missing_with_default": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- A value of another type is an error
 TYPE_MISMATCH
 TYPE_MISMATCH
 TYPE_MISMATCH
 TYPE_MISMATCH
 VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
 1e300
+1000000000000000019884624838656	-1000000000000000019884624838656	0	[1000000000000000019884624838656,2]
 --- A cursor with several batches
 10	45	row 0	row 9
-{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1, "s": 1}, "$db": "db"}}
-{"server": "standalone", "command": {"getMore": {"$numberLong": "1001"}, "collection": "numbers", "$db": "db"}}
-{"server": "standalone", "command": {"getMore": {"$numberLong": "1002"}, "collection": "numbers", "$db": "db"}}
-{"server": "standalone", "command": {"getMore": {"$numberLong": "1003"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1, "s": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1001"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1002"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1003"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
 0
 --- A cursor that is not read to the end is closed
 0
 1
-{"server": "standalone", "command": {"killCursors": "numbers", "cursors": [{"$numberLong": "<cursor>"}], "$db": "db"}}
+{"server": "standalone", "command": {"killCursors": "numbers", "cursors": [{"$numberLong": "<cursor>"}], "lsid": {"id": "<session>"}, "$db": "db"}}
 --- The query that is pushed down
 9
 8
 7
-{"server": "standalone", "command": {"find": "numbers", "filter": {"$and": [{"x": {"$gte": 3}}, {"s": {"$ne": "row 5"}}]}, "projection": {"x": 1, "s": 1}, "sort": {"x": -1}, "limit": {"$numberLong": "3"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "numbers", "filter": {"$and": [{"x": {"$gte": 3}}, {"s": {"$ne": "row 5"}}]}, "projection": {"x": 1, "s": 1}, "sort": {"x": -1}, "limit": {"$numberLong": "3"}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- Dictionaries
 value 3	40	
 value 2
 value 1
-{"server": "standalone", "command": {"find": "dictionary", "filter": {}, "$db": "db"}}
-{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "2"}]}}, "$db": "db"}}
-{"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "10"}}]}]}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "2"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "10"}}]}]}, "lsid": {"id": "<session>"}, "$db": "db"}}
+--- A logical session: the cursor is continued in the session it was opened in, then the session is ended
+10
+{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1001"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1002"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1003"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"endSessions": [{"id": "<session>"}], "$db": "admin"}}
+--- A server without sessions
+10
+0
+{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1004"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1005"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1006"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"find": "empty", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"endSessions": [{"id": "<session>"}], "$db": "admin"}}
 --- Authentication
 10
 10
@@ -124,38 +146,43 @@ MONGODB_ERROR
 NOT_IMPLEMENTED
 --- A replica set: the primary is found through the secondary
 10
-{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$db": "db"}}
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- A replica set: an unreachable server in the list
 10
-{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$db": "db"}}
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- A replica set: reading from the secondary
 10
-{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondary"}, "$db": "db"}}
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondary"}, "$db": "db"}}
 --- A replica set: tags
 10
-{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "nearest", "tags": [{"role": "missing"}, {"role": "primary"}]}, "$db": "db"}}
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "nearest", "tags": [{"role": "missing"}, {"role": "primary"}]}, "$db": "db"}}
 --- A replica set: no secondary has the tag, so the primary is used
 10
-{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "tags": [{"role": "nothing"}]}, "$db": "db"}}
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "tags": [{"role": "nothing"}]}, "$db": "db"}}
 --- A replica set: the secondary is too stale (the lag of 100 seconds plus the heartbeat interval of 60 seconds)
 10
-{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
 --- A replica set: the secondary is fresh enough for a larger bound or a shorter heartbeat interval
 10
-{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "200"}}, "$db": "db"}}
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "200"}}, "$db": "db"}}
 10
-{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+--- A replica set: every server of the connection string is asked, however little time there is for the search
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- A replica set: a direct connection to the secondary
 10
-{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "primaryPreferred"}, "$db": "db"}}
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "primaryPreferred"}, "$db": "db"}}
 --- A replica set: no suitable server
 ALL_CONNECTION_TRIES_FAILED
 ALL_CONNECTION_TRIES_FAILED
 BAD_ARGUMENTS
 BAD_ARGUMENTS
+--- A replica set with a former primary that still says that it is the primary: the one of the later election is used
+15 "server": "primary"
 --- A sharded cluster: the router gets the read preference
 10
-{"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+{"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
 ALL_CONNECTION_TRIES_FAILED
 --- What this client does not support
 NOT_IMPLEMENTED
@@ -167,6 +194,9 @@ BAD_ARGUMENTS
 ALL_CONNECTION_TRIES_FAILED
 ALL_CONNECTION_TRIES_FAILED
 the search is stopped after 100 servers
+--- The handshake is not allowed to have long lists and names
+The handshake has a host name of 2006 bytes
+The handshake lists more than 100 tags
 --- Replies that a real server does not send
 server_error: MONGODB_ERROR
 malformed_document: MONGODB_ERROR
@@ -176,6 +206,7 @@ malformed_field: INCORRECT_DATA
 deeply_nested: TOO_DEEP_RECURSION
 no_cursor: MONGODB_ERROR
 wrong_response_to: MONGODB_ERROR
+unknown_flag: MONGODB_ERROR
 huge_message: MONGODB_ERROR
 negative_size: MONGODB_ERROR
 truncated_message: CANNOT_READ_ALL_DATA

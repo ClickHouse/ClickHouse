@@ -22,7 +22,10 @@
 #    include <Poco/Net/Context.h>
 #    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SecureStreamSocket.h>
+#    include <base/scope_guard.h>
+#    include <openssl/ocsp.h>
 #    include <openssl/ssl.h>
+#    include <openssl/x509v3.h>
 #endif
 
 #include <zstd.h>
@@ -36,6 +39,7 @@ namespace ErrorCodes
     extern const int MONGODB_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
 #if USE_SSL
     extern const int OPENSSL_ERROR;
@@ -88,9 +92,18 @@ constexpr size_t max_replica_set_members = 100;
 /// directions. It is far beyond any real date, and lets the dates be subtracted without an overflow.
 constexpr Int64 max_last_write_date = 1LL << 60;
 
-/// The flags of `OP_MSG`.
+/// The flags of `OP_MSG`. The lower 16 bits are required: a message with an unknown one must be refused.
 constexpr UInt32 msg_flag_checksum_present = 1 << 0;
 constexpr UInt32 msg_flag_more_to_come = 1 << 1;
+constexpr UInt32 msg_required_flags = 0xFFFF;
+
+/// The reply to the handshake has a few short names: of the replica set, of its members and their tags,
+/// of compressors and of authentication mechanisms. A longer list or name is refused before it is copied.
+constexpr size_t max_handshake_list_size = 100;
+constexpr size_t max_handshake_string_size = 1024;
+
+/// How much of what a server says gets into the text of an exception.
+constexpr size_t max_server_message_size = 4096;
 
 /// The flag of `OP_QUERY` that lets a secondary answer.
 constexpr Int32 query_flag_secondary_ok = 1 << 2;
@@ -163,14 +176,31 @@ Int32 getInt32(const BSON::Element & element)
     return static_cast<Int32>(value);
 }
 
-Strings getStrings(const BSON::Element & element)
+/// A name from the reply to the handshake.
+std::string_view getShortString(const BSON::Element & element, std::string_view what)
+{
+    const std::string_view value = element.getString();
+    if (value.size() > max_handshake_string_size)
+        throw Exception(
+            ErrorCodes::MONGODB_ERROR, "The handshake has {} of {} bytes, which is longer than {} bytes",
+            what, value.size(), max_handshake_string_size);
+    return value;
+}
+
+/// A list of names from the reply to the handshake.
+Strings getShortStrings(const BSON::Element & element, std::string_view what)
 {
     Strings res;
     if (element.type() != BSONType::ARRAY)
         return res;
     for (const auto & item : element.getArray())
-        if (item.type() == BSONType::STRING)
-            res.emplace_back(item.getString());
+    {
+        if (item.type() != BSONType::STRING)
+            continue;
+        if (res.size() >= max_handshake_list_size)
+            throw Exception(ErrorCodes::MONGODB_ERROR, "The handshake lists more than {} {}s", max_handshake_list_size, what);
+        res.emplace_back(getShortString(item, what));
+    }
     return res;
 }
 
@@ -188,6 +218,131 @@ int verifyCertificate(int ok, X509_STORE_CTX * store)
         }
     }
     return ok;
+}
+
+/// Why the last check of the revocation status in this thread has failed, for the message of the exception:
+/// OpenSSL only lets the callback say that the handshake has to fail.
+thread_local String certificate_status_failure;
+
+/// The accessors of the typed stacks of OpenSSL are macros over helpers that are marked as unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+
+/// Whether the certificate requires the server to send its revocation status with the handshake
+/// (the "must staple" extension, RFC 7633: the TLS feature `status_request`).
+bool requiresStapledStatus(X509 * certificate)
+{
+    static constexpr Int64 status_request = 5;
+
+    auto * features = static_cast<TLS_FEATURE *>(X509_get_ext_d2i(certificate, NID_tlsfeature, nullptr, nullptr));
+    if (!features)
+        return false;
+    SCOPE_EXIT({ TLS_FEATURE_free(features); });
+
+    for (int i = 0; i < sk_ASN1_INTEGER_num(features); ++i)
+        if (ASN1_INTEGER_get(sk_ASN1_INTEGER_value(features, i)) == status_request)
+            return true;
+    return false;
+}
+
+/// OpenSSL calls it when the chain of certificates of the server is verified, with the revocation status
+/// of its certificate (an OCSP response), if the server has sent ("stapled") one. A status that says that
+/// the certificate is revoked, or a status that cannot be trusted, fails the handshake, as it did with
+/// the official driver. Unlike that driver, the responder of the certificate authority is not asked
+/// when the server sends no status.
+/// Returns 1 to go on and 0 to fail the handshake.
+int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
+{
+    /// How far the clock of the responder can be off.
+    static constexpr Int64 max_clock_skew_seconds = 300;
+
+    certificate_status_failure.clear();
+    auto fail = [](std::string_view reason)
+    {
+        certificate_status_failure = reason;
+        return 0;
+    };
+
+    X509 * certificate = SSL_get0_peer_certificate(ssl);
+    if (!certificate)
+        return fail("the server has not sent a certificate");
+
+    const unsigned char * response_data = nullptr;
+    const auto response_size = SSL_get_tlsext_status_ocsp_resp(ssl, &response_data);
+    if (!response_data || response_size <= 0)
+    {
+        if (requiresStapledStatus(certificate))
+            return fail("the certificate requires the server to send its revocation status, and the server has not sent it");
+        return 1;
+    }
+
+    OCSP_RESPONSE * response = d2i_OCSP_RESPONSE(nullptr, &response_data, response_size);
+    if (!response)
+        return fail("the revocation status of the certificate cannot be parsed");
+    SCOPE_EXIT({ OCSP_RESPONSE_free(response); });
+
+    if (OCSP_response_status(response) != OCSP_RESPONSE_STATUS_SUCCESSFUL)
+        return fail("the responder has failed to tell the revocation status of the certificate");
+
+    OCSP_BASICRESP * basic_response = OCSP_response_get1_basic(response);
+    if (!basic_response)
+        return fail("the revocation status of the certificate cannot be parsed");
+    SCOPE_EXIT({ OCSP_BASICRESP_free(basic_response); });
+
+    /// The chain is verified by this time, so a signer from it is trusted.
+    STACK_OF(X509) * chain = SSL_get0_verified_chain(ssl);
+    if (!chain)
+        return fail("the chain of certificates of the server is not verified");
+
+    X509_STORE * store = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(ssl));
+    if (OCSP_basic_verify(basic_response, chain, store, OCSP_TRUSTOTHER) != 1)
+        return fail("the revocation status of the certificate is not signed by a trusted responder");
+
+    X509 * issuer = nullptr;
+    for (int i = 0; i < sk_X509_num(chain); ++i)
+    {
+        X509 * candidate = sk_X509_value(chain, i);
+        if (X509_check_issued(candidate, certificate) == X509_V_OK)
+        {
+            issuer = candidate;
+            break;
+        }
+    }
+    if (!issuer)
+        return fail("the issuer of the certificate is not in the chain of certificates of the server");
+
+    /// The identifier is a key for the lookup in the response, hence SHA-1, as RFC 5019 prescribes.
+    OCSP_CERTID * certificate_id = OCSP_cert_to_id(nullptr, certificate, issuer);
+    if (!certificate_id)
+        return fail("cannot identify the certificate for the lookup of its revocation status");
+    SCOPE_EXIT({ OCSP_CERTID_free(certificate_id); });
+
+    int status = V_OCSP_CERTSTATUS_UNKNOWN;
+    int reason = 0;
+    ASN1_GENERALIZEDTIME * revocation_time = nullptr;
+    ASN1_GENERALIZEDTIME * this_update = nullptr;
+    ASN1_GENERALIZEDTIME * next_update = nullptr;
+    if (OCSP_resp_find_status(basic_response, certificate_id, &status, &reason, &revocation_time, &this_update, &next_update) != 1)
+        return fail("the revocation status that the server has sent is about another certificate");
+
+    if (OCSP_check_validity(this_update, next_update, max_clock_skew_seconds, -1) != 1)
+        return fail("the revocation status of the certificate is outdated");
+
+    if (status == V_OCSP_CERTSTATUS_REVOKED)
+        return fail("the certificate is revoked");
+
+    /// A responder that does not know the certificate says nothing against it.
+    return 1;
+}
+
+#pragma clang diagnostic pop
+
+/// Whether the certificate is issued for the host: for its name or for its IP address.
+/// A wildcard has to be a whole label of the name.
+bool isCertificateForHost(X509 * certificate, const String & host)
+{
+    return X509_check_host(certificate, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1
+        || X509_check_ip_asc(certificate, host.c_str(), 0) == 1;
 }
 #endif
 
@@ -241,14 +396,32 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
 
     auto res = std::make_shared<TLSContext>();
     res->context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, params);
-    /// Checks that the certificate is issued for the host name.
-    res->context->enableExtendedCertificateVerification(!uri.tls_allow_invalid_certificates && !uri.tls_allow_invalid_hostnames);
+    /// The host name is checked by the connection itself after the handshake (see `Connection::connect`):
+    /// the context would skip this check when it does not verify the chain of certificates, while
+    /// `tlsAllowInvalidCertificates` and `tlsAllowInvalidHostnames` are independent.
+    res->context->enableExtendedCertificateVerification(false);
 
     /// The context asks the certificate handler of the server configuration (`openSSL.client.invalidCertificateHandler`)
     /// whether to accept a certificate that failed the verification. For MongoDB only the options of the
     /// connection string decide that, as it was with the official driver.
     if (!uri.tls_allow_invalid_certificates)
-        SSL_CTX_set_verify(res->context->sslContext(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verifyCertificate);
+    {
+        SSL_CTX * ssl_context = res->context->sslContext();
+        SSL_CTX_set_verify(ssl_context, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verifyCertificate);
+
+        /// Ask the server for the revocation status of its certificate and check what it sends.
+        if (!uri.tls_disable_certificate_revocation_check)
+        {
+            if (SSL_CTX_set_tlsext_status_type(ssl_context, TLSEXT_STATUSTYPE_ocsp) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot ask MongoDB servers for the revocation status of their certificates: {}", getOpenSSLErrors());
+
+            /// The macro of OpenSSL passes the callback through a pointer to a function of another type.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-strict"
+            SSL_CTX_set_tlsext_status_cb(ssl_context, verifyCertificateStatus);
+#pragma clang diagnostic pop
+        }
+    }
 
     if (!uri.tls_certificate_key_file.empty())
     {
@@ -326,7 +499,7 @@ void Connection::connect()
         {
             auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(tls_context->context);
             secure_socket->setPeerHostName(address.host);
-            /// The handshake is postponed until the first write, which is bounded by a timeout.
+            /// The handshake is made below, when it is bounded by a timeout.
             secure_socket->setLazyHandshake(true);
             return secure_socket;
         }
@@ -370,6 +543,40 @@ void Connection::connect()
     socket->setReceiveTimeout(connect_timeout);
     socket->setSendTimeout(connect_timeout);
     socket->setNoDelay(true);
+
+#if USE_SSL
+    if (tls_context)
+    {
+        auto & secure_socket = static_cast<Poco::Net::SecureStreamSocket &>(*socket);
+        try
+        {
+            certificate_status_failure.clear();
+            secure_socket.completeHandshake();
+        }
+        catch (const Poco::TimeoutException &)
+        {
+            throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout of the TLS handshake with MongoDB server {}", address.toString());
+        }
+        catch (const Poco::Exception & e)
+        {
+            throw NetException(
+                ErrorCodes::NETWORK_ERROR, "The TLS handshake with MongoDB server {} has failed: {}{}", address.toString(), e.displayText(),
+                certificate_status_failure.empty() ? "" : " (" + certificate_status_failure + ")");
+        }
+
+        /// Nothing is sent to a server whose certificate is issued for another host,
+        /// whether the chain of certificates is verified or not.
+        if (!uri.tls_allow_invalid_hostnames)
+        {
+            X509 * certificate = secure_socket.peerCertificate();
+            SCOPE_EXIT({ X509_free(certificate); });
+            if (!certificate || !isCertificateForHost(certificate, address.host))
+                throw NetException(
+                    ErrorCodes::NETWORK_ERROR, "The certificate of MongoDB server {} is not issued for the host {}",
+                    address.toString(), address.host);
+        }
+    }
+#endif
 
     in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
     out = std::make_unique<WriteBufferFromPocoSocket>(*socket);
@@ -420,9 +627,9 @@ void Connection::handshake()
     {
         String message = "no details";
         if (const auto errmsg = reply.find("errmsg"); errmsg && errmsg->type() == BSONType::STRING)
-            message = errmsg->getString();
+            message = shortenMessage(errmsg->getString());
         else if (const auto err = reply.find("$err"); err && err->type() == BSONType::STRING)
-            message = err->getString();
+            message = shortenMessage(err->getString());
         throw Exception(ErrorCodes::MONGODB_ERROR, "MongoDB server {} refused the handshake: {}", address.toString(), message);
     }
 
@@ -465,9 +672,15 @@ void Connection::parseHello(const BSON::Document & reply)
 
     auto add_hosts = [&](const BSON::Element & element)
     {
-        for (const auto & host : getStrings(element))
+        if (element.type() != BSONType::ARRAY)
+            return;
+
+        for (const auto & host : element.getArray())
         {
-            auto parsed = HostAndPort::parse(host);
+            if (host.type() != BSONType::STRING)
+                continue;
+
+            auto parsed = HostAndPort::parse(getShortString(host, "a host name"));
             if (std::find(description.hosts.begin(), description.hosts.end(), parsed) != description.hosts.end())
                 continue;
 
@@ -498,18 +711,33 @@ void Connection::parseHello(const BSON::Document & reply)
         else if (name == "serviceId")
             has_service_id = true;
         else if (name == "setName" && element.type() == BSONType::STRING)
-            description.set_name = element.getString();
+            description.set_name = getShortString(element, "a name of a replica set");
+        else if (name == "setVersion" && element.isNumber())
+            description.set_version = element.getNumberAsInt64();
+        else if (name == "electionId" && element.type() == BSONType::OBJECT_ID)
+            description.election_id = element.getObjectId();
+        else if (name == "logicalSessionTimeoutMinutes")
+            description.has_sessions = element.isNumber();
         else if (name == "hosts" || name == "passives")
             add_hosts(element);
         else if (name == "primary" && element.type() == BSONType::STRING)
-            description.primary = HostAndPort::parse(element.getString());
+            description.primary = HostAndPort::parse(getShortString(element, "a host name"));
         else if (name == "me" && element.type() == BSONType::STRING)
-            description.me = HostAndPort::parse(element.getString());
+            description.me = HostAndPort::parse(getShortString(element, "a host name"));
         else if (name == "tags" && element.type() == BSONType::DOCUMENT)
         {
             for (const auto & tag : element.getDocument())
-                if (tag.type() == BSONType::STRING)
-                    description.tags.emplace_back(tag.name(), tag.getString());
+            {
+                if (tag.type() != BSONType::STRING)
+                    continue;
+                if (description.tags.size() >= max_handshake_list_size)
+                    throw Exception(ErrorCodes::MONGODB_ERROR, "The handshake lists more than {} tags", max_handshake_list_size);
+                if (tag.name().size() > max_handshake_string_size)
+                    throw Exception(
+                        ErrorCodes::MONGODB_ERROR, "The handshake has a name of a tag of {} bytes, which is longer than {} bytes",
+                        tag.name().size(), max_handshake_string_size);
+                description.tags.emplace_back(tag.name(), getShortString(tag, "a value of a tag"));
+            }
         }
         else if (name == "lastWrite" && element.type() == BSONType::DOCUMENT)
         {
@@ -527,9 +755,9 @@ void Connection::parseHello(const BSON::Document & reply)
         else if (name == "maxWriteBatchSize")
             description.max_write_batch_size = getInt32(element);
         else if (name == "compression")
-            server_compressors = getStrings(element);
+            server_compressors = getShortStrings(element, "compressor");
         else if (name == "saslSupportedMechs")
-            description.sasl_supported_mechanisms = getStrings(element);
+            description.sasl_supported_mechanisms = getShortStrings(element, "authentication mechanism");
     }
 
     if (description.max_bson_object_size <= 0 || description.max_message_size <= 0 || description.max_write_batch_size <= 0)
@@ -632,11 +860,11 @@ void Connection::checkReply(const BSON::Document & reply, std::string_view comma
 
     String message = "no details";
     if (const auto errmsg = reply.find("errmsg"); errmsg && errmsg->type() == BSONType::STRING)
-        message = errmsg->getString();
+        message = shortenMessage(errmsg->getString());
 
     String code;
     if (const auto code_name = reply.find("codeName"); code_name && code_name->type() == BSONType::STRING)
-        code = code_name->getString();
+        code = shortenMessage(code_name->getString());
     if (const auto code_number = reply.find("code"); code_number && code_number->isNumber())
         code = code.empty() ? fmt::format("{}", code_number->getNumberAsInt64()) : fmt::format("{}, {}", code_number->getNumberAsInt64(), code);
 
@@ -644,6 +872,13 @@ void Connection::checkReply(const BSON::Document & reply, std::string_view comma
         ErrorCodes::MONGODB_ERROR,
         "MongoDB server {} failed to run the command '{}': {}{}",
         address.toString(), command_name, message, code.empty() ? "" : " (code " + code + ")");
+}
+
+String Connection::shortenMessage(std::string_view text)
+{
+    if (text.size() <= max_server_message_size)
+        return String(text);
+    return fmt::format("{}... ({} bytes in total)", text.substr(0, max_server_message_size), text.size());
 }
 
 void Connection::setSocketTimeout(Int32 timeout_ms)
@@ -806,6 +1041,8 @@ BSON::Document Connection::receiveReply(Int32 request_id)
         const UInt32 flags = unalignedLoadLittleEndian<UInt32>(payload.data());
         if (flags & msg_flag_more_to_come)
             throw_malformed("the server streams replies, which was not requested");
+        if (flags & msg_required_flags & ~(msg_flag_checksum_present | msg_flag_more_to_come))
+            throw_malformed(fmt::format("the message has unknown required flags: {:#x}", flags));
 
         /// The sections are followed by an optional checksum.
         size_t end = payload.size();

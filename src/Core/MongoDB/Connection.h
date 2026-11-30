@@ -60,6 +60,14 @@ struct ServerDescription
     TagSet tags;
     /// The time of the last write on this member, in milliseconds since the epoch.
     std::optional<Int64> last_write_date;
+    /// For a primary: the version of the configuration of the replica set and the identifier of the election
+    /// that the member has won. They tell the primary from a former primary, which does not know for a while
+    /// that another member was elected.
+    std::optional<Int64> set_version;
+    std::optional<BSON::ObjectId> election_id;
+
+    /// Whether the server has logical sessions, see `Client`.
+    bool has_sessions = false;
 
     /// The mechanisms of the user that was asked about in the handshake.
     Strings sasl_supported_mechanisms;
@@ -113,6 +121,9 @@ public:
 
     /// False after a network or protocol failure: the stream is out of sync, and the connection cannot be used.
     [[nodiscard]] bool isUsable() const { return !broken; }
+
+    /// What a server says gets into the text of an exception in a limited amount.
+    [[nodiscard]] static String shortenMessage(std::string_view text);
 
 private:
     void connect();

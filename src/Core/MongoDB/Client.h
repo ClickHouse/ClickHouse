@@ -36,7 +36,8 @@ struct FindOptions
   * The first command finds the server to work with and authenticates on it:
   * - the given server, if the connection string has one host and no replica set name, or asks for a direct connection;
   * - a member of a replica set according to the read preference of the connection string. The members are
-  *   discovered from the given ones, so it is enough to give a few of them;
+  *   discovered from the given ones, so it is enough to give a few of them. All of them are asked, because
+  *   the primary can only be told from a former primary by comparing them;
   * - any of the given `mongos` routers of a sharded cluster;
   * - the given load balancer.
   * See https://github.com/mongodb/specifications/tree/master/source/server-selection
@@ -79,7 +80,8 @@ private:
     friend class Cursor;
 
     /// Returns null and describes in `errors` why every server was unsuitable or unreachable.
-    /// The stopwatch measures the time since the search has begun: it is bounded by `serverSelectionTimeoutMS`.
+    /// The stopwatch measures the time since the search has begun: every server of the connection string is
+    /// asked once, and the members that the servers name are asked until `serverSelectionTimeoutMS` passes.
     std::unique_ptr<Connection> trySelectServer(String & errors, const Stopwatch & watch);
 
     /// Whether the connection string names one server to talk to, whatever it is.
@@ -95,6 +97,11 @@ private:
     std::unique_ptr<Connection> connection;
     /// The element `$readPreference` for the commands, if it is needed for the chosen server.
     std::optional<BSON::Document> read_preference;
+    /// The identifier of the logical session of this client, `{id: <UUID>}`, if the chosen server has sessions.
+    /// It is the element `lsid` of every command. A cursor that is opened in a session lives as long as
+    /// the session, which the server keeps for 30 minutes after its last command by default, while a cursor
+    /// outside of a session is closed after 10 minutes without a request for the next batch.
+    std::optional<BSON::Document> session;
 
     LoggerPtr log;
 };

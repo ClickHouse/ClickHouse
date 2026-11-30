@@ -12,6 +12,11 @@
 #    include <unicode/unorm2.h>
 #    include <unicode/ustring.h>
 #    include <unicode/utypes.h>
+
+/// ICU renames its entry points with macros that use the original name in their expansion
+/// (`unorm2_getNFKCInstance` expands to `U_ICU_ENTRY_POINT_RENAME(unorm2_getNFKCInstance)`),
+/// which trips `-Wdisabled-macro-expansion` on the platforms where the names are not changed.
+#    pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 #endif
 
 #include <algorithm>

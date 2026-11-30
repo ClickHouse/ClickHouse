@@ -166,13 +166,15 @@ T elementAsNumber(const BSON::Element & value, const String & name)
         case BSONType::DOUBLE:
         {
             const Float64 number = value.getDouble();
-            /// The conversion to an integer that cannot hold the value is undefined, so it is refused.
-            /// The fraction is dropped, as it always was. The upper bound is the first number that does not fit.
-            if constexpr (std::is_integral_v<T>)
+            /// The conversion to an integer that cannot hold the value is undefined for the native integers and
+            /// gives an arbitrary value for the wide ones, so it is refused. The fraction is dropped, as it always was.
+            /// The bounds are powers of two, which `Float64` has exactly: the upper one is the first number that does not fit.
+            if constexpr (is_integer<T>)
             {
+                const Float64 upper_bound = std::ldexp(1.0, std::numeric_limits<T>::digits);
+                const Float64 lower_bound = is_signed_v<T> ? -upper_bound : 0.0;
                 const Float64 truncated = std::trunc(number);
-                if (!(truncated >= static_cast<Float64>(std::numeric_limits<T>::lowest())
-                        && truncated < static_cast<Float64>(std::numeric_limits<T>::max()) + 1.0))
+                if (!(truncated >= lower_bound && truncated < upper_bound))
                     throw Exception(
                         ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
                         "The value {} cannot be converted to the type {} of the column {}", number, TypeName<T>, name);

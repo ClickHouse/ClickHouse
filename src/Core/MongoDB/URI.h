@@ -85,6 +85,8 @@ struct URI
     String tls_certificate_key_file_password;
     bool tls_allow_invalid_certificates = false;
     bool tls_allow_invalid_hostnames = false;
+    /// Do not ask the server for the revocation status of its certificate (OCSP).
+    bool tls_disable_certificate_revocation_check = false;
 
     String replica_set;
     std::optional<bool> direct_connection;

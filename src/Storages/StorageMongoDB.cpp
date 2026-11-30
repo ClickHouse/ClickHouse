@@ -70,7 +70,15 @@ void MongoDBConfiguration::checkHosts(const ContextPtr & context) const
 {
     /// The members of a replica set that are discovered later are checked by the client before it connects to them.
     for (const auto & host : uri->hosts)
+    {
+        /// A host name with '@' is the rest of a password with unescaped characters. The client refuses
+        /// to use such a connection string before it resolves or contacts anything (see `MongoDB::Client::connect`),
+        /// so there is nothing to allow here, and the filter must not get the name: it puts it into its message.
+        if (host.host.contains('@'))
+            continue;
+
         context->getRemoteHostFilter().checkHostAndPort(host.host, toString(host.port));
+    }
 }
 
 void MongoDBConfiguration::checkCollection() const

@@ -4,7 +4,7 @@
 
 # The MongoDB client of ClickHouse against a fake MongoDB deployment, see helpers/fake_mongodb_server.py:
 # the handshake, the authentication, the conversion of every type of a document, cursors with several batches,
-# the query that is pushed down, the choice of a server in a replica set and in a sharded cluster,
+# the query that is pushed down, logical sessions, the choice of a server in a replica set and in a sharded cluster,
 # and replies that a real server never sends.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,9 +39,21 @@ start_deployment()
 }
 
 # Prints the commands that the deployment $1 has received since the last call, optionally only those that match $2.
+# The end of the session is a separate matter, see show_log_with_sessions.
 show_log()
 {
-    grep -e "${2:-.}" "$WORK_DIR/$1.log"
+    grep -e "${2:-.}" "$WORK_DIR/$1.log" | grep -v '"endSessions"'
+    : > "$WORK_DIR/$1.log"
+}
+
+# Prints everything that the deployment $1 has received, when it has received the end of $2 sessions.
+show_log_with_sessions()
+{
+    for _ in $(seq 1 300); do
+        [ "$(grep -c '"endSessions"' "$WORK_DIR/$1.log")" -ge "$2" ] && break
+        sleep 0.1
+    done
+    cat "$WORK_DIR/$1.log"
     : > "$WORK_DIR/$1.log"
 }
 
@@ -76,7 +88,13 @@ error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'dou
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'binary UUID')"
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'array Array(Array(Int32))')"
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x Int64')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x UInt128')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x Int256')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_double', '', '', 'x Int64')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_double', '', '', 'y UInt128')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_double', '', '', 'a Array(Int64)')"
 $CLICKHOUSE_CLIENT -q "SELECT x FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x Float64')"
+$CLICKHOUSE_CLIENT -q "SELECT x, y, z, a FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_double', '', '', 'x UInt128, y Int128, z Int256, a Array(UInt256)')"
 : > "$WORK_DIR/standalone.log"
 
 echo '--- A cursor with several batches'
@@ -108,6 +126,18 @@ $CLICKHOUSE_CLIENT -q "
     SELECT dictGet('d_complex', 'value', ('k1', toInt64(10)));
 "
 show_log standalone '"find"'
+
+
+start_deployment sessions
+PORT=${PORTS[0]}
+
+echo '--- A logical session: the cursor is continued in the session it was opened in, then the session is ended'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32')"
+show_log_with_sessions sessions 1
+echo '--- A server without sessions'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?appName=no_sessions', 'numbers', 'x Int32')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'empty', '', '', 'x Int32')"
+show_log_with_sessions sessions 1
 
 
 start_deployment auth --auth
@@ -158,6 +188,9 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECOND
 show_log replica_set '"find"'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&maxStalenessSeconds=120&heartbeatFrequencyMS=10000', 'numbers', 'x Int32')"
 show_log replica_set '"find"'
+echo '--- A replica set: every server of the connection string is asked, however little time there is for the search'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:1,127.0.0.1:${PRIMARY}/db?replicaSet=rs&serverSelectionTimeoutMS=1', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
 echo '--- A replica set: a direct connection to the secondary'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db', 'numbers', 'x Int32')"
 show_log replica_set '"find"'
@@ -166,6 +199,21 @@ error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?repli
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&readPreferenceTags=role:primary', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&directConnection=true&readPreference=secondary&maxStalenessSeconds=10', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&maxStalenessSeconds=90&heartbeatFrequencyMS=85000', 'numbers', 'x Int32')"
+
+
+start_deployment two_primaries --topology two_primaries
+FORMER=${PORTS[0]}
+CURRENT=${PORTS[1]}
+
+echo '--- A replica set with a former primary that still says that it is the primary: the one of the later election is used'
+for seeds in "127.0.0.1:${FORMER}" "127.0.0.1:${FORMER},127.0.0.1:${CURRENT}" "127.0.0.1:${CURRENT},127.0.0.1:${FORMER}"
+do
+    for options in "" "&readPreference=primaryPreferred" "&readPreference=secondaryPreferred" "&readPreference=nearest" "&appName=old_wire"
+    do
+        $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://${seeds}/db?replicaSet=rs${options}', 'numbers', 'x Int32')" > /dev/null
+        show_log two_primaries '"find"' | grep -o '"server": "[a-z_]*"'
+    done
+done | sort | uniq -c | sed -E 's/^ +//'
 
 
 start_deployment sharded --topology sharded
@@ -194,9 +242,15 @@ error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=endless_discovery', 'numbers', 'x Int32')" 2>&1 \
     | grep -o -m1 -E 'ALL_CONNECTION_TRIES_FAILED|the search is stopped after 100 servers' | sort -u
 
+echo '--- The handshake is not allowed to have long lists and names'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=long_host_name', 'numbers', 'x Int32')" 2>&1 \
+    | grep -o -m1 'The handshake has a host name of [0-9]* bytes'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=many_tags', 'numbers', 'x Int32')" 2>&1 \
+    | grep -o -m1 'The handshake lists more than 100 tags'
+
 echo '--- Replies that a real server does not send'
 for collection in server_error malformed_document unterminated_document not_a_document malformed_field deeply_nested no_cursor \
-    wrong_response_to huge_message negative_size truncated_message unknown_operation no_body unknown_collection
+    wrong_response_to unknown_flag huge_message negative_size truncated_message unknown_operation no_body unknown_collection
 do
     echo "$collection: $(error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', '${collection}', '', '', 'x String')")"
 done

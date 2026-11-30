@@ -153,6 +153,13 @@ TEST(MongoDBBSON, ObjectId)
     EXPECT_EQ(thrownCode([] { BSON::ObjectId::parse(""); }), ErrorCodes::BAD_ARGUMENTS);
 
     EXPECT_NE(BSON::ObjectId::generate(), BSON::ObjectId::generate());
+
+    /// The order of the bytes. A missing identifier is less than any identifier.
+    const auto earlier = BSON::ObjectId::parse("7fffffff0000000000000001");
+    const auto later = BSON::ObjectId::parse("7fffffff0000000000000002");
+    EXPECT_LT(earlier, later);
+    EXPECT_LT(later, BSON::ObjectId::parse("800000000000000000000000"));
+    EXPECT_LT(std::optional<BSON::ObjectId>(), std::optional(earlier));
 }
 
 TEST(MongoDBBSON, Decimal128)
@@ -256,6 +263,11 @@ TEST(MongoDBURI, Parse)
         EXPECT_FALSE(MongoDB::URI("mongodb://h/db?tls=false&tlsCAFile=%2Fca.pem").tls);
         EXPECT_FALSE(MongoDB::URI("mongodb://h/db?tlsInsecure=").tls);
         EXPECT_FALSE(MongoDB::URI("mongodb://h/db?appName=tls").tls);
+
+        const MongoDB::URI without_revocation_check("mongodb://h/db?tlsDisableCertificateRevocationCheck=true");
+        EXPECT_TRUE(without_revocation_check.tls);
+        EXPECT_TRUE(without_revocation_check.tls_disable_certificate_revocation_check);
+        EXPECT_FALSE(MongoDB::URI("mongodb://h/db?tls=true").tls_disable_certificate_revocation_check);
     }
     {
         /// The default database of the user depends on the mechanism.

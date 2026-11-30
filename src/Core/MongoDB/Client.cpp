@@ -5,6 +5,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Formats/BSONTypes.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
@@ -57,6 +58,9 @@ constexpr Int64 error_code_namespace_not_found = 26;
 /// How many servers a search for a suitable one contacts at most. A replica set has up to 50 members.
 /// The members name each other, so without a limit a hostile server could keep the search going forever.
 constexpr size_t max_contacted_servers = 100;
+
+/// A name of a collection with its database is at most 255 bytes long.
+constexpr size_t max_namespace_size = 1024;
 
 /// The failures after which another server can still be suitable.
 bool isServerFailure(int code)
@@ -137,6 +141,74 @@ void filterByStaleness(std::vector<Connection *> & secondaries, const Connection
     }
 }
 
+/// More than one member can say that it is the primary: a former primary does not know for a while that
+/// another member was elected. The current primary is told by the identifier of its election and by the version
+/// of the configuration of the replica set, with the rules of the server discovery specification:
+/// https://github.com/mongodb/specifications/blob/master/source/server-discovery-and-monitoring/server-discovery-and-monitoring.md#using-electionid-and-setversion-to-detect-stale-primaries
+/// The members are in the order they were asked. Returns the position of the current primary, if there is any.
+std::optional<size_t> findCurrentPrimary(const std::vector<std::unique_ptr<Connection>> & primaries)
+{
+    /// MongoDB 6.0 and newer: the elections are compared first, then the versions of the configuration.
+    static constexpr Int32 wire_version_with_election_first = 17;
+
+    std::optional<Int64> max_set_version;
+    std::optional<BSON::ObjectId> max_election_id;
+    std::optional<size_t> current;
+
+    for (size_t i = 0; i < primaries.size(); ++i)
+    {
+        const auto & description = primaries[i]->getDescription();
+
+        if (description.max_wire_version >= wire_version_with_election_first)
+        {
+            /// A missing value is less than any value, which is how `std::optional` compares.
+            if (description.election_id > max_election_id
+                || (description.election_id == max_election_id && description.set_version >= max_set_version))
+            {
+                max_election_id = description.election_id;
+                max_set_version = description.set_version;
+            }
+            else
+                continue;
+        }
+        else
+        {
+            if (description.set_version && description.election_id)
+            {
+                if (max_set_version && max_election_id
+                    && (*max_set_version > *description.set_version
+                        || (*max_set_version == *description.set_version && *max_election_id > *description.election_id)))
+                    continue;
+                max_election_id = description.election_id;
+            }
+
+            if (description.set_version && (!max_set_version || *description.set_version > *max_set_version))
+                max_set_version = description.set_version;
+        }
+
+        /// A member that passes the check replaces the one that was thought to be the primary.
+        current = i;
+    }
+
+    return current;
+}
+
+/// The identifier of a new logical session: `{id: <random UUID>}`.
+BSON::Document makeSessionId()
+{
+    char uuid[16];
+    const UInt64 halves[2] = {thread_local_rng(), thread_local_rng()};
+    memcpy(uuid, halves, sizeof(uuid));
+
+    /// The version 4 (random) and the variant of RFC 4122.
+    uuid[6] = static_cast<char>((uuid[6] & 0x0F) | 0x40);
+    uuid[8] = static_cast<char>((uuid[8] & 0x3F) | 0x80);
+
+    return BSON::DocumentBuilder()
+        .addBinary("id", std::string_view(uuid, sizeof(uuid)), static_cast<UInt8>(BSONBinarySubtype::UUID))
+        .build();
+}
+
 template <typename... Args>
 [[noreturn]] void throwInvalidReply(fmt::format_string<std::type_identity_t<Args>...> format, Args &&... args)
 {
@@ -151,7 +223,30 @@ Client::Client(std::shared_ptr<const URI> uri_, const RemoteHostFilter * remote_
 {
 }
 
-Client::~Client() = default;
+Client::~Client()
+{
+    /// Let the server forget the session now instead of keeping it until it expires.
+    if (!session || !connection || !connection->isUsable())
+        return;
+
+    try
+    {
+        /// A server that stopped responding should not delay the end of the query for long.
+        connection->setSocketTimeout(std::min(uri->socket_timeout_ms, uri->connect_timeout_ms));
+
+        BSON::DocumentBuilder command;
+        command.addArray("endSessions", BSON::ArrayBuilder().addDocument(*session).build());
+        if (read_preference)
+            command.addDocument("$readPreference", *read_preference);
+
+        /// Nothing depends on the reply.
+        connection->runCommand("admin", command.build(), /* check_ok= */ false);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot end a MongoDB session");
+    }
+}
 
 bool Client::isSingleServerTopology() const
 {
@@ -205,6 +300,8 @@ void Client::connect()
         {
             selected->authenticate();
             read_preference = makeReadPreference(selected->getDescription());
+            if (selected->getDescription().has_sessions)
+                session = makeSessionId();
             connection = std::move(selected);
             return;
         }
@@ -287,30 +384,54 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
     /// The name of the replica set is taken from the first member, if the connection string does not have it.
     String set_name = uri->replica_set;
 
-    std::deque<HostAndPort> queue(uri->hosts.begin(), uri->hosts.end());
+    /// The servers to ask: the ones of the connection string, and the members that the servers name.
+    struct Candidate
+    {
+        HostAndPort host;
+        bool is_from_connection_string = false;
+    };
+
+    std::deque<Candidate> queue;
+    for (const auto & host : uri->hosts)
+        queue.push_back({host, true});
+
     std::vector<HostAndPort> visited;
     auto is_visited = [&](const HostAndPort & host) { return std::find(visited.begin(), visited.end(), host) != visited.end(); };
 
-    std::unique_ptr<Connection> primary;
+    /// The members that say that they are the primary, in the order they were asked.
+    std::vector<std::unique_ptr<Connection>> primaries;
     std::vector<std::unique_ptr<Connection>> secondaries;
+    bool is_out_of_time = false;
 
+    /// All members are asked, even if the wanted one is found: a former primary still says that it is
+    /// the primary, and only another member can tell that it is not.
     while (!queue.empty())
     {
-        const HostAndPort host = std::move(queue.front());
+        const Candidate candidate = std::move(queue.front());
         queue.pop_front();
+        const HostAndPort & host = candidate.host;
         if (is_visited(host))
             continue;
 
-        /// The search is bounded in the number of servers and in time, whatever the servers say about each other.
+        /// The search is bounded in the number of servers, whatever the servers say about each other.
         if (visited.size() >= max_contacted_servers)
         {
             add_error(host, fmt::format("the search is stopped after {} servers", max_contacted_servers));
             break;
         }
-        if (watch.elapsedMilliseconds() >= static_cast<UInt64>(uri->server_selection_timeout_ms))
+
+        /// Every server of the connection string is asked once, however long the previous ones took: the time
+        /// for connecting to each of them is bounded already. The members that the servers name are asked
+        /// only while there is time for the search.
+        if (!candidate.is_from_connection_string
+            && watch.elapsedMilliseconds() >= static_cast<UInt64>(uri->server_selection_timeout_ms))
         {
-            add_error(host, fmt::format("the search is stopped after {} ms (serverSelectionTimeoutMS)", uri->server_selection_timeout_ms));
-            break;
+            if (!is_out_of_time)
+                add_error(host, fmt::format(
+                    "the members that are not in the connection string are not asked after {} ms (serverSelectionTimeoutMS)",
+                    uri->server_selection_timeout_ms));
+            is_out_of_time = true;
+            continue;
         }
         visited.push_back(host);
 
@@ -357,19 +478,17 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
         /// The members tell about each other, so it is enough to reach one of them.
         for (const auto & member : description.hosts)
             if (!is_visited(member))
-                queue.push_back(member);
+                queue.push_back({member, false});
 
         if (description.type == ServerType::RSPrimary)
         {
-            if (prefers_primary)
-                return server;
-            primary = std::move(server);
+            primaries.push_back(std::move(server));
         }
         else if (description.type == ServerType::RSSecondary)
         {
             /// Go straight to the primary, if it is what is wanted.
             if (prefers_primary && description.primary && !is_visited(*description.primary))
-                queue.push_front(*description.primary);
+                queue.push_front({*description.primary, false});
 
             if (mode == ReadMode::Primary)
                 add_error(host, "the server is a secondary");
@@ -381,6 +500,20 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
             add_error(host, fmt::format("the server is a {}", toString(description.type)));
         }
     }
+
+    std::unique_ptr<Connection> primary;
+    if (const auto current = findCurrentPrimary(primaries))
+    {
+        for (size_t i = 0; i < primaries.size(); ++i)
+            if (i != *current)
+                add_error(
+                    primaries[i]->getDescription().address,
+                    "the server is a former primary: another member has won a later election");
+        primary = std::move(primaries[*current]);
+    }
+
+    if (prefers_primary && primary)
+        return primary;
 
     if (mode == ReadMode::Primary)
         return nullptr;
@@ -482,14 +615,16 @@ BSON::Document Client::runCommand(std::string_view database, const BSON::Documen
 {
     connect();
 
-    if (!read_preference)
+    if (!session && !read_preference)
         return connection->runCommand(database, command, check_ok);
 
-    BSON::DocumentBuilder command_with_read_preference;
-    for (const auto & element : command)
-        command_with_read_preference.addElement(element);
-    command_with_read_preference.addDocument("$readPreference", *read_preference);
-    return connection->runCommand(database, command_with_read_preference.build(), check_ok);
+    BSON::DocumentBuilder full_command;
+    full_command.addElements(command);
+    if (session)
+        full_command.addDocument("lsid", *session);
+    if (read_preference)
+        full_command.addDocument("$readPreference", *read_preference);
+    return connection->runCommand(database, full_command.build(), check_ok);
 }
 
 std::unique_ptr<Cursor> Client::find(
@@ -578,7 +713,7 @@ void Client::insertMany(const String & database, const String & collection, cons
                 String message = "no details";
                 if (first_error->type() == BSONType::DOCUMENT)
                     if (const auto errmsg = first_error->getDocument().find("errmsg"); errmsg && errmsg->type() == BSONType::STRING)
-                        message = errmsg->getString();
+                        message = Connection::shortenMessage(errmsg->getString());
                 throw Exception(ErrorCodes::MONGODB_ERROR, "MongoDB server failed to insert into the collection '{}': {}", collection, message);
             }
         }
@@ -642,6 +777,8 @@ void Cursor::setBatch(BSON::Document && reply, std::string_view batch_name)
             {
                 /// `<database>.<collection>`: the collection that the cursor reads, which the next batches are asked from.
                 const std::string_view full_name = element.getString();
+                if (full_name.size() > max_namespace_size)
+                    throwInvalidReply("the name of the collection of a cursor is {} bytes long", full_name.size());
                 if (const size_t dot = full_name.find('.'); dot != std::string_view::npos && dot + 1 < full_name.size())
                     new_collection = full_name.substr(dot + 1);
             }

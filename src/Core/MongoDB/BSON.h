@@ -44,7 +44,8 @@ struct ObjectId
     /// The time when the identifier was generated, in seconds since the epoch.
     [[nodiscard]] UInt32 getTimestamp() const;
 
-    bool operator==(const ObjectId &) const = default;
+    /// The order of the bytes, which is the order of the timestamps for the identifiers of different seconds.
+    auto operator<=>(const ObjectId &) const = default;
 };
 
 /// A decimal floating point number of IEEE 754-2008 (`decimal128`) in the binary integer decimal encoding:

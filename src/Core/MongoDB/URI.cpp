@@ -667,6 +667,8 @@ URI::URI(const String & connection_string_) : connection_string(connection_strin
                     tls_allow_invalid_certificates = parsed;
                 else if (name == "tlsallowinvalidhostnames")
                     tls_allow_invalid_hostnames = parsed;
+                else if (name == "tlsdisablecertificaterevocationcheck")
+                    tls_disable_certificate_revocation_check = parsed;
                 else if (name == "directconnection")
                     direct_connection = parsed;
                 else if (name == "loadbalanced")

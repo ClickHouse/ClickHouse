@@ -1090,6 +1090,13 @@ DocumentBuilder & DocumentBuilder::addElement(const Element & element)
     return *this;
 }
 
+DocumentBuilder & DocumentBuilder::addElements(const DocumentView & document)
+{
+    for (const auto & element : document)
+        addElement(element);
+    return *this;
+}
+
 Document DocumentBuilder::build()
 {
     bytes += '\0';

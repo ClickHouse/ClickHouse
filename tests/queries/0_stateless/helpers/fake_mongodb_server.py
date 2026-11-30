@@ -10,15 +10,19 @@ misbehave in a way that a real server never does: this is what the tests of malf
 
 Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
 together with the role of the server that received it, so that a test can show what the client has sent.
+The identifier of the logical session of a command is random, so the log has a placeholder instead of it.
+As a real server does, the deployment refuses to continue or to close a cursor from another session.
 
 The application name of the connection string (`appName`) selects a handshake that a real server never makes,
 see `hello`.
 
-Usage: fake_mongodb_server.py --port-file FILE --log FILE [--topology standalone|replica_set|sharded] [--auth] [--host ADDRESS]
+Usage: fake_mongodb_server.py --port-file FILE --log FILE
+           [--topology standalone|replica_set|two_primaries|sharded] [--auth] [--host ADDRESS]
 
 The servers listen on free ports that the kernel selects, and the ports are written to the port file, one per line:
 - standalone: the server;
 - replica_set: the primary, the secondary;
+- two_primaries: a former primary that still says that it is the primary, and the primary that was elected after it;
 - sharded: the router.
 """
 
@@ -284,6 +288,10 @@ def scram_keys(mechanism, user, password):
 
 OID = ObjectId(bytes.fromhex("67bf6cc44ebc466d33d42fb2"))
 
+# The elections that the primary and the former primary have won.
+ELECTION_ID = ObjectId(bytes.fromhex("7fffffff0000000000000002"))
+FORMER_ELECTION_ID = ObjectId(bytes.fromhex("7fffffff0000000000000001"))
+
 # The documents of the collections that are returned as they are. The second value is the size of a batch.
 COLLECTIONS = {
     "types": (
@@ -321,6 +329,8 @@ COLLECTIONS = {
     "empty": ([], 100),
     # A number that no integer type can hold.
     "out_of_range": ([{"x": 1e300}], 100),
+    # Numbers that only the wide integer types can hold.
+    "large_double": ([{"x": 1e30, "y": -1e30, "a": [1e30, 2.5]}], 100),
     "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
 }
 
@@ -339,10 +349,10 @@ class Deployment:
             with open(self.arguments.log, "a") as f:
                 f.write(json.dumps({"server": role, "command": command}) + "\n")
 
-    def new_cursor(self, collection, position):
+    def new_cursor(self, collection, position, session):
         with self.lock:
             self.last_cursor_id += 1
-            self.cursors[self.last_cursor_id] = (collection, position)
+            self.cursors[self.last_cursor_id] = (collection, position, session)
             return self.last_cursor_id
 
 
@@ -353,6 +363,9 @@ class Handler(socketserver.StreamRequestHandler):
         self.role = self.server.role
         self.authenticated = False
         self.conversation = None
+        # The first session of this connection, and the session of the command that is being run.
+        self.first_session = None
+        self.session = None
 
     def read_exactly(self, size):
         data = self.rfile.read(size)
@@ -384,14 +397,14 @@ class Handler(socketserver.StreamRequestHandler):
         except ConnectionError:
             pass
 
-    def send(self, reply, request_id, operation, response_to=None):
+    def send(self, reply, request_id, operation, response_to=None, flags=0):
         document = encode_document(reply)
         if operation == OP_QUERY:
             # The flags, the cursor, the position in the cursor, the number of documents.
             payload = struct.pack("<iqii", 0, 0, 0, 1) + document
             reply_operation = OP_REPLY
         else:
-            payload = struct.pack("<I", 0) + b"\0" + document
+            payload = struct.pack("<I", flags) + b"\0" + document
             reply_operation = OP_MSG
         if response_to is None:
             response_to = request_id
@@ -407,17 +420,23 @@ class Handler(socketserver.StreamRequestHandler):
             "maxWriteBatchSize": 100000,
             "minWireVersion": 0,
             "maxWireVersion": 21,
+            "logicalSessionTimeoutMinutes": 30,
         }
         is_primary = self.role != "secondary"
         reply["ismaster"] = is_primary
         reply["isWritablePrimary"] = is_primary
-        if topology == "replica_set":
+        if topology in ("replica_set", "two_primaries"):
             hosts = [f"127.0.0.1:{server.server_address[1]}" for server in self.deployment.servers]
+            own_address = hosts[self.deployment.servers.index(self.server)]
             reply["setName"] = "rs"
+            reply["setVersion"] = 1
             reply["secondary"] = not is_primary
             reply["hosts"] = hosts
-            reply["primary"] = hosts[0]
-            reply["me"] = hosts[0] if is_primary else hosts[1]
+            # Each of the two primaries knows only about itself.
+            reply["primary"] = hosts[0] if topology == "replica_set" else own_address
+            reply["me"] = own_address
+            if is_primary:
+                reply["electionId"] = FORMER_ELECTION_ID if self.role == "former_primary" else ELECTION_ID
             reply["tags"] = {"role": self.role}
             # The secondary lags behind the primary by 100 seconds.
             reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000 - (0 if is_primary else 100000))}
@@ -426,7 +445,21 @@ class Handler(socketserver.StreamRequestHandler):
 
         application = command.get("client", {}).get("application", {}).get("name", "")
         port = self.server.server_address[1]
-        if application == "many_members":
+        if application == "no_sessions":
+            # A server without logical sessions.
+            del reply["logicalSessionTimeoutMinutes"]
+        elif application == "old_wire":
+            # A server older than MongoDB 6.0, where the versions of the configuration are compared before the elections.
+            reply["maxWireVersion"] = 13
+        elif application == "long_host_name":
+            # A member of a replica set that names a member by a name that no host has.
+            reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True, "setName": "rs"})
+            reply["hosts"] = ["a" * 2000 + ":27017"]
+        elif application == "many_tags":
+            # A member of a replica set with more tags than anyone gives.
+            reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True, "setName": "rs"})
+            reply["tags"] = {f"tag{i}": "value" for i in range(200)}
+        elif application == "many_members":
             # A member of a replica set that names more members than a replica set can have.
             reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True, "setName": "rs"})
             reply["hosts"] = [f"127.1.{i // 250}.{i % 250 + 1}:{port}" for i in range(1000)]
@@ -497,7 +530,7 @@ class Handler(socketserver.StreamRequestHandler):
         documents, batch_size = COLLECTIONS[collection]
         batch = documents[position : position + batch_size]
         position += len(batch)
-        cursor_id = self.deployment.new_cursor(collection, position) if position < len(documents) else 0
+        cursor_id = self.deployment.new_cursor(collection, position, self.session) if position < len(documents) else 0
         return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", batch_name: batch}, "ok": 1.0}
 
     def find(self, collection, request_id, operation):
@@ -531,7 +564,11 @@ class Handler(socketserver.StreamRequestHandler):
             return {"ok": 1.0}
         if collection == "empty_batches":
             # A cursor that stays open and has nothing to return.
-            return cursor([], self.deployment.new_cursor("empty", 0))
+            return cursor([], self.deployment.new_cursor("empty", 0, self.session))
+        if collection == "unknown_flag":
+            # A flag from the lower 16 bits, which a client must understand to accept the message.
+            self.send(cursor([]), request_id, operation, flags=1 << 5)
+            return None
         if collection == "wrong_response_to":
             self.send(cursor([]), request_id, operation, response_to=request_id + 100)
             return None
@@ -562,6 +599,22 @@ class Handler(socketserver.StreamRequestHandler):
             return None
         return {"ok": 0.0, "errmsg": f"Unknown collection {collection}", "code": 26, "codeName": "NamespaceNotFound"}
 
+    def take_session(self, lsid):
+        """Returns the identifier of a session and what the log shows instead of it."""
+        identifier = lsid.get("id") if isinstance(lsid, dict) else None
+        is_uuid = (
+            isinstance(identifier, dict)
+            and identifier.get("$type") == "04"
+            and len(base64.b64decode(identifier.get("$binary", ""))) == 16
+        )
+        if not is_uuid:
+            # Shown as it is, to tell what is wrong with it.
+            return None, lsid
+        session = identifier["$binary"]
+        if self.first_session is None:
+            self.first_session = session
+        return session, {"id": "<session>" if session == self.first_session else "<another session>"}
+
     def run(self, command_bytes, request_id, operation):
         command = decode_document(command_bytes)
         name = next(iter(command))
@@ -573,6 +626,12 @@ class Handler(socketserver.StreamRequestHandler):
         if name == "saslContinue":
             return self.sasl_continue(command_bytes)
 
+        self.session = None
+        if "lsid" in command:
+            self.session, command["lsid"] = self.take_session(command["lsid"])
+        if name == "endSessions":
+            command[name] = [self.take_session(lsid)[1] for lsid in command[name]]
+
         self.deployment.log(self.role, command)
 
         if self.deployment.arguments.auth and not self.authenticated:
@@ -583,16 +642,33 @@ class Handler(socketserver.StreamRequestHandler):
         if name == "getMore":
             cursor_id = int(command[name]["$numberLong"])
             with self.deployment.lock:
-                collection, position = self.deployment.cursors.pop(cursor_id)
+                collection, position, session = self.deployment.cursors[cursor_id]
+                if session == self.session:
+                    del self.deployment.cursors[cursor_id]
+            if session != self.session:
+                return self.another_session(name, cursor_id)
             return self.cursor_reply(collection, position, "nextBatch")
         if name == "killCursors":
             with self.deployment.lock:
                 for cursor in command["cursors"]:
-                    self.deployment.cursors.pop(int(cursor["$numberLong"]), None)
+                    cursor_id = int(cursor["$numberLong"])
+                    if cursor_id in self.deployment.cursors and self.deployment.cursors[cursor_id][2] != self.session:
+                        return self.another_session(name, cursor_id)
+                    self.deployment.cursors.pop(cursor_id, None)
             return {"ok": 1.0}
-        if name == "ping":
+        if name in ("ping", "endSessions"):
             return {"ok": 1.0}
         return {"ok": 0.0, "errmsg": f"no such command: '{name}'", "code": 59, "codeName": "CommandNotFound"}
+
+
+    @staticmethod
+    def another_session(name, cursor_id):
+        return {
+            "ok": 0.0,
+            "errmsg": f"Cannot run {name} on cursor {cursor_id}, which was created in another session or without a session",
+            "code": 13,
+            "codeName": "Unauthorized",
+        }
 
 
 class Server(socketserver.ThreadingTCPServer):
@@ -604,7 +680,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--topology", default="standalone", choices=["standalone", "replica_set", "sharded"])
+    parser.add_argument("--topology", default="standalone", choices=["standalone", "replica_set", "two_primaries", "sharded"])
     parser.add_argument("--auth", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     arguments = parser.parse_args()
@@ -613,7 +689,12 @@ def main():
     sys.setrecursionlimit(10000)
 
     deployment = Deployment(arguments)
-    roles = {"standalone": ["standalone"], "replica_set": ["primary", "secondary"], "sharded": ["mongos"]}[arguments.topology]
+    roles = {
+        "standalone": ["standalone"],
+        "replica_set": ["primary", "secondary"],
+        "two_primaries": ["former_primary", "primary"],
+        "sharded": ["mongos"],
+    }[arguments.topology]
     for role in roles:
         server = Server((arguments.host, 0), Handler)
         server.deployment = deployment
