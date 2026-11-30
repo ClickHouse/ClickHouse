@@ -13,3 +13,6 @@ a data file outside of the table: PATH_ACCESS_DENIED
 an add action without a path: INCORRECT_DATA
 a remove action without a path: INCORRECT_DATA
 a cdc action without a path: INCORRECT_DATA
+an add action with only a part of a deletion vector: INCORRECT_DATA
+a remove action with only a part of a deletion vector: INCORRECT_DATA
+a deletion vector without a storage type: INCORRECT_DATA

@@ -309,7 +309,7 @@ std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) c
 {
     if (!storage_type.has(row))
     {
-        if (path_or_inline_dv.has(row))
+        if (hasAny(row))
             throwNoMandatoryField("deletionVector", "storageType");
         return {};
     }
@@ -324,6 +324,11 @@ std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) c
     descriptor.size_in_bytes = static_cast<Int32>(size_in_bytes.get(row));
     descriptor.cardinality = cardinality.get(row);
     return descriptor;
+}
+
+bool DeletionVectorColumns::hasAny(size_t row) const
+{
+    return storage_type.has(row) || path_or_inline_dv.has(row) || offset.has(row) || size_in_bytes.has(row) || cardinality.has(row);
 }
 
 AddColumns::AddColumns(const DB::Block & block)
@@ -341,7 +346,7 @@ bool AddColumns::has(size_t row) const
 {
     if (path.has(row))
         return true;
-    if (size.has(row) || data_change.has(row) || stats.has(row) || !partition_values.isEmpty(row) || deletion_vector.storage_type.has(row))
+    if (size.has(row) || data_change.has(row) || stats.has(row) || !partition_values.isEmpty(row) || deletion_vector.hasAny(row))
         throwNoMandatoryField("add", "path");
     return false;
 }
@@ -360,7 +365,7 @@ bool RemoveColumns::has(size_t row) const
 {
     if (path.has(row))
         return true;
-    if (size.has(row) || data_change.has(row) || !partition_values.isEmpty(row) || deletion_vector.storage_type.has(row))
+    if (size.has(row) || data_change.has(row) || !partition_values.isEmpty(row) || deletion_vector.hasAny(row))
         throwNoMandatoryField("remove", "path");
     return false;
 }

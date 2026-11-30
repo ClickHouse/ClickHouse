@@ -143,6 +143,8 @@ struct DeletionVectorColumns
     DeletionVectorColumns(const DB::ColumnPtr & tuple, const DB::DataTypePtr & type);
 
     [[nodiscard]] std::optional<DeletionVectorDescriptor> get(size_t row) const;
+    /// Whether the row has any field of a deletion vector.
+    [[nodiscard]] bool hasAny(size_t row) const;
 
     OptionalStringColumn storage_type;
     OptionalStringColumn path_or_inline_dv;
