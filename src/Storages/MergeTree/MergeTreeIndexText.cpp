@@ -27,6 +27,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
+#include <IO/ByteRangeSet.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -649,6 +650,60 @@ DictionaryBlockRanges blocksAcceptedByAutomata(
     return accepted_ranges;
 }
 
+/// The block after the last one starts at the end of the file.
+size_t dictionaryBlockOffset(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t file_size)
+{
+    return block_idx < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx) : file_size;
+}
+
+/// Ranges of indices of `block_ranges` split at holes of at least `min_bytes_for_seek`; each is one remote read through its holes.
+std::vector<std::pair<size_t, size_t>> groupDictionaryReads(
+    const DictionarySparseIndex & sparse_index,
+    const DictionaryBlockRanges & block_ranges,
+    size_t file_size,
+    size_t min_bytes_for_seek)
+{
+    std::vector<std::pair<size_t, size_t>> reads;
+    for (size_t range_idx = 0; range_idx < block_ranges.size(); ++range_idx)
+    {
+        if (!reads.empty())
+        {
+            size_t hole_begin = dictionaryBlockOffset(sparse_index, block_ranges[range_idx - 1].second, file_size);
+            size_t hole_end = dictionaryBlockOffset(sparse_index, block_ranges[range_idx].first, file_size);
+            if (hole_end - hole_begin < min_bytes_for_seek)
+            {
+                reads.back().second = range_idx + 1;
+                continue;
+            }
+        }
+        reads.emplace_back(range_idx, range_idx + 1);
+    }
+    return reads;
+}
+
+/// For readers that plan their requests (`ReaderExecutor`).
+void announceDictionaryReads(const DictionarySparseIndex & sparse_index, const DictionaryBlockRanges & block_ranges, MergeTreeIndexReaderStream & dictionary_stream)
+{
+    ByteRangeSet byte_ranges;
+    for (const auto & [range_begin, range_end] : block_ranges)
+    {
+        size_t begin = dictionaryBlockOffset(sparse_index, range_begin, dictionary_stream.getFileSize());
+        size_t end = dictionaryBlockOffset(sparse_index, range_end, dictionary_stream.getFileSize());
+        byte_ranges.add({begin, end - begin});
+    }
+    dictionary_stream.getDataBuffer()->setRequestMap(std::move(byte_ranges));
+}
+
+/// Seeks to `begin_block` and bounds the remote read at the start of `end_block`.
+void startDictionaryRead(const DictionarySparseIndex & sparse_index, size_t begin_block, size_t end_block, MergeTreeIndexReaderStream & dictionary_stream)
+{
+    auto * data_buffer = dictionary_stream.getDataBuffer();
+    /// A seek stops at the old bound and a bound below the buffered data is refused, so lift it before the seek and set it after.
+    data_buffer->setReadUntilEnd();
+    dictionary_stream.seekToMark({dictionaryBlockOffset(sparse_index, begin_block, dictionary_stream.getFileSize()), 0});
+    data_buffer->setReadUntilPosition(dictionaryBlockOffset(sparse_index, end_block, dictionary_stream.getFileSize()));
+}
+
 /// Unique identifier of the text index of a data part in the text index caches.
 String makeIndexIdForCaches(const IMergeTreeDataPartInfoForReader & part_info, const IMergeTreeIndex & index)
 {
@@ -916,6 +971,14 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     if (intersect_dictionary)
         block_ranges = blocksAcceptedByAutomata(sparse_index, block_ranges, analyzer->getPatternAutomata());
 
+    if (block_ranges.empty())
+        return;
+
+    const size_t min_bytes_for_seek = state.reader_settings.read_settings.remote_fs_settings.min_bytes_for_seek;
+    const auto dictionary_reads = groupDictionaryReads(sparse_index, block_ranges, dictionary_stream.getFileSize(), min_bytes_for_seek);
+    size_t next_read = 0;
+    announceDictionaryReads(sparse_index, block_ranges, dictionary_stream);
+
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
     String next_token;
     bool dictionary_exhausted = false;
@@ -923,8 +986,15 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     size_t postings_to_read = 0;
     std::vector<size_t> matched_indices;
     PaddedPODArray<UInt8> candidate_marks;
-    for (const auto & [range_begin, range_end] : block_ranges)
+    for (size_t range_idx = 0; range_idx < block_ranges.size(); ++range_idx)
     {
+        if (next_read < dictionary_reads.size() && dictionary_reads[next_read].first == range_idx)
+        {
+            const auto [first_range, end_range] = dictionary_reads[next_read++];
+            startDictionaryRead(sparse_index, block_ranges[first_range].first, block_ranges[end_range - 1].second, dictionary_stream);
+        }
+
+        const auto [range_begin, range_end] = block_ranges[range_idx];
         for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
         {
             /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
