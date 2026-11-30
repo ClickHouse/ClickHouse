@@ -385,7 +385,11 @@ if (RUST_BUILD_CACHE_DIR)
         endforeach()
     endforeach()
     string(SHA256 _rust_native_headers "${_rust_native_headers}")
-    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${RUST_CFLAGS}|${RUST_CXXFLAGS}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${RUST_TRIM_PATHS}|${_rust_native_headers}")
+    # The build directory is mapped away by `-ffile-prefix-map=<build directory>/=` (ENABLE_BUILD_PATH_MAPPING), so the
+    # compiled code is the same for every build directory, and the flag is not a part of the key.
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cflags_for_key "${RUST_CFLAGS}")
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cxxflags_for_key "${RUST_CXXFLAGS}")
+    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${_rust_cflags_for_key}|${_rust_cxxflags_for_key}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${RUST_TRIM_PATHS}|${_rust_native_headers}")
     string(FIND "${_rust_build_key}" "${CMAKE_BINARY_DIR}/" _rust_build_key_has_build_dir)
     if (NOT _rust_build_key_has_build_dir EQUAL -1)
         message(FATAL_ERROR "RUST_BUILD_CACHE_DIR does not work for this configuration: its Rust compiler flags contain the build directory (as in musl builds), so no other build directory could reuse the cache")
