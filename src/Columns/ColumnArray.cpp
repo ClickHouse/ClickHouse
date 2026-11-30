@@ -878,9 +878,12 @@ void ColumnArray::insertFromEither(
     const size_t source_elements = true_end - true_begin + false_end - false_begin;
 
     /// Discarded rows count too: in a `LEFT JOIN` with few matches, the unmatched arrays would be copied only to be dropped.
-    /// The size of a value that is not fixed (`String`, `Array`) is unbounded, so such values are not gathered.
-    if (!getData().valuesHaveFixedSize()
-        || std::max(elements, source_elements) * getData().sizeOfValueIfFixed() > rows * max_average_bytes_to_gather)
+    /// The size of a value that is not fixed (`String`, `Array`) is unbounded, so for such values the bound is on the bytes
+    /// of the sources and on the index of the selected elements.
+    const size_t gathered_bytes = getData().valuesHaveFixedSize()
+        ? std::max(elements, source_elements) * getData().sizeOfValueIfFixed()
+        : std::max(src_true.getData().byteSize() + src_false.getData().byteSize(), elements * sizeof(UInt64));
+    if (gathered_bytes > rows * max_average_bytes_to_gather)
     {
         for (size_t i = 0; i < rows; ++i)
         {
