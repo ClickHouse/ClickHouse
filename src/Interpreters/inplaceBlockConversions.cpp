@@ -130,9 +130,13 @@ bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & l
     return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return hasFreeReference(child, name, lambda_parameters); });
 }
 
+/// Collect the names that a fresh name must not collide with: the identifiers and the aliases of the expressions.
 void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 {
     checkStackSize();
+
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(alias);
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
