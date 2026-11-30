@@ -546,11 +546,12 @@ void ColumnFunction::appendArgument(const ColumnWithTypeAndName & column)
 
 DataTypePtr ColumnFunction::getResultType() const
 {
+    /// The same order as in `reduce`.
     auto type = function->getResultType();
-    if (recursively_convert_result_to_full_column_if_low_cardinality)
-        type = recursiveRemoveLowCardinality(type);
     if (recursively_remove_fixed_array_from_result)
         type = recursiveRemoveFixedArray(type);
+    if (recursively_convert_result_to_full_column_if_low_cardinality)
+        type = recursiveRemoveLowCardinality(type);
     return type;
 }
 
@@ -739,15 +740,18 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
             function->getName(),
             res.type->getName(),
             res.column->getName());
-    if (recursively_convert_result_to_full_column_if_low_cardinality)
-    {
-        res.column = recursiveRemoveLowCardinality(res.column);
-        res.type = recursiveRemoveLowCardinality(res.type);
-    }
+    /// `FixedArray` is removed first, as a function with the default implementation for `FixedArray` gets `Array` arguments
+    /// and then removes `LowCardinality` from them, which does not look inside `FixedArray`:
+    /// `FixedArray(1, LowCardinality(String))` becomes `Array(String)`.
     if (recursively_remove_fixed_array_from_result)
     {
         res.column = recursiveRemoveFixedArray(res.column);
         res.type = recursiveRemoveFixedArray(res.type);
+    }
+    if (recursively_convert_result_to_full_column_if_low_cardinality)
+    {
+        res.column = recursiveRemoveLowCardinality(res.column);
+        res.type = recursiveRemoveLowCardinality(res.type);
     }
 
     if (shared_node)
