@@ -76,13 +76,17 @@ ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_bound', 'r1') PART
 INSERT INTO t_bound (p, user, today) VALUES (1, 'a', '2000-01-01'), (2, 'b', '2000-01-01');
 SYSTEM STOP REPLICATION QUEUES t_bound;
 -- Still `allow_nondeterministic_mutations = 0`, and the values are replaced on the initiator.
-ALTER TABLE t_bound UPDATE v = 1 WHERE p = 1 AND user = 'a' AND today = '2000-01-01';
-ALTER TABLE t_bound UPDATE v = 2 WHERE p = 1 AND arrayExists(now -> now > 0, [v]);
-ALTER TABLE t_bound UPDATE v = 3 WHERE (p AS now) = 1 AND now = 1;
-ALTER TABLE t_bound UPDATE v = (p AS now) WHERE now = 1;
+ALTER TABLE t_bound UPDATE v = v * 10 + 1 WHERE p = 1 AND user = 'a' AND today = '2000-01-01';
+ALTER TABLE t_bound UPDATE v = v * 10 + 2 WHERE p = 1 AND arrayExists(now -> now > 0, [v]);
+ALTER TABLE t_bound UPDATE v = v * 10 + 3 WHERE (p AS now) = 1 AND now = 1;
+-- The parts to update are found by the predicate alone, where `now` is the function.
+ALTER TABLE t_bound UPDATE v = (p AS now) WHERE now = 1; -- { serverError BAD_ARGUMENTS }
 SYSTEM SYNC REPLICA t_bound PULL;
 SELECT mutation_id, command, arraySort(block_numbers.partition_id) FROM system.mutations
 WHERE database = currentDatabase() AND table = 't_bound' ORDER BY mutation_id;
+SYSTEM START REPLICATION QUEUES t_bound;
+ALTER TABLE t_bound UPDATE v = v WHERE 1 SETTINGS mutations_sync = 1;
+SELECT p, v FROM t_bound ORDER BY p;
 
 SELECT 'a column added, renamed or dropped by the same query';
 SET mutations_sync = 2, enable_shared_storage_snapshot_in_query = 1;

@@ -2937,6 +2937,15 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
         if (alter->predicate)
             expressions->children.push_back(alter->predicate->ptr());
 
+        /// The affected parts are found by the predicate alone, where the aliases of the assignments are not visible.
+        std::vector<ASTPtr> scopes{expressions};
+        if (alter->update_assignments && alter->predicate)
+        {
+            auto predicate = make_intrusive<ASTExpressionList>();
+            predicate->children.push_back(alter->predicate->ptr());
+            scopes.push_back(std::move(predicate));
+        }
+
         if (!storage_snapshot)
         {
             auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
@@ -2944,15 +2953,18 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
             analysis_contexts = getNameResolutionContexts(context);
         }
 
-        for (const auto & analysis_context : analysis_contexts)
+        for (const auto & scope : scopes)
         {
-            auto expression = buildQueryTree(expressions, analysis_context);
-            QueryAnalyzer(/*only_analyze=*/ true).resolveConstantExpression(
-                expression, std::make_shared<TableNode>(storage, TableLockHolder{}, storage_snapshot), analysis_context);
-            if (auto function_name = findNonDeterministicFunction(expression))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic functions. "
-                    "Function '{}' is non-deterministic", *function_name);
+            for (const auto & analysis_context : analysis_contexts)
+            {
+                auto expression = buildQueryTree(scope, analysis_context);
+                QueryAnalyzer(/*only_analyze=*/ true).resolveConstantExpression(
+                    expression, std::make_shared<TableNode>(storage, TableLockHolder{}, storage_snapshot), analysis_context);
+                if (auto function_name = findNonDeterministicFunction(expression))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic functions. "
+                        "Function '{}' is non-deterministic", *function_name);
+            }
         }
     }
 
