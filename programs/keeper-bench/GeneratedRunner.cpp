@@ -445,7 +445,7 @@ std::vector<std::shared_ptr<Coordination::ZooKeeper>> GeneratedRunner::refreshCo
     {
         try
         {
-            for (size_t connection_idx = 0; connection_idx < connections.size(); ++connection_idx)
+            for (size_t connection_idx = 0; connection_idx < connections.size() && !shutdown; ++connection_idx)
             {
                 auto & connection = connections[connection_idx];
                 if (connection->isExpired())
