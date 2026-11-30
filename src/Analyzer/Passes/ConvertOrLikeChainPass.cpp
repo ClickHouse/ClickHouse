@@ -346,6 +346,19 @@ public:
             return;
         processed_nodes.insert(function_node);
 
+        /// When grouping the whole nested tree rewrites nothing, each of its `or`s groups only its own arguments.
+        if (!isArgumentOfOr() && canFlattenChain(node))
+        {
+            QueryTreeNodes branches;
+            collectFlattenedLogicalArguments(*function_node, "or", branches);
+            if (tryAddRewrite(node, branches, /*groups_nested_tree=*/ true))
+                return;
+        }
+        tryAddRewrite(node, function_node->getArguments().getNodes(), /*groups_nested_tree=*/ false);
+    }
+
+    bool tryAddRewrite(const QueryTreeNodePtr & node, const QueryTreeNodes & arguments, bool groups_nested_tree)
+    {
         /// Each "slot" in the OR's argument list. A slot is either a single non-LIKE branch we kept
         /// as-is, or a placeholder for a group of LIKE/ILIKE/match patterns sharing the same LHS
         /// expression. We resolve the placeholder to either a single optimized match function or
@@ -364,13 +377,7 @@ public:
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
 
-        QueryTreeNodes arguments;
-        if (!isArgumentOfOr() && canFlattenChain(node))
-            collectFlattenedLogicalArguments(*function_node, "or", arguments);
-        else
-            arguments = function_node->getArguments().getNodes();
-
-        for (auto & argument : arguments)
+        for (const auto & argument : arguments)
         {
             if (!isPatternBranch(argument))
             {
@@ -452,7 +459,7 @@ public:
 
         /// If no LIKE/ILIKE/match patterns were collected, nothing to do
         if (per_key_data.empty())
-            return;
+            return false;
 
         /// Cache context for later use
         auto context = getContext();
@@ -521,6 +528,9 @@ public:
             /// is preserved instead of failing eagerly during optimization.
             const bool eligible = enough_patterns && !key_data.keep_originals;
 
+            /// Vectorscan's caseless mode matches the Kelvin sign as `k`, where `ilike` may not.
+            const bool keeps_ilike_off_vectorscan = groups_nested_tree && info.needsCaseInsensitive();
+
             if (eligible && can_use_multi_search)
             {
                 /// Use `multiSearchAny` or `multiSearchAnyCaseInsensitiveUTF8` for pure substring patterns.
@@ -533,7 +543,7 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && allow_hyperscan && haystack_is_string
+            else if (eligible && !can_use_multi_search && !keeps_ilike_off_vectorscan && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
@@ -582,7 +592,7 @@ public:
         }
 
         if (!any_rewrite)
-            return;
+            return false;
 
         QueryTreeNodePtr index_hint_node;
         if (is_pure_like_chain && !index_hint_originals.empty())
@@ -618,6 +628,7 @@ public:
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
         rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
+        return true;
     }
 
     /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.
@@ -651,7 +662,7 @@ private:
     }
 
     /// A nested `or` tree is grouped as one chain only when its branches are distinct patterns of one left-hand side: a repeated
-    /// branch is computed once, and the group keeps their order. Its nested `or`s keep their own rewrites when the group gets none.
+    /// branch is computed once, and the group keeps their order.
     [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();

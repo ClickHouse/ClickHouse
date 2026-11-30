@@ -72,13 +72,15 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHE
 
 SELECT 'rewritten by itself';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 0) WHERE explain ILIKE '%function_name: multiSearchAny%';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4) WHERE explain ILIKE '%function_name: multi%';
-SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4;
-SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS optimize_or_like_chain = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s LIKE '5%' OR s LIKE '6%' OR s LIKE '7%' OR s LIKE '8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4) WHERE explain ILIKE '%function_name: multi%';
+SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s LIKE '5%' OR s LIKE '6%' OR s LIKE '7%' OR s LIKE '8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4;
+SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s LIKE '5%' OR s LIKE '6%' OR s LIKE '7%' OR s LIKE '8%') SETTINGS optimize_or_like_chain = 0;
+
+SELECT 'own arguments';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s ILIKE '%9%') OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%' OR s LIKE '%5%' SETTINGS allow_hyperscan = 0) WHERE explain ILIKE '%function_name: multiSearchAny,%';
 
 SELECT 'repeated branch';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '%1%') OR (s LIKE '%1%')) OR ((s LIKE '%1%') OR (s LIKE '%1%'))) WHERE explain ILIKE '%function_name: multiSearchAny,%';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s ILIKE '%1%') OR (s LIKE '%2%' OR s ILIKE '%2%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4) WHERE explain ILIKE '%function_name: multiMatchAny,%';
 
 SELECT 'empty needle';
 SELECT (s LIKE '%%' OR s LIKE '%a%') OR (s LIKE '%b%' OR s LIKE '%c%'), (s ILIKE '%%' OR s ILIKE '%a%') OR (s ILIKE '%b%' OR s ILIKE '%c%') FROM (SELECT materialize('') AS s);
@@ -88,5 +90,8 @@ SET allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_t
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%'))) WHERE explain ILIKE '%function_name: multiMatchAny,%';
 SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%'));
 SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%')) SETTINGS optimize_or_like_chain = 0;
+
+SELECT 'Kelvin sign';
+SELECT (s ILIKE 'Key%' OR s ILIKE 'foo%') OR (s ILIKE 'bar%' OR s ILIKE 'baz%') FROM (SELECT materialize(concat(char(226, 132, 170), 'ey')) AS s);
 
 DROP TABLE t_or_like_nested;
