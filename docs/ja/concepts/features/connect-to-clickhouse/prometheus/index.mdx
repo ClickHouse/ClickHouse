@@ -122,6 +122,28 @@ ClickHouse は、[`wait_for_async_insert`](/ja/reference/settings/session-settin
 * URL またはユーザープロファイルで `async_insert_busy_timeout_max_ms` を引き下げます (例: `&async_insert_busy_timeout_max_ms=50`) 。これにより flush の頻度が上がり、flush のたびに内部テーブルに新しいパーツが作成されます。
 * `async_insert=0` を指定して非同期挿入を無効化します。この場合、リクエストごとに内部テーブルに個別のパーツが作成されます。
 
+### ネイティブヒストグラム {#remote-write-native-histograms}
+
+Prometheus は、明示的に有効化した場合にのみ、remote-write で[ネイティブヒストグラム](https://prometheus.io/docs/specs/native_histograms/)を送信します。
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+`TimeSeries` テーブルは、これらを送信されたままの形で、[サンプルテーブル](/ja/reference/engines/table-engines/integrations/time-series#samples-table)の `histograms` カラムに Float サンプルと並べて保存します。対象となるのは、整数ヒストグラムと Float ヒストグラム (それぞれ独自のカウント型を保持します)、カスタムバケットを持つヒストグラム、および古くなったマーカーです。これらはテーブルの `histograms` カラムから読み取ることができます。
+
+PromQL クエリはまだネイティブヒストグラムをサポートしていません。PromQL クエリは選択された時系列の Float サンプルのみを評価し、ヒストグラムサンプルについてはタイムスタンプだけを読み取り、値は無視します。そのため、ヒストグラムサンプルしか持たない系列に対してクエリを実行しても、その系列については何も返されません。
+
+Prometheus 自体が拒否するようなヒストグラム (例えば、バケットのスパンがバケットのカウントと一致しないもの) が含まれていると、ClickHouse はリクエスト全体を HTTP ステータス 400 で拒否します。Prometheus は、他の 4xx ステータスの場合と同様に、再試行せずにそのリクエストを破棄します。
+
+:::note
+Prometheus は、カスタムバケットを持つネイティブヒストグラム (`convert_classic_histograms_to_nhcb` で変換されたクラシックヒストグラムなど) を、ClickHouse がサポートするプロトコルバージョンである remote-write 1.0 では送信しません。Prometheus 3.7 以降は送信側で警告を出してこれらを破棄し、それより前のバージョンはバケットの境界を含めずに送信します。後者の場合、ヒストグラムが 2 つ目以降のバケットを持つと、ClickHouse はそれを拒否します (カスタムバケットが 1 つだけであれば境界は不要です)。指数型のネイティブヒストグラムは、どのバージョンでも送信されます。一方、他の送信元には remote-write 1.0 でカスタムバケットのヒストグラムを送信するものがあり (例えば、`convert_explicit_histograms_to_nhcb` を有効にした OpenTelemetry Collector)、ClickHouse はそれらを保存します。
+:::
+
+古い[バージョン](/ja/reference/engines/table-engines/integrations/time-series#schema-versioning)のテーブルはヒストグラムを保存しません。このようなテーブルは、リクエストの Float サンプルを保存し、ネイティブヒストグラムを削除します。リクエストを拒否すると、Prometheus が Float サンプルまで破棄してしまうためです。削除はそのたびに `PrometheusRemoteWriteDroppedHistograms` プロファイルイベントでカウントされ、1 分に 1 回を上限として警告としてログに記録されます。ネイティブヒストグラムを保存するには、バージョン 12 以降のテーブルを作成し、そのテーブルにデータを移行してください。
+
 ## PromQL によるクエリ {#promql-query-support}
 
 単一の時点で PromQL 式を評価するには、instant-query エンドポイントを使用します:
@@ -277,6 +299,15 @@ remote_read:
       username: default
       password: <password>
 ```
+
+[ネイティブヒストグラム](#remote-write-native-histograms)を格納する `TimeSeries` テーブルでは、リモート読み取りでもそれらが送信時の形式のまま返されます。整数ヒストグラムは整数ヒストグラムとして、Float ヒストグラムは Float ヒストグラムとして返されます。カウンターのリセットヒントは、Prometheus 自体の応答と同様に `GAUGE`、`NO`、`UNKNOWN` のいずれかであり、`YES` になることはありません。保存済みのリセットは、明示的に送信されたものか INSERT 時に検出されたものかにかかわらず、Prometheus における chunk の最初のサンプルと同様に `UNKNOWN` として返されます。そのため、リーダーはデータからリセットを検出します (PromQL は `YES` を検証せずにそのまま信頼します)。応答内の各系列の最初のヒストグラムも、Gauge でない限り `UNKNOWN` として返されます。直前のヒストグラムが応答に含まれていないためです。
+
+時系列に同じタイムスタンプを持つサンプルが複数ある場合、リモート読み取りは Prometheus の動作にできるだけ近づけて、そのうち 1 つを返します。Prometheus は最初に書き込まれたサンプルを保持し、それ以外を拒否します。一方、ClickHouse は書き込みの順序を保持しないため、読み取り時に競合を解決します。
+
+* 同一のサンプルは、Prometheus と同様に 1 つのサンプルとして扱われます。
+* 同じリクエストで送信されたサンプルに対する Prometheus の動作と同様に、ヒストグラムサンプルではなく Float サンプルが返されます。
+* 値が異なる Float サンプル同士では、最大の値が返されます。
+* 異なるヒストグラム同士では、観測数が最も多いヒストグラムが返されます。
 
 ## 記録ルール {#recording-rules}
 

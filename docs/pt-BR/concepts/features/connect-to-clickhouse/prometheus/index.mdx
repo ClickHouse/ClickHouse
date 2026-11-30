@@ -122,6 +122,28 @@ Como cada requisição aguarda o seu flush, as inserções assíncronas limitam 
 * Reduza `async_insert_busy_timeout_max_ms` na URL ou no perfil de usuário, por exemplo `&async_insert_busy_timeout_max_ms=50`. Com isso, as operações de persistência ocorrem com mais frequência, e cada flush cria novas partes nas tabelas internas.
 * Desative as inserções assíncronas com `async_insert=0`. Com isso, cada requisição cria suas próprias partes nas tabelas internas.
 
+### Histogramas nativos {#remote-write-native-histograms}
+
+O Prometheus só envia [histogramas nativos](https://prometheus.io/docs/specs/native_histograms/) via remote-write quando isso é explicitamente configurado:
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+Uma tabela `TimeSeries` os armazena na coluna `histograms` de sua [tabela samples](/pt-BR/reference/engines/table-engines/integrations/time-series#samples-table), ao lado das amostras float, exatamente como foram enviados: histogramas inteiros e float (cada um mantém seu próprio tipo de contagem), histogramas com buckets personalizados e marcadores de inatividade (stale markers). Eles podem ser lidos pela coluna `histograms` da tabela.
+
+As consultas PromQL ainda não oferecem suporte a histogramas nativos: elas avaliam apenas as amostras float das séries temporais selecionadas e ignoram suas amostras de histograma, lendo somente seus timestamps. Uma consulta sobre uma série que contém apenas amostras de histograma não retorna nada para essa série.
+
+Um histograma que o próprio Prometheus rejeitaria, por exemplo, um cujos spans de bucket não correspondem às suas contagens de bucket, faz com que o ClickHouse rejeite a requisição inteira com status HTTP 400, e o Prometheus descarta a requisição sem tentar novamente, como faz com qualquer status 4xx.
+
+:::note
+O Prometheus não envia histogramas nativos com buckets personalizados (como histogramas clássicos convertidos com `convert_classic_histograms_to_nhcb`) via remote-write 1.0, que é a versão do protocolo suportada pelo ClickHouse: o Prometheus 3.7 e versões posteriores os descartam no lado do envio, emitindo um aviso, e as versões anteriores os enviam sem os limites dos buckets, o que o ClickHouse rejeita assim que um histograma tem algum bucket além do primeiro (um único bucket personalizado não precisa de limite). Histogramas nativos exponenciais são enviados por todas as versões. Outros remetentes, por sua vez, enviam histogramas com buckets personalizados via remote-write 1.0, como o Coletor OpenTelemetry com `convert_explicit_histograms_to_nhcb` habilitado, e o ClickHouse os armazena.
+:::
+
+Uma tabela de uma [versão](/pt-BR/reference/engines/table-engines/integrations/time-series#schema-versioning) mais antiga não armazena histogramas. Nesse caso, a tabela armazena as amostras float de uma requisição e descarta seus histogramas nativos, já que rejeitar a requisição faria o Prometheus descartar também as amostras float. Cada descarte é contabilizado no evento de criação de perfil `PrometheusRemoteWriteDroppedHistograms` e registrado com um aviso, no máximo uma vez por minuto. Para armazenar histogramas nativos, crie uma tabela da versão 12 ou posterior e migre os dados para ela.
+
 ## Consultas com PromQL {#promql-query-support}
 
 Use o endpoint de consulta instantânea para avaliar uma expressão PromQL em um único ponto no tempo:
@@ -277,6 +299,15 @@ remote_read:
       username: default
       password: <password>
 ```
+
+Para uma tabela `TimeSeries` que armazena [histogramas nativos](#remote-write-native-histograms), a leitura remota também os retorna da forma como foram enviados: um histograma inteiro é retornado como histograma inteiro, e um histograma float, como histograma float. A indicação de reinicialização do contador é `GAUGE`, `NO` ou `UNKNOWN`, nunca `YES`, assim como nas respostas do próprio Prometheus: uma reinicialização armazenada, seja enviada explicitamente ou detectada na inserção, é retornada como `UNKNOWN`, assim como a primeira amostra de um fragmento no Prometheus, de modo que o leitor detecta as reinicializações a partir dos dados (o PromQL confia em `YES` sem verificá-lo). O primeiro histograma de uma série em uma resposta também é retornado como `UNKNOWN`, a menos que seja um gauge, pois seu predecessor não está na resposta.
+
+Se uma série temporal tiver várias amostras com o mesmo timestamp, a leitura remota retorna apenas uma delas, reproduzindo o comportamento do Prometheus o mais fielmente possível. O Prometheus mantém a amostra gravada primeiro e rejeita as demais; o ClickHouse não preserva a ordem das gravações, por isso resolve o conflito durante a leitura:
+
+* Amostras idênticas contam como uma única amostra, como no Prometheus.
+* Uma amostra float é retornada no lugar de uma amostra de histograma, como o Prometheus faz com amostras enviadas na mesma requisição.
+* Entre amostras float com valores diferentes, é retornado o maior valor.
+* Entre histogramas diferentes, é retornado aquele com a maior contagem de observações.
 
 ## Regras de gravação {#recording-rules}
 

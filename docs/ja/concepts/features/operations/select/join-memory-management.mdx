@@ -18,10 +18,7 @@ JOIN のメモリは 2 種類の設定によって制御されます。ほとん
 
 ハッシュベースのアルゴリズム (ディスクへスピルするアルゴリズムを含む) では、制限に達するとクエリが停止し、JOIN がスピルすることはありません。そのため、制限がスピル threshold 以下に設定されている場合、通常は JOIN がスピルする前にクエリが停止します。
 
-この動作は、次の 2 つの設定で変更できます。
-
-* [`enable_adaptive_memory_spill_scheduler`](/ja/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) は、クエリのメモリ逼迫時に、対象となるプロセッサをディスクへスピルします。JOIN の場合、この設定はもともとスピル可能な JOIN にのみ適用されます。具体的には、[スピル threshold](#spill-thresholds) が 0 以外に設定された `hash`、`parallel_hash`、`auto` の JOIN、`grace_hash` の JOIN、および一時ストレージが設定済みの場合のブロックネステッドループのフォールバックです。こうした JOIN は、スピル threshold やハードリミットに達する前にスピルされる場合があります。
-* [`legacy_join_size_limits_trigger_spilling`](/ja/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) は、バージョン 26.10 より前の動作を復元します。この動作では、ハードリミットに達してもクエリは停止せず、JOIN のうちすでにディスク上で実行されている部分がさらにスピルします。この設定を有効にすると、`grace_hash` はスピル threshold を無視し、ハードリミットのみに基づいてスピルします。`hash` と `parallel_hash` は従来どおりスピル threshold でスピルを開始し、インメモリフェーズの間はハードリミットを上限として扱います。
+設定 [`legacy_join_size_limits_trigger_spilling`](/ja/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) は、バージョン 26.10 より前の動作を復元します。この動作では、ハードリミットに達してもクエリは停止せず、JOIN のうちすでにディスク上で実行されている部分がさらにスピルします。この設定を有効にすると、`grace_hash` はスピル threshold を無視し、ハードリミットのみに基づいてスピルします。`hash` と `parallel_hash` は従来どおりスピル threshold でスピルを開始し、インメモリフェーズの間はハードリミットを上限として扱います。
 
 その他のアルゴリズムでは、制限の動作が異なります。
 

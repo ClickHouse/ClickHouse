@@ -122,6 +122,28 @@ Prometheus 会将 samples 发送到 `prometheus.metrics` 表。
 * 在 URL 或用户配置文件中调低 `async_insert_busy_timeout_max_ms`，例如 `&async_insert_busy_timeout_max_ms=50`。这样刷写会更频繁，但每次刷写都会在内部表中创建新的 parts。
 * 使用 `async_insert=0` 禁用异步插入。这样每个请求都会在内部表中创建各自的 parts。
 
+### 原生直方图 {#remote-write-native-histograms}
+
+只有在显式启用时，Prometheus 才会通过远程写入发送[原生直方图](https://prometheus.io/docs/specs/native_histograms/)：
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+`TimeSeries` 表会将它们按发送时的原样存储在其[samples表](/zh/reference/engines/table-engines/integrations/time-series#samples-table)的 `histograms` 列中，与浮点samples存放在一起，包括：整数直方图和浮点直方图 (各自保留其计数类型) 、带自定义桶的直方图，以及过时标记。可以通过该表的 `histograms` 列读取它们。
+
+PromQL 查询目前尚不支持原生直方图：它们只计算所选时间序列的浮点samples，忽略其直方图samples，仅读取这些samples的时间戳。对于仅包含直方图samples的数据系列，查询不会返回任何结果。
+
+如果某个直方图本身就会被 Prometheus 拒绝 (例如其桶 span 与桶计数不匹配) ，ClickHouse 会以 HTTP 状态码 400 拒绝整个请求，而 Prometheus 会像处理任何 4xx 状态码一样丢弃该请求，且不会重试。
+
+:::note
+Prometheus 不会通过远程写入 1.0 (即 ClickHouse 支持的协议版本) 发送带自定义桶的原生直方图 (例如使用 `convert_classic_histograms_to_nhcb` 转换的经典直方图) ：Prometheus 3.7 及更高版本会在发送端丢弃它们并发出警告；更早的版本则会在不附带桶边界的情况下发送，只要直方图包含第一个桶之外的桶，ClickHouse 就会拒绝它 (只有一个自定义桶时无需边界) 。指数原生直方图则在所有版本中都会正常发送。其他发送方确实会通过远程写入 1.0 发送自定义桶直方图，例如启用了 `convert_explicit_histograms_to_nhcb` 的 OpenTelemetry 收集器，ClickHouse 会存储这些直方图。
+:::
+
+较旧[版本](/zh/reference/engines/table-engines/integrations/time-series#schema-versioning)的表不存储直方图。此类表会存储请求中的浮点samples，并丢弃其中的原生直方图：因为一旦拒绝该请求，Prometheus 也会丢弃其中的浮点samples。每次丢弃都会计入 `PrometheusRemoteWriteDroppedHistograms` profile events，并以警告形式记录到日志 (每分钟最多一次) 。如需存储原生直方图，请创建版本 12 或更高版本的表，并将数据迁移到该表中。
+
 ## 使用 PromQL 查询 {#promql-query-support}
 
 使用即时查询端点，在单个时间点上对 PromQL 表达式求值：
@@ -277,6 +299,15 @@ remote_read:
       username: default
       password: <password>
 ```
+
+对于存储[原生直方图](#remote-write-native-histograms)的 `TimeSeries` 表，远程读取也会按发送时的原样返回这些直方图：整数直方图仍以整数直方图返回，浮点直方图仍以浮点直方图返回。计数器重置提示只会是 `GAUGE`、`NO` 或 `UNKNOWN`，绝不会是 `YES`，这与 Prometheus 自身的响应一致：已存储的重置，无论是显式发送的还是在 insert 时检测到的，都以 `UNKNOWN` 返回，这与 Prometheus 中块的第一个samples相同，因此读取器会根据数据自行检测重置 (PromQL 会直接信任 `YES` 而不加校验) 。响应中某个数据系列的第一个直方图，除非是 gauge 类型，否则同样以 `UNKNOWN` 返回，因为它的前一个直方图不在该响应中。
+
+如果某个时间序列中有多个samples具有相同的时间戳，远程读取只会返回其中一个，并尽可能与 Prometheus 的行为保持一致。Prometheus 会保留最先写入的samples并拒绝其余samples；而 ClickHouse 不保留写入操作的顺序，因此会在读取时解决该冲突：
+
+* 完全相同的samples视为一个samples，与 Prometheus 相同。
+* 优先返回浮点samples而非直方图samples，这与 Prometheus 对同一请求中发送的samples的处理方式相同。
+* 对于值不同的浮点samples，返回其中最大的值。
+* 对于不同的直方图，返回观测计数最大的直方图。
 
 ## 记录规则 {#recording-rules}
 

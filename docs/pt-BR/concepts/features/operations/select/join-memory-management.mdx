@@ -18,10 +18,7 @@ Ambos os limites também se aplicam ao [motor de tabela `Join`](/pt-BR/reference
 
 Em algoritmos baseados em hash, incluindo os que fazem spill para disco, atingir um limite interrompe a consulta e nunca faz o JOIN realizar spill. Por isso, um limite igual ou inferior ao limiar de spill normalmente interrompe a consulta antes que o JOIN consiga realizar spill.
 
-Duas configurações alteram esse comportamento:
-
-* [`enable_adaptive_memory_spill_scheduler`](/pt-BR/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) faz spill para disco dos processadores elegíveis quando há pressão de memória na consulta. No caso de JOINs, aplica-se apenas a um JOIN que já é capaz de realizar spill: um JOIN `hash`, `parallel_hash` ou `auto` com [limiar de spill](#spill-thresholds) diferente de zero, um JOIN `grace_hash` ou o fallback de block nested loop quando há armazenamento temporário configurado. Nesse caso, o JOIN pode realizar spill antes de atingir o limiar de spill ou um limite rígido.
-* [`legacy_join_size_limits_trigger_spilling`](/pt-BR/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) restaura o comportamento das versões anteriores à 26.10, em que os limites rígidos fazem a parte de um JOIN que já é executada em disco realizar mais spill, em vez de interromper a consulta. Com essa configuração, `grace_hash` realiza spill apenas com base nos limites rígidos e ignora os limiares de spill. Já `hash` e `parallel_hash` continuam iniciando o spill no limiar de spill e mantêm os limites rígidos como tetos durante a fase in-memory.
+A configuração [`legacy_join_size_limits_trigger_spilling`](/pt-BR/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) restaura o comportamento das versões anteriores à 26.10, em que os limites rígidos fazem a parte de um JOIN que já é executada em disco realizar mais spill, em vez de interromper a consulta. Com essa configuração, `grace_hash` realiza spill apenas com base nos limites rígidos e ignora os limiares de spill. Já `hash` e `parallel_hash` continuam iniciando o spill no limiar de spill e mantêm os limites rígidos como tetos durante a fase in-memory.
 
 Os limites funcionam de forma diferente em outros algoritmos:
 

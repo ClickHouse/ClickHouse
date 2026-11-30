@@ -122,6 +122,28 @@ ClickHouse는 [`wait_for_async_insert`](/ko/reference/settings/session-settings/
 * URL 또는 사용자 프로필에서 `async_insert_busy_timeout_max_ms`를 낮추십시오. 예를 들어 `&async_insert_busy_timeout_max_ms=50`으로 설정합니다. 그러면 플러시가 더 자주 수행되며, 플러시할 때마다 내부 테이블에 새 파트가 생성됩니다.
 * `async_insert=0`으로 비동기 삽입을 비활성화하십시오. 그러면 각 요청이 내부 테이블에 별도의 파트를 생성합니다.
 
+### 네이티브 히스토그램 {#remote-write-native-histograms}
+
+Prometheus는 별도로 설정한 경우에만 remote-write를 통해 [네이티브 히스토그램](https://prometheus.io/docs/specs/native_histograms/)을 전송합니다.
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+`TimeSeries` 테이블은 이를 [표본(sample) 테이블(Samples Table)](/ko/reference/engines/table-engines/integrations/time-series#samples-table)의 `histograms` 컬럼에 float 표본(sample)과 함께 전송된 그대로 저장합니다. 여기에는 정수(integer) 히스토그램과 float 히스토그램(각각 고유한 카운트 유형을 유지함), 사용자 정의 버킷을 사용하는 히스토그램, 오래된 마커(stale marker)가 포함됩니다. 이 데이터는 테이블의 `histograms` 컬럼을 통해 읽을 수 있습니다.
+
+PromQL 쿼리는 아직 네이티브 히스토그램을 지원하지 않습니다. PromQL 쿼리는 선택한 시계열의 float 표본(sample)만 평가하고 히스토그램 표본(sample)은 무시하며, 히스토그램 표본(sample)에서는 타임스탬프만 읽습니다. 따라서 히스토그램 표본(sample)만 있는 시계열은 쿼리해도 아무것도 반환되지 않습니다.
+
+Prometheus 자체에서도 거부할 히스토그램(예: 버킷 스팬이 버킷 수와 일치하지 않는 히스토그램)이 포함되어 있으면 ClickHouse는 HTTP 상태 400으로 요청 전체를 거부합니다. 이 경우 Prometheus는 다른 4xx 상태와 마찬가지로 재시도 없이 해당 요청을 폐기합니다.
+
+:::note
+Prometheus는 ClickHouse가 지원하는 프로토콜 버전인 remote-write 1.0으로는 사용자 정의 버킷을 사용하는 네이티브 히스토그램(예: `convert_classic_histograms_to_nhcb`로 변환된 클래식 히스토그램)을 전송하지 않습니다. Prometheus 3.7 이상은 전송 측에서 경고와 함께 이를 삭제하고, 이전 버전은 버킷 경계 없이 전송합니다. 이렇게 전송된 히스토그램에 첫 번째 버킷 외의 버킷이 있으면 ClickHouse는 이를 거부합니다(사용자 정의 버킷이 하나뿐이면 경계가 필요하지 않습니다). 지수형(exponential) 네이티브 히스토그램은 모든 버전에서 전송됩니다. 반면 다른 전송자는 remote-write 1.0으로도 사용자 정의 버킷 히스토그램을 전송하며(예: `convert_explicit_histograms_to_nhcb`가 활성화된 OpenTelemetry Collector), ClickHouse는 이를 저장합니다.
+:::
+
+이전 [버전](/ko/reference/engines/table-engines/integrations/time-series#schema-versioning)의 테이블은 히스토그램을 저장하지 않습니다. 이러한 테이블은 요청의 float 표본(sample)은 저장하고 네이티브 히스토그램은 삭제합니다. 요청을 거부하면 Prometheus가 float 표본(sample)까지 폐기하기 때문입니다. 모든 삭제는 `PrometheusRemoteWriteDroppedHistograms` 프로파일 이벤트(Profile Event)에 집계되며, 최대 1분에 한 번 경고와 함께 로그에 기록됩니다. 네이티브 히스토그램을 저장하려면 버전 12 이상의 테이블을 생성하고 데이터를 해당 테이블로 옮기십시오.
+
 ## PromQL로 쿼리하기 {#promql-query-support}
 
 instant-query 엔드포인트를 사용하면 특정 시점을 기준으로 PromQL 표현식을 평가할 수 있습니다:
@@ -277,6 +299,15 @@ remote_read:
       username: default
       password: <password>
 ```
+
+[네이티브 히스토그램](#remote-write-native-histograms)을 저장하는 `TimeSeries` 테이블에서는 remote read도 히스토그램을 전송된 형태 그대로 반환합니다. 정수(integer) 히스토그램은 정수 히스토그램으로, float 히스토그램은 float 히스토그램으로 반환됩니다. 카운터 초기화 힌트는 Prometheus 자체의 응답과 마찬가지로 `GAUGE`, `NO`, `UNKNOWN` 중 하나이며 `YES`는 반환되지 않습니다. 저장된 초기화는 명시적으로 전송되었든 삽입 시 감지되었든 Prometheus에서 청크의 첫 번째 표본(sample)과 마찬가지로 `UNKNOWN`으로 반환되므로, 리더가 데이터를 기반으로 초기화를 감지합니다(PromQL은 `YES`를 검사 없이 그대로 신뢰합니다). 응답에 포함된 시계열의 첫 번째 히스토그램도 게이지가 아니면 `UNKNOWN`으로 반환됩니다. 직전 히스토그램이 응답에 포함되어 있지 않기 때문입니다.
+
+시계열에 타임스탬프가 동일한 표본(sample)이 여러 개 있으면 remote read는 Prometheus와 최대한 비슷하게 동작하도록 그중 하나를 반환합니다. Prometheus는 먼저 기록된 표본(sample)을 유지하고 나머지는 거부합니다. 반면 ClickHouse는 쓰기 작업의 순서를 유지하지 않으므로 읽는 시점에 충돌을 해결합니다.
+
+* 동일한 표본(sample)은 Prometheus와 마찬가지로 하나의 표본(sample)로 간주됩니다.
+* 동일한 요청으로 전송된 표본(sample)에 대한 Prometheus의 처리 방식과 마찬가지로, 히스토그램 표본(sample) 대신 float 표본(sample)이 반환됩니다.
+* 값이 서로 다른 float 표본(sample) 중에서는 가장 큰 값이 반환됩니다.
+* 서로 다른 히스토그램 중에서는 관측 횟수가 가장 많은 히스토그램이 반환됩니다.
 
 ## 기록 규칙 {#recording-rules}
 

@@ -122,6 +122,28 @@ Comme chaque requête attend son vidage, les insertions asynchrones limitent le 
 * Réduisez `async_insert_busy_timeout_max_ms` dans l’URL ou dans le profil utilisateur, par exemple `&async_insert_busy_timeout_max_ms=50`. Les vidages sont alors plus fréquents, et chaque vidage crée de nouvelles parts dans les tables internes.
 * Désactivez les insertions asynchrones avec `async_insert=0`. Chaque requête crée alors ses propres parts dans les tables internes.
 
+### Histogrammes natifs {#remote-write-native-histograms}
+
+Prometheus n&#39;envoie des [histogrammes natifs](https://prometheus.io/docs/specs/native_histograms/) via remote-write que si on le lui demande :
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+Une table `TimeSeries` les stocke dans la colonne `histograms` de sa [table des échantillons](/fr/reference/engines/table-engines/integrations/time-series#samples-table), à côté des échantillons flottants, tels qu&#39;ils ont été envoyés : histogrammes integer et à virgule flottante (chacun conserve son propre type de comptage), histogrammes à compartiments personnalisés et marqueurs d&#39;obsolescence. Ils peuvent être lus via la colonne `histograms` de la table.
+
+Les requêtes PromQL ne prennent pas encore en charge les histogrammes natifs : elles n&#39;évaluent que les échantillons flottants des séries temporelles sélectionnées et ignorent leurs échantillons d&#39;histogramme, dont elles ne lisent que les timestamp. Une requête portant sur une série qui ne contient que des échantillons d&#39;histogramme ne renvoie rien pour cette série.
+
+Si un histogramme est de ceux que Prometheus lui-même rejetterait, par exemple parce que ses spans de compartiments ne correspondent pas à ses nombres de compartiments, ClickHouse rejette l&#39;intégralité de la requête avec le statut HTTP 400, et Prometheus supprime la requête sans nouvelle tentative, comme pour tout statut 4xx.
+
+:::note
+Prometheus n&#39;envoie pas les histogrammes natifs à compartiments personnalisés (tels que les histogrammes classiques convertis avec `convert_classic_histograms_to_nhcb`) via remote-write 1.0, la version du protocole prise en charge par ClickHouse : Prometheus 3.7 et les versions ultérieures les suppriment côté émetteur en émettant un avertissement, tandis que les versions antérieures les envoient sans les bornes de leurs compartiments, ce que ClickHouse rejette dès qu&#39;un histogramme comporte plus d&#39;un compartiment (un seul compartiment personnalisé ne nécessite aucune borne). Les histogrammes natifs exponentiels sont envoyés par toutes les versions. D&#39;autres émetteurs envoient en revanche des histogrammes à compartiments personnalisés via remote-write 1.0, par exemple le Collecteur OpenTelemetry avec `convert_explicit_histograms_to_nhcb` activé, et ClickHouse les stocke.
+:::
+
+Une table d&#39;une [version](/fr/reference/engines/table-engines/integrations/time-series#schema-versioning) plus ancienne ne stocke aucun histogramme. Une telle table stocke les échantillons flottants d&#39;une requête et supprime ses histogrammes natifs : rejeter la requête conduirait Prometheus à supprimer également les échantillons flottants. Chaque suppression est comptabilisée dans l&#39;événement de profilage `PrometheusRemoteWriteDroppedHistograms` et journalisée avec un avertissement, au plus une fois par minute. Pour stocker des histogrammes natifs, créez une table de version 12 ou ultérieure et déplacez-y les données.
+
 ## Interroger avec PromQL {#promql-query-support}
 
 Utilisez l&#39;endpoint de requête instantanée pour évaluer une expression PromQL à un instant donné :
@@ -277,6 +299,15 @@ remote_read:
       username: default
       password: <password>
 ```
+
+Pour une table `TimeSeries` qui stocke des [histogrammes natifs](#remote-write-native-histograms), la lecture distante les renvoie également, tels qu’ils ont été envoyés : un histogramme integer est renvoyé sous forme d’histogramme integer, et un histogramme à virgule flottante sous forme d’histogramme à virgule flottante. L’indice de réinitialisation du compteur vaut `GAUGE`, `NO` ou `UNKNOWN`, jamais `YES`, comme dans les réponses de Prometheus lui-même : une réinitialisation stockée, qu’elle ait été envoyée explicitement ou détectée lors de l’insertion, est renvoyée comme `UNKNOWN`, à l’instar du premier échantillon d’un fragment dans Prometheus, de sorte que le lecteur détecte les réinitialisations à partir des données (PromQL fait confiance à `YES` sans le vérifier). Le premier histogramme d’une série dans une réponse est également renvoyé comme `UNKNOWN`, sauf s’il s’agit d’une jauge : son prédécesseur ne figure pas dans la réponse.
+
+Si une série temporelle comporte plusieurs échantillons avec le même timestamp, la lecture distante n’en renvoie qu’un seul, en reproduisant au plus près le comportement de Prometheus. Prometheus conserve l’échantillon écrit en premier et rejette les autres ; ClickHouse ne conservant pas l’ordre des écritures, il résout le conflit au moment de la lecture :
+
+* Des échantillons identiques comptent comme un seul échantillon, comme dans Prometheus.
+* Un échantillon flottant est renvoyé de préférence à un échantillon d’histogramme, comme le fait Prometheus pour les échantillons envoyés dans la même requête.
+* Parmi des échantillons flottants de valeurs différentes, la valeur la plus élevée est renvoyée.
+* Parmi des histogrammes différents, celui qui comporte le plus grand nombre d’observations est renvoyé.
 
 ## Règles d’enregistrement {#recording-rules}
 

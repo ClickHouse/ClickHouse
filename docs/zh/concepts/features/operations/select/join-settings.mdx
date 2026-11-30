@@ -124,7 +124,6 @@ doc_type: 'reference'
 | [`default_max_bytes_in_join`](/zh/reference/settings/session-settings/default#default_max_bytes_in_join)                             | 在需要限制但未设置 `max_bytes_in_join` 时，设置右表的最大大小。                                   |
 | [`max_bytes_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_join)                 | 设置基于哈希的 JOIN 在右表大小 (以字节为单位) 达到多少时落盘。                                         |
 | [`max_bytes_ratio_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join)     | 以占可用内存的比率设置基于哈希的 JOIN 的落盘阈值。                                                 |
-| [`enable_adaptive_memory_spill_scheduler`](/zh/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler)    | 启用后，当查询面临内存压力时，将符合条件的处理器 (包括支持溢写的 JOIN) 溢写到磁盘。                               |
 | [`legacy_join_size_limits_trigger_spilling`](/zh/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) | 恢复旧版行为：`max_rows_in_join` 和 `max_bytes_in_join` 会使 JOIN 中磁盘上的部分继续落盘，而不是终止查询。 |
 | [`max_bytes_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_sort)                 | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量达到多少时落盘。                      |
 | [`max_bytes_ratio_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_sort)     | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量占可用内存的比率达到多少时落盘。              |

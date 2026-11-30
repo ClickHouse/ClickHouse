@@ -16,17 +16,14 @@ JOIN 的内存使用由两组设置控制。对于大多数算法，硬限制会
 
 这两个限制同样适用于 [`Join` 表引擎](/zh/reference/engines/table-engines/special/join)。如果一个查询包含多个 JOIN，ClickHouse 会对每个 JOIN 分别检查这些限制。
 
-对于基于哈希的算法 (包括可落盘的算法) ，达到限制会直接终止查询，而不会触发 JOIN 落盘。因此，如果限制小于或等于落盘阈值，查询通常会在 JOIN 落盘之前就被终止。
+对于基于哈希的算法 (包括可溢写的算法) ，达到限制会直接终止查询，而不会触发 JOIN 溢写。因此，如果限制小于或等于溢写阈值，查询通常会在 JOIN 溢写之前就被终止。
 
-以下两个设置会改变这一行为：
-
-* [`enable_adaptive_memory_spill_scheduler`](/zh/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) 会在查询面临内存压力时将符合条件的处理器落盘。对于 JOIN，它仅适用于本身已支持落盘的 JOIN：落盘阈值 (参见[落盘阈值](#spill-thresholds)) 不为零的 `hash`、`parallel_hash` 或 `auto` JOIN，`grace_hash` JOIN，以及已配置临时存储时的块嵌套循环回退。这类 JOIN 可以在达到落盘阈值或硬限制之前就落盘。
-* [`legacy_join_size_limits_trigger_spilling`](/zh/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) 会恢复 26.10 之前版本的行为：在这些版本中，达到硬限制时，JOIN 中已在磁盘上运行的部分会进一步落盘，而不是终止查询。启用此设置后，`grace_hash` 仅根据硬限制落盘，并忽略落盘阈值。`hash` 和 `parallel_hash` 仍在达到落盘阈值时开始落盘，并在 in-memory 阶段继续将硬限制作为上限。
+设置 [`legacy_join_size_limits_trigger_spilling`](/zh/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) 会恢复 26.10 之前版本的行为：在这些版本中，达到硬限制时，JOIN 中已在磁盘上运行的部分会进一步溢写，而不是终止查询。启用此设置后，`grace_hash` 仅根据硬限制溢写，并忽略溢写阈值。`hash` 和 `parallel_hash` 仍在达到溢写阈值时开始溢写，并在 in-memory 阶段继续将硬限制作为上限。
 
 对于其他算法，这些限制的作用方式有所不同：
 
 * 对于 [`inequality`](/zh/concepts/features/operations/select/join-algorithms#inequality)，限制作用于两侧累积输入的总量。
-* 对于[块嵌套循环回退](/zh/concepts/features/operations/select/join-algorithms#block-nested-loop-fallback)，限制作用于已物化的右侧数据，包括已落盘到磁盘的块。
+* 对于[块嵌套循环回退](/zh/concepts/features/operations/select/join-algorithms#block-nested-loop-fallback)，限制作用于已物化的右侧数据，包括已溢写到磁盘的块。
 * 对于 [`partial_merge`](/zh/concepts/features/operations/select/join-algorithms#partial-merge)，达到限制不会终止查询，而是改变执行策略：JOIN 会开始将已排序的右侧块写入磁盘。
 
 ## 落盘阈值 {#spill-thresholds}
