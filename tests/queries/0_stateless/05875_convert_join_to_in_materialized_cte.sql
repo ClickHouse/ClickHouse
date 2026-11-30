@@ -11,6 +11,7 @@ SET use_index_for_in_with_subqueries = 1;
 DROP TABLE IF EXISTS t_join_to_in_cte;
 DROP TABLE IF EXISTS t_join_to_in_cte_bf;
 DROP TABLE IF EXISTS t_join_to_in_cte_2;
+DROP TABLE IF EXISTS t_join_to_in_cte_3;
 
 CREATE TABLE t_join_to_in_cte (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_join_to_in_cte SELECT number FROM numbers(10000);
@@ -98,6 +99,60 @@ SELECT countIf(explain ILIKE '%Join (JOIN%') = 0 AND countIf(explain ILIKE '%Rea
         automatic_parallel_replicas_mode = 0
 );
 
+-- The right side reads a set that the outer plan builds.
+CREATE TABLE t_join_to_in_cte_3 (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_join_to_in_cte_3 SELECT number, number FROM numbers(1000);
+
+-- A filter of the outer query pushed into the right side.
+SELECT count() FROM t_join_to_in_cte AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k
+WHERE r.v IN (SELECT number FROM numbers(50))
+SETTINGS optimize_move_to_prewhere = 0;
+
+-- The rewrite is kept.
+SELECT count() > 0 FROM (
+    EXPLAIN SELECT count() FROM t_join_to_in_cte AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k
+    WHERE r.v IN (SELECT number FROM numbers(50))
+    SETTINGS optimize_move_to_prewhere = 0, query_plan_remove_unused_columns = 1
+) WHERE explain ILIKE '%Calculate join left keys%';
+
+-- That set reads a MATERIALIZED CTE.
+WITH s AS MATERIALIZED (SELECT number AS k FROM numbers(10))
+SELECT count() FROM t_join_to_in_cte AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k
+WHERE r.v IN (SELECT k FROM s)
+SETTINGS optimize_move_to_prewhere = 0;
+
+-- A shard of a serialized plan builds all its sets at the root.
+WITH s AS MATERIALIZED (SELECT number AS k FROM numbers(10))
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_join_to_in_cte) AS a
+INNER JOIN (SELECT k FROM remote('127.0.0.2', currentDatabase(), t_join_to_in_cte_2) WHERE v IN (SELECT k FROM s)) AS r ON a.k = r.k
+WHERE a.k IN (SELECT DISTINCT k FROM s)
+SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+
+-- A join of the right side is rewritten too.
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_join_to_in_cte) AS a
+INNER JOIN (
+    SELECT b.k AS k FROM t_join_to_in_cte_3 AS b
+    INNER JOIN (SELECT k FROM remote('127.0.0.2', currentDatabase(), t_join_to_in_cte_2) WHERE v IN (SELECT number FROM numbers(50))) AS c ON b.k = c.k
+) AS r ON a.k = r.k
+SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, optimize_move_to_prewhere = 0;
+
+-- The new set is built for PREWHERE.
+SELECT sum(a.x) FROM t_join_to_in_cte_3 AS a INNER JOIN remote('127.0.0.2', currentDatabase(), t_join_to_in_cte_2) AS r ON a.k = r.k
+WHERE r.v IN (SELECT number FROM numbers(50))
+SETTINGS optimize_move_to_prewhere = 1, prefer_localhost_replica = 0, use_index_for_in_with_subqueries = 0;
+
+-- A GLOBAL IN set is not built before a remote read attaches its table, so the join stays.
+SELECT count() FROM t_join_to_in_cte AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k
+WHERE r.v GLOBAL IN (SELECT number FROM numbers(50))
+SETTINGS optimize_move_to_prewhere = 0;
+
+SELECT count() = 0 FROM (
+    EXPLAIN SELECT count() FROM t_join_to_in_cte AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k
+    WHERE r.v GLOBAL IN (SELECT number FROM numbers(50))
+    SETTINGS optimize_move_to_prewhere = 0
+) WHERE explain ILIKE '%Calculate join left keys%';
+
 DROP TABLE t_join_to_in_cte;
 DROP TABLE t_join_to_in_cte_bf;
 DROP TABLE t_join_to_in_cte_2;
+DROP TABLE t_join_to_in_cte_3;

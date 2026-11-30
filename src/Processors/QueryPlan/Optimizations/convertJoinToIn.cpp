@@ -14,18 +14,22 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/TableJoin.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageMerge.h>
 
@@ -235,6 +239,88 @@ struct CTEsToMaterialize
     }
 };
 
+/// The unbuilt sets that the plan reads and an outer plan builds: a filter pushed into it, or any set of a
+/// received plan, which builds all of them at its root. None if one of them is a `GLOBAL IN` set.
+static std::optional<VectorWithMemoryTracking<FutureSetFromSubqueryPtr>> collectSetsBuiltOutside(const QueryPlan::Node & root, const ActionsDAG & keys)
+{
+    VectorWithMemoryTracking<FutureSetFromSubqueryPtr> candidates;
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> owned;
+
+    auto add_sets_of = [&](const ActionsDAG & dag)
+    {
+        for (const auto & node : dag.getNodes())
+        {
+            if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
+                continue;
+            if (const auto * column_set = checkAndGetColumn<const ColumnSet>(&node.column->getDataColumn()))
+                if (auto set = std::dynamic_pointer_cast<FutureSetFromSubquery>(column_set->getData()))
+                    candidates.push_back(std::move(set));
+        }
+    };
+
+    add_sets_of(keys);
+
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+
+        if (const auto * delayed = typeid_cast<const DelayedCreatingSetsStep *>(step))
+        {
+            for (const auto & set : delayed->getSets())
+            {
+                if (!set)
+                    continue;
+                owned.insert(set.get());
+                /// A join below rewritten the same way: built inside our set, that set needs these.
+                const auto & inherited = set->getInplaceBuildPrerequisites();
+                candidates.insert(candidates.end(), inherited.begin(), inherited.end());
+            }
+        }
+        else if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
+            add_sets_of(expression->getExpression());
+        else if (const auto * filter = typeid_cast<const FilterStep *>(step))
+            add_sets_of(filter->getExpression());
+        else if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
+            add_sets_of(join->getActionsDAG());
+        else if (const auto * totals = typeid_cast<const TotalsHavingStep *>(step))
+        {
+            if (const auto * actions = totals->getActions())
+                add_sets_of(*actions);
+        }
+        else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
+        {
+            if (const auto & element_filter = array_join->getElementFilter())
+                add_sets_of(*element_filter);
+        }
+        else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step))
+            add_sets_of(limit_range->getConditions());
+        else if (const auto * source = dynamic_cast<const SourceStepWithFilterBase *>(step))
+        {
+            if (auto prewhere = source->getPrewhereInfo())
+                add_sets_of(prewhere->prewhere_actions);
+            if (auto row_level = source->getRowLevelFilter())
+                add_sets_of(row_level->actions);
+        }
+
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+
+    VectorWithMemoryTracking<FutureSetFromSubqueryPtr> sets;
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> seen;
+    for (auto & set : candidates)
+    {
+        if (set->get() || owned.contains(set.get()) || !seen.insert(set.get()).second)
+            continue;
+        if (set->hasExternalTable() || set->getSetAndKey()->external_table_expected)
+            return std::nullopt;
+        sets.push_back(std::move(set));
+    }
+    return sets;
+}
+
 size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     auto & parent = parent_node->step;
@@ -339,6 +425,11 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     auto left_pre_join_actions = JoinExpressionActions::getSubDAG(key_pairs | std::views::transform([](const auto & key_pair) { return key_pair.first; }));
     auto right_pre_join_actions = JoinExpressionActions::getSubDAG(key_pairs | std::views::transform([](const auto & key_pair) { return key_pair.second; }));
 
+    auto right_sets = collectSetsBuiltOutside(*parent_node->children.at(1), right_pre_join_actions);
+    /// A `GLOBAL IN` set must not be built before `ReadFromRemote` attaches its external table.
+    if (!right_sets)
+        return 0;
+
     /// Decline the conversion if the rewritten plan could not resolve some
     /// input of `join_output_actions`: `mergeInplace` with
     /// `remove_dangling_inputs = true` would drop the unmatched INPUT (e.g.
@@ -400,6 +491,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         name_pairs,
         std::move(in_source),
         std::move(set_settings));
+    in_conversion.set->setInplaceBuildPrerequisites(std::move(*right_sets));
 
     {
         auto filter_name = in_conversion.dag.getOutputs().front()->result_name;
