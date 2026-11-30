@@ -131,6 +131,8 @@ namespace FailPoints
 {
     extern const char iceberg_writes_cleanup[];
     extern const char iceberg_writes_pause_before_commit[];
+    extern const char iceberg_writes_lose_metadata_commit_response[];
+    extern const char iceberg_writes_lose_metadata_commit_request[];
 }
 
 static constexpr auto MAX_TRANSACTION_RETRIES = 100;
@@ -638,7 +640,8 @@ void generateManifestFile(
     const std::vector<std::optional<Int32>> & data_file_sort_order_ids,
     const std::vector<DataFileEntryLineage> & per_file_entry_lineage,
     Poco::JSON::Object::Ptr schema_to_serialize,
-    const std::vector<const DataFileStatistics *> * per_file_fresh_statistics)
+    const std::vector<const DataFileStatistics *> * per_file_fresh_statistics,
+    const std::vector<DeletionVectorLocation> & per_file_deletion_vectors)
 {
     /// A throw, not a `chassert`: mis-pairing statistics with data files publishes metadata that is
     /// wrong in the unsafe direction for external readers, and `chassert` compiles out of release builds.
@@ -661,6 +664,13 @@ void generateManifestFile(
     chassert(
         per_file_entry_lineage.empty() || per_file_entry_lineage.size() == data_file_names.size(),
         "per_file_entry_lineage size does not match number of data files");
+
+    if (!per_file_deletion_vectors.empty() && per_file_deletion_vectors.size() != data_file_names.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "per_file_deletion_vectors size does not match number of files: {} vs {}",
+            per_file_deletion_vectors.size(),
+            data_file_names.size());
 
     if (per_file_partition_values.size() != data_file_names.size())
         throw Exception(
@@ -717,7 +727,8 @@ void generateManifestFile(
 
     writer.setMetadata(Iceberg::f_partition_spec, stringifyJSON(partition_spec->getArray(Iceberg::f_fields)));
     writer.setMetadata(Iceberg::f_manifest_partition_spec_id, std::to_string(partition_spec_id));
-    writer.setMetadata(Iceberg::f_format_version, std::to_string(version));
+    if (version >= 2)
+        writer.setMetadata(Iceberg::f_content, content_type == Iceberg::FileContentType::DATA ? "data" : "deletes");
     for (size_t file_idx = 0; file_idx < data_file_names.size(); ++file_idx)
     {
         const auto & data_file_name = data_file_names[file_idx];
@@ -847,6 +858,16 @@ void generateManifestFile(
                 split_offsets_array.push_back(avro::GenericDatum(static_cast<Int64>(offset)));
         }
 
+        if (!per_file_deletion_vectors.empty())
+        {
+            if (version < 3)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Deletion vectors require Iceberg format-version 3, got {}", version);
+            const auto & deletion_vector = per_file_deletion_vectors[file_idx];
+            setVersionedField(data_file, deletion_vector.referenced_data_file.serialize(), Iceberg::f_referenced_data_file);
+            setVersionedField(data_file, deletion_vector.content_offset, Iceberg::f_content_offset);
+            setVersionedField(data_file, deletion_vector.content_size_in_bytes, Iceberg::f_content_size_in_bytes);
+        }
+
         /// Preserve the source file's sort_order_id.
         if (!data_file_sort_order_ids.empty() && data_file_sort_order_ids[file_idx].has_value())
         {
@@ -974,7 +995,8 @@ void generateManifestList(
     const std::vector<Int64> & entry_partition_spec_ids,
     const std::vector<ManifestPartitionSummary> & entry_partition_summaries,
     const std::vector<Int64> & entry_row_counts,
-    const std::vector<Int64> & entry_file_counts)
+    const std::vector<Int64> & entry_file_counts,
+    const std::vector<DeleteManifestListEntry> & delete_manifest_entries)
 {
     chassert(
         per_entry_content_types.empty() || per_entry_content_types.size() == manifest_entry_names.size(),
@@ -1025,16 +1047,13 @@ void generateManifestList(
 
     /// Writes the `partitions` field summary of one manifest-list entry; readers use its bounds to skip whole
     /// manifests. Left null when no summaries are supplied (unpartitioned table).
-    auto write_partition_summary = [&](avro::GenericRecord & entry, size_t entry_idx)
+    auto write_partition_summary_fields = [&](avro::GenericRecord & entry, const std::vector<ManifestPartitionSummary::FieldSummary> & fields)
     {
-        if (entry_partition_summaries.empty())
-            return;
-
         auto & partitions_field = entry.field(Iceberg::f_partitions);
         partitions_field.selectBranch(1);
         auto & summaries = partitions_field.value<avro::GenericArray>();
         auto summary_schema = summaries.schema()->leafAt(0);
-        for (const auto & field_summary : entry_partition_summaries[entry_idx].getFields())
+        for (const auto & field_summary : fields)
         {
             avro::GenericDatum summary_datum(summary_schema);
             auto & summary_record = summary_datum.value<avro::GenericRecord>();
@@ -1058,6 +1077,13 @@ void generateManifestList(
             }
             summaries.value().push_back(summary_datum);
         }
+    };
+
+    auto write_partition_summary = [&](avro::GenericRecord & entry, size_t entry_idx)
+    {
+        if (entry_partition_summaries.empty())
+            return;
+        write_partition_summary_fields(entry, entry_partition_summaries[entry_idx].getFields());
     };
 
     Int64 snapshot_first_row_id = 0;
@@ -1350,6 +1376,66 @@ void generateManifestList(
         writer.write(entry_datum);
     }
 
+    if (!delete_manifest_entries.empty() && version < 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Delete manifests require Iceberg format-version 2 or later, got {}", version);
+
+    for (const auto & delete_manifest : delete_manifest_entries)
+    {
+        avro::GenericDatum entry_datum(schema.root());
+        avro::GenericRecord & entry = entry_datum.value<avro::GenericRecord>();
+
+        const Int64 new_sequence_number = new_snapshot->getValue<Int64>(Iceberg::f_metadata_sequence_number);
+        entry.field(Iceberg::f_manifest_path) = delete_manifest.path.serialize();
+        entry.field(Iceberg::f_manifest_length) = delete_manifest.length;
+        entry.field(Iceberg::f_partition_spec_id) = delete_manifest.partition_spec_id;
+        entry.field(Iceberg::f_content) = static_cast<Int32>(Iceberg::ManifestFileContentType::DELETE);
+        entry.field(Iceberg::f_sequence_number) = new_sequence_number;
+        entry.field(Iceberg::f_min_sequence_number) = delete_manifest.min_sequence_number.value_or(new_sequence_number);
+        entry.field(Iceberg::f_added_snapshot_id) = new_snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
+        entry.field(Iceberg::f_added_files_count) = delete_manifest.added_files_count;
+        entry.field(Iceberg::f_existing_files_count) = delete_manifest.existing_files_count;
+        entry.field(Iceberg::f_deleted_files_count) = delete_manifest.deleted_files_count;
+        entry.field(Iceberg::f_added_rows_count) = delete_manifest.added_rows_count;
+        entry.field(Iceberg::f_existing_rows_count) = delete_manifest.existing_rows_count;
+        entry.field(Iceberg::f_deleted_rows_count) = delete_manifest.deleted_rows_count;
+
+        if (delete_manifest.partition_summary)
+        {
+            write_partition_summary_fields(entry, delete_manifest.partition_summary->getFields());
+        }
+        else if (delete_manifest.serialized_partition_summary)
+        {
+            auto & partitions_field = entry.field(Iceberg::f_partitions);
+            partitions_field.selectBranch(1);
+            auto & summaries = partitions_field.value<avro::GenericArray>();
+            auto summary_schema = summaries.schema()->leafAt(0);
+            for (const auto & field_summary : *delete_manifest.serialized_partition_summary)
+            {
+                avro::GenericDatum summary_datum(summary_schema);
+                auto & summary_record = summary_datum.value<avro::GenericRecord>();
+                summary_record.field(Iceberg::f_contains_null) = avro::GenericDatum(field_summary.contains_null);
+                if (field_summary.contains_nan)
+                {
+                    auto & contains_nan = summary_record.field(Iceberg::f_contains_nan);
+                    contains_nan.selectBranch(1);
+                    contains_nan.value<bool>() = true;
+                }
+                if (field_summary.lower_bound && field_summary.upper_bound)
+                {
+                    auto & lower = summary_record.field(Iceberg::f_lower_bound);
+                    lower.selectBranch(1);
+                    lower.value<std::vector<uint8_t>>().assign(field_summary.lower_bound->begin(), field_summary.lower_bound->end());
+                    auto & upper = summary_record.field(Iceberg::f_upper_bound);
+                    upper.selectBranch(1);
+                    upper.value<std::vector<uint8_t>>().assign(field_summary.upper_bound->begin(), field_summary.upper_bound->end());
+                }
+                summaries.value().push_back(summary_datum);
+            }
+        }
+
+        writer.write(entry_datum);
+    }
+
     /// The snapshot and the table must cover every row id assigned in this manifest list.
     if (version > 2)
     {
@@ -1541,7 +1627,7 @@ IcebergStorageSink::~IcebergStorageSink()
 {
     cancelBuffers();
     /// Covers every way an insert can stop without committing, including cancellation, which skips `onException`.
-    if (!committed)
+    if (!committed && !commit_outcome_unknown)
         removeDataFilesAndManifests();
 }
 
@@ -1725,7 +1811,6 @@ void IcebergStorageSink::finalizeBuffers()
 
         if (initializeMetadata())
         {
-            committed = true;
             return;
         }
     }
@@ -1798,6 +1883,18 @@ void IcebergStorageSink::removeDataFilesAndManifests()
             tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", manifest_filename_in_storage));
         }
     }
+
+    if (statistics_file_path)
+    {
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", *statistics_file_path));
+        }
+    }
 }
 
 bool IcebergStorageSink::initializeMetadata()
@@ -1835,15 +1932,15 @@ bool IcebergStorageSink::initializeMetadata()
         MetadataGenerator::SnapshotOperation::Append,
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
-    std::optional<String> statistics_file_path;
 
-    auto cleanup = [&] (bool retry_because_of_metadata_conflict)
+    auto prepareRetryAfterMetadataConflict = [&]
     {
         auto best_effort_remove = [&](const String & path)
         {
             try
             {
                 object_storage->removeObjectIfExists(StoredObject(path));
+                std::erase(manifest_entries_in_storage, path);
             }
             catch (...)
             {
@@ -1851,11 +1948,8 @@ bool IcebergStorageSink::initializeMetadata()
             }
         };
 
-        /// A commit conflict keeps the data files and the manifests for the next attempt. Only the manifest list depends on the attempt.
-        if (!retry_because_of_metadata_conflict)
-            removeDataFilesAndManifests();
-
-        /// After a conflict the caller rebases the next attempt with `readLatestMetadata`.
+        /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list and statistics.
+        /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
         best_effort_remove(storage_manifest_list_name);
         if (statistics_file_path)
             best_effort_remove(*statistics_file_path);
@@ -1973,35 +2067,28 @@ bool IcebergStorageSink::initializeMetadata()
                 write_manifest();
         }
         {
+            manifest_entries_in_storage.push_back(storage_manifest_list_name);
             auto buffer_manifest_list = object_storage->writeObject(
                 StoredObject(storage_manifest_list_name), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
 
-            try
-            {
-                generateManifestList(
-                    persistent_table_components.path_resolver,
-                    metadata, object_storage, context,
-                    manifest_entries,
-                    new_snapshot,
-                    manifest_entry_sizes,
-                    *buffer_manifest_list,
-                    Iceberg::FileContentType::DATA,
-                    /* use_previous_snapshots = */ true,
-                    /* per_entry_content_types = */ {},
-                    /* entry_counts = */ {},
-                    /* carry_forward_manifest_paths = */ {},
-                    /// Explicit, because after a conflict the default spec may differ from the one the manifests were written with.
-                    std::vector<Int64>(manifest_entries.size(), partition_spec_id),
-                    entry_partition_summaries,
-                    manifest_entry_row_counts,
-                    manifest_entry_file_counts);
-                buffer_manifest_list->finalize();
-            }
-            catch (...)
-            {
-                cleanup(false);
-                throw;
-            }
+            generateManifestList(
+                persistent_table_components.path_resolver,
+                metadata, object_storage, context,
+                manifest_entries,
+                new_snapshot,
+                manifest_entry_sizes,
+                *buffer_manifest_list,
+                Iceberg::FileContentType::DATA,
+                /* use_previous_snapshots = */ true,
+                /* per_entry_content_types = */ {},
+                /* entry_counts = */ {},
+                /* carry_forward_manifest_paths = */ {},
+                /// Explicit, because after a conflict the default spec may differ from the one the manifests were written with.
+                std::vector<Int64>(manifest_entries.size(), partition_spec_id),
+                entry_partition_summaries,
+                manifest_entry_row_counts,
+                manifest_entry_file_counts);
+            buffer_manifest_list->finalize();
         }
 
         if (column_sketches)
@@ -2010,47 +2097,52 @@ bool IcebergStorageSink::initializeMetadata()
                 context);
 
         {
-            std::string json_representation = stringifyJSON(metadata, 4);
-
             fiu_do_on(FailPoints::iceberg_writes_cleanup,
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failpoint for cleanup enabled");
             });
             FailPointInjection::pauseFailPoint(FailPoints::iceberg_writes_pause_before_commit);
 
-            LOG_DEBUG(log, "Writing new metadata file {}", metadata_info.path);
-            const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
-            if (!catalog_writes_metadata_file)
+            const auto read_latest_metadata = [&]
             {
-                if (!writeMetadataFileAndVersionHint(
-                        persistent_table_components.path_resolver,
-                        metadata_info,
-                        json_representation,
-                        hint_path,
-                        object_storage,
-                        context,
-                        (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint]))
-                {
-                    LOG_DEBUG(log, "Failed to write metadata {}, retrying", metadata_info.path);
-                    cleanup(true);
-                    return false;
-                }
-                LOG_DEBUG(log, "Metadata file {} written", metadata_info.path);
-            }
+                const auto latest = getLatestMetadataFileAndVersionWithCatalog(
+                    object_storage,
+                    catalog,
+                    table_id.getTableName(),
+                    persistent_table_components.table_path,
+                    *data_lake_settings,
+                    persistent_table_components.metadata_cache,
+                    context,
+                    log.get(),
+                    persistent_table_components.table_uuid,
+                    persistent_table_components.metadata_compression_method,
+                    /* ignore_metadata_pointer_overrides */ true);
+                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+            };
 
-            if (catalog)
+            if (!commitMetadataFile(
+                    resolver,
+                    metadata_info,
+                    hint_path,
+                    metadata,
+                    new_snapshot,
+                    base_catalog_metadata_location,
+                    catalog,
+                    table_id,
+                    /* create_version_hint */ (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint],
+                    read_latest_metadata,
+                    {.lose_request = FailPoints::iceberg_writes_lose_metadata_commit_request,
+                     .lose_response = FailPoints::iceberg_writes_lose_metadata_commit_response},
+                    "insert",
+                    commit_outcome_unknown,
+                    object_storage,
+                    context,
+                    log))
             {
-                auto catalog_filename = resolver.resolveForCatalog(metadata_info.path);
-
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata))
-                {
-                    if (!catalog_writes_metadata_file)
-                        removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
-                    cleanup(true);
-                    return false;
-                }
+                prepareRetryAfterMetadataConflict();
+                return false;
             }
+            committed = true;
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
@@ -2058,8 +2150,9 @@ bool IcebergStorageSink::initializeMetadata()
     }
     catch (...)
     {
-        /// TODO: keep the files when the catalog reports an unknown commit outcome (`CommitStateUnknownException` or a 5xx), because the snapshot may already reference them.
-        cleanup(false);
+        /// The snapshot that references the files is published, or may be.
+        if (!committed && !commit_outcome_unknown)
+            removeDataFilesAndManifests();
         throw;
     }
     return true;

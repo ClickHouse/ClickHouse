@@ -67,6 +67,13 @@ struct DataFileEntryLineage
     std::optional<Int64> file_sequence_number;
 };
 
+struct DeletionVectorLocation
+{
+    Iceberg::IcebergPathFromMetadata referenced_data_file;
+    Int64 content_offset = 0;
+    Int64 content_size_in_bytes = 0;
+};
+
 /// The manifest-list `partitions` field summary of one manifest, accumulated over the partition tuples of its entries.
 class ManifestPartitionSummary
 {
@@ -129,7 +136,8 @@ void generateManifestFile(
     Poco::JSON::Object::Ptr schema_to_serialize = nullptr,
     /// Optional freshly-computed per-file statistics parallel to `data_file_names`; when set each entry's stats
     /// describe only its own data file, else the shared `data_file_statistics` is used for every entry.
-    const std::vector<const DataFileStatistics *> * per_file_fresh_statistics = nullptr);
+    const std::vector<const DataFileStatistics *> * per_file_fresh_statistics = nullptr,
+    const std::vector<DeletionVectorLocation> & per_file_deletion_vectors = {});
 
 /// Per manifest-list entry file/row counts and lineage for rewritten manifests.
 struct ManifestListEntryCounts
@@ -150,6 +158,22 @@ struct ManifestListEntryCounts
     std::optional<Int64> added_sequence_number;
 };
 
+struct DeleteManifestListEntry
+{
+    Iceberg::IcebergPathFromMetadata path;
+    Int64 length = 0;
+    Int32 partition_spec_id = 0;
+    Int32 added_files_count = 0;
+    Int32 existing_files_count = 0;
+    Int32 deleted_files_count = 0;
+    Int64 added_rows_count = 0;
+    Int64 existing_rows_count = 0;
+    Int64 deleted_rows_count = 0;
+    std::optional<Int64> min_sequence_number;
+    std::optional<ManifestPartitionSummary> partition_summary;
+    std::optional<Iceberg::PartitionFieldSummaries> serialized_partition_summary;
+};
+
 void generateManifestList(
     const Iceberg::IcebergPathResolver & path_resolver,
     Poco::JSON::Object::Ptr metadata,
@@ -167,7 +191,8 @@ void generateManifestList(
     const std::vector<Int64> & entry_partition_spec_ids = {},
     const std::vector<ManifestPartitionSummary> & entry_partition_summaries = {},
     const std::vector<Int64> & entry_row_counts = {},
-    const std::vector<Int64> & entry_file_counts = {});
+    const std::vector<Int64> & entry_file_counts = {},
+    const std::vector<DeleteManifestListEntry> & delete_manifest_entries = {});
 
 class IcebergStorageSink final : public SinkToStorage
 {
@@ -233,7 +258,7 @@ private:
     void finalizeBuffers();
     void releaseBuffers();
     void cancelBuffers();
-    /// Best-effort removal of the written data files and manifests; never throws.
+    /// Best-effort removal of the written data files, manifests, and statistics; never throws.
     void removeDataFilesAndManifests();
     /// Reads the latest committed metadata: on the first chunk to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
@@ -252,9 +277,14 @@ private:
     Int64 snapshot_id = 0;
     /// The snapshot referencing the written files is committed, so they must never be removed.
     bool committed = false;
+    /// A commit attempt may have published the snapshot referencing the written files, so they must not be removed.
+    bool commit_outcome_unknown = false;
 
-    /// The manifests are written once and reused on commit retries.
+    /// Staged manifests and manifest lists eligible for cleanup before a commit or after a confirmed rejection.
     Strings manifest_entries_in_storage;
+    /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
+    std::optional<String> statistics_file_path;
+    /// The manifests are written once and reused on commit retries.
     std::vector<Iceberg::IcebergPathFromMetadata> manifest_entries;
     std::vector<Int64> manifest_entry_sizes;
     std::vector<Int64> manifest_entry_row_counts;
