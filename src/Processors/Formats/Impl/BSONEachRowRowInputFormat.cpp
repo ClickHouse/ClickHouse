@@ -896,7 +896,7 @@ bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     current_document_size = 0;
     /// Read into a temporary: a partial read copies the available prefix into the destination before throwing,
     /// which would leave a size that is larger than the number of bytes read.
-    BSONSizeT document_size;
+    BSONSizeT document_size = 0;
     readBinaryLittleEndian(document_size, *in);
     current_document_size = document_size;
     if (current_document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
