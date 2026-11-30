@@ -47,6 +47,14 @@ SELECT 'nearest_is_self', (SELECT id FROM quantize_turboquant ORDER BY cosineDis
 
 DROP TABLE quantize_turboquant;
 
+-- A reference with large finite coordinates ranks like its unit vector.
+DROP TABLE IF EXISTS quantize_turboquant_large;
+CREATE TABLE quantize_turboquant_large (id UInt8, vec Array(Float32) CODEC(Quantized('turboquant', 8))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO quantize_turboquant_large VALUES (1, [1, 0, 0, 0, 0, 0, 0, 0]), (2, [-1, 0, 0, 0, 0, 0, 0, 0]);
+SELECT 'large_reference', id FROM quantize_turboquant_large
+ORDER BY cosineDistance(vec, [2e37, 0, 0, 0, 0, 0, 0, 0]::Array(Float32)) LIMIT 1 SETTINGS vector_search_index_fetch_multiplier = 1;
+DROP TABLE quantize_turboquant_large;
+
 -- On clustered data, a shortlist of 5 * k from turboquant codes finds clearly more true neighbours than from rabitq codes.
 DROP TABLE IF EXISTS quantize_turboquant_recall;
 DROP TABLE IF EXISTS quantize_turboquant_recall_queries;
@@ -132,7 +140,8 @@ WITH (SELECT ref FROM quantize_turboquant_recall_queries WHERE qid = 9) AS ref,
 SELECT 9,
     length(arrayIntersect(truth, (SELECT groupArray(id) FROM (SELECT id FROM quantize_turboquant_recall ORDER BY cosineDistance(rq, ref) LIMIT 10 SETTINGS vector_search_index_fetch_multiplier = 5)))),
     length(arrayIntersect(truth, (SELECT groupArray(id) FROM (SELECT id FROM quantize_turboquant_recall ORDER BY cosineDistance(tq, ref) LIMIT 10 SETTINGS vector_search_index_fetch_multiplier = 5))));
-SELECT 'turboquant_beats_rabitq', sum(tq_hits) >= 80, sum(tq_hits) - sum(rq_hits) >= 22 FROM quantize_turboquant_recall_hits;
+-- Below 100: an exact search instead of the codes shortlist would find all of them.
+SELECT 'turboquant_beats_rabitq', sum(tq_hits) BETWEEN 80 AND 99, sum(tq_hits) >= sum(rq_hits) + 22 FROM quantize_turboquant_recall_hits;
 DROP TABLE quantize_turboquant_recall_hits;
 DROP TABLE quantize_turboquant_recall_queries;
 DROP TABLE quantize_turboquant_recall;

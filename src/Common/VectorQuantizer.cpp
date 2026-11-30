@@ -675,6 +675,13 @@ VectorQuantizer::QueryPtr VectorQuantizer::prepareQuery(std::string_view method,
             const std::vector<float> projection = generateRandomProjection(dimensions);
             std::vector<float> work(projection.size() / PROJECTION_ROUNDS);
             applyRandomProjection(projection, ref, dimensions, work.data());
+            /// A unit query keeps the Float32 sums of the estimator finite for any finite reference.
+            double rnorm_sq = 0.0;
+            for (size_t i = 0; i < dimensions; ++i)
+                rnorm_sq += static_cast<double>(work[i]) * static_cast<double>(work[i]);
+            const double inv_rnorm = (rnorm_sq > 0.0) ? 1.0 / std::sqrt(rnorm_sq) : 0.0;
+            for (size_t i = 0; i < dimensions; ++i)
+                work[i] = static_cast<float>(static_cast<double>(work[i]) * inv_rnorm);
             query->rabitq = buildRaBitQQuery(work.data(), dimensions);
             break;
         }
