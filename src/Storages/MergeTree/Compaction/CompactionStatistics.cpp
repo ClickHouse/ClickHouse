@@ -2090,7 +2090,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             /// The writer rounds the size of a stream up to one value of its type (see
             /// largestFixedSizeSubstreamValue), after clamping it. Only the largest size follows the rounding:
             /// the other streams of the column keep the configured one.
-            range.max = std::max(range.max, std::max(column_block_size, largestFixedSizeSubstreamValue(*column.type)));
+            range.max = std::max({range.max, column_block_size, largestFixedSizeSubstreamValue(*column.type)});
         }
         return range;
     };
@@ -2139,12 +2139,19 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// block no larger than the data of its stream, but the retained copy of a compressed block is a `PODArray`
     /// whose capacity is rounded up to a power of two (see retainedCompressedBlockCapacity): less than twice the
     /// framed block with its padding. So the copies take up to twice the compressed volume on top of the file
-    /// buffers, plus the doubled padding of every stream.
-    const auto reader_volume_bound = [](size_t streams, UInt64 compressed, UInt64 uncompressed)
+    /// buffers, plus the doubled padding of every stream. A prefetching remote reader keeps `file_buffers_per_stream`
+    /// file buffers at once (see remote_read_buffers_per_stream): AsynchronousBoundedReadBuffer::nextImpl swaps the
+    /// prefetched buffer in without freeing the previous one, so each of them can hold up to the compressed volume.
+    const auto reader_volume_bound = [](size_t streams, UInt64 file_buffers_per_stream, UInt64 compressed, UInt64 uncompressed)
     {
         return saturatingAdd(
-            saturatingAdd(saturatingStreamsTimesBuffer(3, compressed), uncompressed),
+            saturatingAdd(saturatingStreamsTimesBuffer(2 + file_buffers_per_stream, compressed), uncompressed),
             saturatingStreamsTimesBuffer(streams, 2 * PADDING_FOR_SIMD));
+    };
+    /// The number of file buffers one reader stream of `part` keeps at once.
+    const auto part_file_buffers_per_stream = [&](const auto & part) -> UInt64
+    {
+        return part->isStoredOnRemoteDisk() ? remote_read_buffers_per_stream : 1;
     };
     /// The reader buffers of the base parts when the merge reads `read_columns` (in the source-part view)
     /// from all of them at once. The vertical pricing below reuses it for the reader sets of its stages.
@@ -2161,7 +2168,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             const ColumnSize read_bytes = partReadBytes(*part, read_columns, parts_index);
             memory = saturatingAdd(memory, std::min<UInt64>(
                 saturatingStreamsTimesBuffer(streams, read_buffer_size),
-                reader_volume_bound(streams, read_bytes.data_compressed, read_bytes.data_uncompressed)));
+                reader_volume_bound(
+                    streams, part_file_buffers_per_stream(part), read_bytes.data_compressed, read_bytes.data_uncompressed)));
         }
         return memory;
     };
@@ -2175,7 +2183,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             ? countPartStreams(*part, settings, parts_index)
             : 1;
         const UInt64 read_buffer_size = saturatingAdd(part_read_buffer_size(part), input_block_buffers);
-        const UInt64 part_bytes = reader_volume_bound(streams, part->getBytesOnDisk(), part->getBytesUncompressedOnDisk());
+        const UInt64 part_bytes = reader_volume_bound(
+            streams, part_file_buffers_per_stream(part), part->getBytesOnDisk(), part->getBytesUncompressedOnDisk());
         patch_input_memory += std::min<UInt64>(saturatingStreamsTimesBuffer(streams, read_buffer_size), part_bytes);
         sum_input_bytes_uncompressed += part->getBytesUncompressedOnDisk();
     }
@@ -3737,7 +3746,10 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                             std::min(
                                 read_back_reader_worst_case,
                                 reader_volume_bound(
-                                    read_back_reader_streams, projection_uncompressed_bytes, projection_uncompressed_bytes)),
+                                    read_back_reader_streams,
+                                    output_on_remote_disk ? remote_read_buffers_per_stream : 1,
+                                    projection_uncompressed_bytes,
+                                    projection_uncompressed_bytes)),
                             saturatingAdd(
                                 saturatingAdd(projection_skip_index_eager_buffers, projection_packed_archive_bytes),
                                 primary_index_eager_buffers(projection.metadata, projection_settings)))));
