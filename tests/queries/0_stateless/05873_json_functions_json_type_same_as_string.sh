@@ -400,6 +400,11 @@ SELECT JSONExtractIntCaseInsensitive(j, 'A'), JSONExtractIntCaseInsensitive(j, '
 FROM tm SETTINGS max_memory_usage = '20M';
 SELECT length(JSONExtractString(j, 'pad')) FROM tm SETTINGS max_memory_usage = '20M';
 SELECT length(JSONExtractString(j, materialize('pad'))) FROM tm SETTINGS max_memory_usage = '20M';
+CREATE TABLE tms (j JSON(max_dynamic_paths = 0), jd JSON) ENGINE = Memory;
+INSERT INTO tms SELECT s, s FROM (SELECT concat('{\"a\":7,\"o\":{\"pad\":\"', repeat(repeat('x', 1000000), 10), '\"}}') AS s);
+SELECT JSONHas(j, 'o'), JSONHas(j, 'o', 'pad'), JSONHas(j, 'o', 'zz'), JSONHas(j, 'o', 'pad', 'x'), JSONHas(j, materialize('o')),
+    JSONHas(jd, 'o'), JSONHas(jd, 'o', 'pad', 'x')
+FROM tms SETTINGS max_memory_usage = '20M';
 "
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).

@@ -380,24 +380,22 @@ private:
             }
 
             const size_t num_rows = is_const ? 1 : input_rows_count;
+            const auto & column_object = assert_cast<const ColumnObject &>(*object_column);
 
-            /// The literal at the path, else the sub-object, else NULL, read by path and not by subcolumn name.
-            auto value = always_present
-                ? data_type_object.extractLiteralSubcolumn(path, object_column)
-                : data_type_object.extractCombinedSubcolumn(path, object_column, skip_null);
+            /// The literal at the path, else the sub-object.
+            auto present = ColumnUInt8::create(num_rows, static_cast<UInt8>(always_present));
+            auto & present_data = present->getData();
+            if (!always_present)
+                markRowsWithPath(column_object, data_type_object, path, true, skip_null, present_data);
 
             /// The text has a literal at a shorter prefix before the object with the path, and the lookup stops at it.
-            Columns prefix_literals;
+            PaddedPODArray<UInt8> prefix_literal(num_rows);
             for (size_t k = 0; k + 1 < prefixes.size(); ++k)
-                prefix_literals.push_back(data_type_object.extractLiteralSubcolumn(prefixes[k], object_column));
-
-            auto present = ColumnUInt8::create(num_rows);
-            auto & present_data = present->getData();
-            for (size_t i = 0; i < num_rows; ++i)
             {
-                present_data[i] = always_present || !value->isNullAt(i);
-                for (const auto & literal : prefix_literals)
-                    present_data[i] = present_data[i] && literal->isNullAt(i);
+                std::fill(prefix_literal.begin(), prefix_literal.end(), 0);
+                markRowsWithPath(column_object, data_type_object, prefixes[k], false, skip_null, prefix_literal);
+                for (size_t i = 0; i < num_rows; ++i)
+                    present_data[i] &= !prefix_literal[i];
             }
 
             ColumnPtr result;
@@ -407,6 +405,7 @@ private:
             }
             else
             {
+                auto value = data_type_object.extractLiteralSubcolumn(path, object_column);
                 ColumnPtr values = castColumn({removeNullable(value->convertToFullColumnIfLowCardinality()), from_type, ""}, to_type);
                 auto null_map = ColumnUInt8::create(num_rows);
                 auto & null_data = null_map->getData();
@@ -434,6 +433,63 @@ private:
             if (is_const)
                 return ColumnConst::create(result, input_rows_count);
             return result;
+        }
+    }
+
+    /// Sets `rows[i]` where row `i` stores a value at `path`, or under it with `with_sub_object`, without reading the values.
+    static void markRowsWithPath(
+        const ColumnObject & column,
+        const DataTypeObject & type,
+        const String & path,
+        bool with_sub_object,
+        bool skip_null_typed_paths,
+        PaddedPODArray<UInt8> & rows)
+    {
+        const String path_with_dot = path + ".";
+        auto is_selected = [&](std::string_view stored) { return stored == path || (with_sub_object && stored.starts_with(path_with_dot)); };
+
+        bool in_paths = false;
+        for (const auto & [typed_path, typed_column] : column.getTypedPaths())
+        {
+            if (!is_selected(typed_path))
+                continue;
+            in_paths |= typed_path == path;
+            const bool can_be_absent = skip_null_typed_paths && canContainNull(*type.getTypedPaths().at(typed_path));
+            for (size_t i = 0; i < rows.size(); ++i)
+                rows[i] |= !can_be_absent || !typed_column->isNullAt(i);
+        }
+        for (const auto & [dynamic_path, dynamic_column] : column.getDynamicPathsPtrs())
+        {
+            if (!is_selected(dynamic_path))
+                continue;
+            in_paths |= dynamic_path == path;
+            for (size_t i = 0; i < rows.size(); ++i)
+                rows[i] |= !dynamic_column->isNullAt(i);
+        }
+
+        const auto & shared_data_offsets = column.getSharedDataOffsets();
+        const auto & shared_data_paths = *column.getSharedDataPathsAndValues().first;
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            size_t begin = shared_data_offsets[static_cast<ssize_t>(i) - 1];
+            size_t end = shared_data_offsets[i];
+            if (rows[i] || begin == end)
+                continue;
+            /// A typed or dynamic path is never in the shared data.
+            if (!in_paths)
+            {
+                size_t index = ColumnObject::findPathLowerBoundInSharedData(path, shared_data_paths, begin, end);
+                if (index != end && shared_data_paths.getDataAt(index) == path)
+                {
+                    rows[i] = 1;
+                    continue;
+                }
+            }
+            if (with_sub_object)
+            {
+                size_t index = ColumnObject::findPathLowerBoundInSharedData(path_with_dot, shared_data_paths, begin, end);
+                rows[i] = index != end && shared_data_paths.getDataAt(index).starts_with(path_with_dot);
+            }
         }
     }
 
