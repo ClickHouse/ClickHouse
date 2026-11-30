@@ -804,7 +804,6 @@ ColumnPtr createSingleValueStateColumn(const AggregateFunctionPtr & function, co
 
 bool applyTrivialMinMaxIfPossible(
     QueryPlan & query_plan,
-    const SelectQueryInfo & select_query_info,
     const TableNode * table_node,
     const TableFunctionNode * table_function_node,
     const QueryTreeNodePtr & query_tree,
@@ -822,18 +821,6 @@ bool applyTrivialMinMaxIfPossible(
     const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
     const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-    if (query_context->getPinnedStorageSnapshot(storage->getStorageID().uuid))
-        return false;
-
-    if (getEffectiveRowPolicyFilter(*storage, query_context))
-        return false;
-
-    if (select_query_info.additional_filter_ast)
-        return false;
-
-    if (hasTrivialCountIncompatibleModifiers(table_node, table_function_node))
-        return false;
-
     auto & main_query_node = query_tree->as<QueryNode &>();
     if (main_query_node.hasGroupBy() || main_query_node.hasPrewhere() || main_query_node.hasWhere())
         return false;
@@ -846,6 +833,9 @@ bool applyTrivialMinMaxIfPossible(
 
     QueryTreeNodes aggregates = collectAggregateFunctionNodes(query_tree);
     if (aggregates.empty())
+        return false;
+
+    if (!canAnswerWholeTableAggregateFromMetadata(table_expression_node, query_context, /*needs_stored_values=*/ false))
         return false;
 
     NamesAndTypesList columns;
@@ -2319,13 +2309,15 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
         /// Apply trivial_count if possible. The plain variant requires no `WHERE`; the
         /// sparsity-filter variant requires a `WHERE`, so at most one of them fires.
+        const bool can_answer_from_metadata = !select_query_options.only_analyze && !select_query_options.build_logical_plan
+            && is_single_table_expression && (table_node || table_function_node) && select_query_info.has_aggregates;
+
         QueryTreeNodePtr trivial_count_aggregate;
-        if (!select_query_options.only_analyze && !select_query_options.build_logical_plan && is_single_table_expression
-            && (table_node || table_function_node) && select_query_info.has_aggregates)
+        if (can_answer_from_metadata)
             trivial_count_aggregate = getTrivialCountAggregate(
                 table_expression, select_query_info.query_tree, planner_context->getQueryContext());
 
-        is_trivial_count_applied = trivial_count_aggregate
+        is_trivial_count_applied = (trivial_count_aggregate
             && (applyTrivialCountIfPossible(
                     query_plan,
                     table_expression_query_info,
@@ -2346,10 +2338,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     table_expression,
                     planner_context->getMutableQueryContext(),
                     table_expression_data.getColumnNames(),
-                    *planner_context)
-                || applyTrivialMinMaxIfPossible(
+                    *planner_context)))
+            || (can_answer_from_metadata
+                && applyTrivialMinMaxIfPossible(
                     query_plan,
-                    table_expression_query_info,
                     table_node,
                     table_function_node,
                     select_query_info.query_tree,

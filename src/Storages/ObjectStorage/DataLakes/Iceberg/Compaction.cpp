@@ -73,14 +73,8 @@ using namespace DB;
 
 struct ManifestFilePlan
 {
-    explicit ManifestFilePlan(Poco::JSON::Array::Ptr schema_)
-        : statistics(schema_)
-    {
-    }
-
     Iceberg::IcebergPathFromMetadata path;
     std::vector<Iceberg::IcebergPathFromMetadata> manifest_lists_path;
-    DataFileStatistics statistics;
 
     Iceberg::IcebergPathFromMetadata patched_path;
 };
@@ -95,6 +89,7 @@ struct DataFilePlan
     UInt64 new_records_count = 0;
     UInt64 new_bytes_count = 0;
     Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
+    DataFileStatistics statistics;
 };
 
 /// Compaction plan: all data files, the delete files applied to them, and prior metadata.
@@ -266,7 +261,7 @@ static Plan getPlan(
 
             if (!manifest_files.contains(manifest_file.manifest_file_path))
             {
-                manifest_files[manifest_file.manifest_file_path] = std::make_shared<ManifestFilePlan>(current_schema);
+                manifest_files[manifest_file.manifest_file_path] = std::make_shared<ManifestFilePlan>();
                 manifest_files[manifest_file.manifest_file_path]->path = manifest_file.manifest_file_path;
             }
             manifest_files[manifest_file.manifest_file_path]->manifest_lists_path.push_back(snapshot.manifest_list_path);
@@ -302,7 +297,8 @@ static Plan getPlan(
                         .manifest_list = manifest_files[manifest_file.manifest_file_path],
                         .partition_specification = data_file->common_partition_specification,
                         .patched_path = plan.generator.generateDataFileName(),
-                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key)});
+                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key),
+                        .statistics = DataFileStatistics(current_schema)});
                     plan.path_to_data_file[data_file_path] = data_file_ptr;
                     plan.partitions[partition_index].push_back(data_file_ptr);
                 }
@@ -467,7 +463,7 @@ static void writeDataFiles(
             /// The bounds must describe the stored values.
             if (write_orc)
                 ORC::replaceTimestampsStoredAsEpoch(chunk);
-            data_file->manifest_list->statistics.update(chunk);
+            data_file->statistics.update(chunk);
             if (column_sketches)
                 column_sketches->update(chunk.getColumns());
             data_file->new_records_count += chunk.getNumRows();
@@ -482,7 +478,7 @@ static void writeDataFiles(
         }
         output_format->flush();
         output_format->finalize();
-        data_file->manifest_list->statistics.addColumnSizesOnDisk(output_format->getColumnSizesOnDisk(), *sample_block);
+        data_file->statistics.addColumnSizesOnDisk(output_format->getColumnSizesOnDisk(), *sample_block);
         write_buffer->finalize();
         auto file_bytes = write_buffer->count();
         if (file_bytes == 0 && !data_file->patched_path.empty())
@@ -1349,17 +1345,20 @@ static bool writeMetadataFiles(
 
             std::vector<UInt64> file_row_counts;
             std::vector<UInt64> file_byte_counts;
+            std::vector<const DataFileStatistics *> file_statistics;
             for (const auto & path : data_files_vec)
             {
                 if (auto it = patched_path_to_data_file.find(path); it != patched_path_to_data_file.end())
                 {
                     file_row_counts.push_back(it->second->new_records_count);
                     file_byte_counts.push_back(it->second->new_bytes_count);
+                    file_statistics.push_back(&it->second->statistics);
                 }
                 else
                 {
                     file_row_counts.push_back(0);
                     file_byte_counts.push_back(0);
+                    file_statistics.push_back(nullptr);
                 }
             }
 
@@ -1413,7 +1412,7 @@ static bool writeMetadataFiles(
                 data_files_vec,
                 file_row_counts,
                 file_byte_counts,
-                manifest_entry->statistics,
+                std::nullopt,
                 sample_block_,
                 snapshot,
                 write_format,
@@ -1425,7 +1424,13 @@ static bool writeMetadataFiles(
                 /// the remapped sequence number, keeping the manifest file consistent with the
                 /// manifest-list entries written above and with the renumbered history.
                 /* user_defined_sequence_number */ remapped_sequence_number,
-                /* user_defined_snapshot_id */ manifest_lineage.added_snapshot_id);
+                /* user_defined_snapshot_id */ manifest_lineage.added_snapshot_id,
+                /* data_file_formats */ {},
+                /* per_file_statistics */ {},
+                /* data_file_sort_order_ids */ {},
+                /* per_file_entry_lineage */ {},
+                /* schema_to_serialize */ nullptr,
+                &file_statistics);
 
             buffer_manifest_entry->finalize();
             auto manifest_bytes = buffer_manifest_entry->count();
