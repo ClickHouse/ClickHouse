@@ -440,14 +440,14 @@ public:
     bool canOutputEachPartitionThroughSeparatePortForWindow() const;
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
 
-    /// Row counts of the parts to read, grouped by partition.
+    /// Row counts of the ranges of `parts`, grouped by partition.
     struct PartitionRows
     {
         size_t partitions = 0;
         size_t max_rows = 0;
         size_t sum_rows = 0;
     };
-    PartitionRows getPartitionRows() const;
+    static PartitionRows getPartitionRows(const RangesInDataParts & parts);
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
 

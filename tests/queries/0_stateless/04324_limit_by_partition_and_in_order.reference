@@ -61,6 +61,12 @@ LimitBySortedStreamTransform × 8
 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 8 0 → 1
 SELECT (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 0, max_threads = 16)) = (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16));
 1
+-- The same plan with a throwing `max_rows_to_read`, which does not apply to reading in order.
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16, max_rows_to_read = 100) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
+LimitByTransform
+Resize 8 → 1
+LimitBySortedStreamTransform × 8
+MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 8 0 → 1
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 100000 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
 LimitByTransform × 4
 Resize 2 → 1

@@ -5158,11 +5158,10 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     return output_each_partition_through_separate_port = true;
 }
 
-ReadFromMergeTree::PartitionRows ReadFromMergeTree::getPartitionRows() const
+ReadFromMergeTree::PartitionRows ReadFromMergeTree::getPartitionRows(const RangesInDataParts & parts)
 {
     /// The parts of a partition are contiguous (see `countPartitions`).
     PartitionRows result;
-    const auto & parts = getParts();
     size_t partition_rows = 0;
     for (size_t i = 0; i < parts.size(); ++i)
     {
@@ -5172,8 +5171,9 @@ ReadFromMergeTree::PartitionRows ReadFromMergeTree::getPartitionRows() const
             partition_rows = 0;
             ++result.partitions;
         }
-        partition_rows += parts[i].data_part->rows_count;
-        result.sum_rows += parts[i].data_part->rows_count;
+        const size_t rows = parts[i].getRowsCount();
+        partition_rows += rows;
+        result.sum_rows += rows;
     }
     result.max_rows = std::max(result.max_rows, partition_rows);
     return result;
@@ -5207,7 +5207,7 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForCreating
         /// the number of partitions, and the threshold compares against the average partition rather than
         /// a `max_threads`-based share (the baseline is a serial fill whose cost does not scale with
         /// threads).
-        const auto rows = getPartitionRows();
+        const auto rows = getPartitionRows(getParts());
         if (rows.max_rows * rows.partitions > 2 * rows.sum_rows)
         {
             LOG_TRACE(

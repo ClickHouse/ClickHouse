@@ -236,7 +236,11 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
         bool split_partitions = false;
         if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), partition_key))
         {
-            const auto rows = reading->getPartitionRows();
+            /// Reading in order is not requested yet, and it exempts the read from the throwing row limits.
+            const auto analysis = reading->hasThrowingReadRowLimit() && !reading->getAnalyzedResult()
+                ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
+                : reading->getOrCreateAnalyzedResult();
+            const auto rows = ReadFromMergeTree::getPartitionRows(analysis->parts_with_ranges);
             const size_t streams = std::max<size_t>(1, reading->getNumOutputStreams());
             if (rows.partitions > 0 && rows.partitions < streams)
             {

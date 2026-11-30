@@ -301,3 +301,17 @@ INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(
 SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
 1
 DROP TABLE test_limit_by_partition_column_single;
+-- The rows compared are those the primary key condition selects: the read is per partition with `WHERE b < 2000` and
+-- prefiltered without it.
+DROP TABLE IF EXISTS test_limit_by_partition_column_range;
+CREATE TABLE test_limit_by_partition_column_range (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY b PARTITION BY a SETTINGS index_granularity = 64;
+SYSTEM STOP MERGES test_limit_by_partition_column_range;
+INSERT INTO test_limit_by_partition_column_range SELECT if(number < 2000, number % 2, 0), number FROM numbers(1e5);
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
+Skip stream merging: 1
+Read each partition through separate port: 1
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_range LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
+Prefilter each stream: 1
+SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
+1
+DROP TABLE test_limit_by_partition_column_range;
