@@ -147,7 +147,7 @@ public:
     }
 
 private:
-    ColumnPtr prettyPrintColumn(const ColumnWithTypeAndName & argument, unsigned indent_count, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr prettyPrintColumn(const ColumnWithTypeAndName & argument, unsigned indent_count, size_t input_rows_count) const
     {
         auto settings = format_settings;
         settings.json.pretty_print_indent_multiplier = indent_count;
