@@ -15649,8 +15649,8 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
             return std::unexpected(PreformattedMessage::create(
                 "Lightweight updates are supported only for tables with the setting `{}` enabled in the table definition, "
                 "but for this table it is enabled only by the server configuration. "
-                "Run 'MODIFY SETTING {} = 1' command to enable it",
-                setting_name, setting_name));
+                "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it",
+                setting_name));
     }
 
     return {};
