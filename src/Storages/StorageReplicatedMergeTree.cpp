@@ -9511,10 +9511,16 @@ void StorageReplicatedMergeTree::clearOldPartsAndRemoveFromZKImpl(zkutil::ZooKee
     /// Removing a large batch from remote storage can take minutes, and `partialShutdown` waits for it, keeping
     /// the table readonly after a session expiration. Skipped parts are rolled back to Outdated; for those already
     /// removed from ZooKeeper, the next attempt finds no node and only removes them from the filesystem.
-    auto is_cancelled = [this]
+    /// A full shutdown does not cancel: the table object is destroyed, so nothing would retry, and on the next
+    /// attach the skipped parts would be unexpected parts covered by an active one and moved to `detached/ignored_*`.
+    auto is_only_partial_shutdown = [this] { return partial_shutdown_called && !shutdown_called; };
+    auto is_cancelled = [is_only_partial_shutdown]
     {
+        /// Checked before the failpoint too, so that a removal job that starts after the shutdown does not pause.
+        if (is_only_partial_shutdown())
+            return true;
         FailPointInjection::pauseFailPoint(FailPoints::rmt_cleanup_pause_before_removing_part_from_filesystem);
-        return partial_shutdown_called || shutdown_called;
+        return is_only_partial_shutdown();
     };
 
     /// Delete duplicate parts from filesystem
