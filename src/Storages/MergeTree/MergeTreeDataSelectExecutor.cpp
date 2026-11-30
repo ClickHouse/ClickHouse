@@ -1645,6 +1645,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                 std::tie(ranges.ranges, ranges.read_hints) = filterMarksUsingIndex(
                     index_and_condition.index,
                     index_and_condition.condition_template->generateForPart(part),
+                    tryGetIndexReadTask(params.index_read_tasks, index_and_condition.index->index.name),
                     rpn_template_for_part,
                     part_for_skip_indexes,
                     ranges.ranges,
@@ -1701,6 +1702,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const auto & total_offset_condition = filter_context.indexes.total_offset_condition;
     const auto & key_condition_rpn_template = filter_context.indexes.key_condition_rpn_template;
     const auto & skip_indexes = filter_context.indexes.skip_indexes;
+    const auto & index_read_tasks = filter_context.index_read_tasks;
     const auto & top_k_filter_info = filter_context.top_k_filter_info;
     const auto & reader_settings = filter_context.reader_settings;
     const auto & log = filter_context.log;
@@ -1850,6 +1852,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             /// The primary key decides part emptiness only when no skip index filters its ranges afterwards.
             .stop_at_first_match = filter_context.stop_at_first_match && skip_indexes.empty(),
             .skip_indexes = skip_indexes,
+            .index_read_tasks = index_read_tasks,
             .key_condition_rpn_template = key_condition_rpn_template.get(),
             .use_skip_indexes_for_disjunctions = use_skip_indexes_for_disjunctions,
             .use_skip_indexes_on_data_read = use_skip_indexes_on_data_read_,
@@ -2439,17 +2442,28 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             /// This is one logical cache consultation, so it must emit at most one
             /// QueryConditionCacheHits/Misses event regardless of how many keys are probed: count
             /// the hit/miss ourselves and suppress the per-read events on every lookup.
-            auto row_level_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, condition_hash, /*increment_profile_events=*/false);
+            const size_t marks_count = data_part->index_granularity->getMarksCount();
+            auto read_marks = [&](UInt64 hash)
+            {
+                auto marks = query_condition_cache->read(storage_id.uuid, part_name, hash, /*increment_profile_events=*/false);
+                /// An entry with another number of marks was written for an earlier part with the same name.
+                if (marks && marks->size() != marks_count)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The query condition cache entry for part {} has {} marks instead of {}",
+                        part_name, marks->size(), marks_count);
+                return marks;
+            };
+            auto row_level_marks_opt = read_marks(condition_hash);
             std::optional<QueryConditionCache::MatchingMarks> skip_index_marks_opt;
             if (probe_profiled_condition_hash)
-                skip_index_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, profiled_condition_hash, /*increment_profile_events=*/false);
+                skip_index_marks_opt = read_marks(profiled_condition_hash);
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_row_level_marks_opt;
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_skip_index_marks_opt;
             if (also_probe_topk_reuse_predicate_only_hash)
             {
-                topk_reuse_predicate_only_row_level_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, topk_reuse_predicate_only_hash, /*increment_profile_events=*/false);
+                topk_reuse_predicate_only_row_level_marks_opt = read_marks(topk_reuse_predicate_only_hash);
                 if (probe_topk_reuse_predicate_only_profiled_hash)
-                    topk_reuse_predicate_only_skip_index_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, topk_reuse_predicate_only_profiled_hash, /*increment_profile_events=*/false);
+                    topk_reuse_predicate_only_skip_index_marks_opt = read_marks(topk_reuse_predicate_only_profiled_hash);
             }
             if (!row_level_marks_opt && !skip_index_marks_opt
                 && !topk_reuse_predicate_only_row_level_marks_opt && !topk_reuse_predicate_only_skip_index_marks_opt)
@@ -2640,6 +2654,7 @@ ReadFromMergeTree::AnalysisResultPtr MergeTreeDataSelectExecutor::estimateNumMar
         column_names_to_return,
         log,
         indexes,
+        /*index_read_tasks=*/ {},
         /*find_exact_ranges*/false,
         /*is_parallel_reading_from_replicas*/false,
         use_query_condition_cache,
@@ -3535,6 +3550,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::filterMarksUsingIndex(
     MergeTreeIndexPtr index_helper,
     MergeTreeIndexConditionPtr condition,
+    const IndexReadTask * index_read_task,
     const KeyCondition * key_condition_rpn_template,
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const MarkRanges & ranges,
@@ -3635,7 +3651,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges);
+        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
@@ -3788,7 +3804,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
 
                 if (index_mark != index_range.begin || !granule || last_index_mark != index_range.begin)
                 {
-                    reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr);
+                    reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                 }
 
                 if (index_helper->isVectorSimilarityIndex())
