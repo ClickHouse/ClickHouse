@@ -25,7 +25,7 @@ public:
     /// A timeout in milliseconds.
     Poco::Timespan getMilliseconds(const String & key, Int64 default_milliseconds) const;
     /// Zero is no timeout.
-    Poco::Timespan getSocketTimeout(const String & key, Int64 default_milliseconds) const;
+    Poco::Timespan getTimeout(const String & key, Int64 default_milliseconds) const;
 
 private:
     MapWithMemoryTracking<String, String> values;

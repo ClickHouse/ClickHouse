@@ -124,7 +124,7 @@ void Client::renewLeases()
 {
     setThreadName(ThreadName::HDFS_LEASE_RENEWER);
     const auto heartbeat_interval = std::chrono::milliseconds(settings->heartbeat_interval.totalMilliseconds());
-    const auto tick = std::max(heartbeat_interval / 2, std::chrono::milliseconds(100));
+    const auto tick = std::min<std::chrono::milliseconds>(std::max(heartbeat_interval / 2, std::chrono::milliseconds(100)), LEASE_RENEWAL_INTERVAL);
     auto last_renewal = std::chrono::steady_clock::now();
 
     std::unique_lock lock(lease_mutex);
@@ -301,6 +301,7 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
         if (isErasureCoded(located.ec_policy))
         {
             ec_policy = located.ec_policy;
+            checkErasureCodingPolicy(*ec_policy);
             break;
         }
 

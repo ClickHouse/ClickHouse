@@ -241,7 +241,7 @@ private:
 }
 
 
-static void checkErasureCodingPolicy(const ErasureCodingPolicy & policy)
+void checkErasureCodingPolicy(const ErasureCodingPolicy & policy)
 {
     /// The sum is computed in 64 bits, so it does not wrap around for the values from the server.
     if (policy.data_units == 0 || policy.parity_units == 0 || static_cast<UInt64>(policy.data_units) + policy.parity_units > 32 || policy.cell_size == 0)

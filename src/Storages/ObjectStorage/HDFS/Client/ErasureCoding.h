@@ -30,6 +30,9 @@ public:
         const VectorWithMemoryTracking<UInt8 *> & outputs, size_t size) const = 0;
 };
 
+/// Throws `INCORRECT_DATA` if the dimensions of the policy are invalid.
+void checkErasureCodingPolicy(const ErasureCodingPolicy & policy);
+
 /// Creates the coder for a policy: the codecs `rs` and `xor`. Throws `NOT_IMPLEMENTED` for the others (`rs-legacy`).
 std::unique_ptr<ErasureCoder> createErasureCoder(const ErasureCodingPolicy & policy);
 

@@ -614,9 +614,10 @@ protected:
         UInt64 sleep_milliseconds = 10;
         while (!client->getNameNode().complete(path, client->getClientName(), previous, file_id))
         {
-            if (watch.elapsedMicroseconds() > static_cast<UInt64>(client->getSettings().output_close_timeout.totalMicroseconds()))
+            const auto & timeout = client->getSettings().output_close_timeout;
+            if (timeout != 0 && watch.elapsedMicroseconds() > static_cast<UInt64>(timeout.totalMicroseconds()))
                 throw Exception(ErrorCodes::HDFS_ERROR, "Cannot complete the HDFS file {}: the namenode did not confirm the replication of its last block in {} seconds",
-                    path, client->getSettings().output_close_timeout.totalSeconds());
+                    path, timeout.totalSeconds());
             sleepForMilliseconds(sleep_milliseconds);
             sleep_milliseconds = std::min<UInt64>(sleep_milliseconds * 2, 400);
         }
