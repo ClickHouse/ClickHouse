@@ -82,7 +82,9 @@ SELECT 'now moved', count() FROM tab WHERE time >= now64(3, 'UTC') - INTERVAL 90
 
 -- The number of granules each query read. With the condition in `WHERE`, a query reusing the cache reads a few
 -- granules around the matching rows, like a repetition of the same query does: not every granule without
--- matching rows in a block with matching rows is recorded.
+-- matching rows in a block with matching rows is recorded. The bounds of 'before matches' exclude these granules,
+-- and the primary key analysis of the ranges left by the cache may drop all of them (e.g. with a `DESC` key under
+-- `force_primary_key_reverse_order`), so that query may read no granules.
 SYSTEM FLUSH LOGS query_log;
 SELECT
     name,
@@ -108,7 +110,7 @@ INNER JOIN
         ('where string shifted', 1, 12),
         ('where not', 96, 100),
         ('where not shifted', 1, 12),
-        ('where before matches', 1, 12),
+        ('where before matches', 0, 12),
         ('where including matches', 25, 40),
         ('where other condition', 96, 100),
         ('prewhere prime', 96, 100),
@@ -119,7 +121,7 @@ INNER JOIN
         ('prewhere string shifted', 1, 12),
         ('prewhere not', 96, 100),
         ('prewhere not shifted', 1, 12),
-        ('prewhere before matches', 1, 12),
+        ('prewhere before matches', 0, 12),
         ('prewhere including matches', 25, 40),
         ('prewhere other condition', 96, 100),
         ('disabled', 96, 100),
