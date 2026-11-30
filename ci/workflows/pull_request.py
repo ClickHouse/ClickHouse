@@ -1,3 +1,5 @@
+import copy
+
 from praktika import Workflow
 
 from ci.defs.defs import (
@@ -94,10 +96,14 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
-        JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
+        # TEST PATCH: code review job disabled while routing CI onto the pr-test-*
+        # canary pools. Do not commit.
+        # JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
-        *JobConfigs.darwin_fast_test_jobs,
+        # TEST PATCH: mac job disabled while routing CI onto the pr-test-* canary
+        # pools (no pr-test-macos pool exists). Do not commit.
+        # *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
         *[job.set_run_after(STYLE_AND_FAST_TESTS) for job in JobConfigs.build_jobs],
         *[
@@ -360,6 +366,27 @@ assert not _SINGLE_ARCH_SKIPPED_ARTIFACT_USERS, (
     f"{PR_SINGLE_ARCH_SKIPPED_BUILDS}, which pull requests skip: remove the build "
     "from PR_SINGLE_ARCH_SKIPPED_BUILDS in ci/jobs/scripts/workflow_hooks/filter_job.py"
 )
+
+# TEST PATCH (clickhouse-private#91759): route the PR CI test/build jobs onto the
+# pr-test-* canary pools to exercise the container-IMDS block. Collapse every
+# runner to the test-medium pool of its own architecture; the "pr-" prefix above
+# then yields pr-test-amd-medium / pr-test-arm-medium. Praktika's own native
+# jobs (config/docker/finish) are added later in mangle and keep their configured
+# pr-*-tiny pools. Do not commit.
+# Deepcopy first so mutating runs_on does not leak into Job.Config objects shared
+# with other workflows during yaml generation.
+workflow.jobs = [copy.deepcopy(_job) for _job in workflow.jobs]
+for _job in workflow.jobs:
+    if not isinstance(_job.runs_on, list):
+        continue
+    _job.runs_on = [
+        "test-amd-medium"
+        if "amd" in _label
+        else "test-arm-medium"
+        if "arm" in _label
+        else _label
+        for _label in _job.runs_on
+    ]
 
 WORKFLOWS = [
     workflow,

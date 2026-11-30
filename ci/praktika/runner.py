@@ -772,7 +772,16 @@ class Runner:
 
             local_env_flag = f"--env-file {self.LOCAL_ENV_FILE}" if Path(self.LOCAL_ENV_FILE).exists() else ""
             read_token_flag = "-e GITHUB_TOKEN" if job.enable_gh_read_token else ""
-            cmd = f"docker run {tty} --rm --name {container_name} {'--user $(id -u):$(id -g)' if not from_root else ''} -e PYTHONUNBUFFERED=1 -e PYTHONSAFEPATH=1 -e CI_DB_READ_URL -e PYTHONPATH={container_pythonpath_q} {read_token_flag} {local_env_flag} --volume {host_dir_q}:{current_dir_q} --volume {package_dir_q}:{package_dir_q} {extra_mounts} {gh_mount} --workdir={current_dir_q} {' '.join(settings)} {docker} {job.command}"
+            # TEMPORARY TEST PATCH (clickhouse-private#91759): run the IMDS reachability
+            # check inside the job's own container, immediately before the job command, so
+            # a regression in the pr-test-* container-IMDS block fails the job. `exec "$0"
+            # "$@"` re-runs job.command (and any --param/--test args appended below)
+            # unchanged once the probe passes. Revert with ci/jobs/scripts/check_no_container_imds.py.
+            _imds_check = "python3 " + shlex.quote(
+                os.path.join(current_dir, "ci/jobs/scripts/check_no_container_imds.py")
+            )
+            _imds_wrapper = "bash -c " + shlex.quote(f'{_imds_check} && exec "$0" "$@"')
+            cmd = f"docker run {tty} --rm --name {container_name} {'--user $(id -u):$(id -g)' if not from_root else ''} -e PYTHONUNBUFFERED=1 -e PYTHONSAFEPATH=1 -e CI_DB_READ_URL -e PYTHONPATH={container_pythonpath_q} {read_token_flag} {local_env_flag} --volume {host_dir_q}:{current_dir_q} --volume {package_dir_q}:{package_dir_q} {extra_mounts} {gh_mount} --workdir={current_dir_q} {' '.join(settings)} {docker} {_imds_wrapper} {job.command}"
         else:
             cmd = job.command
         job_env = _job_python_env()
