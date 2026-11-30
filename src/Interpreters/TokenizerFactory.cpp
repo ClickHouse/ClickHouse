@@ -67,6 +67,20 @@ void assertParamsCount(size_t params_count, size_t max_count, std::string_view t
     }
 }
 
+/// Adapts a creator of a tokenizer that accepts only literals and identifiers as arguments.
+template <typename FieldsCreator>
+TokenizerFactory::Creator withFieldArguments(FieldsCreator fields_creator)
+{
+    return [creator = std::move(fields_creator)](const ASTs & args)
+    {
+        FieldVector fields;
+        fields.reserve(args.size());
+        for (const auto & arg : args)
+            fields.push_back(getFieldFromIndexArgumentAST(arg));
+        return creator(fields);
+    };
+}
+
 }
 
 std::unordered_map<String, ITokenizer::Type> TokenizerFactory::getAllTokenizers() const
@@ -97,13 +111,7 @@ TokenizerFactory::TokenizerFactory()
 
 void TokenizerFactory::registerTokenizer(const String & name, ITokenizer::Type type, Creator creator)
 {
-    if (!tokenizers.emplace(name, Entry{type, std::move(creator), {}}).second)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "TokenizerFactory: tokenizer '{}' is already registered", name);
-}
-
-void TokenizerFactory::registerTokenizer(const String & name, ITokenizer::Type type, ASTCreator creator)
-{
-    if (!tokenizers.emplace(name, Entry{type, {}, std::move(creator)}).second)
+    if (!tokenizers.emplace(name, Entry{type, std::move(creator)}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "TokenizerFactory: tokenizer '{}' is already registered", name);
 }
 
@@ -140,29 +148,19 @@ std::unique_ptr<ITokenizer> TokenizerFactory::get(std::string_view full_name) co
 
 std::unique_ptr<ITokenizer> TokenizerFactory::get(const ASTPtr & ast) const
 {
-    FieldVector args;
     if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        return get(identifier->name(), args);
-    }
+        return create(identifier->name(), {});
 
     if (const auto * literal = ast->as<ASTLiteral>())
     {
         if (literal->value.getType() != Field::Types::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tokenizer name must be a string, got: '{}'", literal->value.getTypeName());
 
-        return get(literal->value.safeGet<String>(), args);
+        return create(literal->value.safeGet<String>(), {});
     }
 
     if (const auto * function = ast->as<ASTFunction>())
-    {
-        auto it = tokenizers.find(function->name);
-        if (it != tokenizers.end() && it->second.ast_creator)
-            return it->second.ast_creator(function->arguments ? function->arguments->children : ASTs{});
-
-        args = getFieldsFromIndexArgumentsAST(function->arguments);
-        return get(function->name, args);
-    }
+        return create(function->name, function->arguments ? function->arguments->children : ASTs{});
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create tokenizer from AST: '{}'", ast->formatForErrorMessage());
 }
@@ -172,6 +170,19 @@ std::unique_ptr<ITokenizer> TokenizerFactory::get(
     const FieldVector & args,
     const std::set<ITokenizer::Type> & allowed) const
 {
+    ASTs arguments;
+    arguments.reserve(args.size());
+    for (const auto & arg : args)
+        arguments.push_back(make_intrusive<ASTLiteral>(arg));
+
+    return create(name, arguments, allowed);
+}
+
+std::unique_ptr<ITokenizer> TokenizerFactory::create(
+    std::string_view name,
+    const ASTs & args,
+    const std::set<ITokenizer::Type> & allowed) const
+{
     auto it = tokenizers.find(String(name));
     if (it == tokenizers.end())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown tokenizer: '{}'", name);
@@ -179,20 +190,12 @@ std::unique_ptr<ITokenizer> TokenizerFactory::get(
     if (!allowed.empty() && !allowed.contains(it->second.type))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tokenizer '{}' is not allowed in this context", name);
 
-    if (it->second.ast_creator)
-    {
-        ASTs arguments;
-        for (const auto & arg : args)
-            arguments.push_back(make_intrusive<ASTLiteral>(arg));
-        return it->second.ast_creator(arguments);
-    }
-
     return it->second.creator(args);
 }
 
 static void registerTokenizers(TokenizerFactory & factory)
 {
-    auto ngrams_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto ngrams_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 1, NgramsTokenizer::getExternalName());
         auto ngram_size = args.empty() ? DEFAULT_NGRAM_SIZE : castAs<UInt64>(args[0], "ngram_size");
@@ -206,21 +209,21 @@ static void registerTokenizers(TokenizerFactory & factory)
                 ngram_size);
 
         return std::make_unique<NgramsTokenizer>(ngram_size);
-    };
+    });
 
     factory.registerTokenizer(NgramsTokenizer::getName(), ITokenizer::Type::Ngrams, ngrams_creator);
     factory.registerTokenizer(NgramsTokenizer::getExternalName(), ITokenizer::Type::Ngrams, ngrams_creator);
 
-    auto split_by_non_alpha_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto split_by_non_alpha_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 0, SplitByNonAlphaTokenizer::getExternalName());
         return std::make_unique<SplitByNonAlphaTokenizer>();
-    };
+    });
 
     factory.registerTokenizer(SplitByNonAlphaTokenizer::getName(), ITokenizer::Type::SplitByNonAlpha, split_by_non_alpha_creator);
     factory.registerTokenizer(SplitByNonAlphaTokenizer::getExternalName(), ITokenizer::Type::SplitByNonAlpha, split_by_non_alpha_creator);
 
-    auto split_by_string_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto split_by_string_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 1, SplitByStringTokenizer::getExternalName());
         if (args.empty())
@@ -246,11 +249,11 @@ static void registerTokenizers(TokenizerFactory & factory)
                 SplitByStringTokenizer::getExternalName());
 
         return std::make_unique<SplitByStringTokenizer>(values);
-    };
+    });
 
     factory.registerTokenizer(SplitByStringTokenizer::getName(), ITokenizer::Type::SplitByString, split_by_string_creator);
 
-    auto split_by_regexp_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto split_by_regexp_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         const auto * tokenizer_name = SplitByRegexpTokenizer::getExternalName();
         assertParamsCount(args.size(), 2, tokenizer_name);
@@ -273,28 +276,28 @@ static void registerTokenizers(TokenizerFactory & factory)
             match_tokens = castAs<bool>(args[1], "match_tokens");
 
         return std::make_unique<SplitByRegexpTokenizer>(regexp, match_tokens);
-    };
+    });
 
     factory.registerTokenizer(SplitByRegexpTokenizer::getName(), ITokenizer::Type::SplitByRegexp, split_by_regexp_creator);
 
-    auto array_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto array_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 0, ArrayTokenizer::getExternalName());
         return std::make_unique<ArrayTokenizer>();
-    };
+    });
 
     factory.registerTokenizer(ArrayTokenizer::getName(), ITokenizer::Type::Array, array_creator);
     factory.registerTokenizer("keyword", ITokenizer::Type::Array, array_creator); /// compat with Elasticsearch, OpenSearch, Lucene, Solr
 
-    auto key_value_pairs_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto key_value_pairs_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 0, KeyValuePairsTokenizer::getExternalName());
         return std::make_unique<KeyValuePairsTokenizer>();
-    };
+    });
 
     factory.registerTokenizer(KeyValuePairsTokenizer::getName(), ITokenizer::Type::KeyValuePairs, key_value_pairs_creator);
 
-    auto sparse_grams_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto sparse_grams_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         const auto * tokenizer_name = SparseGramsTokenizer::getExternalName();
         assertParamsCount(args.size(), 3, tokenizer_name);
@@ -343,16 +346,16 @@ static void registerTokenizers(TokenizerFactory & factory)
                 tokenizer_name, min_cutoff_length.value(), max_length);
 
         return std::make_unique<SparseGramsTokenizer>(min_length, max_length, min_cutoff_length);
-    };
+    });
 
     factory.registerTokenizer(SparseGramsTokenizer::getName(), ITokenizer::Type::SparseGrams, sparse_grams_creator);
     factory.registerTokenizer(SparseGramsTokenizer::getBloomFilterIndexName(), ITokenizer::Type::SparseGrams, sparse_grams_creator);
 
-    auto ascii_cjk_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto ascii_cjk_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 0, AsciiCJKTokenizer::getExternalName());
         return std::make_unique<AsciiCJKTokenizer>();
-    };
+    });
 
     factory.registerTokenizer(AsciiCJKTokenizer::getName(), ITokenizer::Type::AsciiCJK, ascii_cjk_creator);
     factory.registerTokenizer("unicodeWord", ITokenizer::Type::AsciiCJK, ascii_cjk_creator);
@@ -435,7 +438,7 @@ static void registerTokenizers(TokenizerFactory & factory)
     factory.registerTokenizer(RegexpMaskedTokenizer::getName(), ITokenizer::Type::RegexpMasked, regexp_masked_creator);
 
 #if USE_JIEBA
-    auto chinese_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto chinese_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         const auto * tokenizer_name = ChineseTokenizer::getExternalName();
         assertParamsCount(args.size(), 1, tokenizer_name);
@@ -457,13 +460,13 @@ static void registerTokenizers(TokenizerFactory & factory)
         }
 
         return std::make_unique<ChineseTokenizer>(granularity);
-    };
+    });
 
     factory.registerTokenizer(ChineseTokenizer::getName(), ITokenizer::Type::Chinese, chinese_creator);
 #endif
 
 #if USE_ICU
-    auto icu_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto icu_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         const auto * tokenizer_name = IcuTokenizer::getExternalName();
         assertParamsCount(args.size(), 1, tokenizer_name);
@@ -483,17 +486,17 @@ static void registerTokenizers(TokenizerFactory & factory)
                 tokenizer_name);
 
         return std::make_unique<IcuTokenizer>(locale);
-    };
+    });
 
     factory.registerTokenizer(IcuTokenizer::getName(), ITokenizer::Type::Icu, icu_creator);
 #endif
 
 #if USE_MECAB
-    auto japanese_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    auto japanese_creator = withFieldArguments([](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {
         assertParamsCount(args.size(), 0, JapaneseTokenizer::getExternalName());
         return std::make_unique<JapaneseTokenizer>();
-    };
+    });
 
     factory.registerTokenizer(JapaneseTokenizer::getName(), ITokenizer::Type::Japanese, japanese_creator);
 #endif
