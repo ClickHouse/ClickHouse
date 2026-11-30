@@ -1241,6 +1241,30 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     return updated_steps;
 }
 
+/// Whether the filter calls a function reporting where `Dynamic` or `JSON` keeps a value (a dedicated
+/// variant or path versus the shared data). These keep `isDeterministic`, so `getInputsReadByRepresentation`
+/// does not see them, but a set operation matches values stored differently in its branches as equal.
+static bool readsDynamicStorageLayout(const ActionsDAG & dag)
+{
+    static const std::unordered_set<std::string_view> layout_readers{
+        "isDynamicElementInSharedData",
+        "JSONDynamicPaths",
+        "JSONDynamicPathsWithTypes",
+        "JSONSharedDataPaths",
+        "JSONSharedDataPathsWithTypes",
+    };
+    auto is_layout_reader = [](const IFunctionBase & function) { return layout_readers.contains(function.getName()); };
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::FUNCTION && is_layout_reader(*node.function_base))
+            return true;
+        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, is_layout_reader))
+            return true;
+    }
+    return false;
+}
+
 static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
 {
     auto & parent = parent_node->step;
@@ -1262,6 +1286,8 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
     /// The set operation returns full columns while a branch may emit constant ones, so a filter reading the
     /// representation (e.g. `isConstant`) would see a different one there.
     if (!ActionsDAG::getInputsReadByRepresentation(filter->getExpression().getOutputs()).empty())
+        return 0;
+    if (readsDynamicStorageLayout(filter->getExpression()))
         return 0;
 
     /// A set operation matches NULL keys whatever lies under the null map, so the cloned filter must not read it.
