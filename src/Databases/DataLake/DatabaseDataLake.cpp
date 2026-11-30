@@ -1207,6 +1207,38 @@ static std::optional<DatabaseDataLakeStorageType> getIcebergEngineStorageType(co
     return std::nullopt;
 }
 
+void DatabaseDataLake::checkInheritedEngineArguments(
+    const DatabaseDataLakeSettings & settings,
+    const DataLake::ICatalog & catalog,
+    const DataLake::TableMetadata & new_table_metadata,
+    ContextPtr context_) const
+{
+    /// The same arguments and configuration as `tryGetTableImpl` uses to load the table once it is created. The table has
+    /// no credentials from the catalog yet, so the check is `lightweight`: credentials do not change how the format
+    /// and compression arguments are parsed.
+    auto table_engine_args = buildTableEngineArgs(settings, catalog, new_table_metadata, /* lightweight */ true);
+
+    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
+    storage_settings->loadFromSettingsChanges(settings.allChanged());
+    const auto configuration = getConfiguration(table_engine_args.storage_type, storage_settings, DataLake::DataLakeTableFormat::ICEBERG);
+
+    ContextMutablePtr context_copy = Context::createCopy(context_);
+    Settings settings_copy = context_copy->getSettingsCopy();
+    settings_copy[Setting::use_hive_partitioning] = false;
+    settings_copy[Setting::iceberg_list_only_v_prefixed_metadata_files] = false;
+    context_copy->setSettings(settings_copy);
+
+    applyCatalogSpecificConfiguration(*configuration);
+
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        table_engine_args.args,
+        context_copy,
+        /* with_table_structure */ false,
+        /* table_id */ nullptr,
+        LoadingStrictnessLevel::CREATE);
+}
+
 StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr context_, const ASTCreateQuery & create, const ColumnsDescription & columns) const
 {
     /// Views and dictionaries have no table engine.
@@ -1251,24 +1283,35 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
+    /// The engine arguments that the table inherits from a database definition supplied in this server run are
+    /// validated as a fresh definition (see `table_definition_mode`). Check them before the catalog creates the table,
+    /// because the catalog publishes the table at once, and a failed `CREATE TABLE` cannot safely remove it afterwards:
+    /// another client of the catalog may already use it. Parsing the arguments needs the location of the table.
+    const bool check_inherited_engine_arguments = table_definition_mode == LoadingStrictnessLevel::CREATE;
+
     /// Verify the engine and catalog have the same storage type. Without a catalog-wide location, the namespace location tells it.
-    if (const auto catalog_storage_type = catalog->getStorageType())
-    {
+    std::optional<DataLake::TableMetadata> new_table_metadata;
+    const auto catalog_storage_type = catalog->getStorageType();
+    if (catalog_storage_type)
         checkStorageTypeMatchesEngine(name, *engine_storage_type, *catalog_storage_type);
-    }
-    else
+
+    if (!catalog_storage_type || check_inherited_engine_arguments)
     {
-        auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
-        if (!table_metadata && catalog->assignsLocationToNewNamespaces())
+        new_table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
+        if (!new_table_metadata && catalog->assignsLocationToNewNamespaces())
         {
             /// The namespace location appears only once the namespace exists.
             catalog->createNamespaceIfNotExists(namespace_name);
-            table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
+            new_table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
         }
 
-        if (table_metadata)
-            checkStorageTypeMatchesEngine(name, *engine_storage_type, table_metadata->getStorageType());
+        if (new_table_metadata && !catalog_storage_type)
+            checkStorageTypeMatchesEngine(name, *engine_storage_type, new_table_metadata->getStorageType());
     }
+
+    /// If the catalog assigns the location only on creation, the arguments are validated when the created table is loaded.
+    if (check_inherited_engine_arguments && new_table_metadata)
+        checkInheritedEngineArguments(settings, *catalog, *new_table_metadata, context_);
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
@@ -1311,32 +1354,7 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
     catalog->createTableAtDefaultLocation(namespace_name, table_name, metadata_object);
     LOG_DEBUG(log, "Created table {} in the catalog of database {}", name, backQuoteIfNeed(getDatabaseName()));
 
-    StoragePtr storage;
-    try
-    {
-        storage = tryGetTableImpl(name, context_, /* lightweight */ false, /* ignore_if_not_iceberg */ false);
-    }
-    catch (...)
-    {
-        /// The catalog has already committed the table, but this database cannot load it, so the query fails.
-        /// For example, the engine arguments that the table inherits from the database definition are validated
-        /// only here, because parsing them needs the location, which the catalog may assign only on creation.
-        /// Remove the table from the catalog again, so that a failed `CREATE TABLE` does not leave it behind.
-        /// The table is new and has no data, so its files (the first metadata file) are removed as well.
-        try
-        {
-            catalog->dropTable(namespace_name, table_name, /* delete_data */ true);
-            LOG_DEBUG(log, "Removed table {} from the catalog of database {}, because it cannot be loaded after creation",
-                name, backQuoteIfNeed(getDatabaseName()));
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, fmt::format(
-                "Cannot remove table {} from the catalog of database {} after its creation failed",
-                name, backQuoteIfNeed(getDatabaseName())));
-        }
-        throw;
-    }
+    auto storage = tryGetTableImpl(name, context_, /* lightweight */ false, /* ignore_if_not_iceberg */ false);
 
     if (!storage)
         throw Exception(

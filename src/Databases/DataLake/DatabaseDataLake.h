@@ -204,6 +204,14 @@ private:
     /// Throws when the catalog places the table on a different storage than the table engine writes to.
     void checkStorageTypeMatchesEngine(const String & name, DatabaseDataLakeStorageType engine_type, DatabaseDataLakeStorageType catalog_type) const;
 
+    /// Validates the engine arguments that a new table at the location of `new_table_metadata` inherits from the
+    /// database definition, as a fresh definition, before the catalog creates the table.
+    void checkInheritedEngineArguments(
+        const DatabaseDataLakeSettings & settings,
+        const DataLake::ICatalog & catalog,
+        const DataLake::TableMetadata & new_table_metadata,
+        ContextPtr context_) const;
+
     /// Loads the table that the catalog has just created. Drops it from the catalog if the load fails.
     StoragePtr loadCreatedTable(const DataLake::ICatalog & catalog, const String & name, ContextPtr context_) const;
 

@@ -4613,8 +4613,8 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://m
     assert "not supported by data lake engines" in error, error
 
     # A table created without engine arguments inherits them from the database definition as well.
-    # The catalog commits the table before the database can load it and validate the arguments,
-    # so the rejected `CREATE TABLE` must remove the table from the catalog again.
+    # The catalog publishes a table as soon as it creates it, so the database must validate the
+    # inherited arguments before the create request: the rejected `CREATE TABLE` leaves no table.
     assert len(catalog.list_tables(root_namespace)) == 1
     error = node.query_and_get_error(
         f"CREATE TABLE {db_name}.`{root_namespace}.{table_name}_new` (x String) ENGINE = IcebergS3",
