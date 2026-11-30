@@ -83,45 +83,20 @@ CREATE TABLE t_s2 (id Int32, tup Tuple(x Int32)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_s VALUES (1, tuple(5));
 INSERT INTO t_s2 VALUES (1, tuple(6));
 SELECT a.tup.x FROM t_s AS a JOIN t_s2 AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id) FORMAT TSVWithNames;
+SELECT s.`tup.x` FROM (SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id)) AS s;
+WITH s AS (SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id)) SELECT s.`tup.x` FROM s;
 
-SELECT '-- case 15: later readers of the result column names, two tables then three tables';
-SELECT a.id, a.x FROM values('id Int32, x Int32', (1, 10), (1, 20), (1, 30)) a JOIN values('id Int32', 1) b ON a.id = b.id
-ORDER BY a.x WITH FILL TO 40 STEP 5 INTERPOLATE (id AS id + 1) FORMAT TSVWithNames;
-SELECT a.id, a.x FROM values('id Int32, x Int32', (1, 10), (1, 20), (1, 30)) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id
-ORDER BY a.x WITH FILL TO 40 STEP 5 INTERPOLATE (id AS id + 1) FORMAT TSVWithNames;
-SELECT a.id, a.x FROM values('id Int32, x Int32', (1, 10), (1, 20), (1, 30)) a JOIN values('id Int32', 1) b ON a.id = b.id
-ORDER BY 1 WITH FILL TO 4 INTERPOLATE (id AS id + 1); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id, a.x FROM values('id Int32, x Int32', (1, 10), (1, 20), (1, 30)) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id
-ORDER BY 1 WITH FILL TO 4 INTERPOLATE (id AS id + 1); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.* APPLY (x -> x) FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY 1 WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id
-ORDER BY a.id WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY a.id WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT t_a.id FROM t_a JOIN t_b ON t_a.id = t_b.id JOIN t_c ON t_a.id = t_c.id
-ORDER BY {CLICKHOUSE_DATABASE:Identifier}.t_a.id WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id
-ORDER BY t_a.id WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.* FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id
-ORDER BY {CLICKHOUSE_DATABASE:Identifier}.t_a.id WITH FILL TO 5 INTERPOLATE (id AS id + 10); -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-GROUP BY a.id WITH ROLLUP ORDER BY 1 WITH FILL TO 5 INTERPOLATE (id AS id + 10) SETTINGS group_by_use_nulls = 1; -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.* APPLY (x -> x) FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-GROUP BY a.id WITH ROLLUP ORDER BY 1 WITH FILL TO 5 INTERPOLATE (id AS id + 10) SETTINGS group_by_use_nulls = 1; -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT a.id, a.id AS k FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY k WITH FILL TO 5 INTERPOLATE (id AS id + 10) FORMAT TSVWithNames;
-SELECT a.id, a.id + 100 AS `a.id` FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY `a.id` WITH FILL TO 105 INTERPOLATE (id AS id + 10) FORMAT TSVWithNames;
-SELECT a.id, a.id AS k FROM values('id Int32', 1, 3) a ORDER BY a.id WITH FILL TO 5 INTERPOLATE (k AS k + 10) FORMAT TSVWithNames;
-SELECT a.id AS k, a.id FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY 1 WITH FILL TO 5 INTERPOLATE (id AS id + 10) FORMAT TSVWithNames;
-SELECT a.id, b.id FROM values('id Int32', 1, 3) a JOIN values('id Int32', 1, 3) b ON a.id = b.id JOIN values('id Int32', 1, 3) c ON a.id = c.id
-ORDER BY a.id WITH FILL TO 5 INTERPOLATE (`b.id` AS `b.id` + 10) FORMAT TSVWithNames;
+SELECT '-- case 15: later readers of the result column names';
 SELECT a.all FROM (SELECT 1 AS id, 2 AS all) AS a JOIN (SELECT 1 AS id, 3 AS all) AS b ON a.id = b.id ORDER BY ALL; -- { serverError UNEXPECTED_EXPRESSION }
 SELECT a.all FROM (SELECT 1 AS id, 2 AS all) AS a JOIN (SELECT 1 AS id, 3 AS all) AS b ON a.id = b.id JOIN (SELECT 1 AS id, 4 AS all) AS c ON a.id = c.id ORDER BY ALL; -- { serverError UNEXPECTED_EXPRESSION }
 SELECT a.id AS all, a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id ORDER BY ALL; -- { serverError UNEXPECTED_EXPRESSION }
 SELECT a.id AS all, a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames;
+-- INTERPOLATE refers to the result columns by name, so its SELECT keeps the qualified names.
+SELECT a.id, b.v FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id
+ORDER BY a.id WITH FILL TO 5 INTERPOLATE (`b.v` AS `b.v` + 10) FORMAT TSVWithNames;
+SELECT a.id, b.v FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id JOIN values('id Int32, v Int32', (1, 1000), (3, 3000)) c ON a.id = c.id
+ORDER BY a.id WITH FILL TO 5 INTERPOLATE (`b.v` AS `b.v` + 10) FORMAT TSVWithNames;
 
 SELECT '-- case 16: an unqualified outer reference can match the renamed column';
 SELECT v FROM (SELECT a.k, a.v FROM values('id Int32, k Int32, v String', (1, 7, 'a')) a JOIN values('id Int32, v String', (1, 'b')) b ON a.id = b.id JOIN values('id Int32, v String', (1, 'c')) c ON a.id = c.id) AS s JOIN values('k Int32, v String', (7, 'd')) d ON s.k = d.k;

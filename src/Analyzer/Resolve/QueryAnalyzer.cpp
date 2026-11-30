@@ -43,6 +43,8 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Core/Settings.h>
 
@@ -3267,7 +3269,7 @@ static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & 
   * 2. Apply column transformers to matched expression nodes. For strict column transformers save used column names.
   * 3. Validate strict column transformers.
   */
-ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::vector<bool> * is_unchanged_matched_column)
+ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, VectorWithMemoryTracking<bool> * is_unchanged_matched_column)
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
 
@@ -4277,7 +4279,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
     bool ignore_alias,
     bool allow_niladic_functions,
     bool is_top_level_projection,
-    std::vector<bool> * is_unchanged_matched_column)
+    VectorWithMemoryTracking<bool> * is_unchanged_matched_column)
 {
     checkStackSize();
 
@@ -4896,8 +4898,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     bool allow_table_expression,
     bool allow_niladic_functions,
     bool is_top_level_projection,
-    Names * bare_column_names,
-    std::vector<bool> * column_references
+    Names * bare_column_names
 )
 {
     auto & node_list_typed = node_list->as<ListNode &>();
@@ -4910,13 +4911,11 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
 
     for (auto & node : node_list_typed.getNodes())
     {
-        bool collect_references = bare_column_names || column_references;
         const auto * identifier_node = node->as<IdentifierNode>();
-        bool is_unaliased_identifier = collect_references && identifier_node && !node->hasAlias();
-        bool is_identifier_reference = bare_column_names && is_unaliased_identifier && identifier_node->getIdentifier().isCompound();
-        bool is_matcher_reference = collect_references && node->getNodeType() == QueryTreeNodeType::MATCHER;
+        bool is_identifier_reference = bare_column_names && identifier_node && !node->hasAlias() && identifier_node->getIdentifier().isCompound();
+        bool is_matcher_reference = bare_column_names && node->getNodeType() == QueryTreeNodeType::MATCHER;
         String written_identifier = is_identifier_reference ? identifier_node->getIdentifier().getFullName() : String{};
-        std::vector<bool> is_unchanged_matched_column;
+        VectorWithMemoryTracking<bool> is_unchanged_matched_column;
 
         auto node_to_resolve = node;
         auto expression_node_projection_names = resolveExpressionNode(node_to_resolve, scope, allow_lambda_expression, allow_table_expression, false /*ignore_alias*/, allow_niladic_functions, is_top_level_projection, is_matcher_reference ? &is_unchanged_matched_column : nullptr);
@@ -4938,28 +4937,32 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                 expected_projection_names_size,
                 expression_node_projection_names.size());
 
-        if (collect_references)
+        if (bare_column_names)
         {
             size_t first_result_index = result_nodes.size() - expected_projection_names_size;
             for (size_t i = 0; i < expected_projection_names_size; ++i)
             {
+                auto & bare_column_name = bare_column_names->emplace_back();
+
                 const auto & result_node = result_nodes[first_result_index + i];
                 const auto * column_node = result_node->as<ColumnNode>();
-                bool is_unchanged_column = is_matcher_reference
-                    ? i < is_unchanged_matched_column.size() && is_unchanged_matched_column[i]
-                    : is_unaliased_identifier;
+                String column_name = column_node ? column_node->getColumnName() : String{};
 
-                if (column_references)
-                    column_references->push_back(column_node && !result_node->hasAlias() && is_unchanged_column);
+                /// A subcolumn of a source that cannot read it directly, as `tup.x` of a subquery, is `getSubcolumn(tup, 'x')`.
+                const auto * function_node = result_node->as<FunctionNode>();
+                if (is_identifier_reference && function_node && function_node->getFunctionName() == "getSubcolumn")
+                {
+                    const auto & arguments = function_node->getArguments().getNodes();
+                    const auto * subcolumn_name_node = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
+                    column_node = subcolumn_name_node ? arguments[0]->as<ColumnNode>() : nullptr;
+                    if (column_node)
+                        column_name = column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>();
+                }
 
-                if (!bare_column_names)
-                    continue;
-
-                auto & bare_column_name = bare_column_names->emplace_back();
                 if (!(is_identifier_reference || is_matcher_reference) || !column_node)
                     continue;
 
-                if (is_matcher_reference && !is_unchanged_column)
+                if (is_matcher_reference && !(i < is_unchanged_matched_column.size() && is_unchanged_matched_column[i]))
                     continue;
 
                 auto column_source = column_node->getColumnSourceOrNull();
@@ -4968,7 +4971,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
 
                 /// The name must be the column name under a qualifier taken from the written identifier or the qualification parts.
                 const auto & name = expression_node_projection_names[i];
-                const auto & column_name = column_node->getColumnName();
                 bool is_qualified_reference = false;
                 if (is_identifier_reference)
                 {
@@ -5463,13 +5465,13 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
 }
 
 /// Column references whose bare column name no other result column has or would get (`SELECT a.id, a.id` is one claimant).
-std::vector<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
+VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     const NamesAndTypes & projection_columns, const Names & bare_column_names)
 {
     chassert(projection_columns.size() == bare_column_names.size());
 
-    std::unordered_map<std::string_view, std::string_view> name_to_claimant;
-    std::unordered_set<std::string_view> contested_names;
+    UnorderedMapWithMemoryTracking<std::string_view, std::string_view> name_to_claimant;
+    UnorderedSetWithMemoryTracking<std::string_view> contested_names;
     auto claim = [&](std::string_view name, std::string_view claimant)
     {
         auto [it, inserted] = name_to_claimant.emplace(name, claimant);
@@ -5484,7 +5486,7 @@ std::vector<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
             claim(bare_column_names[i], projection_columns[i].name);
     }
 
-    std::vector<size_t> result;
+    VectorWithMemoryTracking<size_t> result;
     for (size_t i = 0; i < projection_columns.size(); ++i)
     {
         const auto & bare_column_name = bare_column_names[i];
@@ -5495,15 +5497,17 @@ std::vector<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     return result;
 }
 
-NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(
-    QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope, std::vector<bool> * column_references)
+NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope)
 {
     const auto & settings = scope.context->getSettingsRef();
+    const auto * query_node = scope.scope_node->as<QueryNode>();
+    /// `INTERPOLATE` matches its targets with the result columns by name, so a query with it keeps the qualified names.
     bool use_bare_column_names = !settings[Setting::analyzer_compatibility_qualify_ambiguous_column_names]
-        && !(scope.joins_count >= 2 && settings[Setting::analyzer_compatibility_multiple_joins_qualify_column_names]);
+        && !(scope.joins_count >= 2 && settings[Setting::analyzer_compatibility_multiple_joins_qualify_column_names])
+        && !(query_node && query_node->hasInterpolate());
 
     Names bare_column_names;
-    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/, use_bare_column_names ? &bare_column_names : nullptr, column_references);
+    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/, use_bare_column_names ? &bare_column_names : nullptr);
 
     auto & projection_nodes = projection_node_list->as<ListNode &>().getNodes();
     size_t projection_nodes_size = projection_nodes.size();
@@ -5529,8 +5533,8 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(
     {
         projection_columns[i].name = bare_column_names[i];
 
-        /// `ORDER BY ALL`, positional arguments and `INTERPOLATE` read the output name from `resolved_expressions`. A resolved
-        /// node is shared by all of its occurrences, so this position gets a node of its own to carry its name.
+        /// `ORDER BY ALL` and positional arguments read the output name from `resolved_expressions`. A resolved node is
+        /// shared by all of its occurrences, so this position gets a node of its own to carry its name.
         if (resolved_expressions.contains(projection_nodes[i]))
         {
             projection_nodes[i] = projection_nodes[i]->clone();
@@ -8255,7 +8259,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// Resolve query node sections.
 
     NamesAndTypes projection_columns;
-    std::vector<bool> projection_column_references;
 
     /// `expandGroupByAll` clears the flag, and under `group_by_use_nulls` it runs before the grouping keys
     /// are resolved, so the ALL-ness has to be remembered here to still be known at either validation site.
@@ -8263,7 +8266,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (!scope.group_by_use_nulls)
     {
-        projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope, query_node_typed.hasInterpolate() ? &projection_column_references : nullptr);
+        projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
         if (query_node_typed.getProjection().getNodes().empty())
             throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED,
                 "Empty list of columns in projection. In scope {}",
@@ -8360,7 +8363,54 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
 
     if (query_node_typed.hasInterpolate())
+    {
         resolveInterpolateColumnsNodeList(query_node_typed.getInterpolate(), scope);
+
+        /// A column of `ORDER BY ... WITH FILL` must not also be an `INTERPOLATE` output: the fill
+        /// rows would overwrite the very column they are ordered by. The filling transform checks
+        /// this too, but its sort description carries the written name of the column only on some
+        /// read paths - over a `Distributed` table the query used to run and answer with the fill
+        /// column replaced by the interpolated expression.
+        if (query_node_typed.hasOrderBy())
+        {
+            const auto & interpolate_nodes = query_node_typed.getInterpolate()->as<const ListNode &>().getNodes();
+
+            for (const auto & sort_node : query_node_typed.getOrderBy().getNodes())
+            {
+                const auto & sort_node_typed = sort_node->as<const SortNode &>();
+                if (!sort_node_typed.withFill())
+                    continue;
+
+                /// The name of the fill column as it is written in the query. `SortNode::column_name` holds it when
+                /// the fill key is written as an identifier, as in `ORDER BY x WITH FILL ... INTERPOLATE (x AS ...)`.
+                /// For a positional fill key, as in `ORDER BY 1 WITH FILL ... INTERPOLATE (x AS ...)`, that name is
+                /// empty: `replaceNodesWithPositionalArguments` put a clone of the projection expression into the sort
+                /// key, along with the projection name of that expression - which is the output name of the column
+                /// at that position, its alias if it has one. Node equality is not usable here: an alias to another
+                /// column, as `a AS b`, resolves to the same expression as `a` and is still a distinct output column.
+                String fill_column_name = sort_node_typed.getColumnName();
+                if (fill_column_name.empty())
+                {
+                    auto sort_expression_it = resolved_expressions.find(sort_node_typed.getExpression());
+                    if (sort_expression_it != resolved_expressions.end() && sort_expression_it->second.size() == 1)
+                        fill_column_name = sort_expression_it->second.front();
+                }
+
+                if (fill_column_name.empty())
+                    continue;
+
+                for (const auto & interpolate_node : interpolate_nodes)
+                {
+                    const auto & interpolate_node_typed = interpolate_node->as<const InterpolateNode &>();
+                    if (fill_column_name == interpolate_node_typed.getExpressionName())
+                        throw Exception(
+                            ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                            "Column '{}' is participating in ORDER BY expression and can't be INTERPOLATE output",
+                            interpolate_node_typed.getExpressionName());
+                }
+            }
+        }
+    }
 
     if (query_node_typed.hasLimitByLimit())
     {
@@ -8403,73 +8453,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (scope.group_by_use_nulls)
     {
-        projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope, query_node_typed.hasInterpolate() ? &projection_column_references : nullptr);
+        projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
         if (query_node_typed.getProjection().getNodes().empty())
             throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED,
                 "Empty list of columns in projection. In scope {}",
                 scope.scope_node->formatASTForErrorMessage());
-    }
-
-    /// A column of `ORDER BY ... WITH FILL` must not also be an `INTERPOLATE` output: the fill
-    /// rows would overwrite the very column they are ordered by. The filling transform checks
-    /// this too, but its sort description carries the written name of the column only on some
-    /// read paths - over a `Distributed` table the query used to run and answer with the fill
-    /// column replaced by the interpolated expression.
-    if (query_node_typed.hasInterpolate() && query_node_typed.hasOrderBy())
-    {
-        const auto & interpolate_nodes = query_node_typed.getInterpolate()->as<const ListNode &>().getNodes();
-
-        for (const auto & sort_node : query_node_typed.getOrderBy().getNodes())
-        {
-            const auto & sort_node_typed = sort_node->as<const SortNode &>();
-            if (!sort_node_typed.withFill())
-                continue;
-
-            /// The name of the fill column as it is written in the query. `SortNode::column_name` holds it when
-            /// the fill key is written as an identifier, as in `ORDER BY x WITH FILL ... INTERPOLATE (x AS ...)`.
-            /// For a positional fill key, as in `ORDER BY 1 WITH FILL ... INTERPOLATE (x AS ...)`, that name is
-            /// empty: `replaceNodesWithPositionalArguments` put a clone of the projection expression into the sort
-            /// key, along with the projection name of that expression - which is the output name of the column
-            /// at that position, its alias if it has one. Node equality is not usable here: an alias to another
-            /// column, as `a AS b`, resolves to the same expression as `a` and is still a distinct output column.
-            String fill_column_name = sort_node_typed.getColumnName();
-            if (fill_column_name.empty())
-            {
-                auto sort_expression_it = resolved_expressions.find(sort_node_typed.getExpression());
-                if (sort_expression_it != resolved_expressions.end() && sort_expression_it->second.size() == 1)
-                    fill_column_name = sort_expression_it->second.front();
-            }
-
-            NameSet fill_column_names;
-            if (!fill_column_name.empty())
-                fill_column_names.insert(fill_column_name);
-
-            /// An unaliased reference to the fill column is that column in the output too, whatever its output name, as `id` for
-            /// `ORDER BY t.id`. A fill key naming an aliased output, as `ORDER BY k` for `a.id AS k`, is that output only.
-            const auto & projection_nodes = query_node_typed.getProjection().getNodes();
-            const auto & sort_expression = sort_node_typed.getExpression();
-            chassert(projection_column_references.size() == projection_nodes.size());
-
-            bool is_aliased_output = false;
-            for (size_t i = 0; i < projection_nodes.size() && !is_aliased_output; ++i)
-                is_aliased_output = !projection_column_references[i] && projection_columns[i].name == fill_column_name
-                    && isSameColumn(projection_nodes[i], sort_expression);
-
-            for (size_t i = 0; i < projection_nodes.size() && !is_aliased_output; ++i)
-                if (projection_column_references[i] && isSameColumn(projection_nodes[i], sort_expression))
-                    fill_column_names.insert(projection_columns[i].name);
-
-            for (const auto & interpolate_node : interpolate_nodes)
-            {
-                const auto & interpolate_node_typed = interpolate_node->as<const InterpolateNode &>();
-                const auto & interpolate_column_name = interpolate_node_typed.getExpressionName();
-                if (fill_column_names.contains(interpolate_column_name))
-                    throw Exception(
-                        ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                        "Column '{}' is participating in ORDER BY expression and can't be INTERPOLATE output",
-                        interpolate_column_name);
-            }
-        }
     }
 
     /** Resolve nodes with duplicate aliases.

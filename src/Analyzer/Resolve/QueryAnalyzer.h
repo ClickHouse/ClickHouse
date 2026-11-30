@@ -15,6 +15,7 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -274,7 +275,7 @@ private:
         const IdentifierResolveScope & scope);
 
     /// `is_unchanged_matched_column` gets, per result column, whether it is a matched column under the name its resolution gave it.
-    ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::vector<bool> * is_unchanged_matched_column = nullptr);
+    ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, VectorWithMemoryTracking<bool> * is_unchanged_matched_column = nullptr);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
 
@@ -293,12 +294,12 @@ private:
         bool ignore_alias = false,
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false,
-        std::vector<bool> * is_unchanged_matched_column = nullptr);
+        VectorWithMemoryTracking<bool> * is_unchanged_matched_column = nullptr);
 
     /// `bare_column_names` has, per result column of a `SELECT` list, the bare column name a column reference can be named with (empty if not one).
-    static std::vector<size_t> findUniqueBareProjectionNames(const NamesAndTypes & projection_columns, const Names & bare_column_names);
+    static VectorWithMemoryTracking<size_t> findUniqueBareProjectionNames(const NamesAndTypes & projection_columns, const Names & bare_column_names);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, Names * bare_column_names = nullptr, std::vector<bool> * column_references = nullptr);
+    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, Names * bare_column_names = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
@@ -312,9 +313,7 @@ private:
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
 
-    /// `column_references` gets, per result column, whether it is an unaliased reference to a column, as `a.id` or a column of `a.*`.
-    NamesAndTypes resolveProjectionExpressionNodeList(
-        QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope, std::vector<bool> * column_references = nullptr);
+    NamesAndTypes resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope);
 
     void initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope);
 

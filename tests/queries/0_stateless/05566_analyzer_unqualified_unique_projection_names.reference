@@ -87,48 +87,23 @@ t.id
 -- case 14: subcolumn
 tup.x
 5
--- case 15: later readers of the result column names, two tables then three tables
-id	x
-1	10
-2	15
-1	20
-2	25
-1	30
-2	35
-id	x
-1	10
-2	15
-1	20
-2	25
-1	30
-2	35
-id	k
-1	1
-11	2
-3	3
-13	4
-id	a.id
-1	101
-11	102
-3	103
-13	104
-id	k
-1	1
-2	11
-3	3
-4	13
-k	id
-1	1
-2	11
-3	3
-4	13
-a.id	b.id
-1	1
-2	11
-3	3
-4	13
+tup.x
+5
+5
+5
+-- case 15: later readers of the result column names
 all	id
 1	1
+id	b.v
+1	100
+2	110
+3	300
+4	310
+a.id	b.v
+1	100
+2	110
+3	300
+4	310
 -- case 16: an unqualified outer reference can match the renamed column
 a
 d
