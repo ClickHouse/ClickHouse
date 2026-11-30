@@ -69,11 +69,13 @@ public:
 
     /// Throws an exception if not found.
     /// `is_replayed_definition` is passed on to `ITableFunction::setReplayedDefinition`.
+    /// `creates_table` is passed on to `ITableFunction::setCreatesTable`.
     /// `mode` is that of the `CREATE TABLE ... AS f(...)` definition, if any.
     [[nodiscard]] TableFunctionPtr get(
         const ASTPtr & ast_function,
         ContextPtr context,
         bool is_replayed_definition = false,
+        bool creates_table = false,
         LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE) const;
 
     /// Returns nullptr if not found.
