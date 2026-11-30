@@ -607,7 +607,12 @@ public:
     }
 
     void write(const char * data, size_t size) final { run([&] { writeImpl(data, size); }); }
-    void sync() final { run([&] { syncImpl(); }); }
+    /// A finished file has no data to sync, and its lease is released.
+    void sync() final
+    {
+        if (!finished)
+            run([&] { syncImpl(); });
+    }
     void close() final
     {
         if (!finished)
