@@ -5,12 +5,14 @@
 
 -- `exists` and executable UDFs are not registered in `FunctionFactory`. A mutation with one of them must be rejected as
 -- nondeterministic (`BAD_ARGUMENTS`), and not with an unknown function.
--- `test_function(a, b)` returns `a + b`. It is defined in `tests/config/test_function.xml` without the `deterministic` flag.
+-- `test_function(a, b)` returns `a + b`. It is defined in `tests/config/test_function.xml` without the `deterministic` flag,
+-- and `test_function_deterministic` is the same function with the flag.
 -- `WASM` functions are found by the same lookup as executable ones and are not covered here.
 --
 -- replicated rejected: a replicated table rejects the mutation without `allow_nondeterministic_mutations`. The rows do not change.
 -- replicated allowed: with the setting the same functions work, so the rejection above comes from the check.
 -- on fly rejected: a `SELECT` with `apply_mutations_on_fly` rejects a pending mutation. Merges are stopped to keep it pending.
+-- deterministic udf accepted: an executable UDF with the `deterministic` flag passes both checks without the setting.
 -- untuple by argument: `untuple` is not registered either. Its argument decides, so `tuple(1)` is accepted and `tuple(rand())` is not.
 
 SELECT '-- replicated rejected';
@@ -42,6 +44,22 @@ SELECT id, v FROM t_on_fly_exists ORDER BY id SETTINGS apply_mutations_on_fly = 
 SELECT id, v FROM t_on_fly_udf ORDER BY id SETTINGS apply_mutations_on_fly = 1; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_on_fly_exists;
 DROP TABLE t_on_fly_udf;
+
+SELECT '-- deterministic udf accepted';
+DROP TABLE IF EXISTS t_deterministic_replicated;
+DROP TABLE IF EXISTS t_deterministic_on_fly;
+CREATE TABLE t_deterministic_replicated (id UInt64, v UInt64)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_deterministic_replicated', 'r1') ORDER BY id;
+CREATE TABLE t_deterministic_on_fly (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_deterministic_replicated VALUES (1, 10), (2, 20);
+INSERT INTO t_deterministic_on_fly VALUES (1, 10), (2, 20);
+ALTER TABLE t_deterministic_replicated UPDATE v = test_function_deterministic(v, 1) WHERE 1 SETTINGS allow_nondeterministic_mutations = 0, mutations_sync = 2;
+SELECT id, v FROM t_deterministic_replicated ORDER BY id;
+SYSTEM STOP MERGES t_deterministic_on_fly;
+ALTER TABLE t_deterministic_on_fly UPDATE v = test_function_deterministic(v, 1) WHERE 1 SETTINGS mutations_sync = 0;
+SELECT id, v FROM t_deterministic_on_fly ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+DROP TABLE t_deterministic_replicated;
+DROP TABLE t_deterministic_on_fly;
 
 SELECT '-- untuple by argument';
 DROP TABLE IF EXISTS t_untuple;
