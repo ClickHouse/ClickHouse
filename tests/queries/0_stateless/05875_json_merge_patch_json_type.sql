@@ -106,6 +106,55 @@ FROM (SELECT CAST('{"u":{"a.b":1,"c":2}}', 'JSON(u Tuple(`a.b` UInt8, c UInt8))'
 SELECT toString(JSONMergePatch(c, p::JSON)) AS r, r = toString(JSONMergePatch(c, p))
 FROM (SELECT CAST('{"m":{"x.y":{"a":1,"b":2}}}', 'JSON(m Map(String, Tuple(a UInt8, b UInt8)))') AS c, '{"m":{"x.y":{"a":9}}}' AS p) SETTINGS json_type_escape_dots_in_keys = 1;
 
+SELECT 'typed values of JSON patches';
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"m":{"x":1},"j":{"y":2}}', 'JSON(m Map(String, UInt8), j JSON)') AS c, CAST('{"m":null,"j":null}', 'JSON(m Nullable(String), j Nullable(String))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, CAST('{"u":{"m":null}}', 'JSON(`u.m` Nullable(String))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, CAST('{"u":{"m":null}}', 'JSON(u Tuple(m Nullable(String)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"m":1,"k":2}}', 'JSON(u Tuple(m UInt8, k UInt8))') AS c, CAST('{"u":{"m":5}}', 'JSON(u Tuple(m UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"j":{"a":1,"b":2,"u":{"m":1,"k":2}}}', 'JSON(j JSON(a UInt8, b UInt8, u Tuple(m UInt8, k UInt8)))') AS c, CAST('{"j":{"a":5,"u":{"m":7}}}', 'JSON(j JSON(a UInt8, u Tuple(m UInt8)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"m":{"x":{"a":1,"b":2},"y":{"a":3,"b":4}}}', 'JSON(m Map(String, Tuple(a UInt8, b UInt8)))') AS c, CAST('{"m":{"x":{"a":9}}}', 'JSON(m Map(String, Tuple(a UInt8)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":"z"}}', 'JSON(u Tuple(a UInt8, b String))') AS c, CAST('{"u":{"q":1}}', 'JSON(`u.q` UInt8)') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":"z"}}', 'JSON(u Tuple(a UInt8, b String))') AS c, CAST('{"u":{"q":1,"a":5}}', 'JSON(`u.q` UInt8, `u.a` UInt8)') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"v":{"a":1}}}', 'JSON(u Tuple(v Tuple(a UInt8)))') AS c, CAST('{"u":{"v":{"q":1}}}', 'JSON(`u.v.q` UInt8)') AS p);
+
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Tuple(a UInt8, b UInt8))') AS c, CAST('{"u":{"a":5}}', 'JSON(u Map(String, UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Tuple(a UInt8, b UInt8))') AS c, CAST('{"u":{"a":5}}', 'JSON(u JSON)') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Tuple(a UInt8, b UInt8))') AS c, CAST('{"u":{"a":5}}', 'JSON(u Dynamic)') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Tuple(a UInt8, b UInt8))') AS c, CAST('{"u":{"a":5}}', 'JSON(u Variant(UInt8, Tuple(a UInt8)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Variant(UInt8, Tuple(a UInt8, b UInt8)))') AS c, CAST('{"u":{"a":5}}', 'JSON(u Tuple(a UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, CAST('{"u":{"m":null}}', 'JSON(u Map(String, Nullable(String)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"t":{"a":1,"b":9},"k":2}}', 'JSON(u Tuple(t Tuple(a UInt8, b UInt8), k UInt8))') AS c, CAST('{"u":{"t":{"a":5}}}', 'JSON(u JSON)') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":"z"}}', 'JSON(u Tuple(a UInt8, b String))') AS c, CAST('{"u":{"q":1}}', 'JSON(u Tuple(q UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"a":1,"b":"z"}}', 'JSON(u Tuple(a UInt8, b String))') AS c, CAST('{"u":{"q":1,"a":5}}', 'JSON(u Tuple(q UInt8, a UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"v":{"a":1},"k":2}}', 'JSON(u Tuple(v Tuple(a UInt8), k UInt8))') AS c, CAST('{"u":{"v":{"q":1}}}', 'JSON(u Tuple(v Tuple(q UInt8)))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String)), isDynamicElementInSharedData(p.u)
+FROM (SELECT CAST('{"u":{"a":1,"b":9}}', 'JSON(u Tuple(a UInt8, b UInt8))') AS c, CAST('{"u":{"a":5}}', 'JSON(u Dynamic(max_types = 0))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String)), isDynamicElementInSharedData(p.u)
+FROM (SELECT CAST('{"u":{"t":{"a":1,"b":9},"k":2}}', 'JSON(u Tuple(t Tuple(a UInt8, b UInt8), k UInt8))') AS c, CAST('{"u":{"t":{"a":5}}}', 'JSON(u Dynamic(max_types = 0))') AS p);
+SELECT r.u.q, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT JSONMergePatch(c, p) AS r, c, p FROM (SELECT CAST('{"u":{"a":1,"q":2}}', 'JSON(u Tuple(a UInt8), `u.q` UInt8)') AS c, '{"u":{"q":9}}'::JSON AS p));
+SELECT r.u.q, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT JSONMergePatch(c, p) AS r, c, p FROM (SELECT CAST('{"u":{"a":1,"q":2}}', 'JSON(u Tuple(a UInt8), `u.q` UInt8)') AS c, CAST('{"u":{"q":9}}', 'JSON(`u.q` UInt8)') AS p));
+
 SELECT 'objects on JSON, Dynamic and Variant typed paths';
 SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
 FROM (SELECT CAST('{"j":{"x":1,"p":{"q":1}},"a":{"x":1,"y":{"z":2}},"v":{"x":1},"n":{"x":{"a":1}},"u":{"a":1,"t":{"c":2,"d":"w"}}}',
@@ -116,6 +165,11 @@ ORDER BY p;
 SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
 FROM (SELECT CAST('{"m":{"x":1},"a":{"x":1}}', 'JSON(m Map(String, UInt8), a Dynamic)') AS c) AS src,
     (SELECT arrayJoin(['{"m":{"x":{"z":1},"x":2}}', '{"a":{"x":1,"x":{"y":2}},"a":{"z":3}}', '{"m":"s","m":{"y":2}}']) AS p) AS patches ORDER BY p;
+SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c))), variantType(r.v),
+    toString(JSONMergePatch(c, p::JSON)) = toString(r)
+FROM (SELECT arrayJoin(['{"x":1}', '{"x":"s","z":"t"}']) AS s, CAST(concat('{"v":', s, '}'), 'JSON(v Variant(JSON, Map(String, UInt8)))') AS c) AS src,
+    (SELECT arrayJoin(['{"v":{"y":"s"}}', '{"v":{"x":1}}', '{"v":{"y":2}}']) AS p) AS patches
+ORDER BY s, p;
 
 SELECT 'output settings';
 SELECT JSONAllPathsWithTypes(JSONMergePatch(c, '{"m":{"y":2}}'))['n'] FROM (SELECT CAST('{"m":{"x":1},"n":42}', 'JSON(m Map(String, UInt8))') AS c) SETTINGS output_format_json_quote_64bit_integers = 1;
