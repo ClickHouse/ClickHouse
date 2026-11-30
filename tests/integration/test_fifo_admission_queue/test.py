@@ -31,6 +31,7 @@ import requests
 
 import grpc
 
+from helpers import ci_logs_export
 from helpers.client import Client
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
@@ -2902,6 +2903,12 @@ def test_shutdown_cancels_queued_queries(started_cluster):
     # `stop_clickhouse` checks the build options with a query (and caches the result), which would
     # otherwise wait for admission behind the blockers and delay the shutdown until they finish.
     node._built_with_llvm_coverage = node.is_built_with_llvm_coverage()
+    # Likewise, a graceful `stop_clickhouse` first flushes the logs for the CI logs export with a
+    # query, which would wait for admission behind the blockers until they finish, and then the
+    # waiter would be admitted before the shutdown even begins. Flush them now and skip that flush.
+    ci_logs_export.flush_before_shutdown(node)
+    ci_logs_export_tables = getattr(node, "ci_logs_export_tables", None)
+    node.ci_logs_export_tables = None
     pool = Pool(4)
     occupy_both_slots(pool, prefix)
 
@@ -2917,6 +2924,7 @@ def test_shutdown_cancels_queued_queries(started_cluster):
         wait_for_queue_length(node, 1)
         node.stop_clickhouse()
     finally:
+        node.ci_logs_export_tables = ci_logs_export_tables
         node.start_clickhouse()
         pool.close()
         pool.join()
