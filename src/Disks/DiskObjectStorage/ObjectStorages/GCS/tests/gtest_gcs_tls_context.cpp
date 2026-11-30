@@ -15,7 +15,7 @@
 #include <Poco/Net/Context.h>
 #include <Poco/Net/HTTPRequestHandler.h>
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServer.h>
+#include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
@@ -76,7 +76,7 @@ bool fetchMetadataOverTLS(const EphemeralCert & cert, std::optional<Poco::Net::C
 {
     Poco::Net::SecureServerSocket server_socket(
         Poco::Net::SocketAddress("127.0.0.1", 0), 64, cert.makeContext(Poco::Net::Context::SERVER_USE));
-    Poco::Net::HTTPServer server(new ObjectMetadataHandlerFactory, server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(new ObjectMetadataHandlerFactory, server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;

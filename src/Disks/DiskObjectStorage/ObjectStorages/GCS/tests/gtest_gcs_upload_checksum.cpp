@@ -15,7 +15,7 @@
 
 #include <Poco/Net/HTTPRequestHandler.h>
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServer.h>
+#include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
@@ -94,7 +94,7 @@ void uploadReportingChecksum(const std::string & data, const std::string & crc32
 {
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
     const std::string endpoint = fmt::format("http://{}", server_socket.address().toString());
-    Poco::Net::HTTPServer server(
+    DB::TestHTTPServer server(
         new ResumableUploadHandlerFactory(endpoint + "/upload/session", crc32c), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 

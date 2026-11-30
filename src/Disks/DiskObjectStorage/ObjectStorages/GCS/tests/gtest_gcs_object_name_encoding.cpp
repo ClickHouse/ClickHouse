@@ -10,7 +10,7 @@
 
 #include <Poco/Net/HTTPRequestHandler.h>
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServer.h>
+#include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
@@ -130,7 +130,7 @@ TEST(GCSObjectNameEncoding, KeepsSlashesInObjectNamesEncoded)
     TargetRecorder recorder;
 
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    Poco::Net::HTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
@@ -185,7 +185,7 @@ TEST(GCSObjectNameEncoding, ReusesConnectionAfterNoContentWithoutContentLength)
     recorder.omit_content_length_of_no_content = true;
 
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    Poco::Net::HTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
