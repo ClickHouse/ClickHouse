@@ -22,7 +22,7 @@ settings = dict(
     join_algorithm="hash", hash_join_layout="serial", max_threads=1, max_insert_threads=1,
     max_block_size=build_rows, max_insert_block_size=build_rows, preferred_block_size_bytes=0,
     min_insert_block_size_bytes=0, min_insert_block_size_rows=0,
-    max_bytes_ratio_before_external_join=0, enable_adaptive_memory_spill_scheduler=0,
+    max_bytes_ratio_before_external_join=0,
     grace_hash_join_initial_buckets=8, max_rows_in_join=0, max_bytes_in_join=0,
     enable_parallel_replicas=0, serialize_query_plan=0, query_plan_join_swap_table=0,
     query_plan_optimize_join_order_limit=1, query_plan_optimize_join_order_randomize=0,
