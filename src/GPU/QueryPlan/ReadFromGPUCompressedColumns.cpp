@@ -2,38 +2,32 @@
 
 #if USE_GPU
 
-#include <Columns/ColumnString.h>
-#include <Columns/IColumn.h>
-#include <Compression/CompressionFactory.h>
-#include <Core/Block.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <GPU/GPUAccumulator.h>
 #include <GPU/GPUColumns.h>
+#include <GPU/GPUDeviceBatch.h>
+#include <GPU/GPUHostBatch.h>
 #include <GPU/GPUTypeMapping.h>
-#include <Storages/ColumnsDescription.h>
+#include <GPU/QueryPlan/GPUChunk.h>
+#include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
+
+#include <Core/Block.h>
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Processors/IAccumulatingTransform.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/ColumnSize.h>
-#include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
-#include <Common/logger_useful.h>
 
 #include <algorithm>
 #include <atomic>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string_view>
 #include <vector>
 
@@ -54,37 +48,18 @@ namespace ErrorCodes
 namespace
 {
 
-using ColumnToReduce = ReadFromGPUCompressedColumns::ColumnToReduce;
-using DeviceFilter = ReadFromGPUCompressedColumns::DeviceFilter;
-using AggregateToCompute = ReadFromGPUCompressedColumns::AggregateToCompute;
-using DerivedColumn = ReadFromGPUCompressedColumns::DerivedColumn;
 using PartToRead = ReadFromGPUCompressedColumns::PartToRead;
 
 struct SharedState
 {
-    std::vector<NameAndTypePair> keys;
-    std::vector<ColumnToReduce> columns;
-    std::vector<DerivedColumn> derived;
-    std::vector<AggregateToCompute> aggregates;
-    std::optional<Columns> result_over_no_rows;
-    std::optional<DeviceFilter> filter;
-    std::optional<ReadFromGPUCompressedColumns::GroupFilter> group_filter;
-    std::vector<ReadFromGPUCompressedColumns::PartToRead> parts;
-    StorageSnapshotPtr storage_snapshot;
-    ContextPtr context;
+    std::vector<PartToRead> parts;
     MergeTreeReaderSettings reader_settings = MergeTreeReaderSettings::createFromSettings();
-    size_t batch_bytes;
-    /// The rows of a batch at most, of `batch_bytes`, a range of marks each.
-    size_t batch_rows = 0;
-    size_t num_readers = 1;
-    bool collect = false;
-    /// The columns read: the keys, the values, then the columns of the filter that are neither, with the element types
-    /// the device takes them as, and the positions among them of what the lanes take.
+    /// The columns read, and the element types the device takes them as.
     std::vector<NameAndTypePair> read_columns;
     std::vector<GPU::GPUElementType> column_types;
-    GPU::GPUBatchColumns batch_columns;
-    /// The parts the groups of the lanes are split into by the keys, each merged on its own, see `GPUSplitLanes`.
-    size_t num_parts = 1;
+    /// The rows of a batch at most, a range of marks each.
+    size_t batch_rows = 0;
+    size_t num_readers = 1;
 
     std::atomic<size_t> next_part{0};
 };
@@ -102,21 +77,6 @@ GPU::GPUCodec codecOrThrow(UInt8 method, const String & column_name, const IMerg
             part.name,
             static_cast<UInt16>(method));
     return *codec;
-}
-
-const std::vector<NameAndTypePair> & filterColumnsOf(const SharedState & state)
-{
-    static const std::vector<NameAndTypePair> none;
-    return state.filter ? state.filter->compiled.columns : none;
-}
-
-DataTypes typesOf(const std::vector<NameAndTypePair> & columns)
-{
-    DataTypes types;
-    types.reserve(columns.size());
-    for (const auto & column : columns)
-        types.push_back(column.type);
-    return types;
 }
 
 /// What cuDF takes as the rows of a column.
@@ -230,13 +190,10 @@ constexpr size_t remote_disk_readers = 32;
 /// reader reads a stream as long as its columns, so that larger reads take fewer of them for the same bytes.
 constexpr size_t remote_read_buffer_bytes = 4UL << 20;
 
-/// The lanes that group the batches, at most: as Sirius runs 4 to 8 tasks on a device at once, enough that one waiting
-/// for the device leaves it to the others, and few, as each keeps groups of its own.
-constexpr size_t max_lanes = 8;
-
-/// Readers of parts on a local disk. A reader and its upload wait for the device at every batch, and the lanes are as many as the readers, so two leave the device idle: cold TPC-H Q1 over SF100 in ZSTD on an
-/// A10G took 4.0 s with two readers and 3.1 s with four. Each reader holds a batch on the device, and eight with batches
-/// of 256 MiB ran out of its 24 GB, while more readers of smaller batches were no faster.
+/// Readers of parts on a local disk. A reader and its upload wait for the device at every batch, so two leave the device
+/// idle: cold TPC-H Q1 over SF100 in ZSTD on an A10G took 4.0 s with two readers and 3.1 s with four. Each reader holds a
+/// batch on the device, and eight with batches of 256 MiB ran out of its 24 GB, while more readers of smaller batches
+/// were no faster.
 constexpr size_t local_disk_readers = 4;
 
 size_t automaticReaders(const SharedState & state)
@@ -246,57 +203,12 @@ size_t automaticReaders(const SharedState & state)
     return local_disk_readers;
 }
 
-DataTypes argumentTypesOf(const std::vector<ColumnToReduce> & columns)
-{
-    DataTypes types;
-    types.reserve(columns.size());
-    for (const auto & column : columns)
-        types.push_back(column.column.type);
-    return types;
-}
-
-std::vector<GPU::GPUGroupByAggregate> groupByAggregatesOf(const std::vector<ColumnToReduce> & columns, const std::vector<AggregateToCompute> & aggregates)
-{
-    std::vector<GPU::GPUGroupByAggregate> result;
-    result.reserve(aggregates.size());
-    for (const auto & aggregate : aggregates)
-    {
-        uint32_t column = GPU::GPUGroupByAggregate::no_column;
-        if (aggregate.column)
-            column = static_cast<uint32_t>(*aggregate.column);
-        else if (aggregate.derived)
-            column = static_cast<uint32_t>(columns.size() + *aggregate.derived);
-        /// The plan checked that the device computes it into the type of the result, see `canAggregateOnDevice`.
-        result.push_back({
-            .aggregation = aggregate.aggregation,
-            .column = column,
-            .result_type = GPU::columnTypeOrThrow(*aggregate.result_type),
-        });
-    }
-    return result;
-}
-
-std::vector<GPU::GPUComputedArgument> computedArgumentsOf(const std::vector<DerivedColumn> & derived)
-{
-    std::vector<GPU::GPUComputedArgument> result;
-    result.reserve(derived.size());
-    for (const auto & column : derived)
-        result.push_back({.expression = column.compiled, .columns = column.columns});
-    return result;
-}
-
-/// The read is a pipeline of processors, see `GPUAccumulator.h`:
+/// The read is a pipeline of processors, whose chunks carry only a chunk info:
 ///
-///     GPUCompressedBlocks ×N -> GPUUpload ×N -> resize N -> L -> GPUGrouping ×L -> resize L -> 1 -> GPUSplitLanes
-///         -> resize 1 -> P -> GPUMergePart ×P
+///     GPUCompressedBlocks ×N -> GPUUpload ×N
 ///
-/// Chunks between them carry only a chunk info. Without aggregates, `GPUFilterRows` ×L takes the place of the lanes and
-/// the merge: it emits the rows of each batch that the `WHERE` keeps.
-
-SharedHeader emptyHeader()
-{
-    return std::make_shared<const Block>();
-}
+/// A source reads parts and stages their compressed blocks in pinned memory, a batch of whole ranges of marks per chunk,
+/// see `GPUBlockStager`. Its upload sends them to the device, which expands them there, on a stream of its own.
 
 /// Staged blocks of a reader, which go back to its pool once the last chunk that holds them is gone.
 struct StagedBatchHolder
@@ -325,18 +237,6 @@ struct StagedBatchInfo : public ChunkInfoCloneable<StagedBatchInfo>
     std::shared_ptr<StagedBatchHolder> holder;
 };
 
-struct DeviceBatchInfo : public ChunkInfoCloneable<DeviceBatchInfo>
-{
-    explicit DeviceBatchInfo(std::shared_ptr<GPU::GPUFuture<GPU::GPUDeviceBatch>> batch_) : batch(std::move(batch_)) { }
-    std::shared_ptr<GPU::GPUFuture<GPU::GPUDeviceBatch>> batch;
-};
-
-struct LaneGroupsInfo : public ChunkInfoCloneable<LaneGroupsInfo>
-{
-    explicit LaneGroupsInfo(std::shared_ptr<GPU::GPUGroupingLane> lane_) : lane(std::move(lane_)) { }
-    std::shared_ptr<GPU::GPUGroupingLane> lane;
-};
-
 template <typename Info>
 std::shared_ptr<Info> infoOrThrow(Chunk & chunk, std::string_view processor)
 {
@@ -352,7 +252,7 @@ class GPUCompressedBlocksSource : public ISource
 {
 public:
     GPUCompressedBlocksSource(SharedStatePtr state_, QueryStatusPtr query_status_)
-        : ISource(emptyHeader(), /*enable_auto_progress=*/false)
+        : ISource(gpuPortHeader(), /*enable_auto_progress=*/false)
         , state(std::move(state_))
         , query_status(std::move(query_status_))
         , pool(std::make_shared<GPU::GPUHostBatchPool>())
@@ -478,13 +378,13 @@ private:
     std::optional<OpenPart> ahead;
 };
 
-/// Sends the staged blocks of a reader to the device and expands them there, on a stream of its own: a batch on the device
-/// per chunk.
+/// Sends the staged blocks of a reader to the device and expands them there, on a stream of its own: the rows of a batch on
+/// the device per chunk, of the columns read.
 class GPUUploadTransform : public ISimpleTransform
 {
 public:
     GPUUploadTransform()
-        : ISimpleTransform(emptyHeader(), emptyHeader(), /*skip_empty_chunks=*/true)
+        : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
     {
     }
 
@@ -494,319 +394,55 @@ protected:
     void transform(Chunk & chunk) override
     {
         auto info = infoOrThrow<StagedBatchInfo>(chunk, getName());
-        const size_t rows = info->holder->batch->rows;
-        auto batch = std::make_shared<GPU::GPUFuture<GPU::GPUDeviceBatch>>(GPU::copyHostToDevice(*info->holder->batch, stream));
+        auto batch = std::make_shared<GPU::GPUDeviceBatch>(
+            GPU::copyHostToDevice(*info->holder->batch, stream).waitOn(cuda::stream_ref{stream->get()}));
         info.reset();
 
-        chunk = Chunk(Columns{}, std::max<size_t>(rows, 1));
-        chunk.getChunkInfos().add(std::make_shared<DeviceBatchInfo>(std::move(batch)));
+        /// The batch is freed in the order of the stream, which outlives it.
+        auto device = std::make_shared<GPUChunk>(stream, batch->rows());
+        for (const auto & column : batch->columns())
+            device->addColumn(column.view());
+        device->hold(std::move(batch));
+        chunk = chunkOf(std::move(device));
     }
 
 private:
     const std::shared_ptr<GPU::StreamPtr> stream = std::make_shared<GPU::StreamPtr>(GPU::createStream());
 };
 
-/// The groups of a lane after `finalize`, of `num_groups`, that the `HAVING` keeps, as a chunk of the aggregation's header:
-/// the keys, then the result of each aggregate.
-Chunk chunkOfGroups(const SharedState & state, const Block & header, GPU::GPUGroupingLane & lane, size_t num_groups)
-{
-    if (num_groups != 0 && state.group_filter)
-        num_groups = lane.filterGroups(state.group_filter->compiled, state.group_filter->columns);
-    if (num_groups == 0)
-        return {};
-
-    if (header.columns() != state.keys.size() + state.aggregates.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "A GPU aggregation of {} keys and {} aggregates emits {} columns",
-            state.keys.size(),
-            state.aggregates.size(),
-            header.columns());
-
-    MutableColumns key_columns;
-    key_columns.reserve(state.keys.size());
-    for (size_t i = 0; i < state.keys.size(); ++i)
-        key_columns.push_back(header.getByPosition(i).type->createColumn());
-
-    MutableColumns aggregate_columns;
-    aggregate_columns.reserve(state.aggregates.size());
-    for (size_t i = 0; i < state.aggregates.size(); ++i)
-        aggregate_columns.push_back(header.getByPosition(state.keys.size() + i).type->createColumn());
-
-    lane.copyGroupsTo(key_columns, aggregate_columns);
-
-    Columns result_columns;
-    result_columns.reserve(header.columns());
-    for (auto & column : key_columns)
-        result_columns.push_back(std::move(column));
-    for (auto & column : aggregate_columns)
-        result_columns.push_back(std::move(column));
-
-    return Chunk(std::move(result_columns), num_groups);
-}
-
-std::unique_ptr<GPU::GPUGroupingLane> makeLane(const SharedState & state, size_t num_parts)
-{
-    return std::make_unique<GPU::GPUGroupingLane>(
-        state.column_types,
-        state.batch_columns,
-        groupByAggregatesOf(state.columns, state.aggregates),
-        computedArgumentsOf(state.derived),
-        state.filter ? std::optional(state.filter->compiled) : std::nullopt,
-        num_parts);
-}
-
-/// A lane: groups the batches it takes on a CUDA stream of its own, and then emits its groups, for the merge.
-class GPUGroupingTransform : public IAccumulatingTransform
-{
-public:
-    explicit GPUGroupingTransform(SharedStatePtr state_)
-        : IAccumulatingTransform(emptyHeader(), emptyHeader())
-        , state(std::move(state_))
-        , lane(makeLane(*state, state->num_parts))
-    {
-    }
-
-    String getName() const override { return "GPUGrouping"; }
-
-protected:
-    void consume(Chunk chunk) override { lane->add(std::move(*infoOrThrow<DeviceBatchInfo>(chunk, getName())->batch)); }
-
-    Chunk generate() override
-    {
-        if (generated)
-            return {};
-        generated = true;
-
-        Chunk chunk(Columns{}, 1);
-        chunk.getChunkInfos().add(std::make_shared<LaneGroupsInfo>(lane));
-        return chunk;
-    }
-
-private:
-    const SharedStatePtr state;
-    const std::shared_ptr<GPU::GPUGroupingLane> lane;
-    bool generated = false;
-};
-
-/// Of a read that collects rows: emits the rows of each batch that the `WHERE` keeps, in the order of the read's header,
-/// on a CUDA stream of its own.
-class GPUFilterRowsTransform : public ISimpleTransform
-{
-public:
-    GPUFilterRowsTransform(SharedStatePtr state_, SharedHeader output_header)
-        : ISimpleTransform(emptyHeader(), std::move(output_header), /*skip_empty_chunks=*/true)
-        , state(std::move(state_))
-        , lane(makeLane(*state, 1))
-        , types(argumentTypesOf(state->columns))
-    {
-    }
-
-    String getName() const override { return "GPUFilterRows"; }
-
-protected:
-    void transform(Chunk & chunk) override
-    {
-        const auto info = infoOrThrow<DeviceBatchInfo>(chunk, getName());
-        chunk.clear();
-
-        MutableColumns columns = lane->filterRows(std::move(*info->batch), types);
-        if (columns.empty())
-            return;
-
-        const Block & header = getOutputPort().getHeader();
-        if (header.columns() != state->columns.size())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "A GPU read of {} columns emits {} columns", state->columns.size(), header.columns());
-
-        const size_t num_rows = columns.front()->size();
-        Columns result_columns(header.columns());
-        for (size_t i = 0; i < state->columns.size(); ++i)
-            result_columns[header.getPositionByName(state->columns[i].column.name)] = std::move(columns[i]);
-        chunk = Chunk(std::move(result_columns), num_rows);
-    }
-
-private:
-    const SharedStatePtr state;
-    const std::unique_ptr<GPU::GPUGroupingLane> lane;
-    const DataTypes types;
-};
-
-struct LanePartInfo : public ChunkInfoCloneable<LanePartInfo>
-{
-    LanePartInfo(std::shared_ptr<const std::vector<std::shared_ptr<GPU::GPUGroupingLane>>> lanes_, size_t part_)
-        : lanes(std::move(lanes_)), part(part_)
-    {
-    }
-
-    std::shared_ptr<const std::vector<std::shared_ptr<GPU::GPUGroupingLane>>> lanes;
-    size_t part;
-};
-
-/// Takes the lanes, each of its groups split into parts by a hash of the keys, and emits a chunk per part, for the merges
-/// of the parts, which run each on its own.
-class GPUSplitLanesTransform : public IAccumulatingTransform
-{
-public:
-    explicit GPUSplitLanesTransform(SharedStatePtr state_) : IAccumulatingTransform(emptyHeader(), emptyHeader()), state(std::move(state_)) { }
-
-    String getName() const override { return "GPUSplitLanes"; }
-
-protected:
-    void consume(Chunk chunk) override { lanes.push_back(infoOrThrow<LaneGroupsInfo>(chunk, getName())->lane); }
-
-    Chunk generate() override
-    {
-        if (!all_lanes)
-            all_lanes = std::make_shared<const std::vector<std::shared_ptr<GPU::GPUGroupingLane>>>(std::move(lanes));
-        if (next_part == state->num_parts)
-            return {};
-
-        Chunk chunk(Columns{}, 1);
-        chunk.getChunkInfos().add(std::make_shared<LanePartInfo>(all_lanes, next_part++));
-        return chunk;
-    }
-
-private:
-    const SharedStatePtr state;
-    std::vector<std::shared_ptr<GPU::GPUGroupingLane>> lanes;
-    std::shared_ptr<const std::vector<std::shared_ptr<GPU::GPUGroupingLane>>> all_lanes;
-    size_t next_part = 0;
-};
-
-/// Merges one part of the groups of every lane, on a CUDA stream of its own, keeps those the `HAVING` keeps, and sends
-/// them to the host. The keys of different parts differ, so the parts are the groups of the aggregation.
-class GPUMergePartTransform : public ISimpleTransform
-{
-public:
-    GPUMergePartTransform(SharedStatePtr state_, SharedHeader output_header)
-        : ISimpleTransform(emptyHeader(), std::move(output_header), /*skip_empty_chunks=*/true), state(std::move(state_))
-    {
-    }
-
-    String getName() const override { return "GPUMergePart"; }
-
-protected:
-    void transform(Chunk & chunk) override
-    {
-        const auto info = infoOrThrow<LanePartInfo>(chunk, getName());
-        chunk.clear();
-
-        const auto merged = makeLane(*state, 1);
-        for (const auto & lane : *info->lanes)
-            merged->absorbPart(*lane, info->part);
-        const size_t num_groups = merged->finalize();
-
-        /// No row came to the device, and an aggregation without keys, of one part, emits its results over none, which
-        /// the `HAVING` above evaluates.
-        if (num_groups == 0 && state->result_over_no_rows)
-        {
-            chunk = Chunk(*state->result_over_no_rows, 1);
-            return;
-        }
-        chunk = chunkOfGroups(*state, getOutputPort().getHeader(), *merged, num_groups);
-    }
-
-private:
-    const SharedStatePtr state;
-};
-
 }
 
 ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
     SharedHeader output_header_,
-    std::vector<NameAndTypePair> keys_,
-    std::vector<ColumnToReduce> columns_,
-    std::vector<DerivedColumn> derived_,
-    std::vector<AggregateToCompute> aggregates_,
-    std::optional<Columns> result_over_no_rows_,
-    std::optional<DeviceFilter> filter_,
     std::vector<PartToRead> parts_,
     StorageSnapshotPtr storage_snapshot_,
     ContextPtr context_,
     size_t batch_bytes_,
-    size_t num_readers_,
-    bool collect_)
+    size_t num_readers_)
     : ISourceStep(std::move(output_header_))
-    , keys(std::move(keys_))
-    , columns(std::move(columns_))
-    , derived(std::move(derived_))
-    , aggregates(std::move(aggregates_))
-    , result_over_no_rows(std::move(result_over_no_rows_))
-    , filter(std::move(filter_))
     , parts(std::move(parts_))
     , storage_snapshot(std::move(storage_snapshot_))
     , context(std::move(context_))
     , batch_bytes(batch_bytes_)
     , num_readers(num_readers_)
-    , collect(collect_)
 {
-    if (collect && (!keys.empty() || !aggregates.empty() || !derived.empty() || columns.empty()))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU read that collects rows of {} columns with keys or aggregates", columns.size());
-
-    if (!collect && aggregates.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU aggregation over compressed columns of {} keys and no aggregates", keys.size());
-
-    if (result_over_no_rows && (!keys.empty() || result_over_no_rows->size() != aggregates.size()))
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "A GPU aggregation over compressed columns of {} keys and {} aggregates with {} results over no rows",
-            keys.size(),
-            aggregates.size(),
-            result_over_no_rows->size());
+    if (output_header->columns() == 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no columns");
 }
 
 void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto state = std::make_shared<SharedState>();
-    state->keys = keys;
-    state->columns = columns;
-    state->derived = derived;
-    state->aggregates = aggregates;
-    state->result_over_no_rows = result_over_no_rows;
-    state->filter = filter;
-    state->group_filter = group_filter;
     state->parts = std::move(parts);
-    state->storage_snapshot = storage_snapshot;
-    state->context = context;
     state->reader_settings = MergeTreeReaderSettings::createFromContext(context);
     auto & remote_buffer_size = state->reader_settings.read_settings.remote_fs_settings.buffer_size;
     remote_buffer_size = std::max(remote_buffer_size, remote_read_buffer_bytes);
-    state->batch_bytes = batch_bytes;
     state->num_readers = num_readers != 0 ? num_readers : automaticReaders(*state);
-    state->collect = collect;
 
-    /// The keys, then the values, then the columns of the filter that are neither, each read once: a column of the filter
-    /// of the name, the type and the element type of a key or a value is that column.
-    const auto add_column = [&](const NameAndTypePair & column, GPU::GPUElementType type)
+    for (const auto & column : *output_header)
     {
-        state->read_columns.push_back(column);
-        state->column_types.push_back(type);
-        return state->read_columns.size() - 1;
-    };
-    const std::vector<GPU::GPUElementType> key_types = GPU::groupByKeysOrThrow(typesOf(keys));
-    for (size_t i = 0; i < keys.size(); ++i)
-        state->batch_columns.keys.push_back(add_column(keys[i], key_types[i]));
-    for (const auto & column : columns)
-    {
-        const auto type = collect ? GPU::collectElementTypeOf(*column.column.type) : GPU::columnTypeOf(*column.column.type);
-        if (!type)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} read on the GPU", column.column.type->getName());
-        state->batch_columns.values.push_back(add_column(column.column, *type));
-    }
-    const std::vector<NameAndTypePair> & filter_columns = filterColumnsOf(*state);
-    const std::vector<GPU::GPUElementType> filter_types = GPU::filterElementTypesOrThrow(typesOf(filter_columns));
-    const size_t num_keys_and_values = state->read_columns.size();
-    for (size_t i = 0; i < filter_columns.size(); ++i)
-    {
-        std::optional<size_t> same;
-        for (size_t c = 0; c < num_keys_and_values && !same; ++c)
-        {
-            const NameAndTypePair & read = state->read_columns[c];
-            if (read.name == filter_columns[i].name && read.type->equals(*filter_columns[i].type) && state->column_types[c] == filter_types[i])
-                same = c;
-        }
-        state->batch_columns.where.push_back(same ? *same : add_column(filter_columns[i], filter_types[i]));
+        state->read_columns.emplace_back(column.name, column.type);
+        state->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
     /// A large part is read in pieces, a reader each.
@@ -814,31 +450,12 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     state->batch_rows = batchRowsOf(state->column_types, batch_bytes);
 
     const size_t num_sources = std::max<size_t>(1, std::min(state->num_readers, state->parts.size()));
-    const size_t num_lanes = std::min(num_sources, max_lanes);
-
-    /// With keys, the lanes split their groups into as many parts as there are lanes; without, the one group is one part.
-    state->num_parts = keys.empty() ? 1 : num_lanes;
-
     Pipes sources;
     sources.reserve(num_sources);
     for (size_t i = 0; i < num_sources; ++i)
         sources.emplace_back(std::make_shared<GPUCompressedBlocksSource>(state, settings.process_list_element));
     Pipe pipe = Pipe::unitePipes(std::move(sources));
-
     pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUUploadTransform>(); });
-    pipe.resize(num_lanes);
-    if (collect)
-    {
-        pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUFilterRowsTransform>(state, getOutputHeader()); });
-    }
-    else
-    {
-        pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(state); });
-        pipe.resize(1);
-        pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUSplitLanesTransform>(state); });
-        pipe.resize(state->num_parts);
-        pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergePartTransform>(state, getOutputHeader()); });
-    }
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -849,95 +466,23 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
 void ReadFromGPUCompressedColumns::describeActions(FormatSettings & format_settings) const
 {
     format_settings.out << format_settings.detail_prefix << "Parts: " << parts.size() << "\n";
-    if (collect)
-        format_settings.out << format_settings.detail_prefix << "Rows the filter keeps sent back\n";
     if (const size_t ranged = std::ranges::count_if(parts, [](const auto & part) { return !part.ranges.empty(); }))
         format_settings.out << format_settings.detail_prefix << "Parts read in ranges of marks: " << ranged << "\n";
-    if (!keys.empty())
-    {
-        format_settings.out << format_settings.detail_prefix << "Keys: ";
-        for (size_t i = 0; i < keys.size(); ++i)
-            format_settings.out << (i == 0 ? "" : ", ") << keys[i].name;
-        format_settings.out << "\n";
-    }
     format_settings.out << format_settings.detail_prefix << "Columns: ";
-    for (size_t i = 0; i < columns.size(); ++i)
-        format_settings.out << (i == 0 ? "" : ", ") << columns[i].column.name;
+    for (size_t i = 0; i < output_header->columns(); ++i)
+        format_settings.out << (i == 0 ? "" : ", ") << output_header->getByPosition(i).name;
     format_settings.out << "\n";
-    if (!derived.empty())
-    {
-        format_settings.out << format_settings.detail_prefix << "Computed on the device: ";
-        for (size_t i = 0; i < derived.size(); ++i)
-            format_settings.out << (i == 0 ? "" : ", ") << derived[i].description;
-        format_settings.out << "\n";
-    }
-    if (!aggregates.empty())
-    {
-        format_settings.out << format_settings.detail_prefix << "Aggregates: ";
-        for (size_t i = 0; i < aggregates.size(); ++i)
-            format_settings.out << (i == 0 ? "" : ", ") << aggregates[i].description;
-        format_settings.out << "\n";
-    }
-    if (group_filter)
-        format_settings.out << format_settings.detail_prefix << "Filter of the groups on the device: " << group_filter->description << "\n";
-
-    if (filter)
-    {
-        format_settings.out << format_settings.detail_prefix << "Filter on the device: " << filter->description << "\n";
-        format_settings.out << format_settings.detail_prefix << "Filter columns: ";
-        for (size_t i = 0; i < filter->compiled.columns.size(); ++i)
-            format_settings.out << (i == 0 ? "" : ", ") << filter->compiled.columns[i].name;
-        format_settings.out << "\n";
-    }
 }
 
 void ReadFromGPUCompressedColumns::describeActions(JSONBuilder::JSONMap & map) const
 {
     map.add("Parts", parts.size());
-    map.add("Collected", collect);
     map.add("Parts Read In Ranges", std::ranges::count_if(parts, [](const auto & part) { return !part.ranges.empty(); }));
 
-    if (!keys.empty())
-    {
-        auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & key : keys)
-            keys_array->add(key.name);
-        map.add("Keys", std::move(keys_array));
-    }
-
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : columns)
-        columns_array->add(column.column.name);
+    for (const auto & column : *output_header)
+        columns_array->add(column.name);
     map.add("Columns", std::move(columns_array));
-
-    if (!derived.empty())
-    {
-        auto derived_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & column : derived)
-            derived_array->add(column.description);
-        map.add("Computed on the device", std::move(derived_array));
-    }
-
-    if (!aggregates.empty())
-    {
-        auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & aggregate : aggregates)
-            aggregates_array->add(aggregate.description);
-        map.add("Aggregates", std::move(aggregates_array));
-    }
-
-    if (group_filter)
-        map.add("Filter of the groups on the device", group_filter->description);
-
-    if (filter)
-    {
-        map.add("Filter on the device", filter->description);
-
-        auto filter_columns_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & column : filter->compiled.columns)
-            filter_columns_array->add(column.name);
-        map.add("Filter columns", std::move(filter_columns_array));
-    }
 }
 
 }
