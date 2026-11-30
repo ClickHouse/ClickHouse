@@ -7,9 +7,8 @@
 #if USE_AVRO
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/MultipleFileWriter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 
 namespace DB
@@ -36,15 +35,11 @@ struct ManifestMergeSettings
 
 std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::Object::Ptr & metadata, const Settings & settings);
 
-/// The entries of the data files that `writer` has written into the partition `partition_value`.
-std::vector<ManifestFileEntry> getInsertedFileEntries(
-    const Row & partition_value, const MultipleFileWriter & writer, std::optional<Int32> sort_order_id);
-
 /// The manifests of the parent snapshot that the new manifest of a partition replaces, and the entries of their files.
 struct ManifestsToMerge
 {
     std::vector<IcebergPathFromMetadata> manifest_paths;
-    std::vector<ManifestFileEntry> entries;
+    std::vector<ManifestEntry> entries;
 };
 
 

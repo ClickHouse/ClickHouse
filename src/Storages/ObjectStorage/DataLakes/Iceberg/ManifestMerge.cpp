@@ -129,35 +129,6 @@ bool isSamePartition(const Row & lhs, const Row & rhs)
 
 }
 
-std::vector<ManifestFileEntry> getInsertedFileEntries(
-    const Row & partition_value, const MultipleFileWriter & writer, std::optional<Int32> sort_order_id)
-{
-    const auto & files = writer.getDataFiles();
-    const auto & row_counts = writer.getDataFileRowCounts();
-    const auto & byte_counts = writer.getDataFileByteCounts();
-    const auto & statistics = writer.getPerFileStatistics();
-    if (row_counts.size() != files.size() || byte_counts.size() != files.size() || statistics.size() != files.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Iceberg writer reports {} data files but {} row counts, {} byte counts and {} statistics",
-            files.size(),
-            row_counts.size(),
-            byte_counts.size(),
-            statistics.size());
-
-    std::vector<ManifestFileEntry> entries;
-    entries.reserve(files.size());
-    for (size_t i = 0; i < files.size(); ++i)
-        entries.push_back(ManifestFileEntry{
-            .path = files[i],
-            .record_count = row_counts[i],
-            .file_size_in_bytes = byte_counts[i],
-            .partition_value = partition_value,
-            .sort_order_id = sort_order_id,
-            .statistics = statistics[i].get()});
-    return entries;
-}
-
 ManifestsToMerge selectManifestsToMerge(
     const ManifestMergeSettings & merge_settings,
     const ManifestFileCacheKeys & candidates,
@@ -194,7 +165,7 @@ ManifestsToMerge selectManifestsToMerge(
         for (const auto & file : files)
         {
             const auto & entry = *file->parsed_entry;
-            selected.entries.push_back(ManifestFileEntry{
+            selected.entries.push_back(ManifestEntry{
                 .path = entry.file_path_key,
                 .record_count = static_cast<UInt64>(entry.record_count),
                 .file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes),
