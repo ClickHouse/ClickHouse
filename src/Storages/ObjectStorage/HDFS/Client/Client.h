@@ -125,7 +125,8 @@ private:
     const String path;
     UInt64 length = 0;
     std::optional<ErasureCodingPolicy> ec_policy;
-    std::unique_ptr<ErasureCoder> coder;
+    mutable std::mutex coder_mutex;
+    mutable std::unique_ptr<ErasureCoder> coder TSA_GUARDED_BY(coder_mutex);
     /// The file is being written: it is not read locally, as its replicas are changing.
     bool being_written = false;
 

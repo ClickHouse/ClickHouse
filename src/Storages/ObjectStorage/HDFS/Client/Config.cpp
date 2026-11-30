@@ -93,6 +93,13 @@ Poco::Timespan Configuration::getMilliseconds(const String & key, Int64 default_
     return Poco::Timespan(milliseconds * 1000);
 }
 
+Poco::Timespan Configuration::getSocketTimeout(const String & key, Int64 default_milliseconds) const
+{
+    /// A negative value is no timeout, as in libhdfs3.
+    Int64 milliseconds = getInt(key, default_milliseconds);
+    return Poco::Timespan(std::max<Int64>(milliseconds, 0) * 1000);
+}
+
 /// A positive value that fits into `T`.
 template <typename T = size_t>
 static T getPositive(const Configuration & config, const String & key, Int64 default_value)
@@ -114,10 +121,12 @@ ClientSettings::ClientSettings(const Configuration & config_)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value '{}' of hadoop.security.authentication, expected 'simple' or 'kerberos'", authentication);
     kerberos_ticket_cache_path = config.getString("hadoop.security.kerberos.ticket.cache.path", "");
 
-    rpc_connect_timeout = config.getMilliseconds("rpc.client.connect.timeout", 600 * 1000);
-    /// `rpc.client.timeout` limits the wait for a response.
-    rpc_read_timeout = std::min(config.getMilliseconds("rpc.client.read.timeout", 3600 * 1000), config.getMilliseconds("rpc.client.timeout", 3600 * 1000));
-    rpc_write_timeout = config.getMilliseconds("rpc.client.write.timeout", 3600 * 1000);
+    rpc_connect_timeout = config.getSocketTimeout("rpc.client.connect.timeout", 600 * 1000);
+    /// `rpc.client.timeout` limits the wait for a response. Zero is no timeout.
+    const auto read_timeout = config.getSocketTimeout("rpc.client.read.timeout", 3600 * 1000);
+    const auto call_timeout = config.getSocketTimeout("rpc.client.timeout", 3600 * 1000);
+    rpc_read_timeout = read_timeout == 0 || call_timeout == 0 ? std::max(read_timeout, call_timeout) : std::min(read_timeout, call_timeout);
+    rpc_write_timeout = config.getSocketTimeout("rpc.client.write.timeout", 3600 * 1000);
     rpc_connect_attempts = getPositive(config, "rpc.client.connect.retry", 10);
     rpc_tcp_nodelay = config.getBool("rpc.client.connect.tcpnodelay", true);
     /// The key is misspelled in libhdfs3, and the configurations use this spelling.
@@ -128,9 +137,9 @@ ClientSettings::ClientSettings(const Configuration & config_)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "dfs.client.failover.max.attempts must not be negative, got {}", failover_attempts);
     failover_max_attempts = static_cast<size_t>(failover_attempts);
 
-    input_connect_timeout = config.getMilliseconds("input.connect.timeout", 600 * 1000);
-    input_read_timeout = config.getMilliseconds("input.read.timeout", 3600 * 1000);
-    input_write_timeout = config.getMilliseconds("input.write.timeout", 3600 * 1000);
+    input_connect_timeout = config.getSocketTimeout("input.connect.timeout", 600 * 1000);
+    input_read_timeout = config.getSocketTimeout("input.read.timeout", 3600 * 1000);
+    input_write_timeout = config.getSocketTimeout("input.write.timeout", 3600 * 1000);
     read_block_info_attempts = getPositive(config, "input.read.getblockinfo.retry", 3);
     read_max_attempts = getPositive(config, "input.read.max.retry", 60);
     not_retry_another_node = config.getBool("input.notretry-another-node", false);
@@ -150,9 +159,9 @@ ClientSettings::ClientSettings(const Configuration & config_)
     packet_size = getPositive<UInt32>(config, "output.default.packetsize", 64 * 1024);
     write_attempts = getPositive(config, "output.default.write.retry", 10);
     replace_datanode_on_failure = config.getBool("output.replace-datanode-on-failure", true);
-    output_connect_timeout = config.getMilliseconds("output.connect.timeout", 600 * 1000);
-    output_read_timeout = config.getMilliseconds("output.read.timeout", 3600 * 1000);
-    output_write_timeout = config.getMilliseconds("output.write.timeout", 3600 * 1000);
+    output_connect_timeout = config.getSocketTimeout("output.connect.timeout", 600 * 1000);
+    output_read_timeout = config.getSocketTimeout("output.read.timeout", 3600 * 1000);
+    output_write_timeout = config.getSocketTimeout("output.write.timeout", 3600 * 1000);
     output_close_timeout = config.getMilliseconds("output.close.timeout", 3600 * 1000);
     /// The key is misspelled in libhdfs3, and the configurations use this spelling.
     heartbeat_interval = config.getMilliseconds("output.heeartbeat.interval", config.getInt("output.heartbeat.interval", 10 * 1000));

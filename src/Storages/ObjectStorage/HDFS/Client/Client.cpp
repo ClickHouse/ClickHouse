@@ -301,7 +301,6 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
         if (isErasureCoded(located.ec_policy))
         {
             ec_policy = located.ec_policy;
-            coder = createErasureCoder(*ec_policy);
             break;
         }
 
@@ -679,7 +678,15 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
     VectorWithMemoryTracking<UInt8 *> outputs;
     for (auto & buffer : decoded)
         outputs.push_back(reinterpret_cast<UInt8 *>(buffer.data()));
-    coder->decode(inputs, erased, outputs, range_size);
+    /// Created on the first decode, so the files of the unsupported codecs are readable while healthy.
+    const ErasureCoder * erasure_coder = nullptr;
+    {
+        std::lock_guard lock(coder_mutex);
+        if (!coder)
+            coder = createErasureCoder(*ec_policy);
+        erasure_coder = coder.get();
+    }
+    erasure_coder->decode(inputs, erased, outputs, range_size);
 
     for (size_t i = 0; i < missing.size(); ++i)
         memcpy(missing[i].out, decoded[i].data() + (missing[i].offset_in_cell - range_begin), missing[i].size);

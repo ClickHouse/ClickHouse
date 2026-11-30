@@ -23,6 +23,9 @@
 namespace DB::HDFS
 {
 
+/// Connects with `timeout`, or without a timeout if it is zero.
+void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout);
+
 /// A TCP connection to a datanode.
 class DataNodeConnection
 {

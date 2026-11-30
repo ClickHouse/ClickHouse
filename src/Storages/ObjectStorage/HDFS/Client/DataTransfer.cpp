@@ -29,6 +29,14 @@ namespace HDFS
 static constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
 static constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
 
+void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout)
+{
+    if (timeout == 0)
+        socket.connect(address);
+    else
+        socket.connect(address, timeout);
+}
+
 DataNodeConnection::DataNodeConnection(
     const DatanodeInfo & datanode_,
     bool use_hostname,
@@ -39,7 +47,7 @@ DataNodeConnection::DataNodeConnection(
 {
     const String & host = use_hostname ? datanode.host_name : datanode.ip_address;
     const auto address = DNSResolver::instance().resolveAddress(host, static_cast<UInt16>(datanode.xfer_port));
-    socket.connect(address, connect_timeout);
+    connectSocket(socket, address, connect_timeout);
     socket.setReceiveTimeout(read_timeout);
     socket.setSendTimeout(write_timeout);
     socket.setNoDelay(true);

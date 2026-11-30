@@ -1,4 +1,5 @@
 #include <Storages/ObjectStorage/HDFS/Client/RPC.h>
+#include <Storages/ObjectStorage/HDFS/Client/DataTransfer.h>
 
 #include <Common/Base64.h>
 #include <Common/DNSResolver.h>
@@ -369,7 +370,15 @@ public:
         OM_uint32 major = gss_import_name(&minor, &name_buffer, GSS_C_NT_HOSTBASED_SERVICE, &target);
         if (GSS_ERROR(major))
             throwGSSError(fmt::format("Cannot import the Kerberos service name {}", service), major, minor);
-        credentials = acquireCredentials(client_credentials.kerberos_principal, client_credentials.kerberos_ticket_cache_path);
+        try
+        {
+            credentials = acquireCredentials(client_credentials.kerberos_principal, client_credentials.kerberos_ticket_cache_path);
+        }
+        catch (...)
+        {
+            gss_release_name(&minor, &target);
+            throw;
+        }
     }
 
     ~GSSAPIMechanism() override
@@ -547,7 +556,7 @@ private:
         socket = Poco::Net::StreamSocket();
 
         const auto & client_settings = *client.settings;
-        socket.connect(address, client_settings.rpc_connect_timeout);
+        connectSocket(socket, address, client_settings.rpc_connect_timeout);
         socket.setReceiveTimeout(client_settings.rpc_read_timeout);
         socket.setSendTimeout(client_settings.rpc_write_timeout);
         socket.setNoDelay(client_settings.rpc_tcp_nodelay);
