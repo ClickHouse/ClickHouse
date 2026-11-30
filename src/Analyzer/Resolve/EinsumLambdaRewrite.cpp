@@ -401,14 +401,29 @@ struct BoundNames
     std::unordered_map<String, size_t> functions;
     /// The nodes whose aliases are bound now.
     std::unordered_set<const IQueryTreeNode *> aliased_nodes;
+    /// The lambda functions that are arguments of builtin functions: their parameters are values, not functions,
+    /// and the analyzer does not look at them when it resolves the name of a called function (see `AliasScope::parameters_are_scalars`).
+    std::unordered_set<const IQueryTreeNode *> lambdas_with_scalar_parameters;
+    /// The called functions that are being expanded now, to stop at a recursion.
+    std::unordered_set<String> expanded_functions;
 
-    bool hasValue(const String & name) const
+    void bindScalarParameter(const String & name)
+    {
+        ++values[name];
+    }
+
+    void unbindScalarParameter(const String & name)
+    {
+        --values[name];
+    }
+
+    [[nodiscard]] bool hasValue(const String & name) const
     {
         auto it = values.find(name);
         return it != values.end() && it->second;
     }
 
-    bool hasFunction(const String & name) const
+    [[nodiscard]] bool hasFunction(const String & name) const
     {
         auto it = functions.find(name);
         return it != functions.end() && it->second;
@@ -461,8 +476,14 @@ void collectAliasedNodes(const IQueryTreeNode & node, std::vector<const IQueryTr
   * nor the aliases defined in the expression. The aliases have the same lexical scopes as in the analyzer:
   * an alias is visible in the whole lambda function (or subquery) where it is defined, including the lambda functions inside it,
   * but not outside of it, like `i` in `x -> ((1 AS i) + i)`, which is not a free name.
+  *
+  * The expressions of the called functions found by `get_called_lambda` (the lambda functions bound in the query outside
+  * of the lambda function of einsum and the SQL user defined functions) are resolved where they are called, so their free names
+  * are collected as well, with the names bound at the place of the call: `i` in `WITH x -> i AS g` called as `i -> g(0)`
+  * is the parameter of the caller and not a free name.
   */
-void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unordered_set<String> & names)
+void collectFreeNames(
+    const IQueryTreeNode & node, BoundNames & bound, std::unordered_set<String> & names, const ScopedFunctionLookup & get_called_lambda)
 {
     checkStackSize();
 
@@ -471,12 +492,42 @@ void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unor
     if (is_bound_alias)
         bound.unbindAlias(node);
 
-    if (const auto * function = node.as<FunctionNode>(); function && !bound.hasFunction(function->getFunctionName()))
-        names.insert(function->getFunctionName());
+    /// The free name of a function, or of an identifier, which can be a function passed to a higher-order function by its name,
+    /// like `g` in `arrayMap(g, arr)`.
+    String called_name;
+    if (const auto * function = node.as<FunctionNode>())
+    {
+        const auto & function_name = function->getFunctionName();
+        if (!bound.hasFunction(function_name))
+        {
+            names.insert(function_name);
+            called_name = function_name;
+        }
+
+        /// A builtin function calls its lambda function with values, as in `findLambdasWithScalarParameters`.
+        if (!bound.hasFunction(function_name) && !get_called_lambda(function_name))
+            for (const auto & argument : function->getArguments().getNodes())
+                if (argument->getNodeType() == QueryTreeNodeType::LAMBDA && !argument->hasAlias())
+                    bound.lambdas_with_scalar_parameters.insert(argument.get());
+    }
     if (const auto * identifier = node.as<IdentifierNode>(); identifier && !bound.hasValue(identifier->getIdentifier()[0]))
+    {
         names.insert(identifier->getIdentifier()[0]);
+        if (identifier->getIdentifier().isShort())
+            called_name = identifier->getIdentifier().getFullName();
+    }
     if (const auto * column = node.as<ColumnNode>(); column && !bound.hasValue(column->getColumnName()))
         names.insert(column->getColumnName());
+
+    if (!called_name.empty() && !bound.expanded_functions.contains(called_name))
+    {
+        if (auto called_lambda = get_called_lambda(called_name))
+        {
+            bound.expanded_functions.insert(called_name);
+            collectFreeNames(*called_lambda, bound, names, get_called_lambda);
+            bound.expanded_functions.erase(called_name);
+        }
+    }
 
     const auto * lambda = node.as<LambdaNode>();
     if (lambda || isSubquery(node))
@@ -496,8 +547,14 @@ void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unor
                     collectAliasedNodes(*child, scope_aliases);
         }
 
+        bool parameters_are_scalars = lambda && bound.lambdas_with_scalar_parameters.contains(lambda);
         for (const auto & name : parameters)
-            bound.bindParameter(name);
+        {
+            if (parameters_are_scalars)
+                bound.bindScalarParameter(name);
+            else
+                bound.bindParameter(name);
+        }
         for (const auto * aliased_node : scope_aliases)
         {
             bound.bindAlias(*aliased_node);
@@ -506,13 +563,13 @@ void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unor
 
         if (lambda)
         {
-            collectFreeNames(*lambda->getExpression(), bound, names);
+            collectFreeNames(*lambda->getExpression(), bound, names, get_called_lambda);
         }
         else
         {
             for (const auto & child : node.getChildren())
                 if (child)
-                    collectFreeNames(*child, bound, names);
+                    collectFreeNames(*child, bound, names, get_called_lambda);
         }
 
         for (const auto * aliased_node : scope_aliases)
@@ -521,13 +578,18 @@ void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unor
             bound.unbindAlias(*aliased_node);
         }
         for (const auto & name : parameters)
-            bound.unbindParameter(name);
+        {
+            if (parameters_are_scalars)
+                bound.unbindScalarParameter(name);
+            else
+                bound.unbindParameter(name);
+        }
     }
     else
     {
         for (const auto & child : node.getChildren())
             if (child)
-                collectFreeNames(*child, bound, names);
+                collectFreeNames(*child, bound, names, get_called_lambda);
     }
 
     if (is_bound_alias)
@@ -536,36 +598,30 @@ void collectFreeNames(const IQueryTreeNode & node, BoundNames & bound, std::unor
 
 /** The expression of a lambda function bound in the query outside of the lambda function of einsum, or of a SQL user defined function,
   * is resolved where it is called, so its free names are bound at the place of the call, like `a` in `WITH x -> a[x] AS get_a`
-  * called as `arrayMap(a -> get_a(1)[i], arrays)`. Returns a free name of the called function, also transitively,
-  * for which `is_wanted` is true, or an empty string. The names for which `is_skipped` is true are not looked at.
+  * called as `arrayMap(a -> get_a(1)[i], arrays)`. Returns a free name of the called function, also transitively
+  * (with the names bound in the callers, see `collectFreeNames`), for which `is_wanted` is true, or an empty string.
+  * The names for which `is_skipped` is true are not looked at.
   */
 String findFreeNameInCalledFunction(
     const String & called_name,
     const std::function<bool(const String &)> & is_skipped,
     const std::function<bool(const String &)> & is_wanted,
-    const ScopedFunctionLookup & get_called_lambda,
-    std::unordered_set<String> & visited_functions)
+    const ScopedFunctionLookup & get_called_lambda)
 {
-    checkStackSize();
-
-    if (!visited_functions.insert(called_name).second)
-        return {};
     auto called_lambda = get_called_lambda(called_name);
     if (!called_lambda)
         return {};
 
     BoundNames bound;
+    bound.expanded_functions.insert(called_name);
     std::unordered_set<String> free_names;
-    collectFreeNames(*called_lambda, bound, free_names);
-    for (const auto & name : free_names)
-    {
-        if (is_skipped(name))
-            continue;
-        if (is_wanted(name))
+    collectFreeNames(*called_lambda, bound, free_names, get_called_lambda);
+    /// The names are sorted to have the same error message every time.
+    std::vector<String> sorted_names(free_names.begin(), free_names.end());
+    std::sort(sorted_names.begin(), sorted_names.end());
+    for (const auto & name : sorted_names)
+        if (!is_skipped(name) && is_wanted(name))
             return name;
-        if (String res = findFreeNameInCalledFunction(name, is_skipped, is_wanted, get_called_lambda, visited_functions); !res.empty())
-            return res;
-    }
     return {};
 }
 
@@ -575,16 +631,14 @@ String findLocalNameInCalledFunction(
     const String & called_name,
     const AliasScope & scope,
     const std::unordered_set<String> & inner_parameters,
-    const ScopedFunctionLookup & get_called_lambda,
-    std::unordered_set<String> & visited_functions)
+    const ScopedFunctionLookup & get_called_lambda)
 {
     return findFreeNameInCalledFunction(
         called_name,
         /// A parameter of a lambda function inside the element is computed together with the element.
         [&](const String & name) { return inner_parameters.contains(name); },
         [&](const String & name) { return isLocalName(name, scope) || isIndexName(name, scope); },
-        get_called_lambda,
-        visited_functions);
+        get_called_lambda);
 }
 
 /** A name in the expression that is bound inside the lambda function of einsum (see `isLocalName`), or an empty string.
@@ -608,8 +662,7 @@ String findLocalName(
         {
             if (resolveFunctionName(name, scope, is_scoped_function).is_local)
                 return name;
-            std::unordered_set<String> visited_functions;
-            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, visited_functions); !res.empty())
+            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda); !res.empty())
                 return res;
         }
     }
@@ -623,10 +676,7 @@ String findLocalName(
             return name;
         /// A function passed to a higher-order function by its name, like `g` in `arrayMap(g, arr)`.
         if (identifier->getIdentifier().isShort())
-        {
-            std::unordered_set<String> visited_functions;
-            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, visited_functions);
-        }
+            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda);
         return {};
     }
 
@@ -850,13 +900,11 @@ private:
     /// an index is not a value: `get_a(0)` with `WITH x -> a[i] AS get_a` would use the index not as a subscript of a tensor.
     void checkCalledFunctionDoesNotUseIndices(const String & called_name, const AliasScope & scope) const
     {
-        std::unordered_set<String> visited_functions;
         String index = findFreeNameInCalledFunction(
             called_name,
             [](const String &) { return false; },
             [&](const String & free_name) { return isIndexName(free_name, scope); },
-            get_called_lambda,
-            visited_functions);
+            get_called_lambda);
         if (!index.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The function '{}' called in einsum depends on the index '{}', but an index of einsum can be used only as an array subscript "
