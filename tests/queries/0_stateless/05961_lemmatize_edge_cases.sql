@@ -4,7 +4,7 @@
 SET allow_experimental_nlp_functions = 1;
 
 -- Non-constant argument, including an empty string.
-SELECT w, lemmatize('en', w) FROM (SELECT arrayJoin(['wolves', 'children', 'mice', 'went', 'studies', '']) AS w);
+SELECT w, lemmatize('en', w), length(lemmatize('en', w)) FROM (SELECT arrayJoin(['wolves', 'children', 'mice', 'went', 'studies', '']) AS w);
 
 -- Words longer than 250 bytes are not truncated.
 SELECT length(lemmatize('en', repeat('x', 300) || 'wolves')), lemmatize('en', repeat('x', 300) || 'wolves') = repeat('x', 300) || 'wolf';
