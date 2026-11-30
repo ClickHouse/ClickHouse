@@ -313,7 +313,7 @@ public:
         forEachInTypeTree(*data_type_val, check_val_type);
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if constexpr (isMin)
             return "argMinMany";
@@ -403,7 +403,7 @@ public:
         offsets.push_back(offsets.back() + sorted.size());
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 };
 
 AggregateFunctionPtr createAggregateFunctionArgMinMaxMany(
