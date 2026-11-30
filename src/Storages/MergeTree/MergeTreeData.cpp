@@ -518,6 +518,8 @@ namespace FailPoints
     /// transient error (e.g. temporary disk unavailability). Used to test that the refresh task
     /// reschedules itself after such an error instead of stopping permanently.
     extern const char merge_tree_refresh_parts_throw_once[];
+    /// Throws once in the refresh of a read-only table after a new part is added to the commit transaction.
+    extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
@@ -4328,9 +4330,14 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             }
 
             {
-                auto part_lock = lockParts();
+                /// Declared before the lock: on an exception its destructor rolls back under `lockParts`.
                 Transaction transaction(*this, nullptr);
+                auto part_lock = lockParts();
                 preparePartForCommit(res.part, transaction, part_lock, false, false);
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
                 transaction.commit(part_lock);
             }
 
@@ -6293,6 +6300,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
         return {};
 
     auto analysis_context = Context::createCopy(context);
+    /// Column and TTL expressions are stored SQL: read table names in them as written.
+    analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
@@ -6723,19 +6732,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
                     renames.push_back({command.column_name, command.rename_to});
 
+            /// Whether `new_ast` is `old_ast` up to the column renames of this ALTER.
+            auto is_kept = [&](const ASTPtr & old_ast, const ASTPtr & new_ast)
+            {
+                if (!old_ast || !new_ast)
+                    return false;
+                ASTPtr renamed = old_ast->clone();
+                for (auto & rename : renames)
+                    RenameColumnVisitor(rename).visit(renamed);
+                return renamed->getTreeHash(/*ignore_aliases=*/ false) == new_ast->getTreeHash(/*ignore_aliases=*/ false);
+            };
             auto check = [&](const ASTPtr & old_ast, const ASTPtr & new_ast, std::string_view clause)
             {
-                if (!new_ast)
-                    return;
-                if (old_ast)
-                {
-                    ASTPtr renamed = old_ast->clone();
-                    for (auto & rename : renames)
-                        RenameColumnVisitor(rename).visit(renamed);
-                    if (renamed->getTreeHash(/*ignore_aliases=*/ false) == new_ast->getTreeHash(/*ignore_aliases=*/ false))
-                        return;
-                }
-                KeyDescription::checkNoAlias(new_ast.get(), clause);
+                if (new_ast && !is_kept(old_ast, new_ast))
+                    KeyDescription::checkNoAlias(new_ast.get(), clause);
             };
             check(old_metadata.sorting_key.definition_ast, new_metadata.sorting_key.definition_ast, "ORDER BY");
             check(old_metadata.sampling_key.definition_ast, new_metadata.sampling_key.definition_ast, "SAMPLE BY");
@@ -6793,6 +6803,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 auto it = old_names.find(column.name);
                 const auto * old_column = it != old_names.end() && it->second ? old_metadata.columns.tryGet(*it->second) : nullptr;
                 check(old_column ? old_column->ttl : nullptr, column.ttl, "TTL");
+
+                if (column.ttl && !new_metadata.columns.hasPhysical(column.name)
+                    && !(old_column && !old_metadata.columns.hasPhysical(old_column->name) && is_kept(old_column->ttl, column.ttl)))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",
+                        toString(column.default_desc.kind), backQuote(column.name));
             }
         }
 
@@ -12219,6 +12234,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         /// `discardSharedStorageSnapshot` before reading, see `StorageReplicatedMergeTree::updateLightweight`.
         execution_context = Context::createCopy(query_context);
     }
+    /// Read table names as written, like `MutationsInterpreter` does for the commands.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would

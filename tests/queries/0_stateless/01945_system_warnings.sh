@@ -23,5 +23,8 @@ ${CLICKHOUSE_CLIENT} -q "SELECT count() = countDistinct(message) FROM system.war
 
 # Avoid too many warnings, especially in CI. The bound includes the warning about the
 # passwordless `default` user of the test configuration, which listens on all addresses.
-${CLICKHOUSE_CLIENT} -q "SELECT count() < 11 FROM system.warnings"
+# The warnings about the limits from `max_num_to_warn.xml` are not counted: the limits are tiny in CI,
+# so most of these warnings are always present, and the remaining ones (for example, about the number of
+# attached dictionaries) appear and disappear depending on the tests that run concurrently.
+${CLICKHOUSE_CLIENT} -q "SELECT count() < 11 FROM system.warnings WHERE message NOT LIKE '%exceeds the warning limit%'"
 
