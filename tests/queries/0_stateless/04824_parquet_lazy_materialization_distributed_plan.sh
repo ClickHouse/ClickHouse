@@ -36,7 +36,9 @@ TABLE_FN="s3('${URL}/data_{1,2}.parquet', ${AUTH}, 'Parquet')"
 
 # `query_plan_max_limit_for_lazy_materialization = 0` because the CI settings randomizer may set it
 # to 1, and `s3_validate_etag_on_read = 1` because the lazy plan requires the ETag-pinned reread.
+# The open-source build needs the local fallback, which the distributed plan CI jobs turn off.
 SETTINGS_COMMON=(
+    --distributed_plan_fallback_to_local_execution=1
     --s3_validate_etag_on_read=1
     --query_plan_optimize_lazy_materialization=1
     --query_plan_max_limit_for_lazy_materialization=0

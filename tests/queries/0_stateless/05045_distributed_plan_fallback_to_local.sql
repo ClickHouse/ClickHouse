@@ -11,6 +11,8 @@
 -- and ships its values with the worker tasks, so it distributes and is not a fallback case.
 
 SET enable_parallel_replicas = 0;
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 
 DROP TABLE IF EXISTS t_fallback;
 CREATE TABLE t_fallback (k UInt32, v UInt64) ENGINE = MergeTree ORDER BY k;
