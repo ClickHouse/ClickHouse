@@ -28,6 +28,7 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int HDFS_ERROR;
+    extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
 }
@@ -41,6 +42,8 @@ namespace
 /// The interval of the renewal of the leases: the soft limit of a lease is one minute.
 /// The same as `LeaseRenewer.renewal` in Hadoop: `HdfsConstants.LEASE_SOFTLIMIT_PERIOD / 2`.
 constexpr auto LEASE_RENEWAL_INTERVAL = std::chrono::seconds(30);
+/// The lengths and offsets are `long` in Hadoop.
+constexpr UInt64 MAX_LENGTH = std::numeric_limits<Int64>::max();
 
 /// Similar to `DFSClient.clientName` in Hadoop.
 String generateClientName()
@@ -305,6 +308,8 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot read the HDFS file {}: encryption zones are not supported", path);
 
         length = located.file_length;
+        if (length > MAX_LENGTH)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid length {} of the HDFS file {}", length, path);
         if (isErasureCoded(located.ec_policy))
         {
             ec_policy = located.ec_policy;
@@ -319,6 +324,8 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
         try
         {
             const UInt64 last_length = readLastBlockLength(*located.last_block);
+            if (last_length > MAX_LENGTH - length)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid length {} of the last block of the HDFS file {}", last_length, path);
             last_block_being_written.emplace(located.last_block->block.block_id, last_length);
             length += last_length;
             break;
@@ -396,6 +403,10 @@ void InputStream::setBlocks(LocatedBlocks located) const
     {
         if (last_block_being_written && block.block.block_id == last_block_being_written->first)
             block.block.num_bytes = last_block_being_written->second;
+        /// So the arithmetic on the lengths does not overflow.
+        if (block.offset > MAX_LENGTH || block.block.num_bytes > MAX_LENGTH - block.offset)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid block of the HDFS file {}: offset {}, length {}",
+                path, block.offset, block.block.num_bytes);
     }
     blocks = std::move(located.blocks);
 }
