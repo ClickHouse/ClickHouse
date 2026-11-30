@@ -243,7 +243,8 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
 
         /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
         /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
-        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted.
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
         if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         {
             LOG_TRACE(
