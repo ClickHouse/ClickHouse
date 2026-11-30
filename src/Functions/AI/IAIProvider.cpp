@@ -35,17 +35,21 @@ String sanitize(std::string_view input)
 /// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal.
 String IAIProvider::formatProviderError(int status_code, const String & response_body, std::string_view api_key) const
 {
+    auto trim_http_whitespace = [](std::string_view value)
+    {
+        const auto begin = value.find_first_not_of(" \t");
+        if (begin == std::string_view::npos)
+            return std::string_view{};
+        return value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
+    };
+
     auto safe_text = [&](std::string_view text, size_t limit = std::string_view::npos)
     {
         auto contains_value = [&](std::string_view value) { return !value.empty() && text.contains(value); };
-        if (contains_value(api_key) || std::any_of(custom_headers.begin(), custom_headers.end(),
+        if (contains_value(trim_http_whitespace(api_key)) || std::any_of(custom_headers.begin(), custom_headers.end(),
                 [&](const HTTPHeaderEntry & header)
                 {
-                    std::string_view value(header.value);
-                    const auto begin = value.find_first_not_of(" \t");
-                    if (begin == std::string_view::npos)
-                        return false;
-                    value = value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
+                    const auto value = trim_http_whitespace(header.value);
                     if (contains_value(value))
                         return true;
                     if (Poco::icompare(header.name, "Authorization") != 0)

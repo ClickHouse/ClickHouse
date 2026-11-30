@@ -941,6 +941,8 @@ def test_custom_headers_authenticate_gateway(
         ("openai", "/v1/error_marker", False, "X-Tenant", "", ""),
         ("anthropic", "/v1/raw_error_marker", False, "X-Tenant", "", ""),
         ("openai", "/v1/raw_error_marker", True, None, "", ""),
+        ("openai", "/v1/error_marker", False, None, " ", " "),
+        ("anthropic", "/v1/raw_error_marker", False, None, "\t", "\t"),
         ("openai", "/v1/error_marker", False, "Authorization", "Bearer ", ""),
         ("openai", "/v1/raw_error_marker", False, "Authorization", "Bearer ", ""),
         ("openai", "/v1/error_marker", False, "Authorization", " Bearer ", ""),
@@ -958,7 +960,7 @@ def test_provider_error_hides_configured_values(
         provider,
         f"http://localhost:{MOCK_PORT}{path}",
         [(header, header_value)] if header else [],
-        api_key=secret if embedding else None,
+        api_key=header_value if header is None else None,
         model=not embedding,
     )
     expression = "aiEmbed('x', 'test-model'," if embedding else "aiGenerate('x',"
