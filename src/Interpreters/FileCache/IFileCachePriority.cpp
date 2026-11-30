@@ -46,10 +46,16 @@ void IFileCachePriority::cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now
 {
     const auto interval = priority_settings->invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
     const auto max_batch = priority_settings->invalidated_entries_cleanup_max_batch.load(std::memory_order_relaxed);
+    /// Computed from the current interval, so that a reloaded interval applies at the next `wake`.
+    const auto interval_due_time = last_invalidated_entries_cleanup_time + interval;
     if (getInvalidatedEntriesCountApprox() < priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed)
-        && now < next_due_time)
+        && now < next_due_time && now < interval_due_time)
+    {
+        next_due_time = interval_due_time;
         return;
+    }
 
+    last_invalidated_entries_cleanup_time = now;
     next_due_time = now + interval;
     Stopwatch watch;
     const size_t removed_entries = removeInvalidatedEntries(max_batch);
