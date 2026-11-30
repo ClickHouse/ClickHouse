@@ -7,6 +7,14 @@
 #include <array>
 #include <cstring>
 
+#if defined(__AVX2__)
+#    include <immintrin.h>
+#elif defined(__SSSE3__)
+#    include <tmmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#    include <arm_neon.h>
+#endif
+
 
 namespace DB
 {
@@ -51,7 +59,6 @@ struct GaloisField
     }
 
     UInt8 inverse(UInt8 a) const
-    /// The erasure coders of Hadoop, compatible with its parity; each class names its Hadoop counterpart.
     {
         return a == 0 ? 0 : exp[(255 - log[a]) % 255];
     }
@@ -75,7 +82,56 @@ void multiplyAdd(UInt8 coefficient, const UInt8 * in, UInt8 * out, size_t size)
         return;
     }
     const auto & row = gf().mul[coefficient];
-    for (size_t i = 0; i < size; ++i)
+    size_t i = 0;
+
+    /// The product is linear, so it is the sum of the products with the low and the high nibbles of a byte,
+    /// and a shuffle of 16 bytes looks up 16 of them at once, the same as in ISA-L.
+    alignas(16) UInt8 low[16];
+    alignas(16) UInt8 high[16];
+    for (size_t n = 0; n < 16; ++n)
+    {
+        low[n] = row[n];
+        high[n] = row[n << 4];
+    }
+#if defined(__AVX2__)
+    const __m256i low_table_256 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(low)));
+    const __m256i high_table_256 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(high)));
+    const __m256i mask_256 = _mm256_set1_epi8(0x0F);
+    for (; i + 32 <= size; i += 32)
+    {
+        const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in + i));
+        const __m256i product = _mm256_xor_si256(
+            _mm256_shuffle_epi8(low_table_256, _mm256_and_si256(x, mask_256)),
+            _mm256_shuffle_epi8(high_table_256, _mm256_and_si256(_mm256_srli_epi64(x, 4), mask_256)));
+        __m256i * dst = reinterpret_cast<__m256i *>(out + i);
+        _mm256_storeu_si256(dst, _mm256_xor_si256(_mm256_loadu_si256(dst), product));
+    }
+#endif
+#if defined(__SSSE3__)
+    const __m128i low_table = _mm_load_si128(reinterpret_cast<const __m128i *>(low));
+    const __m128i high_table = _mm_load_si128(reinterpret_cast<const __m128i *>(high));
+    const __m128i mask = _mm_set1_epi8(0x0F);
+    for (; i + 16 <= size; i += 16)
+    {
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i));
+        const __m128i product = _mm_xor_si128(
+            _mm_shuffle_epi8(low_table, _mm_and_si128(x, mask)),
+            _mm_shuffle_epi8(high_table, _mm_and_si128(_mm_srli_epi64(x, 4), mask)));
+        __m128i * dst = reinterpret_cast<__m128i *>(out + i);
+        _mm_storeu_si128(dst, _mm_xor_si128(_mm_loadu_si128(dst), product));
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    const uint8x16_t low_table = vld1q_u8(low);
+    const uint8x16_t high_table = vld1q_u8(high);
+    const uint8x16_t mask = vdupq_n_u8(0x0F);
+    for (; i + 16 <= size; i += 16)
+    {
+        const uint8x16_t x = vld1q_u8(in + i);
+        const uint8x16_t product = veorq_u8(vqtbl1q_u8(low_table, vandq_u8(x, mask)), vqtbl1q_u8(high_table, vshrq_n_u8(x, 4)));
+        vst1q_u8(out + i, veorq_u8(vld1q_u8(out + i), product));
+    }
+#endif
+    for (; i < size; ++i)
         out[i] ^= row[in[i]];
 }
 
