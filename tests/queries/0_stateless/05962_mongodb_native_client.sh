@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: the MongoDB table function and dictionary source are not built in the Fast test build
+
+# The MongoDB client of ClickHouse against a fake MongoDB deployment, see helpers/fake_mongodb_server.py:
+# the handshake, the authentication, the conversion of every type of a document, cursors with several batches,
+# the query that is pushed down, the choice of a server in a replica set and in a sharded cluster,
+# and replies that a real server never sends.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+mkdir -p "$WORK_DIR"
+
+SERVER_PIDS=()
+cleanup()
+{
+    $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d_flat; DROP DICTIONARY IF EXISTS d_direct; DROP DICTIONARY IF EXISTS d_complex;"
+    kill "${SERVER_PIDS[@]}" 2>/dev/null
+    wait 2>/dev/null
+    rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+# Starts a deployment with the name $1 and the further arguments, and reads its ports into PORTS.
+start_deployment()
+{
+    local name=$1
+    shift
+    python3 "$CUR_DIR"/helpers/fake_mongodb_server.py --port-file "$WORK_DIR/$name.ports" --log "$WORK_DIR/$name.log" "$@" &
+    SERVER_PIDS+=($!)
+    for _ in $(seq 1 300); do
+        [ -s "$WORK_DIR/$name.ports" ] && break
+        sleep 0.1
+    done
+    mapfile -t PORTS < "$WORK_DIR/$name.ports"
+}
+
+# Prints the commands that the deployment $1 has received since the last call, optionally only those that match $2.
+show_log()
+{
+    grep -e "${2:-.}" "$WORK_DIR/$1.log"
+    : > "$WORK_DIR/$1.log"
+}
+
+# Prints the name of the error of a failed query.
+error_of()
+{
+    $CLICKHOUSE_CLIENT -q "$1" 2>&1 \
+        | grep -o -m1 -E 'MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
+        || echo 'no error'
+}
+
+
+start_deployment standalone
+PORT=${PORTS[0]}
+
+echo '--- The types'
+$CLICKHOUSE_CLIENT -q "
+    SELECT _id, double, string, document, array, nested_array, strings, hex(binary) AS binary, uuid, bool, date, nothing, int32, int64,
+        decimal, timestamp, regex, undefined, number_as_string, missing, missing_with_default
+    FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', '
+        _id String, double Float64, string String, document String, array Array(Int32), nested_array Array(Array(UInt8)),
+        strings Array(String), binary String, uuid UUID, bool Bool, date DateTime64(3, ''UTC''), nothing Nullable(Int32),
+        int32 Int32, int64 Int64, decimal String, timestamp String, regex String, undefined String, number_as_string UInt8,
+        missing Nullable(String), missing_with_default Int8')
+    SETTINGS session_timezone = 'UTC'
+    FORMAT Vertical"
+show_log standalone
+
+echo '--- A value of another type is an error'
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'document Int32')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'double DateTime')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'binary UUID')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'array Array(Array(Int32))')"
+: > "$WORK_DIR/standalone.log"
+
+echo '--- A cursor with several batches'
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(x), min(s), max(s) FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32, s String')"
+show_log standalone
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db', 'empty', 'x Int32')"
+: > "$WORK_DIR/standalone.log"
+
+echo '--- A cursor that is not read to the end is closed'
+$CLICKHOUSE_CLIENT -q "SELECT x FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32') LIMIT 2 SETTINGS max_block_size = 2, max_threads = 1"
+show_log standalone killCursors | sed -E 's/[0-9]{4,}/<cursor>/'
+
+echo '--- The query that is pushed down'
+$CLICKHOUSE_CLIENT -q "
+    SELECT x FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32, s String')
+    WHERE x >= 3 AND s != 'row 5' ORDER BY x DESC LIMIT 3"
+show_log standalone '"find"'
+
+echo '--- Dictionaries'
+$CLICKHOUSE_CLIENT -q "
+    CREATE DICTIONARY d_flat (id UInt64, value String, number Int32) PRIMARY KEY id
+    SOURCE(MONGODB(HOST '127.0.0.1' PORT ${PORT} DB 'db' COLLECTION 'dictionary')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE DICTIONARY d_direct (id UInt64, value String) PRIMARY KEY id
+    SOURCE(MONGODB(URI 'mongodb://127.0.0.1:${PORT}/db' COLLECTION 'dictionary')) LAYOUT(DIRECT());
+    CREATE DICTIONARY d_complex (key String, number Int64, value String) PRIMARY KEY key, number
+    SOURCE(MONGODB(HOST '127.0.0.1' PORT ${PORT} DB 'db' COLLECTION 'dictionary')) LAYOUT(COMPLEX_KEY_DIRECT());
+    SELECT dictGet('d_flat', 'value', toUInt64(3)), dictGet('d_flat', 'number', toUInt64(4)), dictGet('d_flat', 'value', toUInt64(100));
+    SELECT dictGet('d_direct', 'value', toUInt64(2));
+    SELECT dictGet('d_complex', 'value', ('k1', toInt64(10)));
+"
+show_log standalone '"find"'
+
+
+start_deployment auth --auth
+PORT=${PORTS[0]}
+
+echo '--- Authentication'
+for credentials in "'user', 'password'" "'old_user', 'old password'" "'three_steps', 'password'" "'unicode_user', 'pässwörd пароль'" "'a=b,c', 'password'"
+do
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', ${credentials}, 'x Int32')"
+done
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'user', 'password', 'x Int32', 'authMechanism=SCRAM-SHA-1')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://user:password@127.0.0.1:${PORT}/db?authMechanism=SCRAM-SHA-256&authSource=admin', 'numbers', 'x Int32')"
+show_log auth authenticated
+
+echo '--- Authentication failures'
+error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'user', 'wrong password', 'x Int32')"
+error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'nobody', 'password', 'x Int32')"
+error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'old_user', 'old password', 'x Int32', 'authMechanism=SCRAM-SHA-256')"
+error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32')"
+$CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries 1 \
+    -q "SELECT count() FROM mongodb('mongodb://user@127.0.0.1:${PORT}/db?authMechanism=GSSAPI', 'numbers', 'x Int32')" 2>&1 | grep -o -m1 NOT_IMPLEMENTED
+
+
+start_deployment replica_set --topology replica_set
+PRIMARY=${PORTS[0]}
+SECONDARY=${PORTS[1]}
+
+echo '--- A replica set: the primary is found through the secondary'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: an unreachable server in the list'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:1,127.0.0.1:${SECONDARY}/db', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: reading from the secondary'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PRIMARY}/db?replicaSet=rs&readPreference=secondary', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: tags'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=nearest&readPreferenceTags=role:missing&readPreferenceTags=role:primary', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: no secondary has the tag, so the primary is used'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&readPreferenceTags=role:nothing', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: a direct connection to the secondary'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: no suitable server'
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=other', 'numbers', 'x Int32')"
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&readPreferenceTags=role:primary', 'numbers', 'x Int32')"
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&directConnection=true&readPreference=secondary&maxStalenessSeconds=10', 'numbers', 'x Int32')"
+
+
+start_deployment sharded --topology sharded
+PORT=${PORTS[0]}
+
+echo '--- A sharded cluster: the router gets the read preference'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:1,127.0.0.1:${PORT}/db?readPreference=secondaryPreferred&maxStalenessSeconds=120', 'numbers', 'x Int32')"
+show_log sharded '"find"'
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs', 'numbers', 'x Int32')"
+
+
+start_deployment misbehaving
+PORT=${PORTS[0]}
+
+echo '--- What this client does not support'
+error_of "SELECT * FROM mongodb('mongodb+srv://cluster.example.com/db', 'numbers', 'x Int32')"
+error_of "SELECT * FROM mongodb('mongodb://%2Ftmp%2Fmongodb-27017.sock/db', 'numbers', 'x Int32')"
+error_of "SELECT * FROM mongodb('mongodb://127.0.0.1:${PORT}', 'numbers', 'x Int32')"
+
+echo '--- Replies that a real server does not send'
+for collection in server_error malformed_document unterminated_document not_a_document malformed_field deeply_nested no_cursor \
+    wrong_response_to huge_message negative_size truncated_message unknown_operation no_body unknown_collection
+do
+    echo "$collection: $(error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', '${collection}', '', '', 'x String')")"
+done
+echo "empty_batches: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'empty_batches', '', '', 'x String')")"
+$CLICKHOUSE_CLIENT -q "SELECT 'the server is alive'"

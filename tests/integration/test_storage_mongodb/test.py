@@ -1590,8 +1590,8 @@ def test_url_validation(started_cluster):
 
 
 def test_handshake_metadata(started_cluster):
-    # ClickHouse identifies itself in the MongoDB connection handshake as a wrapping library
-    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md#wrapping-libraries),
+    # ClickHouse identifies itself in the MongoDB connection handshake as the driver
+    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md),
     # so that MongoDB server operators can tell ClickHouse connections apart in mongod/mongos logs.
     mongo_connection = get_mongo_connection(started_cluster)
     db = mongo_connection["test"]
@@ -1624,7 +1624,7 @@ def test_handshake_metadata(started_cluster):
                 continue
             driver = json.loads(line)["attr"]["doc"]["driver"]
             # Connections from other clients (e.g. pymongo) are logged too.
-            if driver["name"] == "mongoc / mongocxx / ClickHouse":
+            if driver["name"] == "ClickHouse":
                 drivers.append(driver)
         return drivers
 
@@ -1636,9 +1636,7 @@ def test_handshake_metadata(started_cluster):
         max_attempts=50,
         delay=0.2,
     )
-    assert all(
-        driver["version"].endswith(f" / {clickhouse_version}") for driver in drivers
-    ), drivers
+    assert all(driver["version"] == clickhouse_version for driver in drivers), drivers
 
     node.query("DROP TABLE handshake_metadata_table")
     handshake_metadata_table.drop()

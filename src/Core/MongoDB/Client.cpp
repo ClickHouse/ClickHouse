@@ -1,0 +1,658 @@
+#include <Core/MongoDB/Client.h>
+
+#include <Common/Exception.h>
+#include <Common/RemoteHostFilter.h>
+#include <Common/Stopwatch.h>
+#include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
+#include <base/defines.h>
+#include <base/sleep.h>
+
+#include <Poco/Exception.h>
+
+#include <algorithm>
+#include <deque>
+#include <random>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ALL_CONNECTION_TRIES_FAILED;
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_READ_ALL_DATA;
+    extern const int CANNOT_READ_FROM_SOCKET;
+    extern const int CANNOT_WRITE_TO_SOCKET;
+    extern const int DNS_ERROR;
+    extern const int INCORRECT_DATA;
+    extern const int MONGODB_ERROR;
+    extern const int NETWORK_ERROR;
+    extern const int NOT_IMPLEMENTED;
+    extern const int OPENSSL_ERROR;
+    extern const int SOCKET_TIMEOUT;
+    extern const int UNACCEPTABLE_URL;
+}
+
+}
+
+namespace DB::MongoDB
+{
+
+namespace
+{
+
+/// The pause between the attempts to find a server, when the connection string asks to keep trying.
+constexpr UInt64 min_heartbeat_frequency_ms = 500;
+
+/// A smaller bound on the staleness cannot be checked reliably: an idle primary writes once in ten seconds.
+constexpr Int32 smallest_max_staleness_seconds = 90;
+
+/// The code of the server for a collection that does not exist.
+constexpr Int64 error_code_namespace_not_found = 26;
+
+/// The failures after which another server can still be suitable.
+bool isServerFailure(int code)
+{
+    return code == ErrorCodes::NETWORK_ERROR || code == ErrorCodes::SOCKET_TIMEOUT || code == ErrorCodes::DNS_ERROR
+        || code == ErrorCodes::CANNOT_READ_FROM_SOCKET || code == ErrorCodes::CANNOT_WRITE_TO_SOCKET
+        || code == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF || code == ErrorCodes::CANNOT_READ_ALL_DATA
+        || code == ErrorCodes::MONGODB_ERROR || code == ErrorCodes::INCORRECT_DATA || code == ErrorCodes::UNACCEPTABLE_URL
+        || code == ErrorCodes::OPENSSL_ERROR;
+}
+
+bool hasTags(const TagSet & server_tags, const TagSet & wanted_tags)
+{
+    return std::all_of(wanted_tags.begin(), wanted_tags.end(), [&](const auto & tag)
+    {
+        return std::find(server_tags.begin(), server_tags.end(), tag) != server_tags.end();
+    });
+}
+
+/// Keeps the servers that have all tags of the first tag set that any server matches.
+void filterByTags(std::vector<Connection *> & servers, const std::vector<TagSet> & tag_sets)
+{
+    if (tag_sets.empty())
+        return;
+
+    for (const auto & tag_set : tag_sets)
+    {
+        std::vector<Connection *> matching;
+        for (auto * server : servers)
+            if (hasTags(server->getDescription().tags, tag_set))
+                matching.push_back(server);
+
+        if (!matching.empty())
+        {
+            servers = std::move(matching);
+            return;
+        }
+    }
+
+    servers.clear();
+}
+
+/// Removes the secondaries that lag behind the primary (or behind the freshest secondary, if there is no primary)
+/// for longer than allowed.
+void filterByStaleness(std::vector<Connection *> & secondaries, const Connection * primary, Int64 max_staleness_ms)
+{
+    std::erase_if(secondaries, [](const Connection * secondary) { return !secondary->getDescription().last_write_date; });
+
+    if (primary && primary->getDescription().last_write_date)
+    {
+        const auto & primary_description = primary->getDescription();
+        std::erase_if(secondaries, [&](const Connection * secondary)
+        {
+            /// The servers were asked at different moments, so the difference of the write times is corrected by it.
+            const auto & description = secondary->getDescription();
+            const Int64 asked_later_ms
+                = std::chrono::duration_cast<std::chrono::milliseconds>(description.update_time - primary_description.update_time).count();
+            const Int64 staleness_ms = asked_later_ms + (*primary_description.last_write_date - *description.last_write_date);
+            return staleness_ms > max_staleness_ms;
+        });
+    }
+    else if (!secondaries.empty())
+    {
+        Int64 freshest_write_date = std::numeric_limits<Int64>::min();
+        for (const auto * secondary : secondaries)
+            freshest_write_date = std::max(freshest_write_date, *secondary->getDescription().last_write_date);
+
+        std::erase_if(secondaries, [&](const Connection * secondary)
+        {
+            return freshest_write_date - *secondary->getDescription().last_write_date > max_staleness_ms;
+        });
+    }
+}
+
+template <typename... Args>
+[[noreturn]] void throwInvalidReply(fmt::format_string<std::type_identity_t<Args>...> format, Args &&... args)
+{
+    throw Exception(ErrorCodes::MONGODB_ERROR, "Invalid server reply: {}", fmt::format(format, std::forward<Args>(args)...));
+}
+
+}
+
+
+Client::Client(std::shared_ptr<const URI> uri_, const RemoteHostFilter * remote_host_filter_)
+    : uri(std::move(uri_)), remote_host_filter(remote_host_filter_), log(getLogger("MongoDBClient"))
+{
+}
+
+Client::~Client() = default;
+
+bool Client::isSingleServerTopology() const
+{
+    if (uri->direct_connection)
+        return *uri->direct_connection;
+    return uri->replica_set.empty() && uri->hosts.size() == 1;
+}
+
+void Client::connect()
+{
+    if (connection)
+        return;
+
+    if (uri->is_srv)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "MongoDB connection strings with the DNS seed list (`mongodb+srv://`) are not supported, "
+            "list the servers in a `mongodb://` connection string instead");
+
+    if (uri->max_staleness_seconds != -1 && uri->max_staleness_seconds < smallest_max_staleness_seconds)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least {} seconds",
+            uri->max_staleness_seconds, smallest_max_staleness_seconds);
+
+    Stopwatch watch;
+    String errors;
+    while (true)
+    {
+        errors.clear();
+        if (auto selected = trySelectServer(errors))
+        {
+            selected->authenticate();
+            read_preference = makeReadPreference(selected->getDescription());
+            connection = std::move(selected);
+            return;
+        }
+
+        if (uri->server_selection_try_once || watch.elapsedMilliseconds() >= static_cast<UInt64>(uri->server_selection_timeout_ms))
+            break;
+
+        /// The deployment can be in the middle of an election, which takes seconds.
+        sleepForMilliseconds(min_heartbeat_frequency_ms);
+    }
+
+    throw Exception(
+        ErrorCodes::ALL_CONNECTION_TRIES_FAILED,
+        "No suitable servers found for the MongoDB connection string{}: {}",
+        isSingleServerTopology() || uri->load_balanced ? "" : fmt::format(" and the read preference '{}'", toString(uri->read_mode)),
+        errors);
+}
+
+std::unique_ptr<Connection> Client::trySelectServer(String & errors)
+{
+    auto add_error = [&](const HostAndPort & host, std::string_view message)
+    {
+        if (!errors.empty())
+            errors += "; ";
+
+        /// Most messages of a connection name the server already.
+        const String host_name = host.toString();
+        if (!message.contains(host_name))
+        {
+            errors += host_name;
+            errors += ": ";
+        }
+        errors += message;
+    };
+
+    auto try_connect = [&](const HostAndPort & host) -> std::unique_ptr<Connection>
+    {
+        try
+        {
+            if (remote_host_filter)
+                remote_host_filter->checkHostAndPort(host.host, std::to_string(host.port));
+
+            /// The TLS settings are the same for all servers, so they are prepared once.
+            if (uri->tls && !tls_context)
+                tls_context = makeTLSContext(*uri);
+
+            return std::make_unique<Connection>(host, *uri, tls_context);
+        }
+        catch (const Exception & e)
+        {
+            if (!isServerFailure(e.code()))
+                throw;
+            add_error(host, e.message());
+        }
+        catch (const Poco::Exception & e)
+        {
+            add_error(host, e.displayText());
+        }
+        return nullptr;
+    };
+
+    if (uri->load_balanced || isSingleServerTopology())
+    {
+        const auto & host = uri->hosts.front();
+        auto server = try_connect(host);
+        if (!server)
+            return nullptr;
+
+        if (!uri->replica_set.empty() && server->getDescription().set_name != uri->replica_set)
+        {
+            add_error(host, fmt::format("the server is not a member of the replica set '{}'", uri->replica_set));
+            return nullptr;
+        }
+        return server;
+    }
+
+    const ReadMode mode = uri->read_mode;
+    const bool prefers_primary = mode == ReadMode::Primary || mode == ReadMode::PrimaryPreferred;
+
+    /// The name of the replica set is taken from the first member, if the connection string does not have it.
+    String set_name = uri->replica_set;
+
+    std::deque<HostAndPort> queue(uri->hosts.begin(), uri->hosts.end());
+    std::vector<HostAndPort> visited;
+    auto is_visited = [&](const HostAndPort & host) { return std::find(visited.begin(), visited.end(), host) != visited.end(); };
+
+    std::unique_ptr<Connection> primary;
+    std::vector<std::unique_ptr<Connection>> secondaries;
+
+    while (!queue.empty())
+    {
+        const HostAndPort host = std::move(queue.front());
+        queue.pop_front();
+        if (is_visited(host))
+            continue;
+        visited.push_back(host);
+
+        auto server = try_connect(host);
+        if (!server)
+            continue;
+        const auto & description = server->getDescription();
+
+        if (description.type == ServerType::Mongos)
+        {
+            if (!set_name.empty())
+            {
+                add_error(host, fmt::format("the server is a mongos router, not a member of the replica set '{}'", set_name));
+                continue;
+            }
+            /// Every router of a sharded cluster is as good as the others, and it applies the read preference itself.
+            return server;
+        }
+
+        if (description.set_name.empty())
+        {
+            add_error(host, fmt::format("the server is a {}, which cannot be used in a list of servers", toString(description.type)));
+            continue;
+        }
+
+        if (set_name.empty())
+        {
+            set_name = description.set_name;
+        }
+        else if (description.set_name != set_name)
+        {
+            add_error(host, fmt::format("the server is a member of the replica set '{}' instead of '{}'", description.set_name, set_name));
+            continue;
+        }
+
+        /// The same member under its name in the configuration of the replica set.
+        if (description.me && !is_visited(*description.me))
+            visited.push_back(*description.me);
+
+        /// The members tell about each other, so it is enough to reach one of them.
+        for (const auto & member : description.hosts)
+            if (!is_visited(member))
+                queue.push_back(member);
+
+        if (description.type == ServerType::RSPrimary)
+        {
+            if (prefers_primary)
+                return server;
+            primary = std::move(server);
+        }
+        else if (description.type == ServerType::RSSecondary)
+        {
+            /// Go straight to the primary, if it is what is wanted.
+            if (prefers_primary && description.primary && !is_visited(*description.primary))
+                queue.push_front(*description.primary);
+
+            if (mode == ReadMode::Primary)
+                add_error(host, "the server is a secondary");
+            else
+                secondaries.push_back(std::move(server));
+        }
+        else
+        {
+            add_error(host, fmt::format("the server is a {}", toString(description.type)));
+        }
+    }
+
+    if (mode == ReadMode::Primary)
+        return nullptr;
+
+    std::vector<Connection *> suitable;
+    for (const auto & secondary : secondaries)
+        suitable.push_back(secondary.get());
+
+    if (uri->max_staleness_seconds > 0)
+        filterByStaleness(suitable, primary.get(), static_cast<Int64>(uri->max_staleness_seconds) * 1000);
+
+    if (mode == ReadMode::Nearest && primary)
+        suitable.push_back(primary.get());
+
+    filterByTags(suitable, uri->read_tag_sets);
+
+    if (suitable.empty())
+    {
+        /// The primary is the last resort regardless of the tags.
+        if (mode == ReadMode::SecondaryPreferred && primary)
+            return primary;
+
+        if (errors.empty())
+            errors = "no member of the replica set matches the read preference";
+        return nullptr;
+    }
+
+    /// Among the suitable servers, one of the closest is chosen at random to spread the load.
+    auto round_trip_time = [](const Connection * server) { return server->getDescription().round_trip_time; };
+    const auto fastest = round_trip_time(*std::min_element(
+        suitable.begin(), suitable.end(), [&](const Connection * a, const Connection * b) { return round_trip_time(a) < round_trip_time(b); }));
+    const auto threshold = fastest + std::chrono::milliseconds(uri->local_threshold_ms);
+    std::erase_if(suitable, [&](const Connection * server) { return round_trip_time(server) > threshold; });
+
+    const Connection * chosen = suitable[std::uniform_int_distribution<size_t>(0, suitable.size() - 1)(thread_local_rng)];
+    if (chosen == primary.get())
+        return primary;
+    for (auto & secondary : secondaries)
+        if (secondary.get() == chosen)
+            return std::move(secondary);
+
+    UNREACHABLE();
+}
+
+std::optional<BSON::Document> Client::makeReadPreference(const ServerDescription & server) const
+{
+    ReadMode mode = uri->read_mode;
+    bool with_details = true;
+
+    switch (server.type)
+    {
+        case ServerType::Standalone:
+            return {};
+        case ServerType::Mongos:
+        case ServerType::LoadBalancer:
+            /// The primary is the default.
+            if (mode == ReadMode::Primary)
+                return {};
+            break;
+        case ServerType::RSPrimary:
+        case ServerType::RSSecondary:
+        case ServerType::RSArbiter:
+        case ServerType::RSOther:
+        case ServerType::RSGhost:
+            if (mode == ReadMode::Primary)
+            {
+                if (!isSingleServerTopology())
+                    return {};
+                /// The server was chosen by the user, not by its role, so let it answer even if it is a secondary.
+                mode = ReadMode::PrimaryPreferred;
+                with_details = false;
+            }
+            break;
+    }
+
+    BSON::DocumentBuilder res;
+    res.addString("mode", toString(mode));
+
+    if (with_details && !uri->read_tag_sets.empty())
+    {
+        BSON::ArrayBuilder tag_sets;
+        for (const auto & tag_set : uri->read_tag_sets)
+        {
+            BSON::DocumentBuilder tags;
+            for (const auto & [name, value] : tag_set)
+                tags.addString(name, value);
+            tag_sets.addDocument(tags.build());
+        }
+        res.addArray("tags", tag_sets.build());
+    }
+
+    if (with_details && uri->max_staleness_seconds > 0)
+        res.addInt64("maxStalenessSeconds", uri->max_staleness_seconds);
+
+    return res.build();
+}
+
+BSON::Document Client::runCommand(std::string_view database, const BSON::DocumentView & command, bool check_ok)
+{
+    connect();
+
+    if (!read_preference)
+        return connection->runCommand(database, command, check_ok);
+
+    BSON::DocumentBuilder command_with_read_preference;
+    for (const auto & element : command)
+        command_with_read_preference.addElement(element);
+    command_with_read_preference.addDocument("$readPreference", *read_preference);
+    return connection->runCommand(database, command_with_read_preference.build(), check_ok);
+}
+
+std::unique_ptr<Cursor> Client::find(
+    const String & database, const String & collection, const BSON::DocumentView & filter, const FindOptions & options)
+{
+    if (database.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The MongoDB connection string does not have the database to read from");
+    if (collection.empty() || collection.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MongoDB collection name must be non-empty and must not contain NUL characters");
+
+    BSON::DocumentBuilder command;
+    command.addString("find", collection);
+    command.addDocument("filter", filter);
+    if (!options.projection.empty())
+        command.addDocument("projection", options.projection);
+    if (!options.sort.empty())
+        command.addDocument("sort", options.sort);
+    if (options.limit > 0)
+        command.addInt64("limit", options.limit);
+    if (!uri->read_concern_level.empty())
+        command.addDocument("readConcern", BSON::DocumentBuilder().addString("level", uri->read_concern_level).build());
+
+    BSON::Document reply = runCommand(database, command.build());
+    return std::unique_ptr<Cursor>(new Cursor(*this, database, collection, std::move(reply)));
+}
+
+Strings Client::listDatabaseNames()
+{
+    const BSON::Document reply
+        = runCommand("admin", BSON::DocumentBuilder().addInt32("listDatabases", 1).addBool("nameOnly", true).build());
+
+    Strings res;
+    for (const auto & database : reply.at("databases").getArray())
+        res.emplace_back(database.getDocument().at("name").getString());
+    return res;
+}
+
+void Client::dropDatabase(const String & database)
+{
+    runCommand(database, BSON::DocumentBuilder().addInt32("dropDatabase", 1).build());
+}
+
+void Client::dropCollection(const String & database, const String & collection)
+{
+    const BSON::Document reply = runCommand(database, BSON::DocumentBuilder().addString("drop", collection).build(), /* check_ok= */ false);
+
+    const auto code = reply.find("code");
+    if (code && code->isNumber() && code->getNumberAsInt64() == error_code_namespace_not_found)
+        return;
+
+    connection->checkReply(reply, "drop");
+}
+
+void Client::insertMany(const String & database, const String & collection, const std::vector<BSON::Document> & documents)
+{
+    connect();
+    const auto & limits = connection->getDescription();
+
+    /// The size of the name of an element of the array, with a margin.
+    static constexpr size_t array_element_overhead = 16;
+
+    size_t pos = 0;
+    while (pos < documents.size())
+    {
+        BSON::ArrayBuilder batch;
+        size_t batch_bytes = 0;
+        while (pos < documents.size() && batch.size() < static_cast<size_t>(limits.max_write_batch_size))
+        {
+            const size_t document_bytes = documents[pos].data().size() + array_element_overhead;
+            if (!batch.empty() && batch_bytes + document_bytes > static_cast<size_t>(limits.max_bson_object_size))
+                break;
+            batch.addDocument(documents[pos]);
+            batch_bytes += document_bytes;
+            ++pos;
+        }
+
+        const BSON::Document reply = runCommand(
+            database, BSON::DocumentBuilder().addString("insert", collection).addArray("documents", batch.build()).addBool("ordered", true).build());
+
+        /// The command succeeds as a whole even if the documents are rejected.
+        if (const auto errors = reply.find("writeErrors"); errors && errors->type() == BSONType::ARRAY)
+        {
+            const BSON::DocumentView errors_array = errors->getArray();
+            if (const auto first_error = errors_array.begin(); first_error != errors_array.end())
+            {
+                String message = "no details";
+                if (first_error->type() == BSONType::DOCUMENT)
+                    if (const auto errmsg = first_error->getDocument().find("errmsg"); errmsg && errmsg->type() == BSONType::STRING)
+                        message = errmsg->getString();
+                throw Exception(ErrorCodes::MONGODB_ERROR, "MongoDB server failed to insert into the collection '{}': {}", collection, message);
+            }
+        }
+    }
+}
+
+
+Cursor::Cursor(Client & client_, const String & database_, const String & collection_, BSON::Document && reply)
+    : client(client_), database(database_), collection(collection_)
+{
+    setBatch(std::move(reply), "firstBatch");
+}
+
+Cursor::~Cursor()
+{
+    /// Release the cursor on the server, if the connection is still good for it.
+    if (cursor_id == 0 || !client.connection || !client.connection->isUsable())
+        return;
+
+    try
+    {
+        const auto & uri = client.getURI();
+        /// A server that stopped responding should not delay the end of the query for long.
+        client.connection->setSocketTimeout(std::min(uri.socket_timeout_ms, uri.connect_timeout_ms));
+        client.runCommand(
+            database,
+            BSON::DocumentBuilder().addString("killCursors", collection).addArray("cursors", BSON::ArrayBuilder().addInt64(cursor_id).build()).build());
+        client.connection->setSocketTimeout(uri.socket_timeout_ms);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(client.log, "Cannot close a MongoDB cursor");
+    }
+}
+
+void Cursor::setBatch(BSON::Document && reply, std::string_view batch_name)
+{
+    batch_owner = std::move(reply);
+    cursor_id = 0;
+
+    try
+    {
+        const auto cursor = batch_owner.find("cursor");
+        if (!cursor || cursor->type() != BSONType::DOCUMENT)
+            throwInvalidReply("no cursor");
+
+        std::optional<BSON::DocumentView> batch;
+        for (const auto & element : cursor->getDocument())
+        {
+            if (element.name() == "id")
+            {
+                cursor_id = element.getNumberAsInt64();
+            }
+            else if (element.name() == "ns" && element.type() == BSONType::STRING)
+            {
+                /// `<database>.<collection>`: the collection that the cursor reads, which the next batches are asked from.
+                const std::string_view full_name = element.getString();
+                if (const size_t dot = full_name.find('.'); dot != std::string_view::npos && dot + 1 < full_name.size())
+                    collection = full_name.substr(dot + 1);
+            }
+            else if (element.name() == batch_name)
+            {
+                if (element.type() != BSONType::ARRAY)
+                    throwInvalidReply("the batch of a cursor is not an array");
+                batch = element.getArray();
+            }
+        }
+
+        if (!batch)
+            throwInvalidReply("the cursor has no batch");
+
+        batch_end = batch->end();
+        try
+        {
+            batch_iterator = batch->begin();
+        }
+        catch (const Exception & e)
+        {
+            throwInvalidReply("element of cursor batch is a malformed document: {}", e.message());
+        }
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::INCORRECT_DATA)
+            throw;
+        throwInvalidReply("{}", e.message());
+    }
+}
+
+std::optional<BSON::DocumentView> Cursor::next()
+{
+    bool fetched = false;
+    while (true)
+    {
+        if (batch_iterator != batch_end)
+        {
+            if (batch_iterator->type() != BSONType::DOCUMENT)
+                throwInvalidReply("element of cursor batch is not a document");
+
+            const BSON::DocumentView document = batch_iterator->getDocument();
+            try
+            {
+                ++batch_iterator;
+            }
+            catch (const Exception & e)
+            {
+                throwInvalidReply("element of cursor batch is a malformed document: {}", e.message());
+            }
+            return document;
+        }
+
+        /// An open cursor that returns an empty batch has nothing more for now. Only a tailable cursor
+        /// would get something later, and this client does not create them.
+        if (cursor_id == 0 || fetched)
+            return {};
+
+        BSON::Document reply = client.runCommand(
+            database, BSON::DocumentBuilder().addInt64("getMore", cursor_id).addString("collection", collection).build());
+        setBatch(std::move(reply), "nextBatch");
+        fetched = true;
+    }
+}
+
+}

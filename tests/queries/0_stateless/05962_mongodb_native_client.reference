@@ -1,0 +1,169 @@
+--- The types
+Row 1:
+──────
+_id:                  67bf6cc44ebc466d33d42fb2
+double:               1.5
+string:               hello
+document:             {"a":1,"b":[1.5,"x",null,true],"c":{"d":-5}}
+array:                [1,2,3]
+nested_array:         [[1,2],[],[3]]
+strings:              ['a','67bf6cc44ebc466d33d42fb2','7','2.500000','false']
+binary:               000162696E617279FF
+uuid:                 f0e77736-91d1-48ce-8f01-15123ca1c7ed
+bool:                 true
+date:                 2020-01-01 00:00:00.123
+nothing:              ᴺᵁᴸᴸ
+int32:                -7
+int64:                4000000000 -- 4.00 billion
+decimal:              1.50
+timestamp:            2020-01-01 00:00:00
+regex:                {"^a.*":"i"}
+undefined:            undefined
+number_as_string:     42
+missing:              ᴺᵁᴸᴸ
+missing_with_default: 0
+
+Row 2:
+──────
+_id:                  67bf6cc44ebc466d33d42fb2
+double:               0
+string:               
+document:             
+array:                []
+nested_array:         []
+strings:              []
+binary:               
+uuid:                 00000000-0000-0000-0000-000000000000
+bool:                 false
+date:                 1970-01-01 00:00:00.000
+nothing:              ᴺᵁᴸᴸ
+int32:                1
+int64:                0
+decimal:              
+timestamp:            
+regex:                
+undefined:            
+number_as_string:     0
+missing:              ᴺᵁᴸᴸ
+missing_with_default: 0
+
+Row 3:
+──────
+_id:                  67bf6cc44ebc466d33d42fb2
+double:               2
+string:               5
+document:             
+array:                [0,4,5]
+nested_array:         []
+strings:              []
+binary:               
+uuid:                 00000000-0000-0000-0000-000000000000
+bool:                 false
+date:                 1970-01-01 00:00:00.000
+nothing:              ᴺᵁᴸᴸ
+int32:                3
+int64:                1
+decimal:              
+timestamp:            
+regex:                
+undefined:            
+number_as_string:     0
+missing:              ᴺᵁᴸᴸ
+missing_with_default: 0
+{"server": "standalone", "command": {"find": "types", "filter": {}, "projection": {"_id": 1, "double": 1, "string": 1, "document": 1, "array": 1, "nested_array": 1, "strings": 1, "binary": 1, "uuid": 1, "bool": 1, "date": 1, "nothing": 1, "int32": 1, "int64": 1, "decimal": 1, "timestamp": 1, "regex": 1, "undefined": 1, "number_as_string": 1, "missing": 1, "missing_with_default": 1}, "$db": "db"}}
+--- A value of another type is an error
+TYPE_MISMATCH
+TYPE_MISMATCH
+TYPE_MISMATCH
+TYPE_MISMATCH
+--- A cursor with several batches
+10	45	row 0	row 9
+{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1, "s": 1}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1001"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1002"}, "collection": "numbers", "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1003"}, "collection": "numbers", "$db": "db"}}
+0
+--- A cursor that is not read to the end is closed
+0
+1
+{"server": "standalone", "command": {"killCursors": "numbers", "cursors": [{"$numberLong": "<cursor>"}], "$db": "db"}}
+--- The query that is pushed down
+9
+8
+7
+{"server": "standalone", "command": {"find": "numbers", "filter": {"$and": [{"x": {"$gte": 3}}, {"s": {"$ne": "row 5"}}]}, "projection": {"x": 1, "s": 1}, "sort": {"x": -1}, "limit": {"$numberLong": "3"}, "$db": "db"}}
+--- Dictionaries
+value 3	40	
+value 2
+value 1
+{"server": "standalone", "command": {"find": "dictionary", "filter": {}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "2"}]}}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "10"}}]}]}, "$db": "db"}}
+--- Authentication
+10
+10
+10
+10
+10
+10
+10
+{"server": "standalone", "command": {"authenticated": "user", "mechanism": "SCRAM-SHA-256"}}
+{"server": "standalone", "command": {"authenticated": "old_user", "mechanism": "SCRAM-SHA-1"}}
+{"server": "standalone", "command": {"authenticated": "three_steps", "mechanism": "SCRAM-SHA-256"}}
+{"server": "standalone", "command": {"authenticated": "unicode_user", "mechanism": "SCRAM-SHA-256"}}
+{"server": "standalone", "command": {"authenticated": "a=b,c", "mechanism": "SCRAM-SHA-256"}}
+{"server": "standalone", "command": {"authenticated": "user", "mechanism": "SCRAM-SHA-1"}}
+{"server": "standalone", "command": {"authenticated": "user", "mechanism": "SCRAM-SHA-256"}}
+--- Authentication failures
+MONGODB_CANNOT_AUTHENTICATE
+MONGODB_CANNOT_AUTHENTICATE
+MONGODB_CANNOT_AUTHENTICATE
+MONGODB_ERROR
+NOT_IMPLEMENTED
+--- A replica set: the primary is found through the secondary
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$db": "db"}}
+--- A replica set: an unreachable server in the list
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$db": "db"}}
+--- A replica set: reading from the secondary
+10
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondary"}, "$db": "db"}}
+--- A replica set: tags
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "nearest", "tags": [{"role": "missing"}, {"role": "primary"}]}, "$db": "db"}}
+--- A replica set: no secondary has the tag, so the primary is used
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "tags": [{"role": "nothing"}]}, "$db": "db"}}
+--- A replica set: a direct connection to the secondary
+10
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "primaryPreferred"}, "$db": "db"}}
+--- A replica set: no suitable server
+ALL_CONNECTION_TRIES_FAILED
+ALL_CONNECTION_TRIES_FAILED
+BAD_ARGUMENTS
+--- A sharded cluster: the router gets the read preference
+10
+{"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+ALL_CONNECTION_TRIES_FAILED
+--- What this client does not support
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+BAD_ARGUMENTS
+--- Replies that a real server does not send
+server_error: MONGODB_ERROR
+malformed_document: MONGODB_ERROR
+unterminated_document: MONGODB_ERROR
+not_a_document: MONGODB_ERROR
+malformed_field: INCORRECT_DATA
+deeply_nested: TOO_DEEP_RECURSION
+no_cursor: MONGODB_ERROR
+wrong_response_to: MONGODB_ERROR
+huge_message: MONGODB_ERROR
+negative_size: MONGODB_ERROR
+truncated_message: CANNOT_READ_ALL_DATA
+unknown_operation: MONGODB_ERROR
+no_body: MONGODB_ERROR
+unknown_collection: MONGODB_ERROR
+empty_batches: 0
+the server is alive

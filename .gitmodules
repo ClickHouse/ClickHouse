@@ -315,12 +315,6 @@
 [submodule "contrib/double-conversion"]
 	path = contrib/double-conversion
 	url = https://github.com/google/double-conversion
-[submodule "contrib/mongo-cxx-driver"]
-	path = contrib/mongo-cxx-driver
-	url = https://github.com/ClickHouse/mongo-cxx-driver.git
-[submodule "contrib/mongo-c-driver"]
-	path = contrib/mongo-c-driver
-	url = https://github.com/ClickHouse/mongo-c-driver
 [submodule "contrib/sz3"]
 	path = contrib/sz3
 	url = https://github.com/ClickHouse/SZ3.git

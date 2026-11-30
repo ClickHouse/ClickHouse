@@ -3,20 +3,21 @@
 #if USE_MONGODB
 #include <Processors/Sources/MongoDBSource.h>
 
-#include <vector>
-
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <Formats/FormatFactory.h>
+#include <IO/WriteBufferFromString.h>
 #include <Common/assert_cast.h>
+#include <Common/Base64.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
-#include <Common/BSONCXXHelper.h>
-#include <Common/config_version.h>
 #include <Common/logger_useful.h>
 #include <base/range.h>
 
@@ -27,125 +28,349 @@ namespace ErrorCodes
 {
 extern const int TYPE_MISMATCH;
 extern const int NOT_IMPLEMENTED;
+extern const int TOO_DEEP_RECURSION;
 }
 
-using BSONCXXHelper::BSONElementAsNumber;
-using BSONCXXHelper::BSONArrayAsArray;
-using BSONCXXHelper::BSONElementAsString;
+namespace
+{
+
+/// MongoDB itself does not store documents that are nested deeper than 100 levels.
+/// The limit keeps the recursion shallow whatever a server sends.
+constexpr size_t max_nesting_depth = 200;
+
+JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0)
+{
+    if (depth > max_nesting_depth)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A MongoDB document is nested deeper than {} levels", max_nesting_depth);
+
+    switch (value.type())
+    {
+        case BSONType::STRING:
+            return std::make_unique<JSONBuilder::JSONString>(value.getString());
+        case BSONType::SYMBOL:
+            return std::make_unique<JSONBuilder::JSONString>(value.getSymbol());
+        case BSONType::OBJECT_ID:
+            return std::make_unique<JSONBuilder::JSONString>(value.getObjectId().toString());
+        case BSONType::BINARY:
+            return std::make_unique<JSONBuilder::JSONString>(base64Encode(String(value.getBinary().data)));
+        case BSONType::BOOL:
+            return std::make_unique<JSONBuilder::JSONBool>(value.getBool());
+        case BSONType::INT32:
+            return std::make_unique<JSONBuilder::JSONNumber<Int32>>(value.getInt32());
+        case BSONType::INT64:
+            return std::make_unique<JSONBuilder::JSONNumber<Int64>>(value.getInt64());
+        case BSONType::DOUBLE:
+            return std::make_unique<JSONBuilder::JSONNumber<Float64>>(value.getDouble());
+        case BSONType::DATETIME:
+            return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getDateTime() / 1000));
+        case BSONType::TIMESTAMP:
+            return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getTimestamp().seconds));
+        case BSONType::DOCUMENT:
+        {
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            for (const auto & elem : value.getDocument())
+                doc->add(String(elem.name()), elementAsJSON(elem, depth + 1));
+            return doc;
+        }
+        case BSONType::ARRAY:
+        {
+            auto arr = std::make_unique<JSONBuilder::JSONArray>();
+            for (const auto & elem : value.getArray())
+                arr->add(elementAsJSON(elem, depth + 1));
+            return arr;
+        }
+        case BSONType::REGEXP:
+        {
+            const auto regex = value.getRegex();
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add(String(regex.pattern), String(regex.options));
+            return doc;
+        }
+        case BSONType::DB_POINTER:
+        {
+            const auto pointer = value.getDBPointer();
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add(pointer.id.toString(), String(pointer.collection));
+            return doc;
+        }
+        case BSONType::NULL_VALUE:
+            return std::make_unique<JSONBuilder::JSONNull>();
+
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization BSON type '{}' is not supported", getBSONTypeName(value.type()));
+    }
+}
+
+String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSettings & json_format_settings)
+{
+    switch (value.type())
+    {
+        case BSONType::STRING:
+            return String(value.getString());
+        case BSONType::OBJECT_ID:
+            return value.getObjectId().toString();
+        case BSONType::BINARY:
+            return String(value.getBinary().data);
+        case BSONType::BOOL:
+            return value.getBool() ? "true" : "false";
+        case BSONType::INT32:
+            return std::to_string(static_cast<Int64>(value.getInt32()));
+        case BSONType::INT64:
+            return std::to_string(value.getInt64());
+        case BSONType::DOUBLE:
+            return std::to_string(value.getDouble());
+        case BSONType::DECIMAL128:
+            return value.getDecimal128().toString();
+        case BSONType::DATETIME:
+            return DateLUT::instance().timeToString(value.getDateTime() / 1000);
+        case BSONType::TIMESTAMP:
+            return DateLUT::instance().timeToString(value.getTimestamp().seconds);
+        /// MongoDB's documents and arrays may not have strict types or be nested, so the most optimal solution is store their JSON representations.
+        /// The MongoDB Extended JSON would give something like "'number': {'$numberInt': '321'}", this is why the plain JSON is built here.
+        case BSONType::DOCUMENT:
+        case BSONType::ARRAY:
+        case BSONType::REGEXP:
+        case BSONType::DB_POINTER:
+        case BSONType::SYMBOL:
+        {
+            WriteBufferFromOwnString buf;
+            auto format_context = JSONBuilder::FormatContext{.out = buf};
+            elementAsJSON(value)->format(json_format_settings, format_context);
+            return buf.str();
+        }
+        case BSONType::UNDEFINED:
+            return "undefined";
+        case BSONType::NULL_VALUE:
+            return "null";
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BSON type {} is unserializable.", getBSONTypeName(value.type()));
+    }
+}
+
+template <typename T>
+T elementAsNumber(const BSON::Element & value, const String & name)
+{
+    switch (value.type())
+    {
+        case BSONType::BOOL:
+            return static_cast<T>(value.getBool());
+        case BSONType::INT32:
+            return static_cast<T>(value.getInt32());
+        case BSONType::INT64:
+            return static_cast<T>(value.getInt64());
+        case BSONType::DOUBLE:
+            return static_cast<T>(value.getDouble());
+        case BSONType::STRING:
+            return parse<T>(value.getString());
+        default:
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Type mismatch, {} cannot be converted to number for column {}.",
+                getBSONTypeName(value.type()),
+                name);
+    }
+}
+
+Int64 elementAsDateTime(const BSON::Element & value, const String & name)
+{
+    if (value.type() != BSONType::DATETIME)
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}", getBSONTypeName(value.type()), name);
+    return value.getDateTime();
+}
+
+UUID elementAsUUID(const BSON::Element & value, const String & name)
+{
+    if (value.type() != BSONType::BINARY)
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected uuid(binary subtype 4), got {} for column {}", getBSONTypeName(value.type()), name);
+
+    const auto binary = value.getBinary();
+    if (binary.subtype != static_cast<UInt8>(BSONBinarySubtype::UUID) || binary.data.size() != 16)
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH, "Binary of subtype {} and size {} cannot be parsed to UUID for column {}",
+            static_cast<UInt32>(binary.subtype), binary.data.size(), name);
+
+    UInt128 uuid_number;
+    ReadBufferFromMemory buf(binary.data.data(), binary.data.size());
+    readBinaryBigEndian(uuid_number.items[0], buf);
+    readBinaryBigEndian(uuid_number.items[1], buf);
+    return UUID(uuid_number);
+}
+
+Array elementAsArray(
+    size_t dimensions,
+    const BSON::DocumentView & array,
+    const DataTypePtr & type,
+    const Field & default_value,
+    const String & name,
+    const JSONBuilder::FormatSettings & json_format_settings)
+{
+    Array arr;
+    if (dimensions > 0)
+    {
+        --dimensions;
+        for (const auto & elem : array)
+        {
+            if (elem.type() != BSONType::ARRAY)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Array {} have less dimensions then defined in the schema.", name);
+
+            arr.emplace_back(elementAsArray(dimensions, elem.getArray(), type, default_value, name, json_format_settings));
+        }
+        return arr;
+    }
+
+    for (const auto & value : array)
+    {
+        if (value.type() == BSONType::NULL_VALUE)
+        {
+            arr.emplace_back(default_value);
+            continue;
+        }
+
+        switch (type->getTypeId())
+        {
+            case TypeIndex::Int8:
+                arr.emplace_back(elementAsNumber<Int8>(value, name));
+                break;
+            case TypeIndex::UInt8:
+                arr.emplace_back(elementAsNumber<UInt8>(value, name));
+                break;
+            case TypeIndex::Int16:
+                arr.emplace_back(elementAsNumber<Int16>(value, name));
+                break;
+            case TypeIndex::UInt16:
+                arr.emplace_back(elementAsNumber<UInt16>(value, name));
+                break;
+            case TypeIndex::Int32:
+                arr.emplace_back(elementAsNumber<Int32>(value, name));
+                break;
+            case TypeIndex::UInt32:
+                arr.emplace_back(elementAsNumber<UInt32>(value, name));
+                break;
+            case TypeIndex::Int64:
+                arr.emplace_back(elementAsNumber<Int64>(value, name));
+                break;
+            case TypeIndex::UInt64:
+                arr.emplace_back(elementAsNumber<UInt64>(value, name));
+                break;
+            case TypeIndex::Int128:
+                arr.emplace_back(elementAsNumber<Int128>(value, name));
+                break;
+            case TypeIndex::UInt128:
+                arr.emplace_back(elementAsNumber<UInt128>(value, name));
+                break;
+            case TypeIndex::Int256:
+                arr.emplace_back(elementAsNumber<Int256>(value, name));
+                break;
+            case TypeIndex::UInt256:
+                arr.emplace_back(elementAsNumber<UInt256>(value, name));
+                break;
+            case TypeIndex::Float32:
+                arr.emplace_back(elementAsNumber<Float32>(value, name));
+                break;
+            case TypeIndex::Float64:
+                arr.emplace_back(elementAsNumber<Float64>(value, name));
+                break;
+            case TypeIndex::Date:
+            case TypeIndex::Date32:
+                arr.emplace_back(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000).toUnderType());
+                break;
+            case TypeIndex::DateTime:
+                arr.emplace_back(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
+                break;
+            case TypeIndex::DateTime64:
+                arr.emplace_back(static_cast<Decimal64>(elementAsDateTime(value, name)));
+                break;
+            case TypeIndex::UUID:
+                arr.emplace_back(elementAsUUID(value, name));
+                break;
+            case TypeIndex::String:
+                arr.emplace_back(elementAsString(value, json_format_settings));
+                break;
+            default:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Array {} has unsupported nested type {}.", name, type->getName());
+        }
+    }
+    return arr;
+}
+
+}
 
 void MongoDBSource::insertDefaultValue(IColumn & column, const IColumn & sample_column) { column.insertFrom(sample_column, 0); }
 
-void MongoDBSource::insertValue(IColumn & column, const size_t & idx, const DataTypePtr & type, const std::string & name, const bsoncxx::document::element & value)
+void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr & type, const String & name, const BSON::Element & value)
 {
     switch (type->getTypeId())
     {
         case TypeIndex::Int8:
-            assert_cast<ColumnInt8 &>(column).insertValue(BSONElementAsNumber<Int8>(value.get_value(), name));
+            assert_cast<ColumnInt8 &>(column).insertValue(elementAsNumber<Int8>(value, name));
             break;
         case TypeIndex::UInt8:
-            assert_cast<ColumnUInt8 &>(column).insertValue(BSONElementAsNumber<UInt8>(value.get_value(), name));
+            assert_cast<ColumnUInt8 &>(column).insertValue(elementAsNumber<UInt8>(value, name));
             break;
         case TypeIndex::Int16:
-            assert_cast<ColumnInt16 &>(column).insertValue(BSONElementAsNumber<Int16>(value.get_value(), name));
+            assert_cast<ColumnInt16 &>(column).insertValue(elementAsNumber<Int16>(value, name));
             break;
         case TypeIndex::UInt16:
-            assert_cast<ColumnUInt16 &>(column).insertValue(BSONElementAsNumber<UInt16>(value.get_value(), name));
+            assert_cast<ColumnUInt16 &>(column).insertValue(elementAsNumber<UInt16>(value, name));
             break;
         case TypeIndex::Int32:
-            assert_cast<ColumnInt32 &>(column).insertValue(BSONElementAsNumber<Int32>(value.get_value(), name));
+            assert_cast<ColumnInt32 &>(column).insertValue(elementAsNumber<Int32>(value, name));
             break;
         case TypeIndex::UInt32:
-            assert_cast<ColumnUInt32 &>(column).insertValue(BSONElementAsNumber<UInt32>(value.get_value(), name));
+            assert_cast<ColumnUInt32 &>(column).insertValue(elementAsNumber<UInt32>(value, name));
             break;
         case TypeIndex::Int64:
-            assert_cast<ColumnInt64 &>(column).insertValue(BSONElementAsNumber<Int64>(value.get_value(), name));
+            assert_cast<ColumnInt64 &>(column).insertValue(elementAsNumber<Int64>(value, name));
             break;
         case TypeIndex::UInt64:
-            assert_cast<ColumnUInt64 &>(column).insertValue(BSONElementAsNumber<UInt64>(value.get_value(), name));
+            assert_cast<ColumnUInt64 &>(column).insertValue(elementAsNumber<UInt64>(value, name));
             break;
         case TypeIndex::Int128:
-            assert_cast<ColumnInt128 &>(column).insertValue(BSONElementAsNumber<Int128>(value.get_value(), name));
+            assert_cast<ColumnInt128 &>(column).insertValue(elementAsNumber<Int128>(value, name));
             break;
         case TypeIndex::UInt128:
-            assert_cast<ColumnUInt128 &>(column).insertValue(BSONElementAsNumber<UInt128>(value.get_value(), name));
+            assert_cast<ColumnUInt128 &>(column).insertValue(elementAsNumber<UInt128>(value, name));
             break;
         case TypeIndex::Int256:
-            assert_cast<ColumnInt256 &>(column).insertValue(BSONElementAsNumber<Int256>(value.get_value(), name));
+            assert_cast<ColumnInt256 &>(column).insertValue(elementAsNumber<Int256>(value, name));
             break;
         case TypeIndex::UInt256:
-            assert_cast<ColumnUInt256 &>(column).insertValue(BSONElementAsNumber<UInt256>(value.get_value(), name));
+            assert_cast<ColumnUInt256 &>(column).insertValue(elementAsNumber<UInt256>(value, name));
             break;
         case TypeIndex::Float32:
-            assert_cast<ColumnFloat32 &>(column).insertValue(BSONElementAsNumber<Float32>(value.get_value(), name));
+            assert_cast<ColumnFloat32 &>(column).insertValue(elementAsNumber<Float32>(value, name));
             break;
         case TypeIndex::Float64:
-            assert_cast<ColumnFloat64 &>(column).insertValue(BSONElementAsNumber<Float64>(value.get_value(), name));
+            assert_cast<ColumnFloat64 &>(column).insertValue(elementAsNumber<Float64>(value, name));
             break;
         case TypeIndex::Date:
-        {
-            if (value.type() != bsoncxx::type::k_date)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
-
-            assert_cast<ColumnUInt16 &>(column).insertValue(static_cast<UInt16>(DateLUT::instance().toDayNum(value.get_date().to_int64() / 1000)));
+            assert_cast<ColumnUInt16 &>(column).insertValue(
+                static_cast<UInt16>(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000)));
             break;
-        }
         case TypeIndex::Date32:
-        {
-            if (value.type() != bsoncxx::type::k_date)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
-
-            assert_cast<ColumnInt32 &>(column).insertValue(DateLUT::instance().toDayNum(value.get_date().to_int64() / 1000).toUnderType());
+            assert_cast<ColumnInt32 &>(column).insertValue(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000).toUnderType());
             break;
-        }
         case TypeIndex::DateTime:
-        {
-            if (value.type() != bsoncxx::type::k_date)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
-
-            assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(value.get_date().to_int64() / 1000));
+            assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
             break;
-        }
         case TypeIndex::DateTime64:
-        {
-            if (value.type() != bsoncxx::type::k_date)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
-
-            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(value.get_date().to_int64());
+            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(elementAsDateTime(value, name));
             break;
-        }
         case TypeIndex::UUID:
-        {
-            if (value.type() != bsoncxx::type::k_binary)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected uuid(binary subtype 4), got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
-            if (value.get_binary().sub_type != bsoncxx::binary_sub_type::k_uuid || value.get_binary().size != 16)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Binary of type {} cannot be parsed to UUID for column {}",
-                    bsoncxx::to_string(value.get_binary().sub_type), name);
-
-            UInt128 uuid_number;
-            auto valBuf = ReadBufferFromMemory(value.get_binary().bytes, value.get_binary().size);
-            readBinaryBigEndian(uuid_number.items[0], valBuf);
-            readBinaryBigEndian(uuid_number.items[1], valBuf);
-
-            assert_cast<ColumnUUID &>(column).insertValue(UUID(std::move(uuid_number)));
+            assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
             break;
-        }
         case TypeIndex::String:
-        {
-            assert_cast<ColumnString &>(column).insert(BSONElementAsString(value.get_value(), json_format_settings));
+            assert_cast<ColumnString &>(column).insert(elementAsString(value, json_format_settings));
             break;
-        }
         case TypeIndex::Array:
         {
-            if (value.type() != bsoncxx::type::k_array)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected array, got {} for column {}",
-                                bsoncxx::to_string(value.type()), name);
+            if (value.type() != BSONType::ARRAY)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected array, got {} for column {}", getBSONTypeName(value.type()), name);
 
-            assert_cast<ColumnArray &>(column).insert(BSONArrayAsArray(arrays_info[idx].first, value.get_array(), arrays_info[idx].second.first, arrays_info[idx].second.second, name, json_format_settings));
+            const auto & [dimensions, element_info] = arrays_info[idx];
+            assert_cast<ColumnArray &>(column).insert(
+                elementAsArray(dimensions, value.getArray(), element_info.first, element_info.second, name, json_format_settings));
             break;
         }
         default:
@@ -153,36 +378,22 @@ void MongoDBSource::insertValue(IColumn & column, const size_t & idx, const Data
     }
 }
 
-namespace
-{
-
-/// Identify ClickHouse in the MongoDB connection handshake, so that server operators can tell
-/// ClickHouse connections apart from other clients in mongod/mongos logs, `currentOp` output
-/// and monitoring tools (the driver reports itself as "mongoc / mongocxx / ClickHouse").
-/// See https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md#wrapping-libraries
-mongocxx::client createClient(const mongocxx::uri & uri)
-{
-    mongocxx::client client{uri};
-    /// The metadata is sent with the initial `hello` command, so it has to be appended before the first operation.
-    client.append_metadata("ClickHouse", VERSION_STRING);
-    return client;
-}
-
-}
-
 MongoDBSource::MongoDBSource(
-    const mongocxx::uri & uri,
-    const std::string & collection_name,
-    const bsoncxx::document::view_or_value & query,
-    const mongocxx::options::find & options,
+    std::shared_ptr<const MongoDB::URI> uri_,
+    const String & collection_name_,
+    BSON::Document query_,
+    MongoDB::FindOptions options_,
     SharedHeader sample_block_,
-    const UInt64 & max_block_size_)
+    UInt64 max_block_size_,
+    const RemoteHostFilter * remote_host_filter)
     : ISource{std::make_shared<const Block>(sample_block_->cloneEmpty())}
-    , client{createClient(uri)}
-    , database{client.database(uri.database())}
-    , collection{database.collection(collection_name)}
-    , cursor{collection.find(query, options)}
+    , database{uri_->database}
+    , collection_name{collection_name_}
+    , query{std::move(query_)}
+    , options{std::move(options_)}
+    , client{std::move(uri_), remote_host_filter}
     , sample_block{*sample_block_}
+    , filled(sample_block.columns())
     , max_block_size{max_block_size_}
     , db_json_format_settings{.json= {.max_depth = 0, .quote_64bit_integers = false}}
     , json_format_settings{db_json_format_settings, 0, true, true}
@@ -190,6 +401,9 @@ MongoDBSource::MongoDBSource(
     for (const auto & idx : collections::range(0, sample_block.columns()))
     {
         auto & sample_column = sample_block.getByPosition(idx);
+
+        /// The name is owned by the block, which is not changed afterwards.
+        column_positions.emplace(sample_column.name, idx);
 
         /// If default value for column was not provided, use default from data type.
         if (sample_column.column->empty())
@@ -225,50 +439,72 @@ Chunk MongoDBSource::generate()
     if (all_read)
         return {};
 
+    /// The connection is made here and not in the constructor, which runs while the query is planned.
+    if (!cursor)
+        cursor = client.find(database, collection_name, query, options);
+
     auto columns = sample_block.cloneEmptyColumns();
-    size_t size = columns.size();
+    const size_t size = columns.size();
 
     size_t num_rows = 0;
-    for (const auto & doc : cursor)
+    while (num_rows < max_block_size)
     {
-        /// Check before reading `doc`: the next `cursor.begin` does not advance, it returns the same document again.
-        if (num_rows == max_block_size)
-            break;
-
         if (isCancelled())
-            break;
-
-        for (auto idx : collections::range(0, size))
         {
-            auto & sample_column = sample_block.getByPosition(idx);
-            auto value = doc[sample_column.name];
+            all_read = true;
+            break;
+        }
 
-            if (value && value.type() != bsoncxx::type::k_null)
+        const auto doc = cursor->next();
+        if (!doc)
+        {
+            all_read = true;
+            break;
+        }
+
+        /// One pass over the fields of the document. If a name is repeated, the first field wins.
+        std::fill(filled.begin(), filled.end(), 0);
+        for (const auto & value : *doc)
+        {
+            const auto position = column_positions.find(value.name());
+            if (position == column_positions.end())
+                continue;
+
+            const size_t idx = position->second;
+            if (filled[idx])
+                continue;
+            filled[idx] = 1;
+
+            /// A null gets the default value below, like a missing field.
+            if (value.type() == BSONType::NULL_VALUE)
+                continue;
+
+            const auto & sample_column = sample_block.getByPosition(idx);
+            if (sample_column.type->isNullable())
             {
-                if (sample_column.type->isNullable())
-                {
-                    auto & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
-                    const auto & type_nullable = assert_cast<const DataTypeNullable &>(*sample_column.type);
+                auto & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
+                const auto & type_nullable = assert_cast<const DataTypeNullable &>(*sample_column.type);
 
-                    insertValue(column_nullable.getNestedColumn(), idx, type_nullable.getNestedType(), sample_column.name, value);
-                    column_nullable.getNullMapData().emplace_back(false);
-                }
-                else
-                    insertValue(*columns[idx], idx, sample_column.type, sample_column.name, value);
+                insertValue(column_nullable.getNestedColumn(), idx, type_nullable.getNestedType(), sample_column.name, value);
+                column_nullable.getNullMapData().emplace_back(false);
             }
             else
-                insertDefaultValue(*columns[idx], *sample_column.column);
+                insertValue(*columns[idx], idx, sample_column.type, sample_column.name, value);
+
+            filled[idx] = 2;
         }
+
+        for (auto idx : collections::range(0, size))
+            if (filled[idx] != 2)
+                insertDefaultValue(*columns[idx], *sample_block.getByPosition(idx).column);
 
         ++num_rows;
     }
-    if (num_rows < max_block_size)
-        all_read = true;
 
     if (num_rows == 0)
         return {};
 
-    return Chunk(std::move(columns), std::move(num_rows));
+    return Chunk(std::move(columns), num_rows);
 }
 
 }

@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""A fake MongoDB deployment for the tests of the MongoDB client of ClickHouse.
+
+It speaks enough of the wire protocol for the `mongodb` table function and the dictionary source:
+the handshake (the legacy `OP_QUERY` form and `OP_MSG`), the SCRAM-SHA-1 and SCRAM-SHA-256 authentication,
+and the `find`, `getMore` and `killCursors` commands.
+
+The collection name of the `find` command selects the reply, see `find`. Some collections make the server
+misbehave in a way that a real server never does: this is what the tests of malformed replies need.
+
+Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
+together with the role of the server that received it, so that a test can show what the client has sent.
+
+Usage: fake_mongodb_server.py --port-file FILE --log FILE [--topology standalone|replica_set|sharded] [--auth]
+
+The servers listen on free ports that the kernel selects, and the ports are written to the port file, one per line:
+- standalone: the server;
+- replica_set: the primary, the secondary;
+- sharded: the router.
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import socketserver
+import struct
+import sys
+import threading
+
+OP_REPLY = 1
+OP_QUERY = 2004
+OP_MSG = 2013
+
+# The users of the server: name -> (password, mechanisms, whether the server honours `skipEmptyExchange`).
+USERS = {
+    "user": ("password", ["SCRAM-SHA-1", "SCRAM-SHA-256"], True),
+    "old_user": ("old password", ["SCRAM-SHA-1"], True),
+    "three_steps": ("password", ["SCRAM-SHA-256"], False),
+    "unicode_user": ("pässwörd пароль", ["SCRAM-SHA-256"], True),
+    "a=b,c": ("password", ["SCRAM-SHA-256"], True),
+}
+SCRAM_SALT = b"0123456789abcdef"
+SCRAM_ITERATIONS = 4096
+
+
+# BSON values that have no counterpart among the types of Python.
+class ObjectId:
+    def __init__(self, data):
+        self.data = data
+
+
+class Binary:
+    def __init__(self, data, subtype=0):
+        self.data = data
+        self.subtype = subtype
+
+
+class DateTime:
+    def __init__(self, milliseconds):
+        self.milliseconds = milliseconds
+
+
+class Int64:
+    def __init__(self, value):
+        self.value = value
+
+
+class Decimal128:
+    def __init__(self, low, high):
+        self.low = low
+        self.high = high
+
+
+class Timestamp:
+    def __init__(self, seconds, increment):
+        self.seconds = seconds
+        self.increment = increment
+
+
+class Regex:
+    def __init__(self, pattern, options):
+        self.pattern = pattern
+        self.options = options
+
+
+class Raw:
+    """An element with the given type byte and payload, to send what the encoder would not produce."""
+
+    def __init__(self, kind, payload):
+        self.kind = kind
+        self.payload = payload
+
+
+class Other:
+    """A value of a type that needs no payload: undefined, the minimum key, the maximum key."""
+
+    def __init__(self, kind):
+        self.kind = kind
+
+
+class Pairs:
+    """A document as a list of names and values, which can repeat a name, unlike a dictionary."""
+
+    def __init__(self, *pairs):
+        self.pairs = pairs
+
+    def items(self):
+        return self.pairs
+
+
+def cstring(value):
+    return value.encode() + b"\0"
+
+
+def encode_string(value):
+    data = value.encode() + b"\0"
+    return struct.pack("<i", len(data)) + data
+
+
+def encode_element(name, value):
+    if isinstance(value, Raw):
+        kind, payload = value.kind, value.payload
+    elif isinstance(value, Other):
+        kind, payload = value.kind, b""
+    elif isinstance(value, bool):
+        kind, payload = 0x08, bytes([value])
+    elif isinstance(value, float):
+        kind, payload = 0x01, struct.pack("<d", value)
+    elif isinstance(value, str):
+        kind, payload = 0x02, encode_string(value)
+    elif isinstance(value, (dict, Pairs)):
+        kind, payload = 0x03, encode_document(value)
+    elif isinstance(value, list):
+        kind, payload = 0x04, encode_document({str(i): item for i, item in enumerate(value)})
+    elif isinstance(value, bytes):
+        kind, payload = 0x05, struct.pack("<i", len(value)) + b"\0" + value
+    elif isinstance(value, Binary):
+        kind, payload = 0x05, struct.pack("<i", len(value.data)) + bytes([value.subtype]) + value.data
+    elif isinstance(value, ObjectId):
+        kind, payload = 0x07, value.data
+    elif isinstance(value, DateTime):
+        kind, payload = 0x09, struct.pack("<q", value.milliseconds)
+    elif value is None:
+        kind, payload = 0x0A, b""
+    elif isinstance(value, Regex):
+        kind, payload = 0x0B, cstring(value.pattern) + cstring(value.options)
+    elif isinstance(value, Timestamp):
+        kind, payload = 0x11, struct.pack("<II", value.increment, value.seconds)
+    elif isinstance(value, Int64):
+        kind, payload = 0x12, struct.pack("<q", value.value)
+    elif isinstance(value, Decimal128):
+        kind, payload = 0x13, struct.pack("<QQ", value.low, value.high)
+    elif isinstance(value, int):
+        kind, payload = 0x10, struct.pack("<i", value)
+    else:
+        raise TypeError(f"Cannot encode {value!r}")
+    return bytes([kind]) + cstring(name) + payload
+
+
+def encode_document(document):
+    body = b"".join(encode_element(name, value) for name, value in document.items())
+    return struct.pack("<i", len(body) + 5) + body + b"\0"
+
+
+def decode_document(data, is_array=False):
+    """Decodes a document into the types of JSON. What JSON does not have is written in the MongoDB Extended JSON."""
+    (size,) = struct.unpack_from("<i", data)
+    assert size == len(data) and data[-1] == 0, "malformed document"
+    result = [] if is_array else {}
+    pos = 4
+    while pos < size - 1:
+        kind = data[pos]
+        name_end = data.index(b"\0", pos + 1)
+        name = data[pos + 1 : name_end].decode()
+        pos = name_end + 1
+        if kind == 0x01:
+            (value,) = struct.unpack_from("<d", data, pos)
+            pos += 8
+        elif kind == 0x02:
+            (length,) = struct.unpack_from("<i", data, pos)
+            value = data[pos + 4 : pos + 4 + length - 1].decode()
+            pos += 4 + length
+        elif kind in (0x03, 0x04):
+            (length,) = struct.unpack_from("<i", data, pos)
+            value = decode_document(data[pos : pos + length], is_array=(kind == 0x04))
+            pos += length
+        elif kind == 0x05:
+            (length,) = struct.unpack_from("<i", data, pos)
+            value = {
+                "$binary": base64.b64encode(data[pos + 5 : pos + 5 + length]).decode(),
+                "$type": "%02x" % data[pos + 4],
+            }
+            pos += 5 + length
+        elif kind == 0x07:
+            value = {"$oid": data[pos : pos + 12].hex()}
+            pos += 12
+        elif kind == 0x08:
+            value = data[pos] != 0
+            pos += 1
+        elif kind == 0x09:
+            value = {"$date": struct.unpack_from("<q", data, pos)[0]}
+            pos += 8
+        elif kind == 0x0A:
+            value = None
+        elif kind == 0x10:
+            (value,) = struct.unpack_from("<i", data, pos)
+            pos += 4
+        elif kind == 0x12:
+            value = {"$numberLong": str(struct.unpack_from("<q", data, pos)[0])}
+            pos += 8
+        else:
+            raise ValueError(f"Cannot decode the type 0x{kind:02x}")
+        if is_array:
+            result.append(value)
+        else:
+            result[name] = value
+    return result
+
+
+def binary_payload(data, offset):
+    """The bytes of a binary element that starts at the offset of its value."""
+    (length,) = struct.unpack_from("<i", data, offset)
+    return data[offset + 5 : offset + 5 + length]
+
+
+def find_binary(document_bytes, wanted_name):
+    """The bytes of a top-level binary element of an encoded document."""
+    pos = 4
+    while pos < len(document_bytes) - 1:
+        kind = document_bytes[pos]
+        name_end = document_bytes.index(b"\0", pos + 1)
+        name = document_bytes[pos + 1 : name_end].decode()
+        pos = name_end + 1
+        if name == wanted_name:
+            assert kind == 0x05, "the payload is not binary"
+            return binary_payload(document_bytes, pos)
+        pos += element_size(kind, document_bytes, pos)
+    return None
+
+
+def element_size(kind, data, pos):
+    if kind in (0x01, 0x09, 0x11, 0x12):
+        return 8
+    if kind in (0x02, 0x0D, 0x0E):
+        return 4 + struct.unpack_from("<i", data, pos)[0]
+    if kind in (0x03, 0x04):
+        return struct.unpack_from("<i", data, pos)[0]
+    if kind == 0x05:
+        return 5 + struct.unpack_from("<i", data, pos)[0]
+    if kind == 0x07:
+        return 12
+    if kind == 0x08:
+        return 1
+    if kind in (0x06, 0x0A, 0x7F, 0xFF):
+        return 0
+    if kind == 0x10:
+        return 4
+    if kind == 0x13:
+        return 16
+    raise ValueError(f"Cannot skip the type 0x{kind:02x}")
+
+
+def scram_keys(mechanism, user, password):
+    if mechanism == "SCRAM-SHA-1":
+        hash_name = "sha1"
+        # The password of SCRAM-SHA-1 is the digest of an older mechanism.
+        prepared = hashlib.md5(f"{user}:mongo:{password}".encode()).hexdigest().encode()
+    else:
+        hash_name = "sha256"
+        # The passwords of the users of this server do not change under SASLprep.
+        prepared = password.encode()
+    salted = hashlib.pbkdf2_hmac(hash_name, prepared, SCRAM_SALT, SCRAM_ITERATIONS)
+    client_key = hmac.new(salted, b"Client Key", hash_name).digest()
+    stored_key = hashlib.new(hash_name, client_key).digest()
+    server_key = hmac.new(salted, b"Server Key", hash_name).digest()
+    return hash_name, client_key, stored_key, server_key
+
+
+OID = ObjectId(bytes.fromhex("67bf6cc44ebc466d33d42fb2"))
+
+# The documents of the collections that are returned as they are. The second value is the size of a batch.
+COLLECTIONS = {
+    "types": (
+        [
+            {
+                "_id": OID,
+                "double": 1.5,
+                "string": "hello",
+                "document": {"a": 1, "b": [1.5, "x", None, True], "c": {"d": Int64(-5)}},
+                "array": [1, 2, 3],
+                "nested_array": [[1, 2], [], [3]],
+                "strings": ["a", OID, 7, 2.5, False],
+                "binary": b"\x00\x01binary\xff",
+                "uuid": Binary(bytes.fromhex("f0e7773691d148ce8f0115123ca1c7ed"), 4),
+                "bool": True,
+                "date": DateTime(1577836800123),
+                "nothing": None,
+                "int32": -7,
+                "int64": Int64(4000000000),
+                # 1.50
+                "decimal": Decimal128(150, 0x303C000000000000),
+                "timestamp": Timestamp(1577836800, 3),
+                "regex": Regex("^a.*", "i"),
+                "undefined": Other(0x06),
+                "number_as_string": "42",
+            },
+            # A repeated name: the first value is taken.
+            Pairs(("_id", OID), ("int32", 1), ("int32", 2), ("string", None), ("string", "ignored")),
+            # Missing and null fields get the default values, numbers are converted to the type of the column.
+            {"_id": OID, "double": 2, "int32": 3.0, "int64": True, "bool": 0, "string": 5, "array": [None, 4.0, "5"]},
+        ],
+        100,
+    ),
+    "numbers": ([{"x": i, "s": f"row {i}"} for i in range(10)], 3),
+    "empty": ([], 100),
+    "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
+}
+
+
+class Deployment:
+    def __init__(self, arguments):
+        self.arguments = arguments
+        self.lock = threading.Lock()
+        self.cursors = {}
+        self.last_cursor_id = 1000
+        self.servers = []
+
+    def log(self, role, command):
+        with self.lock:
+            with open(self.arguments.log, "a") as f:
+                f.write(json.dumps({"server": role, "command": command}) + "\n")
+
+    def new_cursor(self, collection, position):
+        with self.lock:
+            self.last_cursor_id += 1
+            self.cursors[self.last_cursor_id] = (collection, position)
+            return self.last_cursor_id
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def setup(self):
+        super().setup()
+        self.deployment = self.server.deployment
+        self.role = self.server.role
+        self.authenticated = False
+        self.conversation = None
+
+    def read_exactly(self, size):
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ConnectionError("the client has closed the connection")
+        return data
+
+    def handle(self):
+        try:
+            while True:
+                header = self.rfile.read(16)
+                if len(header) < 16:
+                    return
+                length, request_id, _, operation = struct.unpack("<iiii", header)
+                body = self.read_exactly(length - 16)
+                if operation == OP_QUERY:
+                    # The flags, the collection, the numbers of documents to skip and to return, the query.
+                    command_bytes = body[body.index(b"\0", 4) + 9 :]
+                else:
+                    assert operation == OP_MSG and body[4] == 0, (operation, body[:5])
+                    command_bytes = body[5:]
+                    (command_size,) = struct.unpack_from("<i", command_bytes)
+                    command_bytes = command_bytes[:command_size]
+
+                reply = self.run(command_bytes, request_id, operation)
+                if reply is None:
+                    return
+                self.send(reply, request_id, operation)
+        except ConnectionError:
+            pass
+
+    def send(self, reply, request_id, operation, response_to=None):
+        document = encode_document(reply)
+        if operation == OP_QUERY:
+            # The flags, the cursor, the position in the cursor, the number of documents.
+            payload = struct.pack("<iqii", 0, 0, 0, 1) + document
+            reply_operation = OP_REPLY
+        else:
+            payload = struct.pack("<I", 0) + b"\0" + document
+            reply_operation = OP_MSG
+        if response_to is None:
+            response_to = request_id
+        self.wfile.write(struct.pack("<iiii", 16 + len(payload), request_id + 1, response_to, reply_operation) + payload)
+        self.wfile.flush()
+
+    def hello(self, command):
+        topology = self.deployment.arguments.topology
+        reply = {
+            "helloOk": True,
+            "maxBsonObjectSize": 16 * 1024 * 1024,
+            "maxMessageSizeBytes": 48000000,
+            "maxWriteBatchSize": 100000,
+            "minWireVersion": 0,
+            "maxWireVersion": 21,
+        }
+        is_primary = self.role != "secondary"
+        reply["ismaster"] = is_primary
+        reply["isWritablePrimary"] = is_primary
+        if topology == "replica_set":
+            hosts = [f"127.0.0.1:{server.server_address[1]}" for server in self.deployment.servers]
+            reply["setName"] = "rs"
+            reply["secondary"] = not is_primary
+            reply["hosts"] = hosts
+            reply["primary"] = hosts[0]
+            reply["me"] = hosts[0] if is_primary else hosts[1]
+            reply["tags"] = {"role": self.role}
+            reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000)}
+        elif topology == "sharded":
+            reply["msg"] = "isdbgrid"
+
+        if "saslSupportedMechs" in command:
+            user = command["saslSupportedMechs"].split(".", 1)[1]
+            if user in USERS:
+                reply["saslSupportedMechs"] = USERS[user][1]
+        reply["ok"] = 1.0
+        return reply
+
+    def sasl_start(self, command, command_bytes):
+        mechanism = command["mechanism"]
+        client_first = find_binary(command_bytes, "payload").decode()
+        assert client_first.startswith("n,,"), client_first
+        client_first_bare = client_first[3:]
+        attributes = dict(item.split("=", 1) for item in client_first_bare.split(","))
+        user = attributes["n"].replace("=2C", ",").replace("=3D", "=")
+        if user not in USERS or mechanism not in USERS[user][1]:
+            return {"ok": 0.0, "errmsg": "Authentication failed.", "code": 18, "codeName": "AuthenticationFailed"}
+
+        nonce = attributes["r"] + "ServerNonce"
+        server_first = f"r={nonce},s={base64.b64encode(SCRAM_SALT).decode()},i={SCRAM_ITERATIONS}"
+        skip_empty_exchange = USERS[user][2] and command.get("options", {}).get("skipEmptyExchange", False)
+        self.conversation = (mechanism, user, client_first_bare, server_first, nonce, skip_empty_exchange)
+        return {"conversationId": 1, "done": False, "payload": server_first.encode(), "ok": 1.0}
+
+    def sasl_continue(self, command_bytes):
+        if self.conversation is None:
+            return {"ok": 0.0, "errmsg": "No SASL session state found", "code": 17}
+
+        client_final = find_binary(command_bytes, "payload").decode()
+        mechanism, user, client_first_bare, server_first, nonce, skip_empty_exchange = self.conversation
+        if client_final == "":
+            # The empty exchange after the proof of the server.
+            self.authenticated = True
+            return {"conversationId": 1, "done": True, "payload": b"", "ok": 1.0}
+
+        without_proof, proof = client_final.rsplit(",p=", 1)
+        assert without_proof == f"c=biws,r={nonce}", without_proof
+        hash_name, client_key, stored_key, server_key = scram_keys(mechanism, user, USERS[user][0])
+        auth_message = f"{client_first_bare},{server_first},{without_proof}".encode()
+        signature = hmac.new(stored_key, auth_message, hash_name).digest()
+        expected_proof = bytes(a ^ b for a, b in zip(client_key, signature))
+        if base64.b64decode(proof) != expected_proof:
+            return {"ok": 0.0, "errmsg": "Authentication failed.", "code": 18, "codeName": "AuthenticationFailed"}
+
+        server_signature = hmac.new(server_key, auth_message, hash_name).digest()
+        self.authenticated = skip_empty_exchange
+        self.deployment.log(self.role, {"authenticated": user, "mechanism": mechanism})
+        return {
+            "conversationId": 1,
+            "done": skip_empty_exchange,
+            "payload": ("v=" + base64.b64encode(server_signature).decode()).encode(),
+            "ok": 1.0,
+        }
+
+    def cursor_reply(self, collection, position, batch_name):
+        documents, batch_size = COLLECTIONS[collection]
+        batch = documents[position : position + batch_size]
+        position += len(batch)
+        cursor_id = self.deployment.new_cursor(collection, position) if position < len(documents) else 0
+        return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", batch_name: batch}, "ok": 1.0}
+
+    def find(self, collection, request_id, operation):
+        if collection in COLLECTIONS:
+            return self.cursor_reply(collection, 0, "firstBatch")
+
+        valid = encode_document({"x": 1})
+
+        def cursor(batch, cursor_id=0):
+            return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", "firstBatch": batch}, "ok": 1.0}
+
+        if collection == "server_error":
+            return {"ok": 0.0, "errmsg": "something has failed", "code": 2, "codeName": "BadValue"}
+        if collection == "malformed_document":
+            # The embedded document claims to be shorter than the minimum.
+            return cursor([Raw(0x03, valid), Raw(0x03, b"\x04\x00\x00\x00")])
+        if collection == "unterminated_document":
+            return cursor([Raw(0x03, b"\x05\x00\x00\x00\x01")])
+        if collection == "not_a_document":
+            return cursor([Raw(0x03, valid), 5])
+        if collection == "malformed_field":
+            # A string whose length points past the end of the document.
+            return cursor([Raw(0x03, struct.pack("<i", 16) + b"\x02x\x00" + struct.pack("<i", 100) + b"abc\x00\x00")])
+        if collection == "deeply_nested":
+            # A real server does not store documents with more than 100 levels of nesting.
+            document = {}
+            for _ in range(300):
+                document = {"a": document}
+            return cursor([{"x": document}])
+        if collection == "no_cursor":
+            return {"ok": 1.0}
+        if collection == "empty_batches":
+            # A cursor that stays open and has nothing to return.
+            return cursor([], self.deployment.new_cursor("empty", 0))
+        if collection == "wrong_response_to":
+            self.send(cursor([]), request_id, operation, response_to=request_id + 100)
+            return None
+        if collection == "huge_message":
+            self.wfile.write(struct.pack("<iiii", 0x7FFFFFFF, request_id + 1, request_id, OP_MSG))
+            self.wfile.flush()
+            return None
+        if collection == "negative_size":
+            self.wfile.write(struct.pack("<iiii", -1, request_id + 1, request_id, OP_MSG))
+            self.wfile.flush()
+            return None
+        if collection == "truncated_message":
+            self.wfile.write(struct.pack("<iiii", 1000, request_id + 1, request_id, OP_MSG) + b"\0" * 10)
+            self.wfile.flush()
+            return None
+        if collection == "unknown_operation":
+            self.wfile.write(struct.pack("<iiii", 20, request_id + 1, request_id, 12345) + b"\0" * 4)
+            self.wfile.flush()
+            return None
+        if collection == "no_body":
+            self.wfile.write(struct.pack("<iiii", 20, request_id + 1, request_id, OP_MSG) + b"\0" * 4)
+            self.wfile.flush()
+            return None
+        return {"ok": 0.0, "errmsg": f"Unknown collection {collection}", "code": 26, "codeName": "NamespaceNotFound"}
+
+    def run(self, command_bytes, request_id, operation):
+        command = decode_document(command_bytes)
+        name = next(iter(command))
+
+        if name in ("hello", "isMaster", "ismaster"):
+            return self.hello(command)
+        if name == "saslStart":
+            return self.sasl_start(command, command_bytes)
+        if name == "saslContinue":
+            return self.sasl_continue(command_bytes)
+
+        self.deployment.log(self.role, command)
+
+        if self.deployment.arguments.auth and not self.authenticated:
+            return {"ok": 0.0, "errmsg": f"command {name} requires authentication", "code": 13, "codeName": "Unauthorized"}
+
+        if name == "find":
+            return self.find(command[name], request_id, operation)
+        if name == "getMore":
+            cursor_id = int(command[name]["$numberLong"])
+            with self.deployment.lock:
+                collection, position = self.deployment.cursors.pop(cursor_id)
+            return self.cursor_reply(collection, position, "nextBatch")
+        if name == "killCursors":
+            with self.deployment.lock:
+                for cursor in command["cursors"]:
+                    self.deployment.cursors.pop(int(cursor["$numberLong"]), None)
+            return {"ok": 1.0}
+        if name == "ping":
+            return {"ok": 1.0}
+        return {"ok": 0.0, "errmsg": f"no such command: '{name}'", "code": 59, "codeName": "CommandNotFound"}
+
+
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port-file", required=True)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--topology", default="standalone", choices=["standalone", "replica_set", "sharded"])
+    parser.add_argument("--auth", action="store_true")
+    arguments = parser.parse_args()
+
+    # For the encoding of a deeply nested document.
+    sys.setrecursionlimit(10000)
+
+    deployment = Deployment(arguments)
+    roles = {"standalone": ["standalone"], "replica_set": ["primary", "secondary"], "sharded": ["mongos"]}[arguments.topology]
+    for role in roles:
+        server = Server(("127.0.0.1", 0), Handler)
+        server.deployment = deployment
+        server.role = role
+        deployment.servers.append(server)
+
+    # The sockets listen at this point. The rename makes the port file appear with its full content.
+    with open(arguments.port_file + ".tmp", "w") as f:
+        for server in deployment.servers:
+            f.write(f"{server.server_address[1]}\n")
+    os.rename(arguments.port_file + ".tmp", arguments.port_file)
+
+    threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in deployment.servers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+if __name__ == "__main__":
+    main()
