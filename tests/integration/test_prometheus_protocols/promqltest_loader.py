@@ -120,9 +120,13 @@ class EvalCase:
         if self.annotation_asserts:
             return "annotation_assertion"
         query_names = set(_METRIC_NAME_RE.findall(self.expr))
+        try:
+            selectors = parse_selectors(self.expr)
+        except PromqltestParseError:
+            selectors = []  # an invalid escape, so the query fails and selects nothing
         if any(
             selector_matches(matchers, labels)
-            for matchers in parse_selectors(self.expr)
+            for matchers in selectors
             for labels in self.native_hist_series
         ):
             return "query_uses_native_histogram_metric"
@@ -204,22 +208,36 @@ _LABEL_ESCAPES = {
 }
 
 
-def _unescape_label_escape(m: re.Match) -> str:
+def _unescape_label_escape(m: re.Match) -> bytes:
     esc = m.group(1)
     if esc in _LABEL_ESCAPES:
-        return _LABEL_ESCAPES[esc]
+        return _LABEL_ESCAPES[esc].encode()
     if len(esc) < 3:
         raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
     code = int(esc, 8) if esc[0].isdigit() else int(esc[1:], 16)
-    # \x and octal escapes are raw bytes, so only ASCII ones are text.
-    if (esc[0] not in "uU" and code >= 0x80) or code > 0x10FFFF or 0xD800 <= code < 0xE000:
+    if esc[0] not in "uU":
+        # \x and octal escapes are raw bytes, which together must form valid UTF-8.
+        if code > 0xFF:
+            raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+        return bytes([code])
+    if code > 0x10FFFF or 0xD800 <= code < 0xE000:
         raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
-    return chr(code)
+    return chr(code).encode()
 
 
 def _unescape_label(value: str) -> str:
     # Decode a double-quoted PromQL string in one pass, as Prometheus does (strutil.Unquote).
-    return _LABEL_ESCAPE_RE.sub(_unescape_label_escape, value)
+    out = bytearray()
+    pos = 0
+    for m in _LABEL_ESCAPE_RE.finditer(value):
+        out += value[pos:m.start()].encode()
+        out += _unescape_label_escape(m)
+        pos = m.end()
+    out += value[pos:].encode()
+    try:
+        return out.decode()
+    except UnicodeDecodeError as e:
+        raise PromqltestParseError(f"invalid UTF-8 in label {value!r}") from e
 
 
 def _skip_quoted_braces(s: str, start: int) -> int:
@@ -779,7 +797,7 @@ def parse_sql_labels(cell: str) -> dict[str, str]:
 
 def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
     rows = []
-    for line in tsv.splitlines():
+    for line in tsv.split("\n"):
         if not line.strip():
             continue
         parts = line.split("\t")

@@ -774,9 +774,19 @@ def test_promqltest_label_escapes_round_trip(tmp_path):
         "src": "a\\b", "end": "c\\", "q": "x'y", "nl": "l1\nl2",
         "bn": "a\\nb", "tab": "a\tb", "dq": 'a"b', "plain": "ab",
     }
+    for escaped in (r"\xc3\xa9", r"\303\251"):
+        assert promqltest.parse_series_line(f'm{{src="{escaped}"}} 1').labels == {"src": "\u00e9"}
     for bad in (r"\q", r"\'", r"\xff"):
         with pytest.raises(promqltest.PromqltestParseError):
             promqltest.parse_series_line(f'm{{src="{bad}"}} 1')
+    negative = promqltest.EvalCase(
+        eval_id="negative.test:1", file_name="negative.test", line=1, kind="instant",
+        time_s=0, expr=r'm{src="\q"}', expect_fail=True,
+    )
+    assert promqltest.classify_eval(negative) is None
+    for separator in ("\v", "\u2028"):
+        tsv = "[('src','a" + separator + "b')]\t1970-01-01 00:00:00.000\t1\n"
+        assert promqltest.parse_sql_result(tsv)[0]["metric"] == {"src": "a" + separator + "b"}
     table = "promqltest_label_escapes"
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:
