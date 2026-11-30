@@ -564,6 +564,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     output_columns.insert_range(lhs_plan_header->getNames());
     output_columns.insert_range(rhs_plan_header->getNames());
 
+    /// The sorts of a merge join must not drop rows: a dropped group would be restored as an empty one.
+    SortingStep::Settings sorting_settings(settings);
+    sorting_settings.size_limits = {};
+
     /// `use_nulls` is false regardless of `join_use_nulls`: the filler rows must get the default `0` in the
     /// marker column, and their other inner columns are never read by the `-If` aggregates.
     auto domain_join = std::make_unique<JoinStepLogical>(
@@ -575,7 +579,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*use_nulls_=*/false,
         JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        std::move(sorting_settings));
     domain_join->setStepDescription("JOIN to restore the empty groups of the correlated aggregate");
     makeInternalDecorrelationJoinUnbounded(*domain_join);
     /// An internal join, so the user's `join_algorithm` list must not decide whether it can run (like in buildLogicalJoin).

@@ -131,5 +131,15 @@ LEFT JOIN LATERAL (SELECT count() AS c FROM numbers(2) AS i WHERE i.number = o.n
 ORDER BY o.number
 SETTINGS join_algorithm = 'direct', allow_experimental_lateral_join = 1;
 
+-- A sort limit with `break` does not truncate the sorts of the restore join (the queries have no `ORDER BY` of their own).
+SELECT arraySort(groupArray((number, c)))
+FROM (SELECT o.number, (SELECT count() FROM numbers(3) AS i WHERE i.number = o.number) AS c FROM numbers(4) AS o)
+SETTINGS join_algorithm = 'full_sorting_merge', max_rows_to_sort = 1, sort_overflow_mode = 'break', max_block_size = 1, max_threads = 1;
+
+SELECT arraySort(groupArray((number, c)))
+FROM (SELECT o.number, l.c FROM numbers(4) AS o LEFT JOIN LATERAL (SELECT count() AS c FROM numbers(3) AS i WHERE i.number = o.number) AS l ON true)
+SETTINGS join_algorithm = 'full_sorting_merge', max_rows_to_sort = 1, sort_overflow_mode = 'break', max_block_size = 1, max_threads = 1,
+    allow_experimental_lateral_join = 1;
+
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
