@@ -182,6 +182,37 @@ DataTypePtr getManifestPartitionType(const DataTypePtr & partitioner_type, const
     return partitioner_type->isNullable() ? makeNullable(result) : result;
 }
 
+/// Whether the partition value `value` can be encoded as the partition type `type` that `getManifestPartitionType`
+/// resolved. An integer type can be narrower than the carrier of the value: e.g. `icebergTruncate(10, p)` of an `Int32`
+/// column returns an `Int64`, and `-2147483648` is truncated to `-2147483650`, which does not fit the Avro `int` of the
+/// Iceberg partition type.
+bool partitionValueFitsType(const Field & value, const DataTypePtr & type)
+{
+    if (value.isNull())
+        return true;
+    auto nested = removeNullable(type);
+    Int64 min = 0;
+    Int64 max = 0;
+    if (WhichDataType(nested).isInt32())
+    {
+        min = std::numeric_limits<Int32>::min();
+        max = std::numeric_limits<Int32>::max();
+    }
+    else if (WhichDataType(nested).isInt64())
+    {
+        min = std::numeric_limits<Int64>::min();
+        max = std::numeric_limits<Int64>::max();
+    }
+    else
+        return true;
+
+    if (value.getType() == Field::Types::Int64)
+        return value.safeGet<Int64>() >= min && value.safeGet<Int64>() <= max;
+    if (value.getType() == Field::Types::UInt64)
+        return value.safeGet<UInt64>() <= static_cast<UInt64>(max);
+    return true;
+}
+
 }
 
 DataManifestsRewriter::DataManifestsRewriter(
@@ -345,7 +376,31 @@ void DataManifestsRewriter::collect(
             continue;
         const auto & resolved_spec = resolvePartitionSpec(group.partition_spec_id, group.schema_id);
         if (!resolved_spec.is_supported || !std::ranges::all_of(resolved_spec.partition_types, canGetAvroType))
+        {
             has_unsupported_partition_values = true;
+            continue;
+        }
+
+        /// The values are written as they are, so each must fit the partition type the rewritten manifest declares.
+        for (const auto & file : group.files)
+        {
+            if (file.partition_values.size() != resolved_spec.partition_types.size())
+                continue; /// Reported by `writeManifest`.
+            for (size_t i = 0; i < file.partition_values.size(); ++i)
+            {
+                if (!partitionValueFitsType(file.partition_values[i], resolved_spec.partition_types[i]))
+                {
+                    LOG_DEBUG(
+                        log,
+                        "Iceberg data file {} has the partition value {} of partition field {}, which does not fit the partition type {}",
+                        file.path.serialize(),
+                        applyVisitor(FieldVisitorDump(), file.partition_values[i]),
+                        resolved_spec.partition_columns[i],
+                        resolved_spec.partition_types[i]->getName());
+                    has_unsupported_partition_values = true;
+                }
+            }
+        }
     }
 }
 
