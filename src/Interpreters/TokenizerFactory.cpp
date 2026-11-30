@@ -369,68 +369,92 @@ static void registerTokenizers(TokenizerFactory & factory)
         {
             const auto * literal = value->as<ASTLiteral>();
             if (!literal)
+            {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Argument '{}' of tokenizer '{}' must be an array of string literals, got: '{}'",
                     argument_name, tokenizer_name, value->formatForErrorMessage());
+            }
 
             std::vector<String> result;
             for (const auto & element : castAs<Array>(literal->value, argument_name))
                 result.push_back(castAs<String>(element, argument_name));
+
             return result;
         };
 
-        std::shared_ptr<const ITokenizer> base;
+        /// Returns the `key = value` function if the argument is a named argument, nullptr otherwise.
+        auto as_named_argument = [](const ASTPtr & arg) -> const ASTFunction *
+        {
+            const auto * function = arg->as<ASTFunction>();
+            if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                return function;
+            return nullptr;
+        };
+
+        /// The base tokenizer is the only positional argument and must come first.
+        if (args.empty() || as_named_argument(args[0]))
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Tokenizer '{}' requires the base tokenizer as the first argument, e.g. {}({})",
+                tokenizer_name, tokenizer_name, SplitByNonAlphaTokenizer::getExternalName());
+        }
+
+        std::shared_ptr<const ITokenizer> base = factory.get(args[0]);
+        if (base->getType() != ITokenizer::Type::SplitByNonAlpha && base->getType() != ITokenizer::Type::SplitByString)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Tokenizer '{}' supports only '{}' and '{}' as the base tokenizer, got: '{}'",
+                tokenizer_name, SplitByNonAlphaTokenizer::getExternalName(), SplitByStringTokenizer::getExternalName(),
+                base->getDescription());
+        }
+
         std::optional<std::vector<String>> masks;
         std::optional<std::vector<String>> custom_masks;
 
-        for (size_t i = 0; i < args.size(); ++i)
+        for (size_t i = 1; i < args.size(); ++i)
         {
-            const auto * function = args[i]->as<ASTFunction>();
-            if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+            const auto * function = as_named_argument(args[i]);
+            if (!function)
             {
-                const auto * key = function->arguments->children[0]->as<ASTIdentifier>();
-                const auto & value = function->arguments->children[1];
-                const String key_name = key ? key->name() : "";
-
-                std::optional<std::vector<String>> * target = nullptr;
-                if (key_name == "masks")
-                    target = &masks;
-                else if (key_name == "custom_masks")
-                    target = &custom_masks;
-                else
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Unknown argument of tokenizer '{}': '{}'. Expected 'masks' or 'custom_masks'",
-                        tokenizer_name, function->arguments->children[0]->formatForErrorMessage());
-
-                if (target->has_value())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' of tokenizer '{}' is specified more than once", key_name, tokenizer_name);
-
-                *target = get_strings(value, key_name);
-                continue;
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Tokenizer '{}' accepts only the base tokenizer as a positional argument, got: '{}'",
+                    tokenizer_name, args[i]->formatForErrorMessage());
             }
 
-            if (i != 0)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "The base tokenizer must be the first argument of tokenizer '{}', got: '{}'",
-                    tokenizer_name, args[i]->formatForErrorMessage());
+            const auto * key = function->arguments->children[0]->as<ASTIdentifier>();
+            const auto & value = function->arguments->children[1];
+            const String key_name = key ? key->name() : "";
+            std::optional<std::vector<String>> * target = nullptr;
 
-            base = factory.get(args[i]);
-            if (base->getType() != ITokenizer::Type::SplitByNonAlpha && base->getType() != ITokenizer::Type::SplitByString)
+            if (key_name == "masks")
+            {
+                target = &masks;
+            }
+            else if (key_name == "custom_masks")
+            {
+                target = &custom_masks;
+            }
+            else
+            {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "Tokenizer '{}' supports only '{}' and '{}' as the base tokenizer, got: '{}'",
-                    tokenizer_name, SplitByNonAlphaTokenizer::getExternalName(), SplitByStringTokenizer::getExternalName(),
-                    base->getDescription());
+                    "Unknown argument of tokenizer '{}': '{}'. Expected 'masks' or 'custom_masks'",
+                    tokenizer_name, function->arguments->children[0]->formatForErrorMessage());
+            }
+
+            if (target->has_value())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' of tokenizer '{}' is specified more than once", key_name, tokenizer_name);
+
+            *target = get_strings(value, key_name);
         }
 
-        if (!base)
-            base = std::make_shared<SplitByNonAlphaTokenizer>();
-
         auto token_masks = std::make_shared<const TokenMasks>(
-            masks.value_or(TokenMasks::getBuiltinMaskNames()), custom_masks.value_or(std::vector<String>{}));
+            masks.value_or(TokenMasks::getBuiltinMaskNames()),
+            custom_masks.value_or(std::vector<String>{}));
 
         return std::make_unique<RegexpMaskedTokenizer>(std::move(base), std::move(token_masks));
     };

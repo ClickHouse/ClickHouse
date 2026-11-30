@@ -82,7 +82,7 @@ CREATE TABLE table
                                 tokenizer = splitByNonAlpha
                                             | splitByString[(S)]
                                             | splitByRegexp(regexp[, match_tokens])
-                                            | regexpMasked[([base][, masks = [...]][, custom_masks = [...]])]
+                                            | regexpMasked(base[, masks = [...]][, custom_masks = [...]])
                                             | asciiCJK
                                             | chinese[(granularity)]
                                             | icu(locale)
@@ -124,7 +124,7 @@ ALTER TABLE table
                                 tokenizer = splitByNonAlpha
                                             | splitByString[(S)]
                                             | splitByRegexp(regexp[, match_tokens])
-                                            | regexpMasked[([base][, masks = [...]][, custom_masks = [...]])]
+                                            | regexpMasked(base[, masks = [...]][, custom_masks = [...]])
                                             | asciiCJK
                                             | chinese[(granularity)]
                                             | icu(locale)
@@ -172,7 +172,7 @@ ALTER TABLE table DROP INDEX text_idx;
   - with `match_tokens = false` (the default), `regexp` represents separators: the tokens are the (non-empty) pieces of text between successive matches (same semantics as function [splitByRegexp](/reference/functions/regular-functions/splitting-merging-functions#splitByRegexp)).
   - with `match_tokens = true`, `regexp` is matched directly instead: each match contributes at most one token - its first capture group, or the whole match if `regexp` has no capture group - and everything outside the matches is discarded. For example, `tokenizer = splitByRegexp('tag:(\w+)', true)` indexes `hello` and `world` from `tag:hello tag:world`, dropping the `tag:` prefix. Matching uses [RE2](https://github.com/google/re2), the same engine every regex-based function in ClickHouse uses; only the first capture group is ever used, so further groups merely constrain what matches. A capture group that did not participate in the match, or that matched an empty string, contributes no token, and scanning always resumes after the whole match rather than after the captured span (so matches never overlap).
   With `match_tokens = true`, note that search needles in text search functions are tokenized with the index's own tokenizer, so a plain string needle that does not itself match `regexp` yields no tokens and therefore no results. Needles passed as arrays to text search functions are not tokenized, and are therefore recommended for use with regexp tokenizers.
-- `regexpMasked([base][, masks = [...]][, custom_masks = [...]])` splits strings like the base tokenizer `base` (`splitByNonAlpha` by default, or `splitByString`), but keeps values such as IP addresses, UUIDs, timestamps, numbers, paths and URLs as single tokens. It is meant for log messages, see [the `regexpMasked` tokenizer](#tokenizer-regexp-masked).
+- `regexpMasked(base[, masks = [...]][, custom_masks = [...]])` splits strings like the base tokenizer `base` (`splitByNonAlpha` or `splitByString`), but keeps values such as IP addresses, UUIDs, timestamps, numbers, paths and URLs as single tokens. It is meant for log messages, see [the `regexpMasked` tokenizer](#tokenizer-regexp-masked).
 - `asciiCJK` splits strings into tokens using Unicode word boundary rules (similar to [Unicode Text Segmentation (UAX #29)](https://unicode.org/reports/tr29/)). ASCII alphanumeric characters and underscores form tokens with connectors (ASCII `:` for letters, `.` and `'` for same-type characters). Non-ASCII Unicode characters, including [CJK](https://en.wikipedia.org/wiki/CJK_characters) characters, become single-character tokens.
 - `chinese[(granularity)]` segments Chinese text into words using a dictionary and a hidden Markov model (the algorithm follows [jieba](https://github.com/fxsjy/jieba); the embedded dictionary and model data are derived from [cppjieba](https://github.com/yanyiwu/cppjieba)). Unlike `asciiCJK`, which treats every non-ASCII character as a single-character token, `chinese` groups consecutive Chinese characters into words (for example `北京大学` becomes one token `北京大学` rather than four single-character tokens). This yields more meaningful tokens for Chinese text and higher search quality. For general/mixed text, please use `asciiCJK`, for Chinese-only text, please use `chinese`. The optional `granularity` argument is either `'coarse_grained'` (the default if not specified) or `'fine_grained'`. The latter additionally enumerates overlapping sub-words for example `北京邮电大学` also yields `北京`, `邮电`, `大学`. Fine-grained tokenization improves recall at the cost of a larger index.
   Search a `chinese` text index with [hasAnyTokens](/reference/functions/regular-functions/string-search-functions#hasAnyTokens) / [hasAllTokens](/reference/functions/regular-functions/string-search-functions#hasAllTokens) (which tokenize the needle with the `chinese` tokenizer), not `hasToken` (which splits on ASCII separators only).
@@ -200,18 +200,18 @@ It produces the tokens of a base tokenizer, except that every match of a mask, a
 For example, `splitByNonAlpha` splits `10.0.0.1` into `10`, `0`, `0` and `1`, while `regexpMasked` keeps it whole, so a search for the address reads one posting list and does not match `1.0.0.10` or `10.1.0.0`.
 
 ```sql
-regexpMasked[([base][, masks = [...]][, custom_masks = [...]])]
+regexpMasked(base[, masks = [...]][, custom_masks = [...]])
 ```
 
-- `base`: the base tokenizer, `splitByNonAlpha` (the default) or `splitByString[(S)]`. If given, it must be the first argument.
+- `base`: the base tokenizer, `splitByNonAlpha` or `splitByString[(S)]`. It is mandatory and must be the first argument.
 - `masks`: the names of the built-in masks to use (see the table below). By default, all built-in masks are used. With `masks = []`, no built-in mask is used.
 - `custom_masks`: an array of additional masks, written as [RE2](https://github.com/google/re2/wiki/Syntax) regular expressions. At most 64 masks of at most 1024 bytes each are allowed.
 
 ```sql title="Query"
 SELECT
-    tokens('took 1.5GB from 10.0.0.1:9000', 'regexpMasked') AS masked,
+    tokens('took 1.5GB from 10.0.0.1:9000', 'regexpMasked(splitByNonAlpha)') AS masked,
     tokens('took 1.5GB from 10.0.0.1:9000', 'splitByNonAlpha') AS non_alpha,
-    tokens('user=alice session=sess_9f2c1a7b3d4e5f60', 'regexpMasked(custom_masks = [\'sess_[0-9a-f]{16}\'])') AS custom
+    tokens('user=alice session=sess_9f2c1a7b3d4e5f60', 'regexpMasked(splitByNonAlpha, custom_masks = [\'sess_[0-9a-f]{16}\'])') AS custom
 FORMAT Vertical;
 ```
 

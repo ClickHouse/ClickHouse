@@ -152,11 +152,11 @@ const std::vector<String> & corpus()
 const std::vector<String> & tokenizerDefinitions()
 {
     static const std::vector<String> definitions = {
-        "regexpMasked",
-        "regexpMasked(masks = [])",
-        "regexpMasked(masks = ['ip', 'number'])",
-        "regexpMasked(custom_masks = ['sess_[0-9a-f]{16}', 'x+:+'])",
-        R"(regexpMasked(masks = [], custom_masks = ['[a-z]+\\.[a-z]+', '\\d+\\s+\\d+']))",
+        "regexpMasked(splitByNonAlpha)",
+        "regexpMasked(splitByNonAlpha, masks = [])",
+        "regexpMasked(splitByNonAlpha, masks = ['ip', 'number'])",
+        "regexpMasked(splitByNonAlpha, custom_masks = ['sess_[0-9a-f]{16}', 'x+:+'])",
+        R"(regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['[a-z]+\\.[a-z]+', '\\d+\\s+\\d+']))",
         "regexpMasked(splitByString)",
         "regexpMasked(splitByString([' ', ',']))",
         "regexpMasked(splitByString([', ', ' ', '::']), custom_masks = ['a,'])",
@@ -169,7 +169,7 @@ const std::vector<String> & tokenizerDefinitions()
 
 TEST(RegexpMaskedTokenizer, BuiltinMasks)
 {
-    auto tokenizer = makeTokenizer("regexpMasked");
+    auto tokenizer = makeTokenizer("regexpMasked(splitByNonAlpha)");
     const auto & masked = asMasked(*tokenizer);
 
     auto check = [&](std::string_view input, std::vector<String> expected)
@@ -236,16 +236,16 @@ TEST(RegexpMaskedTokenizer, Rules)
     };
 
     /// The longest match wins: `timestamp` over `number`, `uuid` over `hex`.
-    check("regexpMasked", "2026-11-05", {"<2026-11-05>"});
-    check("regexpMasked(masks = ['number'])", "2026-11-05", {"<2026>", "<11>", "<05>"});
+    check("regexpMasked(splitByNonAlpha)", "2026-11-05", {"<2026-11-05>"});
+    check("regexpMasked(splitByNonAlpha, masks = ['number'])", "2026-11-05", {"<2026>", "<11>", "<05>"});
 
     /// A match is extended to the next separator.
-    check("regexpMasked", "10.0.0.1x", {"<10.0.0.1x>"});
-    check("regexpMasked", "50%x 50%", {"<50%x>", "<50%>"});
+    check("regexpMasked(splitByNonAlpha)", "10.0.0.1x", {"<10.0.0.1x>"});
+    check("regexpMasked(splitByNonAlpha)", "50%x 50%", {"<50%x>", "<50%>"});
 
     /// Masks are tried only at base-token starts, not inside a base token or at a separator.
-    check("regexpMasked", "xyz123 -5", {"xyz123", "<5>"});
-    check("regexpMasked(masks = [], custom_masks = ['-\\\\d'])", "a -5", {"a", "5"});
+    check("regexpMasked(splitByNonAlpha)", "xyz123 -5", {"xyz123", "<5>"});
+    check("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['-\\\\d'])", "a -5", {"a", "5"});
 
     /// Multi-byte separators.
     check("regexpMasked(splitByString([', ', ' ']))", "a, 10.0.0.1, b", {"a", "<10.0.0.1>", "b"});
@@ -255,7 +255,7 @@ TEST(RegexpMaskedTokenizer, Rules)
     EXPECT_EQ(getTokens(*makeTokenizer("splitByString(['aa'])"), "zaaab"), (std::vector<String>{"z", "ab"}));
 
     /// Custom masks are case-insensitive.
-    check("regexpMasked(masks = [], custom_masks = ['sess_[0-9a-f]{4}'])", "SESS_9F2C ok", {"<SESS_9F2C>", "ok"});
+    check("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['sess_[0-9a-f]{4}'])", "SESS_9F2C ok", {"<SESS_9F2C>", "ok"});
 }
 
 TEST(RegexpMaskedTokenizer, Properties)
@@ -355,7 +355,7 @@ TEST(RegexpMaskedTokenizer, CaseInsensitive)
         return s;
     };
 
-    for (std::string_view definition : {"regexpMasked", "regexpMasked(splitByString([' ', ', ', '::']), custom_masks = ['sess_[0-9a-f]+'])"})
+    for (std::string_view definition : {"regexpMasked(splitByNonAlpha)", "regexpMasked(splitByString([' ', ', ', '::']), custom_masks = ['sess_[0-9a-f]+'])"})
     {
         auto tokenizer = makeTokenizer(definition);
         for (const auto & input : inputs)
@@ -374,7 +374,7 @@ TEST(RegexpMaskedTokenizer, CaseInsensitive)
 
 TEST(RegexpMaskedTokenizer, EdgeCases)
 {
-    auto tokenizer = makeTokenizer("regexpMasked");
+    auto tokenizer = makeTokenizer("regexpMasked(splitByNonAlpha)");
     const auto & masked = asMasked(*tokenizer);
 
     EXPECT_TRUE(getSpans(masked, "").empty());
@@ -408,35 +408,39 @@ TEST(RegexpMaskedTokenizer, Validation)
         }
     };
 
-    expect_rejected("regexpMasked(masks = ['foo'])");
-    expect_rejected("regexpMasked(masks = 'ip')");
-    expect_rejected("regexpMasked(masks = [1])");
-    expect_rejected("regexpMasked(masks = ['ip'], masks = ['uuid'])");
-    expect_rejected("regexpMasked(foo = ['ip'])");
-    expect_rejected("regexpMasked(masks = ['ip'], splitByNonAlpha)");
+    expect_rejected("regexpMasked(splitByNonAlpha, masks = ['foo'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, masks = 'ip')");
+    expect_rejected("regexpMasked(splitByNonAlpha, masks = [1])");
+    expect_rejected("regexpMasked(splitByNonAlpha, masks = ['ip'], masks = ['uuid'])");
+    expect_rejected("regexpMasked");
+    expect_rejected("regexpMasked()");
+    expect_rejected("regexpMasked(masks = ['ip'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, foo = ['ip'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, splitByNonAlpha)");
+    expect_rejected("regexpMasked(splitByNonAlpha, masks = ['ip'], splitByNonAlpha)");
     expect_rejected("regexpMasked(ngrams)");
     expect_rejected("regexpMasked(splitByRegexp('a'))");
-    expect_rejected("regexpMasked(regexpMasked)");
-    expect_rejected("regexpMasked(custom_masks = ['('])");
-    expect_rejected("regexpMasked(custom_masks = [''])");
-    expect_rejected("regexpMasked(custom_masks = ['a*'])");
-    expect_rejected("regexpMasked(custom_masks = ['a|'])");
-    expect_rejected("regexpMasked(custom_masks = ['^abc'])");
-    expect_rejected("regexpMasked(custom_masks = ['abc$'])");
-    expect_rejected("regexpMasked(custom_masks = ['\\\\Aabc'])");
-    expect_rejected("regexpMasked(custom_masks = ['abc\\\\z'])");
-    expect_rejected("regexpMasked(custom_masks = ['\\\\babc'])");
-    expect_rejected("regexpMasked(custom_masks = ['a\\\\Bb'])");
-    expect_rejected("regexpMasked(custom_masks = ['(?m)a^b'])");
-    expect_rejected("regexpMasked(custom_masks = ['" + String(TokenMasks::MAX_CUSTOM_MASK_SIZE + 1, 'a') + "'])");
+    expect_rejected("regexpMasked(regexpMasked(splitByNonAlpha))");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['('])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = [''])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['a*'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['a|'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['^abc'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['abc$'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['\\\\Aabc'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['abc\\\\z'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['\\\\babc'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['a\\\\Bb'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['(?m)a^b'])");
+    expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['" + String(TokenMasks::MAX_CUSTOM_MASK_SIZE + 1, 'a') + "'])");
 
-    String many = "regexpMasked(custom_masks = [";
+    String many = "regexpMasked(splitByNonAlpha, custom_masks = [";
     for (size_t i = 0; i <= TokenMasks::MAX_CUSTOM_MASKS; ++i)
         many += fmt::format("{}'m{}'", i == 0 ? "" : ", ", i);
     expect_rejected(many + "])");
 
     /// The limits themselves are accepted.
-    EXPECT_NO_THROW(makeTokenizer("regexpMasked(custom_masks = ['" + String(TokenMasks::MAX_CUSTOM_MASK_SIZE, 'a') + "'])"));
+    EXPECT_NO_THROW(makeTokenizer("regexpMasked(splitByNonAlpha, custom_masks = ['" + String(TokenMasks::MAX_CUSTOM_MASK_SIZE, 'a') + "'])"));
 }
 
 TEST(RegexpMaskedTokenizer, Description)
@@ -444,18 +448,16 @@ TEST(RegexpMaskedTokenizer, Description)
     const String defaults = "regexpMasked(splitByNonAlpha, masks = ['timestamp', 'ip', 'uuid', 'hex', 'number', 'path', 'url'])";
 
     for (std::string_view definition : {
-             "regexpMasked",
-             "regexpMasked()",
              "regexpMasked(splitByNonAlpha)",
              "regexpMasked('splitByNonAlpha')",
-             "regexpMasked(custom_masks = [])",
-             "regexpMasked(masks = ['url', 'path', 'number', 'hex', 'uuid', 'ip', 'timestamp', 'ip'])",
+             "regexpMasked(splitByNonAlpha, custom_masks = [])",
+             "regexpMasked(splitByNonAlpha, masks = ['url', 'path', 'number', 'hex', 'uuid', 'ip', 'timestamp', 'ip'])",
              "regexpMasked(splitByNonAlpha, masks = ['timestamp', 'ip', 'uuid', 'hex', 'number', 'path', 'url'])"})
         EXPECT_EQ(makeTokenizer(definition)->getDescription(), defaults) << definition;
 
     EXPECT_EQ(
-        makeTokenizer("regexpMasked(custom_masks = ['b+', 'a+', 'b+'], masks = [])")->getDescription(),
-        makeTokenizer("regexpMasked(masks = [], custom_masks = ['a+', 'b+'])")->getDescription());
+        makeTokenizer("regexpMasked(splitByNonAlpha, custom_masks = ['b+', 'a+', 'b+'], masks = [])")->getDescription(),
+        makeTokenizer("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['a+', 'b+'])")->getDescription());
 
     EXPECT_EQ(
         makeTokenizer("regexpMasked(splitByString, masks = [])")->getDescription(),
@@ -467,7 +469,7 @@ TEST(RegexpMaskedTokenizer, Description)
         EXPECT_EQ(makeTokenizer(description)->getDescription(), description) << definition;
     }
 
-    const auto description = makeTokenizer(R"(regexpMasked(custom_masks = ['it\'s\\d+']))")->getDescription();
+    const auto description = makeTokenizer(R"(regexpMasked(splitByNonAlpha, custom_masks = ['it\'s\\d+']))")->getDescription();
     EXPECT_EQ(description, "regexpMasked(splitByNonAlpha, masks = ['timestamp', 'ip', 'uuid', 'hex', 'number', 'path', 'url'], custom_masks = ['it\\'s\\\\d+'])");
     EXPECT_EQ(makeTokenizer(description)->getDescription(), description);
 }
@@ -551,7 +553,7 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
 /// Inputs on which a scan that retried a mask at every start would be quadratic.
 TEST(RegexpMaskedTokenizer, LinearTime)
 {
-    auto tokenizer = makeTokenizer("regexpMasked");
+    auto tokenizer = makeTokenizer("regexpMasked(splitByNonAlpha)");
     const auto & masked = asMasked(*tokenizer);
 
     const size_t n = 1 << 19;
