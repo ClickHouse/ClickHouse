@@ -2,7 +2,6 @@
 # pylint: disable=redefined-outer-name
 
 import signal
-import time
 import uuid
 
 import pytest
@@ -56,24 +55,44 @@ def test_tmp_data_no_leftovers(start_cluster):
         "SELECT ignore(*) FROM numbers(10 * 1024 * 1024) ORDER BY sipHash64(number)",
         settings=settings,
     )
-    q("SELECT * FROM system.numbers GROUP BY ALL", settings=settings)
-    q("SELECT DISTINCT * FROM system.numbers", settings=settings)
-    q("SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)", settings=settings)
+    # These never finish, so they still hold their temporary files at the kill
+    unbounded = {
+        "ExternalAggregationWritePart": "SELECT * FROM system.numbers GROUP BY ALL",
+        "ExternalDistinctWritePart": "SELECT DISTINCT * FROM system.numbers",
+        "ExternalSetWritePart": "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)",
+    }
+    query_ids = {event: str(uuid.uuid4()) for event in unbounded}
+    for event, query in unbounded.items():
+        q(query, query_id=query_ids[event], settings=settings)
+    # Spills, then fails with "Too many grace hash join buckets", so it is not waited on
     q(
         "SELECT * FROM system.numbers as t1 JOIN system.numbers as t2 USING (number)",
         settings=settings,
     )
 
-    # Wait a bit to make sure the temporary data is written to disk
-    time.sleep(5)
+    # Wait until each never-ending query has written temporary data to disk
+    for event, query_id in query_ids.items():
+        assert_eq_with_retry(
+            node,
+            f"SELECT ProfileEvents['{event}'] > 0 FROM system.processes WHERE query_id = '{query_id}'",
+            "1",
+            retry_count=100,
+            sleep_time=0.1,
+        )
 
-    # Hard restart the node
-    node.restart_clickhouse(kill=True)
-    path_to_data = "/var/lib/clickhouse/"
+    def temporary_files():
+        return set(node.exec_in_container(["ls", "-1", "/var/lib/clickhouse/tmp/"]).split())
 
-    # Check that there are no temporary files left.
-    result = node.exec_in_container(["bash", "-c", f"ls -1 {path_to_data}tmp/"])
-    assert result == ""
+    # Hard kill the node and record the temporary files it left behind
+    node.stop_clickhouse(kill=True)
+    leftovers = temporary_files()
+    assert leftovers, "The killed server left no temporary files"
+
+    node.start_clickhouse()
+
+    # The restarted server can already have temporary files of its own (e.g. a vertical merge)
+    survivors = temporary_files() & leftovers
+    assert not survivors, f"Temporary files survived the restart: {sorted(survivors)}"
 
 
 def test_set_cancellation_releases_temporary_data(start_cluster):
