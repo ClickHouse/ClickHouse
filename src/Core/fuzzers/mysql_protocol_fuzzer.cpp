@@ -90,6 +90,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                     readStringUntilEOF(database, limited_payload);
                     break;
                 }
+                case Generic::COM_QUERY:
+                case Generic::COM_STMT_PREPARE:
+                {
+                    /// The statement is the rest of the payload, without the limit of the other commands.
+                    String statement;
+                    readStringUntilEOF(statement, payload);
+                    break;
+                }
                 case Generic::COM_FIELD_LIST:
                 {
                     ProtocolText::ComFieldList packet;

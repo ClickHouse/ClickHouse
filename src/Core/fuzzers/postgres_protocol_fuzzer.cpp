@@ -120,6 +120,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                     case FrontMessageType::SYNC:
                         std::ignore = transport.receive<SyncQuery>();
                         break;
+                    case FrontMessageType::COPY_DATA:
+                        /// The same check of the frame length as `CopyInDataReadBuffer` of the handler, which
+                        /// gives the bytes of the frame to the format of the `COPY` query.
+                        transport.dropMessage();
+                        break;
                     case FrontMessageType::COPY_COMPLETION:
                         std::ignore = transport.receive<CopyDone>();
                         break;
