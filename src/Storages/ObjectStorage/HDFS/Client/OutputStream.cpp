@@ -470,7 +470,37 @@ public:
             client->stopLeaseRenewal();
     }
 
+    void write(const char * data, size_t size) final { run([&] { writeImpl(data, size); }); }
+    void sync() final { run([&] { syncImpl(); }); }
+    void close() final
+    {
+        if (!finished)
+            run([&] { closeImpl(); });
+    }
+
 protected:
+    virtual void writeImpl(const char * data, size_t size) = 0;
+    virtual void syncImpl() = 0;
+    virtual void closeImpl() = 0;
+
+    /// After an error, the state of the pipelines is unknown, so the stream cannot be used, the same as with libhdfs3:
+    /// the file is left incomplete, and the namenode closes it after the lease expires.
+    template <typename F>
+    void run(F && operation)
+    {
+        if (failed)
+            throw Exception(ErrorCodes::HDFS_ERROR, "Cannot use the stream of the HDFS file {} after a failed write", path);
+        try
+        {
+            operation();
+        }
+        catch (...)
+        {
+            failed = true;
+            throw;
+        }
+    }
+
     PipelineContext getPipelineContext(bool recover)
     {
         return PipelineContext{*client, path, file_id, replication, next_seqno, recover};
@@ -524,6 +554,7 @@ protected:
     std::optional<ExtendedBlock> previous;
     Int64 next_seqno = 0;
     bool finished = false;
+    bool failed = false;
     LoggerPtr log;
 };
 
@@ -542,7 +573,7 @@ public:
         }
     }
 
-    void write(const char * data, size_t size) override
+    void writeImpl(const char * data, size_t size) override
     {
         while (size)
         {
@@ -560,16 +591,14 @@ public:
         }
     }
 
-    void sync() override
+    void syncImpl() override
     {
         if (pipeline)
             pipeline->flush();
     }
 
-    void close() override
+    void closeImpl() override
     {
-        if (finished)
-            return;
         if (pipeline)
         {
             previous = pipeline->close();
@@ -636,7 +665,7 @@ public:
                 cell_size, policy.name, client->getSettings().chunk_size);
     }
 
-    void write(const char * data, size_t size) override
+    void writeImpl(const char * data, size_t size) override
     {
         while (size)
         {
@@ -659,12 +688,10 @@ public:
     }
 
     /// The same as in Hadoop and libhdfs3: the erasure-coded files do not support flushing.
-    void sync() override {}
+    void syncImpl() override {}
 
-    void close() override
+    void closeImpl() override
     {
-        if (finished)
-            return;
         if (group)
             finishGroup();
         complete();

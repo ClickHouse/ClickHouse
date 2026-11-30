@@ -20,7 +20,11 @@ static constexpr auto NAMENODE_PROTOCOL = "org.apache.hadoop.hdfs.protocol.Clien
 
 std::pair<String, UInt16> parseHostAndPort(const String & address)
 {
-    return parseAddress(address, /* default_port= */ 0);
+    auto [host, port] = parseAddress(address, /* default_port= */ 0);
+    /// `parseAddress` keeps the brackets of an IPv6 address.
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+        host = host.substr(1, host.size() - 2);
+    return {host, port};
 }
 
 NameNode::NameNode(const VectorWithMemoryTracking<String> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_)
