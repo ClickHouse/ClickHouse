@@ -40,7 +40,10 @@ protected:
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(
+        const typename ColumnVector<UInt64>::Container & data,
+        size_t input_rows_count,
+        const std::function<void()> & check_cancellation) const override
     {
         auto result_strings_column = ColumnString::create();
         auto result_offsets_column = ColumnArray::ColumnOffsets::create();
@@ -51,7 +54,7 @@ protected:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            StringViews res = implCached(data[i]);
+            StringViews res = implCached(data[i], check_cancellation);
             for (auto & r : res)
                 result_strings.insertData(r.data(), r.size());
             current_offset += res.size();
