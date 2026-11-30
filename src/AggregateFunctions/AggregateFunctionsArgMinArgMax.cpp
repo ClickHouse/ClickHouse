@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 
 
@@ -34,9 +35,9 @@ private:
 
 public:
     ResultType & result() { return result_data; }
-    const ResultType & result() const { return result_data; }
+    [[nodiscard]] const ResultType & result() const { return result_data; }
     ValueType & value() { return value_data; }
-    const ValueType & value() const { return value_data; }
+    [[nodiscard]] const ValueType & value() const { return value_data; }
 
     AggregateFunctionArgMinMaxData() = default;
     explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
@@ -59,9 +60,9 @@ private:
 
 public:
     SingleValueDataBase & result() { return result_data.get(); }
-    const SingleValueDataBase & result() const { return result_data.get(); }
+    [[nodiscard]] const SingleValueDataBase & result() const { return result_data.get(); }
     ValueType & value() { return value_data; }
-    const ValueType & value() const { return value_data; }
+    [[nodiscard]] const ValueType & value() const { return value_data; }
 
     [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
@@ -85,6 +86,42 @@ public:
 static_assert(
     sizeof(AggregateFunctionArgMinMaxDataGeneric<Int8>) <= 2 * SingleValueDataBase::MAX_STORAGE_SIZE,
     "Incorrect size of AggregateFunctionArgMinMaxData struct");
+
+/// The validation and throw paths are outlined into non-template functions: they would otherwise
+/// be duplicated (together with the exception-message formatting) into the constructor and
+/// `deserialize` of every one of the hundreds of template instantiations below.
+NO_INLINE void validateArgMinMaxValueType(const DataTypePtr & type_val, const String & function_name)
+{
+    if (!type_val->isComparable())
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Illegal type {} of second argument of aggregate function {} because the values of that data type are not comparable",
+            type_val->getName(),
+            function_name);
+
+    auto check_not_dynamic_or_variant = [&](const IDataType & type)
+    {
+        if (isDynamic(type) || isVariant(type))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument of aggregate function {} because the values of that data type can contain values with "
+                "different data types. Consider using typed subcolumns or cast column to a specific data type{}",
+                type_val->getName(),
+                function_name,
+                getNumericVariantSupertypeHint(type.getPtr()));
+    };
+    forEachInTypeTree(*type_val, check_not_dynamic_or_variant);
+}
+
+[[noreturn]] NO_INLINE void throwArgMinMaxInvalidDeserializedState(const String & function_name, bool has_value, bool has_result)
+{
+    throw Exception(
+        ErrorCodes::INCORRECT_DATA,
+        "Invalid state of the aggregate function {}: has_value ({}) != has_result ({})",
+        function_name,
+        has_value,
+        has_result);
+}
 
 /// Returns the first arg value found for the minimum/maximum value. Example: argMin(arg, value).
 /// When return_both is true, returns tuple (arg, value). Example: argAndMin(arg, value).
@@ -113,26 +150,7 @@ public:
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
     {
-        if (!type_val->isComparable())
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of second argument of aggregate function {} because the values of that data type are not comparable",
-                type_val->getName(),
-                getName());
-
-        auto check_not_dynamic_or_variant = [&](const IDataType & type)
-        {
-            if (isDynamic(type) || isVariant(type))
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of argument of aggregate function {} because the values of that data type can contain values with "
-                    "different data types. Consider using typed subcolumns or cast column to a specific data type{}",
-                    this->type_val->getName(),
-                    getName(),
-                    getNumericVariantSupertypeHint(type.getPtr()));
-        };
-        check_not_dynamic_or_variant(*this->type_val);
-        this->type_val->forEachChild(check_not_dynamic_or_variant);
+        validateArgMinMaxValueType(type_val, getName());
     }
 
     static DataTypePtr createResultType(const DataTypes & argument_types_, bool return_both_)
@@ -147,7 +165,7 @@ public:
 
     /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
     /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    DataTypePtr getNormalizedStateType() const override
+    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         DataTypes normalized_argument_types;
         normalized_argument_types.reserve(this->argument_types.size());
@@ -161,7 +179,7 @@ public:
         new (place) Data(data_type_res);
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if (return_both)
         {
@@ -282,15 +300,10 @@ public:
         this->data(place).result().read(buf, *serialization_res, data_type_res, arena);
         this->data(place).value().read(buf, *serialization_val, data_type_val, arena);
         if (unlikely(this->data(place).value().has() != this->data(place).result().has()))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Invalid state of the aggregate function {}: has_value ({}) != has_result ({})",
-                getName(),
-                this->data(place).value().has(),
-                this->data(place).result().has());
+            throwArgMinMaxInvalidDeserializedState(getName(), this->data(place).value().has(), this->data(place).result().has());
     }
 
-    bool allocatesMemoryInArena() const override
+    [[nodiscard]] bool allocatesMemoryInArena() const override
     {
         return Data::allocatesMemoryInArena(result_type_index);
     }
@@ -459,11 +472,11 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
 void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory);
 void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory)
 {
-    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true};
+    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst};
 
     FunctionDocumentation::Description description_argMin = R"(
 Calculates the `arg` value for a minimum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
@@ -543,7 +556,7 @@ SELECT argMin(a, (b, a)), min(tuple(b, a)) FROM test;
 
     FunctionDocumentation::Description description_argMax = R"(
 Calculates the `arg` value for a maximum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
@@ -627,11 +640,11 @@ SELECT argMax(a, (b,a)) FROM test;
     FunctionDocumentation::Description description_argAndMin = R"(
 Calculates the `arg` and `val` value for a minimum `val` value.
 If there are multiple rows with equal `val` being the minimum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
-:::note
+<Note>
 The only difference with `argMin` is that `argAndMin` returns both argument and value.
-:::
+</Note>
 
 **See also**
 
@@ -713,11 +726,11 @@ SELECT argAndMin(a, (b, a)), min(tuple(b, a)) FROM test;
     FunctionDocumentation::Description description_argAndMax = R"(
 Calculates the `arg` and `val` value for a maximum `val` value.
 If there are multiple rows with equal `val` being the maximum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
-:::note
+<Note>
 The only difference with `argMax` is that `argAndMax` returns both argument and value.
-:::
+</Note>
 
 **See also**
 

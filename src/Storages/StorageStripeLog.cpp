@@ -1,11 +1,15 @@
+#include <Formats/FormatSettings.h>
 #include <sys/types.h>
 
 #include <optional>
 
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FailPoint.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Common/saturatedDuration.h>
 
 #include <Core/Settings.h>
 
@@ -114,6 +118,7 @@ public:
 protected:
     Chunk generate() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSource::generate");
         Columns result_columns;
         result_columns.reserve(getPort().getHeader().columns());
         fillPhysicalColumns(result_columns);
@@ -151,7 +156,11 @@ private:
             started = true;
 
             String data_file_path = storage->table_path + "data.bin";
-            data_in.emplace(storage->disk->readFile(data_file_path, read_settings.adjustBufferSize(file_size)));
+            /// `allow_different_codecs = true`: the data file is append-only, so blocks written by
+            /// different inserts may use different codecs - in particular after a server upgrade that
+            /// changes the default compression codec (e.g. `LZ4` -> `ZSTD`). Each compressed block is
+            /// self-describing (the codec method byte is in its header), so a mixed-codec stream is valid.
+            data_in.emplace(storage->disk->readFile(data_file_path, read_settings.adjustBufferSize(file_size)), /* allow_different_codecs = */ true);
 
             /// Limit reads to the file size that was snapshotted under the read lock.
             /// The file may have grown since (due to concurrent inserts after lock release),
@@ -224,11 +233,18 @@ public:
 
     ~StripeLogSink() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSink::~StripeLogSink");
         try
         {
             if (!done)
             {
                 /// Rollback partial writes.
+                /// It must not be interrupted by the memory limit: otherwise the table is left with
+                /// unsaved indices in memory, which are written by the next `INSERT`.
+                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+                /// Remove excessive indices first: it cannot fail, unlike the truncation of files below.
+                storage.removeUnsavedIndices(lock);
 
                 /// No more writing.
                 data_out->cancel();
@@ -239,9 +255,6 @@ public:
 
                 /// Truncate files to the older sizes.
                 storage.file_checker.repair();
-
-                /// Remove excessive indices.
-                storage.removeUnsavedIndices(lock);
             }
         }
         catch (...)
@@ -257,6 +270,7 @@ public:
 
     void onFinish() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSink::onFinish");
         if (done)
             return;
 
@@ -370,11 +384,12 @@ static std::chrono::seconds getLockTimeout(ContextPtr local_context)
     Int64 lock_timeout = settings[Setting::lock_acquire_timeout].totalSeconds();
     if (settings[Setting::max_execution_time].totalSeconds() != 0 && settings[Setting::max_execution_time].totalSeconds() < lock_timeout)
         lock_timeout = settings[Setting::max_execution_time].totalSeconds();
-    return std::chrono::seconds{lock_timeout};
+    return saturatedSeconds(lock_timeout);
 }
 
 size_t StorageStripeLog::getMaxReadStreams(size_t num_streams, ContextPtr local_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::getMaxReadStreams");
     const auto lock_timeout = getLockTimeout(local_context);
     loadIndices(lock_timeout);
 
@@ -402,6 +417,7 @@ Pipe StorageStripeLog::read(
     const size_t /*max_block_size*/,
     size_t num_streams)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::read");
     storage_snapshot->check(column_names);
 
     auto lock_timeout = getLockTimeout(local_context);
@@ -450,6 +466,7 @@ Pipe StorageStripeLog::read(
 
 SinkToStoragePtr StorageStripeLog::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::write");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -471,11 +488,13 @@ IStorage::DataValidationTasksPtr StorageStripeLog::getCheckTaskList(
 
 std::optional<CheckResult> StorageStripeLog::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::checkDataNext");
     return file_checker.checkNextEntry(assert_cast<DataValidationTasks *>(check_task_list.get())->file_checker_tasks);
 }
 
 void StorageStripeLog::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::truncate");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -521,7 +540,9 @@ void StorageStripeLog::loadIndices(const WriteLock & lock /* already locked excl
 
     if (disk->existsFile(index_file_path))
     {
-        CompressedReadBufferFromFile index_in(disk->readFile(index_file_path, getContext()->getReadSettings().adjustBufferSize(4096)));
+        /// `allow_different_codecs = true`: the index file is append-only and may mix codecs across
+        /// inserts (e.g. after a server upgrade that changes the default compression codec).
+        CompressedReadBufferFromFile index_in(disk->readFile(index_file_path, getContext()->getReadSettings().adjustBufferSize(4096)), /* allow_different_codecs = */ true);
         indices.read(index_in);
     }
 
@@ -622,6 +643,7 @@ std::optional<UInt64> StorageStripeLog::totalBytes(ContextPtr) const
 
 void StorageStripeLog::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::backupData");
     auto lock_timeout = getLockTimeout(backup_entries_collector.getContext());
 
     loadIndices(lock_timeout);
@@ -703,6 +725,7 @@ void StorageStripeLog::restoreDataFromBackup(RestorerFromBackup & restorer, cons
 
 void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -735,7 +758,9 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", index_path_in_backup);
 
             auto index_in = backup->readFile(index_path_in_backup);
-            CompressedReadBuffer index_compressed_in{*index_in};
+            /// `allow_different_codecs = true`: the backed-up index may mix codecs across inserts
+            /// (e.g. if it was written across a server upgrade that changed the default codec).
+            CompressedReadBuffer index_compressed_in{*index_in, /* allow_different_codecs = */ true};
             extra_indices.read(index_compressed_in);
 
             /// Adjust the offsets.
@@ -768,16 +793,21 @@ void registerStorageStripeLog(StorageFactory & factory)
     StorageFactory::StorageFeatures features{
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
+        .stores_data_on_disk = true,
+        .supports_temporary = true,
     };
 
     factory.registerStorage("StripeLog", [](const StorageFactory::Arguments & args)
     {
+        auto component_guard = Coordination::setCurrentComponent("registerStorageStripeLog");
+        checkStorageSettingNames(args);
+
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
                 args.engine_name, args.engine_args.size());
 
         String disk_name = getDiskName(*args.storage_def, args.getContext());
-        DiskPtr disk = args.getContext()->getDisk(disk_name);
+        DiskPtr disk = args.getDisk(disk_name);
 
         return std::make_shared<StorageStripeLog>(
             disk,
@@ -788,10 +818,8 @@ void registerStorageStripeLog(StorageFactory & factory)
             args.comment,
             args.mode,
             args.getContext());
-    }, features, Documentation{
+    }, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # StripeLog table engine
 
 <CloudNotSupportedBadge/>
