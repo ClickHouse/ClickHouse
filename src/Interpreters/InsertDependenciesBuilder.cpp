@@ -1268,7 +1268,7 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
     ///     we will connect processors created in first chain using the input and output port
     ///     of shrink and expand processors.
     /// We can create the chains only after processing all other chains because all ports need to be connected.
-    std::vector<std::pair<std::list<ProcessorPtr>, QueryPlanResourceHolder>> result_data;
+    std::vector<std::pair<Processors, QueryPlanResourceHolder>> result_data;
     result_data.reserve(insert_chains.size());
 
     for (auto && [chain, squashing_processors_for_chain] : std::views::zip(insert_chains, squashing_processor_maps))
@@ -1279,7 +1279,7 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
         for (const auto & [view_id, apply_squashing_processors] : squashing_processors_for_chain)
         {
             auto & squashing_context = views_to_squashing_context.at(view_id);
-            std::list<ProcessorPtr> squashing_processors_list;
+            Processors squashing_processors_list;
             /// First time we saw this destination table.
             /// Add required processors, connect it and store it's output and input port iterator so other
             /// chains with the same destination table can use it.
@@ -1423,6 +1423,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     const auto & metadata = metadata_snapshots.at(current);
     auto parent_select_context = select_contexts.at(path.parent(2));
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
+    /// The view query is stored SQL: read table names in it as written.
+    select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
     // Processing of blocks for MVs is done block by block, and there will
@@ -2016,7 +2018,7 @@ Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) con
     auto out = copying_data->getOutputs().begin();
     auto in = finalizing_views->getInputs().begin();
 
-    std::list<ProcessorPtr> processors;
+    Processors processors;
     QueryPlanResourceHolder resources;
     for (auto & chain : view_chains)
     {
