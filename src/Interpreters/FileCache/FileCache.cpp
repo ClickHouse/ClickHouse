@@ -448,7 +448,9 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     /// The jobs are added here because `initializeImpl` is retried after a failure, and a job must be added only once.
     main_priority->registerMaintenanceJobs(maintenance_task, priority_settings);
     if (client_tracking_possible)
-        maintenance_task.addJob("evict idle clients", [this](MaintenanceTimePoint now) { return evictIdleClientsIfDue(now); });
+        maintenance_task.addJob(
+            "evict idle clients",
+            [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { evictIdleClientsIfDue(now, next_due_time); });
 
     CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
@@ -1870,15 +1872,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     assertCacheCorrectness();
 }
 
-FileCache::MaintenanceTimePoint FileCache::evictIdleClientsIfDue(MaintenanceTimePoint now)
+void FileCache::evictIdleClientsIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
 {
-    if (shutdown)
-        return FileCacheMaintenanceTask::never;
-
     /// A zero TTL disables the eviction. The TTL can be changed at runtime, see `applySettingsIfPossible`.
     const auto ttl_sec = idle_client_ttl_sec.load();
-    if (ttl_sec == 0)
-        return FileCacheMaintenanceTask::never;
+    if (shutdown || ttl_sec == 0)
+    {
+        next_due_time = FileCacheMaintenanceTask::never;
+        return;
+    }
 
     const auto configured_check_interval_sec = idle_client_check_interval_sec.load();
     const std::chrono::seconds check_interval(
@@ -1886,19 +1888,14 @@ FileCache::MaintenanceTimePoint FileCache::evictIdleClientsIfDue(MaintenanceTime
 
     const bool evicted_before = last_idle_eviction_time != MaintenanceTimePoint{};
     if (evicted_before && now - last_idle_eviction_time < check_interval)
-        return last_idle_eviction_time + check_interval;
+    {
+        next_due_time = last_idle_eviction_time + check_interval;
+        return;
+    }
 
     last_idle_eviction_time = now;
-    try
-    {
-        evictIdleClients(std::chrono::seconds(ttl_sec));
-    }
-    catch (...)
-    {
-        /// A failed eviction is retried after `check_interval`, not at once.
-        tryLogCurrentException(log, "Failed to evict idle clients");
-    }
-    return now + check_interval;
+    next_due_time = now + check_interval;
+    evictIdleClients(std::chrono::seconds(ttl_sec));
 }
 
 void FileCache::evictIdleClients(std::chrono::seconds ttl)

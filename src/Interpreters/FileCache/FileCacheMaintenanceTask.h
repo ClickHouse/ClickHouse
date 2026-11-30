@@ -21,9 +21,9 @@ public:
     /// Returned by a job which has nothing to do until somebody calls `wake`.
     static constexpr TimePoint never = TimePoint::max();
 
-    /// A job does its work if it is due at `now` and returns the time when it is next due; a time not after `now`
-    /// asks for another run at once. A job must catch its own exceptions: a job which throws returns no due time.
-    using Job = std::function<TimePoint(TimePoint now)>;
+    /// A job does its work if it is due at `now`. `next_due_time` holds the time which the job set last; the job sets
+    /// it before any work which can throw, so that a job which throws runs again at that time. Not after `now` means at once.
+    using Job = std::function<void(TimePoint now, TimePoint & next_due_time)>;
 
     /// Creates the task in `pool`, deactivated until `start`.
     FileCacheMaintenanceTask(BackgroundSchedulePool & pool, String log_name_);
@@ -45,7 +45,7 @@ private:
     {
         String name;
         Job job;
-        /// The time which the job returned last. The first run calls every job.
+        /// The time which the job set last. The first run calls every job.
         TimePoint next_due_time{};
     };
 

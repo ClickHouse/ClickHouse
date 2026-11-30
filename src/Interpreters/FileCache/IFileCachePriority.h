@@ -547,10 +547,7 @@ private:
 
     /// Cleans up invalidated entries once the threshold or the interval is reached, and after a full batch until
     /// a batch is not full. A job of the maintenance task.
-    MaintenanceTimePoint cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now);
-
-    /// Used only in the top-level priority of a cache.
-    MaintenanceTimePoint next_invalidated_entries_cleanup_time;
+    void cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

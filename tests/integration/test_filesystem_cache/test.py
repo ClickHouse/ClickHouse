@@ -2125,6 +2125,9 @@ cache_dynamic_settings_config = """
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
+                <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
+                <invalidated_entries_cleanup_interval_ms>{invalidated_entries_cleanup_interval_ms}</invalidated_entries_cleanup_interval_ms>
+                <invalidated_entries_cleanup_remove_batch>{invalidated_entries_cleanup_remove_batch}</invalidated_entries_cleanup_remove_batch>
                 <path>./cache_dynamic_reload/</path>
             </cache_dynamic_resize>
             <cache_dynamic_resize_disabled>
@@ -2156,6 +2159,9 @@ DYNAMIC_SETTINGS_BASELINE = {
     "idle_client_check_interval_sec": 0,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
+    "invalidated_entries_cleanup_threshold": 1000,
+    "invalidated_entries_cleanup_interval_ms": 10000,
+    "invalidated_entries_cleanup_remove_batch": 250,
 }
 
 DYNAMIC_SETTINGS_CHANGED = {
@@ -2168,6 +2174,9 @@ DYNAMIC_SETTINGS_CHANGED = {
     "idle_client_check_interval_sec": 7,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
+    "invalidated_entries_cleanup_threshold": 500,
+    "invalidated_entries_cleanup_interval_ms": 20000,
+    "invalidated_entries_cleanup_remove_batch": 7,
 }
 
 
@@ -2210,6 +2219,13 @@ def test_dynamic_settings_apply(cluster):
                 f" from {before[setting]} to {after[setting]}"
             )
             assert node.contains_in_log(message), message
+        message = (
+            f"FileCache({cache_name}): Changed the cleanup of invalidated entries:"
+            f" threshold {after['invalidated_entries_cleanup_threshold']},"
+            f" interval_ms {after['invalidated_entries_cleanup_interval_ms']},"
+            f" remove_batch {after['invalidated_entries_cleanup_remove_batch']}"
+        )
+        assert node.contains_in_log(message), message
 
     def assert_applied(settings):
         columns = ", ".join(settings)

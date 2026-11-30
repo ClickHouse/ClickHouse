@@ -31,11 +31,9 @@ IFileCachePriority::IFileCachePriority(QueueType queue_type_, size_t max_size_, 
 void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
 {
     setMaintenanceTask(task, settings);
-    /// The first interval is counted from now. A zero time point would make the first run clean up at once.
-    next_invalidated_entries_cleanup_time
-        = FileCacheMaintenanceTask::Clock::now() + settings.invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
     task.addJob(
-        "clean up invalidated entries", [this](MaintenanceTimePoint now) { return cleanUpInvalidatedEntriesIfDue(now); });
+        "clean up invalidated entries",
+        [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { cleanUpInvalidatedEntriesIfDue(now, next_due_time); });
 }
 
 void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
@@ -44,30 +42,22 @@ void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, con
     maintenance_task = &task;
 }
 
-IFileCachePriority::MaintenanceTimePoint IFileCachePriority::cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now)
+void IFileCachePriority::cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
 {
     const auto interval = priority_settings->invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
     const auto max_batch = priority_settings->invalidated_entries_cleanup_max_batch.load(std::memory_order_relaxed);
     if (getInvalidatedEntriesCountApprox() < priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed)
-        && now < next_invalidated_entries_cleanup_time)
-        return next_invalidated_entries_cleanup_time;
+        && now < next_due_time)
+        return;
 
+    next_due_time = now + interval;
     Stopwatch watch;
-    size_t removed_entries = 0;
-    try
-    {
-        removed_entries = removeInvalidatedEntries(max_batch);
-    }
-    catch (...)
-    {
-        /// A failed cleanup is retried after the interval, not at once.
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-    }
+    const size_t removed_entries = removeInvalidatedEntries(max_batch);
     ProfileEvents::increment(ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());
 
     /// A full batch likely means that there is more to remove.
-    next_invalidated_entries_cleanup_time = removed_entries == max_batch ? now : now + interval;
-    return next_invalidated_entries_cleanup_time;
+    if (removed_entries == max_batch)
+        next_due_time = now;
 }
 
 IFileCachePriority::Entry::Entry(

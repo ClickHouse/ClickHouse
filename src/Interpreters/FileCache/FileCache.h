@@ -275,7 +275,7 @@ private:
     using MaintenanceTimePoint = FileCacheMaintenanceTask::TimePoint;
 
     /// Evicts idle clients once per check interval. A job of `maintenance_task`, see `FileCacheMaintenanceTask::Job`.
-    MaintenanceTimePoint evictIdleClientsIfDue(MaintenanceTimePoint now);
+    void evictIdleClientsIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
 
     /// Removes the cache of every client which was not accessed for `ttl`.
     void evictIdleClients(std::chrono::seconds ttl);

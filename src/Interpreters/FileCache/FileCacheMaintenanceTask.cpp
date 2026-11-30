@@ -91,13 +91,14 @@ FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint 
         {
             try
             {
-                named_job.next_due_time = named_job.job(now);
+                named_job.job(now, named_job.next_due_time);
             }
             catch (...)
             {
-                /// A job must not throw, see `Job`. The failure is logged here so that the remaining jobs still run.
                 tryLogCurrentException(log_name.c_str(), fmt::format("Job `{}` failed", named_job.name));
-                named_job.next_due_time = never;
+                /// A job which threw before it set its next due time is not called again at once, only on the next `wake`.
+                if (named_job.next_due_time <= now)
+                    named_job.next_due_time = never;
             }
         }
         earliest_next_due_time = std::min(earliest_next_due_time, named_job.next_due_time);
