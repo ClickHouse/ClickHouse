@@ -3602,11 +3602,12 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /// place of a `_database`/`_table` column of the child.
     if (common_processed_stage == QueryProcessingStage::FetchColumns)
     {
-        /// The expressions of the `ALIAS` columns read the columns of the child by their names, but a child
-        /// that plans the read itself (`Distributed`) names them by the column identifiers of its own
-        /// planner (`__table1.x`), even at `FetchColumns`. Give such columns the names they were requested
-        /// under, so the expressions find their inputs.
-        if (!aliases.empty())
+        /// A child that plans the read itself (`Distributed`) names the columns by the column identifiers of
+        /// its own planner (`__table1.x`), even at `FetchColumns`. Give such columns the names they were
+        /// requested under, so the expressions of the `ALIAS` columns find their inputs, and so the
+        /// reconciliation with the common header below matches them by name: when the child lacks some
+        /// other requested column, its header is narrower than the common one, matching by position is
+        /// impossible, and an unmatched column would be filled with the default value of its type.
         {
             /// The column identifier contains the name of the column as the planner renders it, i.e. quoted
             /// if needed (`__table1.\`a.k\`` for a subcolumn `a.k`), so the names are matched in that form.
