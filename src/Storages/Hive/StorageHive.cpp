@@ -25,6 +25,7 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
@@ -111,6 +112,9 @@ public:
         std::string table_name;
         HiveFilesWithSkipSplits hive_files;
         NamesAndTypesList partition_name_types;
+        /// The sets of the defaults that read a table (`x IN table`), shared by all the files and streams of the read,
+        /// so that they are built once.
+        DefaultExpressionsSetsPtr default_expressions_sets;
 
         std::atomic<size_t> next_uri_to_read = 0;
     };
@@ -297,7 +301,10 @@ public:
                 {
                     pipe.addSimpleTransform([&](const SharedHeader & header)
                     {
-                        return std::make_shared<AddingDefaultsTransform>(header, columns_description, *input_format, context);
+                        return std::make_shared<AddingDefaultsTransform>(
+                            header, columns_description, *input_format, context,
+                            /*extra_inputs_=*/ NamesAndTypesList{}, /*get_extra_inputs_=*/ AddingDefaultsTransform::GetExtraInputs{},
+                            source_info->default_expressions_sets);
                     });
                 }
                 pipeline = std::make_unique<QueryPipeline>(std::move(pipe));
@@ -963,6 +970,7 @@ void ReadFromHive::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     }
 
     sources_info->hive_files = std::move(*hive_files);
+    sources_info->default_expressions_sets = shared_default_expressions_sets ? shared_default_expressions_sets : createDefaultExpressionsSets();
     num_streams = std::min(num_streams, sources_info->hive_files.size());
 
     Pipes pipes;

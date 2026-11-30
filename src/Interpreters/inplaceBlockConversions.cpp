@@ -518,8 +518,9 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
 
     if (tables_reading == TablesReading::Skip)
     {
+        /// A table with `ENGINE = Set` is read too when the actions are executed, even though its set is ready.
         if (has_unbuilt_sets)
-            *has_unbuilt_sets = prepared_sets.hasSubqueries();
+            *has_unbuilt_sets = reads_tables;
     }
     else if (reused_sets)
     {

@@ -4166,6 +4166,7 @@ public:
                     {
                         return std::make_shared<AddingDefaultsTransform>(
                             block_header, info.columns_description, *input_format, getContext(),
+                            /*extra_inputs_=*/ NamesAndTypesList{}, /*get_extra_inputs_=*/ AddingDefaultsTransform::GetExtraInputs{},
                             parser_shared_resources->default_expressions_sets);
                     });
                 }
