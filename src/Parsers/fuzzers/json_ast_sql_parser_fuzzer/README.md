@@ -373,7 +373,7 @@ stored in S3 before every fuzzing session and uploads the merged corpus afterwar
 
 ## Continuous integration {#continuous-integration}
 
-Both targets end in `_fuzzer`, so the `fuzzers` CMake target of the `Build (amd_fuzzers)` job
+Both targets end in `_fuzzer`, so the `fuzzers` CMake target of the fuzzers build job (`Build (arm_fuzzers)` today)
 (ASan, `ENABLE_FUZZING=1`, `ENABLE_PROTOBUF=1`) bundles them with the other libFuzzer targets, and
 the `NightlyFuzzers` workflow (`ci/workflows/nightly_fuzzers.py`, job `libFuzzer tests`,
 `ci/jobs/libfuzzer_test_check.py`) runs every bundled target for five hours each night; a separate
