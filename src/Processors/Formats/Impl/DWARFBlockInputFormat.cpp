@@ -984,11 +984,18 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
                 break;
             case COL_UNIT_NAME:
             {
+                /// Dictionary index 0 is the type default; reuse it for an empty name, so that
+                /// `isDefaultAt` stays correct and the dictionary has no duplicate entries.
                 auto dict = ColumnString::create();
                 dict->insertDefault();
-                dict->insertData(unit.unit_name.data(), unit.unit_name.size());
+                UInt8 value_index = 0;
+                if (!unit.unit_name.empty())
+                {
+                    dict->insertData(unit.unit_name.data(), unit.unit_name.size());
+                    value_index = 1;
+                }
                 auto index = ColumnVector<UInt8>::create();
-                index->insert(1);
+                index->insertValue(value_index);
                 auto indices = index->replicate({num_rows});
                 cols.push_back(ColumnLowCardinality::create(
                     ColumnUnique<ColumnString>::create(std::move(dict), /*is_nullable*/ false), indices, /*is_shared*/ false));
@@ -998,9 +1005,14 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
             {
                 auto dict = ColumnVector<UInt64>::create();
                 dict->insertDefault();
-                dict->insertValue(unit.unit_offset);
+                UInt8 value_index = 0;
+                if (unit.unit_offset != 0)
+                {
+                    dict->insertValue(unit.unit_offset);
+                    value_index = 1;
+                }
                 auto index = ColumnVector<UInt8>::create();
-                index->insert(1);
+                index->insertValue(value_index);
                 auto indices = index->replicate({num_rows});
                 cols.push_back(ColumnLowCardinality::create(
                     ColumnUnique<ColumnVector<UInt64>>::create(std::move(dict), /*is_nullable*/ false), indices, /*is_shared*/ false));
