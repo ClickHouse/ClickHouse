@@ -750,22 +750,34 @@ bool commitMetadataFile(
     /// The commit succeeded, so its files stay referenced even if advancing the version hint throws.
     commit_outcome_unknown = true;
     /// The version hint is not a part of the commit: if writing it fails, the next writer advances it.
-    if (!catalog_writes_metadata_file
-        && !tryWriteVersionHintFile(
-            resolver,
-            metadata_file_info,
-            version_hint_path,
-            object_storage,
-            context,
-            create_version_hint,
-            /* assert_version_exactly */ false))
+    if (!catalog_writes_metadata_file)
     {
-        LOG_WARNING(
-            log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-            "until the next commit",
-            metadata_file_info.path,
-            metadata_file_info.version);
+        bool version_hint_advanced = false;
+        String version_hint_error;
+        try
+        {
+            version_hint_advanced = tryWriteVersionHintFile(
+                resolver,
+                metadata_file_info,
+                version_hint_path,
+                object_storage,
+                context,
+                create_version_hint,
+                /* assert_version_exactly */ false);
+        }
+        catch (...)
+        {
+            version_hint_error = ". " + getCurrentExceptionMessage(/* with_stacktrace */ false);
+        }
+
+        if (!version_hint_advanced)
+            LOG_WARNING(
+                log,
+                "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
+                "until the next commit{}",
+                metadata_file_info.path,
+                metadata_file_info.version,
+                version_hint_error);
     }
     commit_outcome_unknown = false;
     LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
