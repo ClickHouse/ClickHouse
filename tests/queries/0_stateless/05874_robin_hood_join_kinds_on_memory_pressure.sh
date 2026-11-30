@@ -46,7 +46,8 @@ with_spill_threshold()
     # bytes of the join when they fit in memory.
     local expected full
     expected=$($CLICKHOUSE_CLIENT --query "$query SETTINGS $SETTINGS$extra, enable_robin_hood_hash_for_joins = 1,
-        max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/${label}.log")
+        max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/${label}.log") \
+        || cat "$CLICKHOUSE_TMP/${label}.log" >&2
     full=$(grep -oE 'All blocks fit in memory \([0-9]+ bytes' "$CLICKHOUSE_TMP/${label}.log" | grep -oE '[0-9]+' | head -n 1)
     local result
     result=$($CLICKHOUSE_CLIENT --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_${label}" --query "$query SETTINGS $SETTINGS$extra,

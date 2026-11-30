@@ -33,7 +33,8 @@ SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', paral
 
 # `SpillingHashJoin` logs the bytes of the join when they fit in memory.
 EXPECTED=$($CLICKHOUSE_CLIENT --query "$QUERY SETTINGS $SETTINGS, enable_robin_hood_hash_for_joins = 1,
-    max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/full.log")
+    max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/full.log") \
+    || cat "$CLICKHOUSE_TMP/full.log" >&2
 echo "result: $EXPECTED"
 FULL=$(grep -oE 'All blocks fit in memory \([0-9]+ bytes' "$CLICKHOUSE_TMP/full.log" | grep -oE '[0-9]+' | head -n 1)
 # Before a block, the join spills once its bytes reach half of the threshold, here 0.93 of the bytes it ends with.
@@ -60,7 +61,8 @@ LAST_BLOCK_QUERY="SELECT count(), sum(r.v), sum(length(r.s)) FROM (SELECT intHas
     INNER JOIN right_blocks AS r ON l.k = r.k"
 LAST_BLOCK_SETTINGS="$SETTINGS, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0"
 LAST_BLOCK_EXPECTED=$($CLICKHOUSE_CLIENT --query "$LAST_BLOCK_QUERY SETTINGS $LAST_BLOCK_SETTINGS, enable_robin_hood_hash_for_joins = 1,
-    max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/last_block_full.log")
+    max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/last_block_full.log") \
+    || cat "$CLICKHOUSE_TMP/last_block_full.log" >&2
 FULL=$(grep -oE 'All blocks fit in memory \([0-9]+ bytes' "$CLICKHOUSE_TMP/last_block_full.log" | grep -oE '[0-9]+' | head -n 1)
 # Halving frees about 11% of the bytes of the join.
 for mode in 1 0
