@@ -141,6 +141,13 @@ namespace
 #define LIST_OF_SERVER_SETTINGS_WITHOUT_PATH(DECLARE, DECLARE_WITH_ALIAS) \
     DECLARE(String, insert_deduplication_version, "new_unified_hash", R"(Deprecated migration guard. ClickHouse versions 26.7 and later support only the unified insert deduplication hash (`new_unified_hash`); the server refuses to start if this setting is present with any other value (such as `old_separate_hashes` or `compatible_double_hashes`). Complete the deduplication migration on the previous version before upgrading by running `compatible_double_hashes` (which writes both the legacy and unified hashes). For replicated tables run it for at least `replicated_deduplication_window_seconds` (one hour by default); the default windows retain the unified hashes of all inserts for that window, which is considered enough to cover an insert retry loop. For non-replicated tables with `non_replicated_deduplication_window` > 0 the window is count-based rather than time-based, so run `compatible_double_hashes` for at least that many inserts before upgrading.)", 0) \
     DECLARE(UInt64, dictionary_background_reconnect_interval, 1000, "Interval in milliseconds for reconnection attempts of failed MySQL and Postgres dictionaries having `background_reconnect` enabled.", 0) \
+    DECLARE(Bool, dictionaries_external_source_queries_select_only, true, R"(
+Check that the queries a MySQL, PostgreSQL or ODBC source of a dictionary created by `CREATE DICTIONARY` sends to the database (the load query, the update query and `invalidate_query`) are `SELECT` queries.
+
+The database receives the queries with the credentials of the source, which can come from a named collection, and the dictionary is loaded with the global context. So without the check, the author of the dictionary can run any statement in the database with these credentials.
+
+The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
+)", 0) \
     DECLARE(Bool, show_addresses_in_stack_traces, true, R"(If it is set true will show addresses in stack traces)", 0) \
     DECLARE(Bool, shutdown_wait_unfinished_queries, false, R"(If set true ClickHouse will wait for running queries finish before shutdown.)", 0) \
     DECLARE(Bool, totp_track_used_codes_in_keeper, false, R"(
@@ -208,7 +215,7 @@ The maximum number of jobs that can be scheduled on the IO Thread pool.
 A value of `0` means unlimited.
 </Note>
 )", 0) \
-    DECLARE(UInt64, max_prefixes_deserialization_thread_pool_size, 100, R"(
+    DECLARE(NonZeroUInt64, max_prefixes_deserialization_thread_pool_size, 100, R"(
 ClickHouse uses threads from the prefixes deserialization Thread pool for parallel reading of metadata of columns and subcolumns from file prefixes in Wide parts in MergeTree. `max_prefixes_deserialization_thread_pool_size` limits the maximum number of threads in the pool.
 )", 0) \
     DECLARE(UInt64, max_prefixes_deserialization_thread_pool_free_size, 0, R"(
@@ -248,6 +255,7 @@ A value of `0` means unlimited.
 )", 0) \
     DECLARE(UInt64, max_fetch_partition_thread_pool_size, 64, R"(The number of threads for ALTER TABLE FETCH PARTITION.)", 0) \
     DECLARE(UInt64, max_active_parts_loading_thread_pool_size, 64, R"(The number of threads to load active set of data parts (Active ones) at startup.)", 0) \
+    DECLARE(UInt64, max_shared_merge_tree_cache_hints_thread_pool_size, 128, R"(The number of threads, shared by all tables, that fill the disk metadata cache of `SharedMergeTree` parts at table startup.)", 0) \
     DECLARE(UInt64, max_snapshot_commit_thread_pool_size, 16, R"(The number of threads to commit snapshot.)", 0) \
     DECLARE(UInt64, max_snapshot_commit_thread_pool_free_size, 0, R"(If the number of idle threads in the snapshot commit thread pool exceeds `max_snapshot_commit_thread_pool_free_size`, ClickHouse will release resources occupied by idling threads and decrease the pool size. Threads can be created again if necessary.)", 0) \
     DECLARE(UInt64, max_outdated_parts_loading_thread_pool_size, 32, R"(The number of threads to load inactive set of data parts (Outdated ones) at startup.)", 0) \
@@ -326,7 +334,7 @@ The setting is applied on the fly: it is re-read on every update of the asynchro
     DECLARE(String, default_session_user, "default", R"(
 The user name that is used for authentication when a client connects without specifying a user name: an HTTP request without the `user` parameter and `X-ClickHouse-User` header, a native protocol `Hello` packet with an empty user name, a MySQL or PostgreSQL handshake with an empty user name, a gRPC query without `user_name`, an Arrow Flight call without an `authorization` header (or with Basic credentials with an empty user name), or a [web terminal](/concepts/features/interfaces/web-terminal) WebSocket `auth` message with an omitted or empty `user` field.
 
-The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
+The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports such users in [`system.warnings`](/reference/system-tables/warnings), as well as the user `default` in the same situation; `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
 
 If set to an empty string, connections without a user name are rejected. HTTP handlers with a fixed user (the `user` key inside `handler` of an `http_handlers` rule, or the `user` key inside `handler` of a `prometheus.handlers` rule) authenticate as their configured user and are not affected.
 
@@ -1262,13 +1270,7 @@ Example configuration:
 
 See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
-    DECLARE(Bool, validate_tcp_client_information, false, R"(Determines whether validation of client information is enabled when a query packet is received.
-
-By default, it is `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```)", 0) \
+    DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
 Default value for the per-disk `wait_for_blob_removal` setting.
@@ -1474,7 +1476,8 @@ and the `system` database becomes a Shared database, so every replica sees the s
 Each flush of a log writes a `Native` file with the `s3` (or `azureBlobStorage`) table function into the folder of the
 log's generation, the hash of its columns and keys. Per generation the pipeline keeps the queue `system._<log>_s3queue_<hash>`
 reading that folder, the materialized view `system._<log>_mv_<hash>` and the `SharedMergeTree` table `system.<log>_<hash>`.
-`system.<log>` is a `Merge` table over the generations. A new schema creates a new generation; settings, TTL and indices
+`system.all_<log>` is a `Merge` table over the generations with the rows of all replicas, and `system.<log>` is a view of it
+with the rows of the replica that is queried. A new schema creates a new generation; settings, TTL and indices
 come from the `smt_settings`, `smt_ttl` and `smt_indices` keys of the log's configuration and are changed in place.
 The objects are created on the first flush of a log, or at startup with `prepare_system_log_tables_on_startup`.
 The sorting key of a table is the key of the log with `hostname` in front, so that the rows of a replica are read by the key.
@@ -2107,7 +2110,7 @@ At startup, before it starts any thread, the server moves into a new [mount name
 - What a program on Linux needs: `/proc` (a new one of the PID namespace of the server with `CAP_SYS_ADMIN`, the original one otherwise, with `/proc/sys`, `/proc/sysrq-trigger`, `/proc/bus`, `/proc/fs` and `/proc/irq` and the mounts inside them read-only, as in the containers of Docker), `/sys` (read-only), `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, a private instance of `devpts` at `/dev/pts` with `/dev/ptmx` for the pseudoterminals of the web terminal and the SSH server, the network configuration in `/etc` (`hosts`, `resolv.conf`, `nsswitch.conf`, `host.conf`, `gai.conf`, `services`, `protocols`), `/etc/passwd`, `/etc/group`, `/etc/localtime`, the time zone database and the CA certificates (`/etc/ssl`, `/etc/pki`, `/etc/ca-certificates`, `/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`) with the targets of the links inside them, as in a CA directory given in `caConfig`, `/usr/lib/debug` for the symbols in stack traces, without `CAP_SYS_ADMIN` the socket of the service manager from the `NOTIFY_SOCKET` environment variable, and `/dev/log` if `logger.use_syslog` is enabled. If `/dev/log` is a symbolic link, as `/dev/log -> /run/systemd/journal/dev-log` with systemd, the directory of its target is visible, so that a socket recreated there by a restarted service is seen. A socket directly in `/dev` that the syslog daemon recreates when it restarts is not seen again until the server restarts, because the `/dev` of the host is not visible.
 - The credentials of the clouds, read-only: the secrets that container runtimes mount in `/run/secrets` and `/var/run/secrets`, such as the tokens of the service accounts that Kubernetes projects into a pod, the files named by the environment variables `AWS_WEB_IDENTITY_TOKEN_FILE` (set by EKS for the IAM roles of service accounts), `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (EKS Pod Identity), `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and `AZURE_FEDERATED_TOKEN_FILE` (the workload identity of Azure), and `~/.aws` if it is an accessible directory. The directories of these files and of the targets of the links to them are visible, so that a token that the kubelet rotates is seen, except for a file directly in `/` or in `/tmp`, which is visible on its own.
 - A private empty `/tmp`.
-- The paths listed in the `filesystem_isolation_paths` section of the configuration, with `<read_only>` and `<read_write>` elements.
+- The paths listed in the `filesystem_isolation_paths` section of the configuration, with `<read_only>`, `<read_write>` and `<read_write_executable>` elements. A `<read_write>` path is mounted with `noexec`, as the other writable paths are. A `<read_write_executable>` path is writable and executable, so the server can run the programs it writes there: use it only for a directory that needs it, such as `dynamic_user_defined_executable_functions_path` for drivers (see below). For a path that is visible anyway, the element that allows more wins.
 
 Symbolic links on the way to a path are recreated inside, and their targets are made visible as well. A directory that is a file's location in the configuration, such as that of a certificate, is mounted whole, so that a renewed file replaced by a new one is visible. If such a file is a symbolic link, as the certificates of Let's Encrypt are, the directories of the targets of the links are mounted as well. Writable directories that do not exist are created before the isolation, as the server would do anyway.
 
@@ -2123,7 +2126,7 @@ Nothing else is visible, in particular no shell: [executable user defined functi
 </filesystem_isolation_paths>
 ```
 
-or disable the isolation. The same applies to a file that a table engine, a table function or a dictionary refers to by an absolute path outside of the visible paths. Drivers of executable user defined functions (`allow_experimental_executable_udf_drivers`) are not supported: `CREATE FUNCTION` with a driver is refused, because the programs that drivers generate are in `dynamic_user_defined_executable_functions_path`, which is writable and therefore not executable. The `clickhouse-odbc-bridge` runs inside the isolation too, so the ODBC drivers and their configuration (`/etc/odbc.ini`, `/etc/odbcinst.ini`) have to be made visible to use the `odbc` table function and dictionaries.
+or disable the isolation. The same applies to a file that a table engine, a table function or a dictionary refers to by an absolute path outside of the visible paths. Drivers of executable user defined functions (`allow_experimental_executable_udf_drivers`) generate their programs in `dynamic_user_defined_executable_functions_path`, which is writable and therefore not executable: `CREATE FUNCTION` with a driver is refused, unless that directory is declared as `<read_write_executable>`. The drivers and the programs they generate also need their interpreters and the libraries they use to be visible, as `/usr/bin/env`, which starts the drivers. The `clickhouse-odbc-bridge` runs inside the isolation too, so the ODBC drivers and their configuration (`/etc/odbc.ini`, `/etc/odbcinst.ini`) have to be made visible to use the `odbc` table function and dictionaries.
 
 If the process has `CAP_SYS_ADMIN`, it creates no user namespace, and the server keeps the capabilities it uses, such as `CAP_NET_BIND_SERVICE`, `CAP_IPC_LOCK`, `CAP_SYS_NICE` and `CAP_NET_ADMIN`, dropping those that would let it undo the isolation (`CAP_SYS_ADMIN`, `CAP_SYS_CHROOT`, `CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`, `CAP_SETUID`, `CAP_SETGID`, `CAP_MKNOD`, `CAP_SYS_MODULE`, `CAP_SYS_RAWIO` and similar). Otherwise, it creates a user namespace as well, mapping only its own user and group to themselves, and loses all its capabilities, because they are not valid outside of the new user namespace: it can then no longer listen on a port below 1024, lock its executable in memory, raise the priority of threads, or collect the per-thread metrics of `taskstats`. A warning at startup names the lost capabilities. In both cases the server sets `PR_SET_NO_NEW_PRIVS`, and every mount is `nosuid`.
 
@@ -2161,6 +2164,8 @@ The isolation is a facility of the Linux kernel. On other operating systems, `be
 )", 0) \
     DECLARE(UInt32, listen_backlog, 4096, R"(
 Backlog (queue size of pending connections) of the listen socket. The default value of `<4096>` is the same as that of linux 5.4+).
+
+It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections.
 
 Usually this value does not need to be changed, since:
 - The default value is large enough,
@@ -4090,6 +4095,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
              {getFetchPartitionThreadPool().isInitialized() ? std::to_string(getFetchPartitionThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_active_parts_loading_thread_pool_size",
              {getActivePartsLoadingThreadPool().isInitialized() ? std::to_string(getActivePartsLoadingThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_shared_merge_tree_cache_hints_thread_pool_size",
+             {getSharedMergeTreeCacheHintsThreadPool().isInitialized() ? std::to_string(getSharedMergeTreeCacheHintsThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_snapshot_commit_thread_pool_size",
              {getSnapshotCommitThreadPool().isInitialized() ? std::to_string(getSnapshotCommitThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_snapshot_commit_thread_pool_free_size",
