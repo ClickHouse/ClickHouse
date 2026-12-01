@@ -1,6 +1,4 @@
--- An array of integers converts to a floating-point QBit in VALUES and the values table function, like CAST does
-
-SET allow_experimental_qbit_type = 1;
+-- https://github.com/ClickHouse/ClickHouse/issues/136031: an array of integers converts to a floating-point QBit in VALUES and the values table function, like CAST does.
 
 SELECT * FROM values('v QBit(BFloat16, 4)', [1, 2, 3, 4]);
 SELECT * FROM values('v QBit(Float32, 4)', [1, 2, 3, 4]);
