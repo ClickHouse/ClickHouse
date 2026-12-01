@@ -27,7 +27,7 @@ $CLIENT -q "
 CREATE TABLE test_bad (a Int32) ENGINE = MergeTree() ORDER BY tuple()
 SETTINGS disk = disk(name = '$cache_disk', type = cache, disk = 'default', path = '${cache_disk}_first/',
                      max_size = '1Mi', max_file_segment_size = '256Ki', boundary_alignment = '256Ki');
-" 2>&1 | grep -q -F 'Exception' && echo 'failed creation is rejected'
+" 2>&1 | grep -q -F 'BAD_ARGUMENTS' && echo 'failed creation is rejected'
 
 # A query of another test reading `system.filesystem_cache` at the same time may still use the cache, and then
 # its name is removed only after that query is finished.
