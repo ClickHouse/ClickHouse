@@ -575,7 +575,7 @@ Number of entries stored in the in-memory cache for latest logs
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Memory held by the in-memory cache for latest logs: the log entries themselves plus the per-entry allocation overhead. This is the value bounded by `latest_logs_cache_size_threshold`
+Memory held by the in-memory cache for latest logs: the log entries themselves plus the per-entry allocation overhead. This is the value bounded by `latest_logs_cache_size_threshold`, which is ignored for compressed logs (`compress_logs`)
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 
