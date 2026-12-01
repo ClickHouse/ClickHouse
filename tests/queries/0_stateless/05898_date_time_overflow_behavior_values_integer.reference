@@ -32,3 +32,17 @@
 2106-02-07	9999-12-31	2106-02-07 06:28:15	3599999
 -- an exact constant is never clamped
 0	0	0
+-- a typed temporal constant is not a raw integer
+2149-06-06	1
+1970-01-01	1
+2000-01-01	1
+12:34:56	1
+12:34:56	1
+2026-01-02	1
+2026-01-02 00:00:00	1
+2000-01-01
+12:34:56
+12:34:56
+-- a typed temporal constant in INSERT ... VALUES with an expression
+2000-01-01	12:34:56
+2149-06-06	01:02:03

@@ -70,6 +70,8 @@ class IDataType;
   * An integer constant for `Date`, `Date32`, `DateTime` or `Time` under `convert_inexact_floats` follows the
   * setting as well, but only for `throw` (an exception) and `saturate` (what `CAST` gives); the default
   * `ignore` keeps rejecting it, so `values('x Date', toUInt64(65536))` is an `ARGUMENT_OUT_OF_BOUND` error.
+  * A typed `Date32` or `DateTime` source is not read as such an integer: a `Date32` stored into `Date` follows
+  * the setting the same way (with its day number), and a `DateTime` stored into `Time` is its time of day.
   *
   * The strictness checks apply recursively inside composite types (Tuple, Array, Map), so e.g. a
   * Tuple(Decimal64(2)) element inside an Array is also checked for precision loss, and a Float32 element

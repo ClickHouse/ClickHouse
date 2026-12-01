@@ -65,3 +65,31 @@ DROP TABLE t_overflow_values;
 
 SELECT '-- an exact constant is never clamped';
 SELECT toDateTime(4294967295) IN (4294967296), toDate(65535) IN (99999999999), toDate32('9999-12-31') IN (999999999999);
+
+SELECT '-- a typed temporal constant is not a raw integer';
+SET date_time_overflow_behavior = 'saturate';
+SELECT c, c = CAST(toDate32('2200-01-01') AS Date) FROM values('c Date', toDate32('2200-01-01'));
+SELECT c, c = CAST(toDate32('1900-01-01') AS Date) FROM values('c Date', toDate32('1900-01-01'));
+SELECT c, c = CAST(toDate32('2000-01-01') AS Date) FROM values('c Date', toDate32('2000-01-01'));
+SELECT c, c = CAST(toDateTime('2026-01-02 12:34:56', 'UTC') AS Time) FROM values('c Time', toDateTime('2026-01-02 12:34:56', 'UTC'));
+SELECT c, c = CAST(toDateTime('2026-01-02 12:34:56', 'Asia/Tokyo') AS Time) FROM values('c Time', toDateTime('2026-01-02 12:34:56', 'Asia/Tokyo'));
+SELECT c, c = CAST(toDateTime('2026-01-02 12:34:56', 'UTC') AS Date32) FROM values('c Date32', toDateTime('2026-01-02 12:34:56', 'UTC'));
+SELECT c, c = CAST(toDate32('2026-01-02') AS DateTime) FROM values('c DateTime', toDate32('2026-01-02'));
+SET date_time_overflow_behavior = 'throw';
+SELECT c FROM values('c Date', toDate32('2200-01-01')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT c FROM values('c Date', toDate32('1900-01-01')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT c FROM values('c Date', toDate32('2000-01-01'));
+SELECT c FROM values('c Time', toDateTime('2026-01-02 12:34:56', 'UTC'));
+SET date_time_overflow_behavior = 'ignore';
+SELECT c FROM values('c Date', toDate32('2200-01-01')); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT c FROM values('c Time', toDateTime('2026-01-02 12:34:56', 'UTC'));
+
+SELECT '-- a typed temporal constant in INSERT ... VALUES with an expression';
+CREATE TABLE t_overflow_values_typed (d Date, t Time) ENGINE = Memory;
+SET date_time_overflow_behavior = 'throw';
+INSERT INTO t_overflow_values_typed VALUES (toDate32('2200-01-01'), 0); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO t_overflow_values_typed VALUES (toDate32('2000-01-01'), toDateTime('2026-01-02 12:34:56', 'UTC'));
+SET date_time_overflow_behavior = 'saturate';
+INSERT INTO t_overflow_values_typed VALUES (toDate32('2200-01-01'), toDateTime('2026-01-02 01:02:03', 'UTC'));
+SELECT d, t FROM t_overflow_values_typed ORDER BY ALL;
+DROP TABLE t_overflow_values_typed;

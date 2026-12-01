@@ -655,6 +655,29 @@ Field materializeIntegerAsDateOrTime(
     return static_cast<Int64>(value);
 }
 
+/// Whether an integer `Field` with this source type hint is a plain number for `materializeIntegerAsDateOrTime`. An
+/// `Int64` / `UInt64` is also the carrier of a typed value - the day number of a `Date32`, the timestamp of a
+/// `DateTime`, the value of an `Enum` or an `Interval` - and reading it as a raw number would store a wrong value:
+/// `toDate32('2200-01-01')` would become a unix timestamp in 1970, and `toDateTime('2026-01-02 12:34:56')` a `Time`
+/// duration of 56 years. Such a source keeps the conversion it gets under the default `ignore` mode.
+bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
+{
+    if (!from_type_hint)
+        return true;
+    const IDataType * hint = from_type_hint;
+    while (true)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    const WhichDataType which_hint(*hint);
+    return (which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool";
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -983,6 +1006,38 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         return DecimalField<Time64>(Time64(local_seconds * to_scale_multiplier + fraction_to), time64_type.getScale());
     }
+    if (!strict && which_type.isTime() && which_from_type.isDateTime()
+        && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+    {
+        /// Same as the `DateTime` -> `Time64` branch above: a materialized `Time` is the local seconds-of-day of
+        /// the source timezone, as `CAST` gives, not the unix timestamp read as a duration -
+        /// `toDateTime('2026-01-02 12:34:56', 'UTC')` is `12:34:56`, not the greatest `Time`.
+        const Int64 utc_seconds = src.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(src.safeGet<UInt64>())
+            : src.safeGet<Int64>();
+        const Int64 offset = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().timezoneOffset(utc_seconds);
+        Int64 local_seconds = (utc_seconds % 86400 + offset) % 86400;
+        if (local_seconds < 0)
+            local_seconds += 86400;
+        return local_seconds;
+    }
+    if (!strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore
+        && which_type.isDate() && which_from_type.isDate32()
+        && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+    {
+        /// A materialization caller that asked for `throw` or `saturate` gets what `CAST` of a `Date32` to `Date`
+        /// gives: an exception, or the nearest end of the `Date` range. The default `ignore` mode keeps rejecting
+        /// a day number that `Date` cannot hold, see the numeric branches below.
+        const Int64 day_num = src.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(src.safeGet<UInt64>())
+            : src.safeGet<Int64>();
+        if (day_num >= 0 && day_num <= DATE_LUT_MAX_DAY_NUM)
+            return static_cast<UInt64>(day_num);
+        if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", day_num);
+        return static_cast<UInt64>(day_num < 0 ? 0 : DATE_LUT_MAX_DAY_NUM);
+    }
     if (which_type.isTime() && which_from_type.isDate())
     {
         return static_cast<const DataTypeTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<DayNum::UnderlyingType>(src.safeGet<UInt64>())));
@@ -1081,7 +1136,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (!strict && convert_inexact_floats
             && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore
             && (which_type.isDate() || which_type.isDate32() || which_type.isDateTime() || which_type.isTime())
-            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64)
+            && isPlainIntegerSourceHint(from_type_hint))
         {
             /// A materialization caller that asked for `throw` or `saturate`, see `materializeIntegerAsDateOrTime`.
             if (src.getType() == Field::Types::UInt64)
