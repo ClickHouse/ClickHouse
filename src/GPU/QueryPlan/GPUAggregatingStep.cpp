@@ -123,12 +123,12 @@ public:
 protected:
     void consume(Chunk chunk) override
     {
-        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
-        device->useOn(cuda::stream_ref{lane->stream->get()});
+        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
+        device_batch->switchStream(lane->stream);
 
         Stopwatch watch;
-        lane->group_by.addBatch(columnsAt(*device, state->key_positions), columnsAt(*device, state->value_positions), device->kept());
-        ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device->rows());
+        lane->group_by.addBatch(columnsAt(*device_batch, state->key_positions), columnsAt(*device_batch, state->value_positions), device_batch->filterMask());
+        ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
     }
@@ -188,7 +188,7 @@ private:
 /// The row an aggregation without keys emits where no row came, on the device as its groups are.
 GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElementType> & types, std::shared_ptr<GPU::StreamPtr> stream)
 {
-    auto device = std::make_shared<GPUChunk>(stream, 1);
+    auto device_batch = std::make_shared<GPUChunk>(stream, 1);
     const cuda::stream_ref own{stream->get()};
     for (size_t i = 0; i < row.size(); ++i)
     {
@@ -196,8 +196,8 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
         {
             auto values = std::make_shared<GPU::DeviceBuffer>(own);
             values->append(GPU::rawValuesOf(*row[i], 1, GPU::sizeOf(types[i])));
-            device->addColumn(GPU::DeviceFixedColumn{.element_type = types[i], .data = values->data(), .rows = 1});
-            device->hold(std::move(values));
+            device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = types[i], .data = values->data(), .rows = 1});
+            device_batch->holdMemory(std::move(values));
             continue;
         }
 
@@ -207,16 +207,16 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
         offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets), sizeof(offsets)));
         auto chars = std::make_shared<GPU::DeviceBuffer>(own);
         chars->append(value);
-        device->addColumn(GPU::DeviceVariableColumn{
+        device_batch->addColumn(GPU::DeviceVariableColumn{
             .offsets = reinterpret_cast<const uint64_t *>(offsets_memory->data()),
             .chars = chars->data(),
             .rows = 1,
             .chars_bytes = value.size(),
         });
-        device->hold(std::move(offsets_memory));
-        device->hold(std::move(chars));
+        device_batch->holdMemory(std::move(offsets_memory));
+        device_batch->holdMemory(std::move(chars));
     }
-    return device;
+    return device_batch;
 }
 
 /// Merges one part of the groups of every lane, on a stream of its own, and emits them, on the device. The keys of
@@ -258,13 +258,13 @@ protected:
             return;
         }
 
-        auto device = std::make_shared<GPUChunk>(merged->stream, num_groups);
+        auto device_batch = std::make_shared<GPUChunk>(merged->stream, num_groups);
         for (size_t i = 0; i < state->key_positions.size(); ++i)
-            device->addColumn(merged->group_by.key(i));
+            device_batch->addColumn(merged->group_by.key(i));
         for (size_t i = 0; i < state->aggregates.size(); ++i)
-            device->addColumn(merged->group_by.value(i));
-        device->hold(merged);
-        chunk = toChunk(std::move(device));
+            device_batch->addColumn(merged->group_by.value(i));
+        device_batch->holdMemory(merged);
+        chunk = toChunk(std::move(device_batch));
     }
 
 private:

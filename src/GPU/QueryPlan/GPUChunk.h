@@ -24,8 +24,8 @@ namespace DB
 {
 
 /** The rows that the steps of a plan on the GPU pass each other: the columns of the step's header on the device, of the
-  * element types of `GPU::uploadTypeOrThrow`, and of a filter, the rows it keeps. The work that makes them is queued on
-  * `stream`, and the memory they view is freed in its order once the chunk is gone.
+  * element types of `GPU::uploadTypeOrThrow`, and of a filter, the mask of the rows it keeps. The work on them is queued
+  * on `stream`, and the memory they view is freed in its order once the chunk is gone.
   *
   * Between the processors of the steps, a chunk of no columns carries it in its chunk info, see `toChunk`.
   */
@@ -38,34 +38,34 @@ public:
     GPUChunk(const GPUChunk &) = delete;
     GPUChunk & operator=(const GPUChunk &) = delete;
 
-    cuda::stream_ref stream() const { return cuda::stream_ref{own_stream->get()}; }
-    const std::shared_ptr<GPU::StreamPtr> & sharedStream() const { return own_stream; }
+    cuda::stream_ref stream() const { return cuda::stream_ref{current_stream->get()}; }
+    const std::shared_ptr<GPU::StreamPtr> & sharedStream() const { return current_stream; }
     size_t rows() const { return num_rows; }
 
     const std::vector<GPU::DeviceColumnView> & columns() const { return device_columns; }
     const GPU::DeviceColumnView & column(size_t position) const;
     void addColumn(const GPU::DeviceColumnView & column);
 
-    /// The rows the columns keep: all of them, unless a filter left some out.
-    GPU::DeviceBitmask kept() const { return kept_rows; }
-    /// Once: a filter of a filter is one filter of both.
-    void keep(GPU::DeviceBitmask kept);
+    /// The rows the columns keep: all of them, unless a filter masked some out.
+    GPU::DeviceBitmask filterMask() const { return filter_mask; }
+    /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask tells which are kept.
+    void applyFilter(GPU::DeviceBitmask mask);
 
     /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
-    void hold(std::shared_ptr<const void> memory);
+    void holdMemory(std::shared_ptr<const void> memory);
 
-    /// For the work queued on `to` from now on, which waits on the device for the work queued on the stream of the chunk
-    /// until now. The stream of the chunk waits for `to` before it frees the memory. Once.
-    void useOn(cuda::stream_ref to);
+    /// Makes `to` the stream of the chunk: the work queued on it from now on waits on the device for the work queued on the
+    /// stream of the chunk until now, and the stream the chunk was made on waits for it before it frees the memory. Once.
+    void switchStream(std::shared_ptr<GPU::StreamPtr> to);
 
 private:
-    /// Outlives what is held, which is freed in its order.
-    const std::shared_ptr<GPU::StreamPtr> own_stream;
+    /// The stream the chunk was made on, which outlives what is held, and the one it is on now.
+    const std::shared_ptr<GPU::StreamPtr> allocation_stream;
+    std::shared_ptr<GPU::StreamPtr> current_stream;
     const size_t num_rows;
     std::vector<GPU::DeviceColumnView> device_columns;
-    GPU::DeviceBitmask kept_rows;
+    GPU::DeviceBitmask filter_mask;
     std::vector<std::shared_ptr<const void>> held;
-    std::optional<cuda::stream_ref> used_on;
 };
 
 using GPUChunkPtr = std::shared_ptr<GPUChunk>;

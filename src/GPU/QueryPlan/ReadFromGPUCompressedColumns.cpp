@@ -383,11 +383,11 @@ protected:
         info.reset();
 
         /// The batch is freed in the order of the stream, which outlives it.
-        auto device = std::make_shared<GPUChunk>(stream, batch->rows());
+        auto device_batch = std::make_shared<GPUChunk>(stream, batch->rows());
         for (const auto & column : batch->columns())
-            device->addColumn(column.view());
-        device->hold(std::move(batch));
-        chunk = toChunk(std::move(device));
+            device_batch->addColumn(column.view());
+        device_batch->holdMemory(std::move(batch));
+        chunk = toChunk(std::move(device_batch));
     }
 
 private:

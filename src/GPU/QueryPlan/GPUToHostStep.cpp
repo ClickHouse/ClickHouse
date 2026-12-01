@@ -37,15 +37,15 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
+        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
         chunk.clear();
 
-        if (!device->kept().keepsAll())
+        if (!device_batch->filterMask().keepsAll())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU sent back to the host with the mask of a filter, which only a GROUP BY takes");
 
         std::vector<GPU::DeviceColumnView> from;
         for (const size_t position : positions)
-            from.push_back(device->column(position));
+            from.push_back(device_batch->column(position));
 
         const Block & header = getOutputPort().getHeader();
         MutableColumns columns;
@@ -55,9 +55,9 @@ protected:
             columns.push_back(header.getByPosition(i).type->createColumn());
             to.push_back(columns.back().get());
         }
-        GPU::copyDeviceToHost(from, to, device->stream());
+        GPU::copyDeviceToHost(from, to, device_batch->stream());
 
-        chunk = Chunk(std::move(columns), device->rows());
+        chunk = Chunk(std::move(columns), device_batch->rows());
     }
 
 private:
