@@ -55,7 +55,6 @@ public:
     HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, String query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
 
     /// Get result type for function "joinGet(OrNull)"
-    /// Takes rwlock for read, because `TRUNCATE` and mutations replace the HashJoin instance.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;
 
     /// Execute function "joinGet(OrNull)" on data block.
