@@ -50,6 +50,10 @@ Variant(Map(String, LineString), Map(String, Ring))	Map(String, LineString)
 Variant(Map(String, LineString), Map(String, Ring))	Map(String, Ring)
 no common type
 JOIN USING, recursive CTE and has
+IN casts the right side to the left side type
+1	1
+1	0
+1
 constants of a Variant or Dynamic in UNION
 1	LineString
 2	Ring

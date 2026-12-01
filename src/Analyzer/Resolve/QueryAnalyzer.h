@@ -218,7 +218,8 @@ private:
         IdentifierResolveScope & scope,
         bool expand_single_tuple_value);
 
-    QueryTreeNodePtr castNodeToType(const QueryTreeNodePtr & node, const DataTypePtr & target_type, IdentifierResolveScope & scope);
+    QueryTreeNodePtr castNodeToType(
+        const QueryTreeNodePtr & node, const DataTypePtr & target_type, IdentifierResolveScope & scope, bool cast_to_other_custom_name = false);
 
     /// Resolve identifier functions
 

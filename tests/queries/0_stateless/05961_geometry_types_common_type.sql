@@ -75,6 +75,11 @@ SELECT * FROM (SELECT [(0., 0.)]::Ring AS g) AS l LEFT JOIN (SELECT [(0., 0.)]::
 WITH RECURSIVE t AS (SELECT [(0., 0.)]::Ring AS g, 0 AS n UNION ALL SELECT [(1., 1.)]::LineString, n + 1 FROM t WHERE n < 1) SELECT n, wkt(g) FROM t; -- { serverError NO_COMMON_TYPE }
 SELECT has([[(0., 0.)]::Ring], [(0., 0.)]::LineString); -- { serverError NO_COMMON_TYPE }
 
+SELECT 'IN casts the right side to the left side type';
+SELECT [(0., 0.)]::LineString IN ([(0., 0.)]::Ring, [(1., 1.)]::LineString), [(0., 0.)]::LineString IN ([(0., 0.)]::Ring, materialize([(1., 1.)]::LineString));
+SELECT [(0., 0.)]::LineString IN ([(0., 0.)]::Ring, materialize([(1., 1.)]::Ring)), [(0., 0.)]::Ring NOT IN ([(0., 0.)]::LineString, materialize([(1., 1.)]::Ring));
+SELECT [(0., 0.)]::LineString IN ([(0., 0.)]::Ring, materialize([(1., 1.)]::LineString)) SETTINGS use_variant_as_common_type = 0;
+
 SELECT 'constants of a Variant or Dynamic in UNION';
 SELECT id, variantType(x) FROM (SELECT 1 AS id, [(0., 0.)]::LineString::Geometry AS x UNION ALL SELECT 2, [(0., 0.)]::Ring::Geometry) ORDER BY id;
 SELECT id, variantType(t.1) FROM (SELECT 1 AS id, tuple([(0., 0.)]::LineString::Geometry) AS t UNION ALL SELECT 2, tuple([(0., 0.)]::Ring::Geometry)) ORDER BY id;

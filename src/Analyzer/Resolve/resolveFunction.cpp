@@ -1550,13 +1550,14 @@ QueryTreeNodePtr QueryAnalyzer::convertTupleToArray(
     /// If no supertype exists, keep the old behaviour for non-NULL left-hand side
     /// values and let per-element `CAST` handle or reject the mismatch. For NULL
     /// left-hand side values, let `array` infer the right-hand side type on its own.
-    if (!common_type && !left_is_null)
+    const bool cast_to_left_type = !common_type && !left_is_null;
+    if (cast_to_left_type)
         common_type = in_first_argument->getResultType();
 
     auto array_arguments_list = makeInArrayArgumentsList(array_elements, common_type, rhs_has_null, compare_nulls, scope,
-        [this](const QueryTreeNodePtr & node, const DataTypePtr & target_type, IdentifierResolveScope & function_scope)
+        [this, cast_to_left_type](const QueryTreeNodePtr & node, const DataTypePtr & target_type, IdentifierResolveScope & function_scope)
         {
-            return castNodeToType(node, target_type, function_scope);
+            return castNodeToType(node, target_type, function_scope, cast_to_left_type);
         });
     auto array_function_node = std::make_shared<FunctionNode>("array");
     array_function_node->getArgumentsNode() = array_arguments_list;
@@ -1570,9 +1571,12 @@ QueryTreeNodePtr QueryAnalyzer::convertTupleToArray(
 QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const QueryTreeNodePtr & node,
     const DataTypePtr & target_type,
-    IdentifierResolveScope & scope)
+    IdentifierResolveScope & scope,
+    bool cast_to_other_custom_name)
 {
-    if (node->getResultType()->equals(*target_type))
+    /// `equals` ignores custom names: a `Ring` is `equals` to a `LineString`.
+    if (node->getResultType()->equals(*target_type)
+        && (!cast_to_other_custom_name || node->getResultType()->getName() == target_type->getName()))
         return node;
 
     auto cast_node = std::make_shared<FunctionNode>("CAST");
