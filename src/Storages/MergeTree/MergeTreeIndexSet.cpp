@@ -505,7 +505,6 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
 
     if (create_update_partial_disjunction_result_fn)
     {
-        /// The same check per granule as in `mayBeTrueOnGranule`, which records the partial results.
         const size_t num_index_columns = block.columns() - 1;
         Columns index_columns(num_index_columns);
         for (size_t i = 0; i < num_index_columns; ++i)
