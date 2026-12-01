@@ -152,14 +152,14 @@ SETTINGS log_comment = '05978/max DateTime, LowCardinality(Nullable) key, classi
 SELECT 'spilled records',
     (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 10))
         = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0)),
-    (SELECT count() FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 10) WHERE (k, m) NOT IN (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0)) = 0
+    (SELECT count() FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 10) WHERE (k, m) NOT IN (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_bytes_before_external_group_by = 0)) = 0
 SETTINGS log_comment = '05978/spilled records', max_bytes_before_external_group_by = 800000;
 
 SELECT 'streams that never froze',
     (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(60000)) GROUP BY k ORDER BY m DESC LIMIT 10))
         = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(60000)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0)),
     (SELECT count() FROM (SELECT k, max(v) AS m, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(60000)) GROUP BY k ORDER BY m DESC LIMIT 10) WHERE (k, m, u) NOT IN (SELECT k, max(v) AS m, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(60000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0)) = 0
-SETTINGS log_comment = '05978/streams that never froze', max_threads = 16;
+SETTINGS log_comment = '05978/streams that never froze', max_threads = 16, adaptive_aggregator_freeze_threshold = 100000;
 
 SELECT 'JIT',
     (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m, count() AS c FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 10))
@@ -259,4 +259,13 @@ SELECT substring(log_comment, 7) AS label,
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND startsWith(log_comment, '05978/')
+ORDER BY event_time_microseconds;
+
+-- Whether two cells reached the paths they name: the staged records went to disk, and no table froze.
+SELECT substring(log_comment, 7) AS label,
+    ProfileEvents['AdaptiveAggregationSpills'] > 0,
+    ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment IN ('05978/spilled records', '05978/streams that never froze')
 ORDER BY event_time_microseconds;

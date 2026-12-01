@@ -71,7 +71,7 @@ max, LowCardinality(Nullable) key	0	0	1	0	0	0
 max DateTime, Nullable key, classic	0	0	0	1	0	0
 max DateTime, LowCardinality(Nullable) key, classic	0	0	1	0	0	0
 spilled records	1	1	1	0	0	0
-streams that never froze	1	1	1	0	0	0
+streams that never froze	1	0	1	0	0	0
 JIT	1	1	1	0	0	0
 JIT, classic	0	0	0	1	0	0
 ties at the limit	1	1	1	0	0	0
@@ -83,3 +83,5 @@ classic, IPv4	0	0	1	0	0	0
 classic, min IPv4	0	0	1	0	0	0
 thaw	1	1	1	0	0	1
 sparse argument	1	1	1	0	0	0
+spilled records	1	1
+streams that never froze	0	0
