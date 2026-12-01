@@ -142,8 +142,14 @@ private:
     /// from `database_settings`, so a catalog built while `ALTER DATABASE` changed them is not used after the change.
     struct CatalogWithSettings
     {
-        MultiVersion<DatabaseDataLakeSettings>::Version settings;
+        std::shared_ptr<const DatabaseDataLakeSettings> settings;
         std::shared_ptr<DataLake::ICatalog> catalog;
+
+        /// Whether the settings were changed since the catalog was built.
+        [[nodiscard]] bool isChanged(const std::shared_ptr<const DatabaseDataLakeSettings> & current_settings) const
+        {
+            return settings != current_settings;
+        }
     };
     mutable MultiVersion<CatalogWithSettings> catalog_impl;
 

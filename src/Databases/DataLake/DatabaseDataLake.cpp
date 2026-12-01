@@ -602,7 +602,7 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
 std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::getCatalog() const
 {
     const auto settings = database_settings.get();
-    if (const auto current = catalog_impl.get(); current && current->settings == settings)
+    if (const auto current = catalog_impl.get(); current && !current->isChanged(settings))
         return current->catalog;
 
     /// Lazily build the catalog on first access for databases attached at startup (see ctor), or after the settings
@@ -2014,7 +2014,7 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
     /// Only a catalog built with the current settings is altered. Otherwise the next access builds it with the new settings.
     std::shared_ptr<DataLake::ICatalog> local_catalog_snapshot;
     if (const auto current_catalog = catalog_impl.get();
-        !implementation_changed && current_catalog && current_catalog->settings == current_settings)
+        !implementation_changed && current_catalog && !current_catalog->isChanged(current_settings))
         local_catalog_snapshot = current_catalog->catalog;
 
     /// Prepare the new catalog state without publishing it: validation, the eager token
