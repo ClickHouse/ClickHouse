@@ -3634,6 +3634,7 @@ Changelog::Changelog(
     : changelogs_detached_dir("detached")
     , rotate_interval(log_file_settings.rotate_interval)
     , compress_logs(log_file_settings.compress_logs)
+    , force_sync(log_file_settings.force_sync)
     , startup_read_max_streams(
           log_file_settings.startup_read_max_streams == 0 ? getNumberOfCPUCoresToUse() : log_file_settings.startup_read_max_streams)
     , startup_read_buffer_size(log_file_settings.startup_read_buffer_size)
@@ -4542,7 +4543,7 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
         last_durable_idx = std::min(last_durable_idx, last_log_index);
     }
 
-    std::vector<ChangelogFileOperationPtr> pending_removes;
+    std::vector<ChangelogFileDescriptionPtr> changelogs_to_remove;
 
     {
         std::lock_guard lock(writer_mutex);
@@ -4552,21 +4553,21 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             last_log_index + 1,
             max_log_id.load(std::memory_order_relaxed));
 
-        /// Newest first, so an interrupted discard leaves a prefix of the log.
         for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
         {
-            const auto & changelog_description = it->second;
-            LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
-            pending_removes.push_back(removeChangelogAsync(changelog_description));
-            changelog_description->marked_as_deleted = true;
+            it->second->marked_as_deleted = true;
+            changelogs_to_remove.push_back(it->second);
         }
         existing_changelogs.clear();
         max_log_id.store(last_log_index, std::memory_order_relaxed);
     }
 
+    /// Newest first, each removal durable before the next one, so an interrupted discard leaves a prefix of the log.
     /// The new changelog can have the same path as a removed one.
-    for (const auto & op : pending_removes)
+    for (const auto & changelog_description : changelogs_to_remove)
     {
+        LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+        auto op = removeChangelogAsync(changelog_description);
         op->done.wait(false);
         if (auto error = op->getError())
         {
@@ -4579,6 +4580,9 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
                 LogsLevel::fatal);
             std::terminate();
         }
+
+        if (force_sync)
+            changelog_description->withReadLock([&] { syncParentDirectory(changelog_description->disk, changelog_description->path); });
     }
 
     entry_storage.cleanUpTo(last_log_index + 1);

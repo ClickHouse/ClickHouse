@@ -16,6 +16,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/copyData.h>
 
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/tests/gtest_global_context.h>
@@ -61,6 +62,11 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
+}
+
+namespace DB::FailPoints
+{
+    extern const char keeper_changelog_removed_from_disk_set[];
 }
 
 namespace ProfileEvents
@@ -1632,7 +1638,7 @@ TEST_P(CoordinationTest, ApplySnapshotPreservesEphemeralTailForClosePreprocess)
 }
 
 /// A node preprocessed entries 2..4 as the leader of term 1. A snapshot at 2 is installed: from a
-/// leader of term 2 (diverged, NuRaft discards the log and rolls back 4 and 3) or of term 1 (the
+/// leader of term 2 (diverged, NuRaft rolls back 4 and 3 and discards the log) or of term 1 (the
 /// log continues the snapshot, NuRaft compacts it and the tail is replayed).
 TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
 {
@@ -1749,12 +1755,9 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
             /// What NuRaft does to the log before it applies the snapshot.
             if (diverged)
             {
-                auto suffix = changelog.log_entries(3, 5);
-                ASSERT_NE(suffix, nullptr);
-                ASSERT_EQ(suffix->size(), 2);
+                state_machine->rollback(4, changelog.entry_at(4)->get_buf());
+                state_machine->rollback(3, changelog.entry_at(3)->get_buf());
                 ASSERT_TRUE(changelog.discard_all(2));
-                state_machine->rollback(4, suffix->at(1)->get_buf());
-                state_machine->rollback(3, suffix->at(0)->get_buf());
             }
             else
             {
@@ -1805,21 +1808,26 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
 
 /// As above, but the node stops right after saving the snapshot at 2, before NuRaft discards its log. The restart must
 /// discard a log that does not continue the snapshot, with the entry at 2 kept, compacted (an older version compacted
-/// the log before aborting) or not loaded (`reserved_log_items` = 0).
+/// the log before aborting), not loaded (`reserved_log_items` = 0) or left by a purge that removed only the newest file.
 TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
 {
     static constexpr int64_t session_id = 1;
     static constexpr uint64_t log_entry_version = 1;
 
-    for (std::string_view state : {"kept", "compacted", "no_reserved_logs"})
+    for (std::string_view state : {"kept", "compacted", "no_reserved_logs", "mid_purge"})
     {
         for (bool diverged : {true, false})
         {
+            /// Only a diverged install purges the log.
+            if (state == "mid_purge" && !diverged)
+                continue;
             SCOPED_TRACE(fmt::format("state {}, diverged {}", state, diverged));
 
             ChangelogDirTest snapshots("./snapshots");
             ChangelogDirTest logs("./logs");
-            const auto log_settings = state == "compacted" ? DB::LogFileSettings{.rotate_interval = 2} : DB::LogFileSettings{};
+            ChangelogDirTest crash_logs("./logs_crash");
+            const auto log_settings
+                = state == "compacted" || state == "mid_purge" ? DB::LogFileSettings{.rotate_interval = 2} : DB::LogFileSettings{};
 
             auto settings = std::make_shared<DB::CoordinationSettings>();
             (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
@@ -1924,6 +1932,24 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
                 saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
                 if (state == "compacted")
                     ASSERT_TRUE(changelog.compact(2));
+                if (state == "mid_purge")
+                {
+                    /// Copy the logs when the purge has removed changelog_3_4 and waits to remove changelog_1_2.
+                    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    std::thread discarder([&] { changelog.discard_all(2); });
+                    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    fs::copy("./logs", "./logs_crash", fs::copy_options::recursive);
+                    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    discarder.join();
+                }
+            }
+
+            if (state == "mid_purge")
+            {
+                fs::remove_all("./logs");
+                fs::rename("./logs_crash", "./logs");
             }
 
             auto ctx2 = make_context();
@@ -1934,8 +1960,8 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
             EXPECT_EQ(state_machine2->last_commit_index(), 2);
             changelog2.init(state_machine2->last_commit_index(), state == "no_reserved_logs" ? 0 : 1000);
             state_machine2->setLogStore(&changelog2);
-            EXPECT_EQ(changelog2.next_slot(), 5);
-            if (state == "kept")
+            EXPECT_EQ(changelog2.next_slot(), state == "mid_purge" ? 3 : 5);
+            if (state == "kept" || state == "mid_purge")
             {
                 EXPECT_EQ(changelog2.term_at(2), 1);
             }

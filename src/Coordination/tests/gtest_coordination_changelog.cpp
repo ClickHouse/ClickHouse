@@ -733,9 +733,25 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
     assertFileDeleted("./logs/changelog_11_15.bin" + this->extension);
     EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
     EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+    /// What a restart at this point finds on disk.
+    ChangelogDirTest crash_logs("./logs_crash");
+    fs::copy("./logs", "./logs_crash", fs::copy_options::recursive);
     DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
     discarder.join();
     EXPECT_TRUE(discarded);
+
+    {
+        auto crash_context = this->makeKeeperContext();
+        crash_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs_crash"));
+        DB::KeeperLogStore crash_reader(
+            DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
+            DB::FlushSettings(),
+            DB::ReadAheadSettings{},
+            crash_context);
+        crash_reader.init(5, 1000);
+        EXPECT_EQ(crash_reader.start_index(), 1);
+        EXPECT_EQ(crash_reader.next_slot(), 11);
+    }
 
     /// The next changelog has the path of a removed one.
     EXPECT_EQ(changelog.size(), 0);
