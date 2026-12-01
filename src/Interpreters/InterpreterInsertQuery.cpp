@@ -1381,6 +1381,13 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
+    /// A non-trivial INSERT ... SELECT is never distributed here (the same check gates the
+    /// parallel-replica route below). Testing it before the WITH clause is expanded skips that
+    /// expansion - exponential for many cross-referencing elements - for a query that only falls
+    /// back to a local insert. Expansion only ever makes a query less trivial, never more.
+    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
+        return {};
+
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
@@ -1404,9 +1411,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage);
     if (!src_storage_cluster)
-        return {};
-
-    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
     /// Do not enable parallel distributed INSERT SELECT in case when query probably comes from another server
