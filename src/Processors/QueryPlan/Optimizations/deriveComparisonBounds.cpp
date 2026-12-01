@@ -9,14 +9,14 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/logical.h>
 #include <Functions/indexHint.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
@@ -26,6 +26,11 @@ namespace DB::QueryPlanOptimizations
 {
 
 /// A chain of comparisons bounds every expression in it: `a < b AND b < 5` gives `a < 5`.
+///
+/// The conjuncts make a graph: a comparison of two expressions is an edge, a comparison with a constant is a bound.
+/// A bound goes along the edges to every expression that it reaches. An expression takes only its tightest bound,
+/// so the work and the result are linear in the number of the conjuncts.
+///
 /// Expressions are the same when they are one node, so the DAG must have no equal subtrees.
 
 namespace
@@ -83,18 +88,26 @@ struct Comparison
     Relation relation;
     /// `less` takes the lower side first, `greater` takes the upper side first.
     bool lower_first;
+    const Node * lower;
+    const Node * upper;
 };
 
 std::optional<Comparison> tryGetComparison(const Node & node)
 {
+    struct Operator
+    {
+        std::string_view name;
+        Relation relation;
+        bool lower_first;
+    };
+
     using enum Relation;
-    using Named = std::pair<std::string_view, Comparison>;
-    static constexpr std::array<Named, 5> comparisons{{
-        {"less", {Less, true}},
-        {"greater", {Less, false}},
-        {"lessOrEquals", {LessOrEquals, true}},
-        {"greaterOrEquals", {LessOrEquals, false}},
-        {"equals", {Equals, true}},
+    static constexpr std::array<Operator, 5> operators{{
+        {"less", Less, true},
+        {"greater", Less, false},
+        {"lessOrEquals", LessOrEquals, true},
+        {"greaterOrEquals", LessOrEquals, false},
+        {"equals", Equals, true},
     }};
 
     if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2
@@ -102,16 +115,13 @@ std::optional<Comparison> tryGetComparison(const Node & node)
         return {};
 
     const auto name = node.function_base->getName();
-    const auto it = std::ranges::find(comparisons, name, &Named::first);
-    return it == comparisons.end() ? std::nullopt : std::optional{it->second};
-}
+    const auto it = std::ranges::find(operators, name, &Operator::name);
+    if (it == operators.end())
+        return {};
 
-/// The lower side and the upper side of a comparison.
-std::pair<const Node *, const Node *> getSides(const Node & atom, const Comparison & comparison)
-{
-    const auto * first = atom.children[0]->getWithoutAlias();
-    const auto * second = atom.children[1]->getWithoutAlias();
-    return comparison.lower_first ? std::pair{first, second} : std::pair{second, first};
+    const auto * first = node.children[0]->getWithoutAlias();
+    const auto * second = node.children[1]->getWithoutAlias();
+    return Comparison{it->relation, it->lower_first, it->lower_first ? first : second, it->lower_first ? second : first};
 }
 
 bool isConstant(const Node * node)
@@ -119,26 +129,20 @@ bool isConstant(const Node * node)
     return node->type == ActionsDAG::ActionType::COLUMN && node->column;
 }
 
-/// Every use of the node in a row gives one value.
-bool hasOneValueInRow(const Node * node, UnorderedMapWithMemoryTracking<const Node *, bool> & cache)
+/// Every use of the expression in a row gives one value.
+bool hasOneValueInRow(const Node * expression)
 {
-    if (auto it = cache.find(node); it != cache.end())
-        return it->second;
-
-    checkStackSize();
-
     static constexpr auto changes_between_calls = [](const IFunctionBase & function)
     {
         return function.isStateful() || !function.isDeterministicInScopeOfQuery();
     };
 
-    bool result = node->type != ActionsDAG::ActionType::PLACEHOLDER
-        && !(node->type == ActionsDAG::ActionType::FUNCTION && changes_between_calls(*node->function_base))
-        && !ActionsDAG::hasUnsafeHiddenLambdaBody(*node, changes_between_calls)
-        && std::ranges::all_of(node->children, [&](const Node * child) { return hasOneValueInRow(child, cache); });
-
-    cache.emplace(node, result);
-    return result;
+    return allReachableNodes({expression}, [](const Node * node)
+    {
+        return node->type != ActionsDAG::ActionType::PLACEHOLDER
+            && !(node->type == ActionsDAG::ActionType::FUNCTION && changes_between_calls(*node->function_base))
+            && !ActionsDAG::hasUnsafeHiddenLambdaBody(*node, changes_between_calls);
+    });
 }
 
 /// The order of the values of one kind is the order of the comparisons. NaN has no place in it.
@@ -179,35 +183,31 @@ class ComparisonChains
 public:
     explicit ComparisonChains(const ActionsDAG::NodeRawConstPtrs & atoms)
     {
-        UnorderedMapWithMemoryTracking<const Node *, bool> one_value_cache;
         for (const auto * atom : atoms | std::views::transform(&Node::getWithoutAlias))
         {
             if (addHintedBounds(*atom))
                 continue;
 
             const auto comparison = tryGetComparison(*atom);
-            if (!comparison || !hasSettingsOfChain(*atom))
+            if (!comparison || !hasOneValueInRow(atom) || !hasSettingsOfChain(*atom))
                 continue;
 
-            const auto [lower, upper] = getSides(*atom, *comparison);
+            const auto & [relation, lower_first, lower, upper] = *comparison;
             if (isConstant(lower) == isConstant(upper))
             {
-                if (!isConstant(lower) && atom->function_base->getComparisonOrderDomain().isValid()
-                    && hasOneValueInRow(lower, one_value_cache) && hasOneValueInRow(upper, one_value_cache))
-                    addEdge(lower, upper, comparison->relation, atom);
+                if (!isConstant(lower) && atom->function_base->getComparisonOrderDomain().isValid())
+                    addEdge(lower, upper, relation, atom);
                 continue;
             }
 
             const bool is_upper = isConstant(upper);
             const auto [expression, constant] = is_upper ? std::pair{lower, upper} : std::pair{upper, lower};
-            if (!hasOneValueInRow(expression, one_value_cache))
-                continue;
 
             /// An equality bounds from both sides.
-            const bool is_equality = comparison->relation == Relation::Equals;
-            if (auto bound = tryGetBound(expression, constant, comparison->relation, atom))
+            const bool is_equality = relation == Relation::Equals;
+            if (auto bound = tryGetBound(expression, constant, relation, atom))
             {
-                known.emplace(expression, constant, comparison->relation, is_upper || is_equality);
+                known.emplace(expression, constant, relation, is_upper || is_equality);
                 if (is_upper || is_equality)
                     upper_bounds.push_back(*bound);
                 if (!is_upper || is_equality)
@@ -249,17 +249,13 @@ private:
             for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output) | std::views::transform(&Node::getWithoutAlias))
             {
                 const auto comparison = tryGetComparison(*condition);
-                if (!comparison)
+                if (!comparison || isConstant(comparison->lower) == isConstant(comparison->upper))
                     continue;
 
-                const auto [lower, upper] = getSides(*condition, *comparison);
-                if (isConstant(lower) == isConstant(upper))
-                    continue;
-
+                const auto & [relation, lower_first, lower, upper] = *comparison;
                 const bool is_upper = isConstant(upper);
                 const auto [expression, constant] = is_upper ? std::pair{lower, upper} : std::pair{upper, lower};
-                hinted.emplace(
-                    comparison->relation, is_upper || comparison->relation == Relation::Equals, expression->result_name, constant->result_name);
+                hinted.emplace(relation, is_upper || relation == Relation::Equals, expression->result_name, constant->result_name);
             }
         }
         return true;
@@ -386,65 +382,14 @@ const Node & addComparison(ActionsDAG & dag, const DerivedBound & bound)
         {});
 }
 
-const Node & addConjunction(ActionsDAG & dag, ActionsDAG::NodeRawConstPtrs conjuncts)
-{
-    return dag.addFunction(std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>()), std::move(conjuncts), {});
-}
-
-bool isConjunction(const Node & node)
-{
-    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "and";
-}
-
-/// Returns `node` with the derived bounds in the conjunctions below it, like in a branch of `OR`.
-/// A conjunction keeps its value with its bounds, so the result is equal to `node`.
-const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, UnorderedMapWithMemoryTracking<const Node *, const Node *> & with_bounds)
-{
-    node = node->getWithoutAlias();
-    if (node->type != ActionsDAG::ActionType::FUNCTION)
-        return node;
-    if (auto it = with_bounds.find(node); it != with_bounds.end())
-        return it->second;
-
-    checkStackSize();
-
-    auto children = isConjunction(*node) ? ActionsDAG::extractConjunctionAtoms(node) : node->children;
-    const auto bounds = isConjunction(*node) ? ComparisonChains(children).derive() : VectorWithMemoryTracking<DerivedBound>{};
-
-    bool changed = !bounds.empty();
-    for (auto & child : children)
-    {
-        const auto * child_with_bounds = addBoundsToConjunctions(dag, child, with_bounds);
-        changed |= child_with_bounds != child->getWithoutAlias();
-        child = child_with_bounds;
-    }
-    for (const auto & bound : bounds)
-        children.push_back(&addComparison(dag, bound));
-
-    const auto * result = node;
-    if (changed)
-        result = isConjunction(*node) ? &addConjunction(dag, std::move(children)) : &dag.addFunction(node->function_base, std::move(children), {});
-    with_bounds.emplace(node, result);
-    return result;
-}
-
 /// A chain has a comparison of two expressions. Most filters have none, and need no further work.
 bool hasComparisonOfExpressions(const ActionsDAG::NodeRawConstPtrs & filters)
 {
-    UnorderedSetWithMemoryTracking<const Node *> visited;
-    VectorWithMemoryTracking<const Node *> nodes(std::from_range, filters);
-    while (!nodes.empty())
+    return anyReachableNode(filters, [](const Node * node)
     {
-        const auto * node = nodes.back();
-        nodes.pop_back();
-        if (!visited.insert(node).second)
-            continue;
-
-        if (tryGetComparison(*node) && std::ranges::none_of(node->children, isConstant, &Node::getWithoutAlias))
-            return true;
-        nodes.append_range(node->children);
-    }
-    return false;
+        const auto comparison = tryGetComparison(*node);
+        return comparison && !isConstant(comparison->lower) && !isConstant(comparison->upper);
+    });
 }
 
 }
@@ -460,20 +405,15 @@ std::optional<ActionsDAG> deriveComparisonBounds(const ActionsDAG::NodeRawConstP
     dag->deduplicateSubtrees();
 
     /// The filters are in the index analysis already, so take only what is new.
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> with_bounds;
-    const auto atoms = ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front());
     ActionsDAG::NodeRawConstPtrs conjuncts;
-    for (const auto * atom : atoms)
-        if (const auto * atom_with_bounds = addBoundsToConjunctions(*dag, atom, with_bounds); atom_with_bounds != atom->getWithoutAlias())
-            conjuncts.push_back(atom_with_bounds);
-    for (const auto & bound : ComparisonChains(atoms).derive())
+    for (const auto & bound : ComparisonChains(ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front())).derive())
         conjuncts.push_back(&addComparison(*dag, bound));
     if (conjuncts.empty())
         return {};
 
     const auto * condition = conjuncts.front();
     if (conjuncts.size() > 1)
-        condition = &addConjunction(*dag, std::move(conjuncts));
+        condition = &dag->addFunction(createInternalFunctionAndOverloadResolver(), std::move(conjuncts), {});
 
     dag->getOutputs() = {condition};
     dag->removeUnusedActions();
