@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -101,6 +102,12 @@ public:
     /// Commits the finished files of `writers` of a sink in a snapshot of their own, before the insert ends. Thread-safe.
     void commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches);
 
+    /// The rows the sinks have consumed, for `iceberg_insert_snapshots_count`. Thread-safe.
+    void addConsumedRows(UInt64 rows);
+    /// True for the one sink that is to commit the next of the `iceberg_insert_snapshots_count` snapshots, once the sinks
+    /// together have consumed its share of `total_rows_to_read`. Thread-safe.
+    bool claimEarlySnapshot(UInt64 total_rows_to_read);
+
     const String & getWriteFormat() const { return write_format; }
 
 private:
@@ -187,6 +194,9 @@ private:
     const std::shared_ptr<const Iceberg::IcebergPathResolver> path_resolver;
     const DataLakeStorageSettingsPtr data_lake_settings;
     const String write_format;
+    const UInt64 snapshots_count;
+    std::atomic<UInt64> consumed_rows = 0;
+    std::atomic<UInt64> early_snapshots = 0;
 };
 
 class IcebergStorageSink final : public SinkToStorage
@@ -228,10 +238,6 @@ private:
     DataFileUploads data_file_uploads;
     /// Of the values this sink writes; given to the session when the sink finishes.
     std::unique_ptr<IcebergColumnSketches> column_sketches;
-    /// For `iceberg_insert_snapshots_count`.
-    const UInt64 snapshots_count;
-    UInt64 consumed_rows = 0;
-    UInt64 early_snapshots = 0;
     std::unordered_map<ChunkPartitioner::PartitionKey, IcebergWriteSession::PartitionWriter *, ChunkPartitioner::PartitionKeyHasher> writer_per_partition_key;
     /// The sorted chunks of a partition's next data file, merged when it is written.
     struct SortedPendingFile
@@ -247,7 +253,7 @@ private:
     MultipleFileWriter & getWriter(const ChunkPartitioner::PartitionKey & partition_key);
     void writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file);
     /// Commits the rows consumed so far in a snapshot, if the next of the `iceberg_insert_snapshots_count` snapshots is due.
-    void commitEarlyIfDue();
+    void commitEarlyIfDue(size_t rows);
     void finalizeBuffers();
     void releaseBuffers();
     void cancelBuffers();

@@ -339,9 +339,31 @@ IcebergWriteSession::IcebergWriteSession(
     , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
     , data_lake_settings(configuration_->getDataLakeSettings())
     , write_format(configuration_->format)
+    , snapshots_count(context_->getSettingsRef()[Setting::iceberg_insert_snapshots_count])
 {
+    if (snapshots_count == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting `iceberg_insert_snapshots_count` must be greater than 0");
+
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
+}
+
+void IcebergWriteSession::addConsumedRows(UInt64 rows)
+{
+    consumed_rows.fetch_add(rows);
+}
+
+bool IcebergWriteSession::claimEarlySnapshot(UInt64 total_rows_to_read)
+{
+    const UInt64 consumed = consumed_rows.load();
+    UInt64 claimed = early_snapshots.load();
+    while (claimed + 1 < snapshots_count
+           && static_cast<UInt128>(consumed) * snapshots_count >= static_cast<UInt128>(total_rows_to_read) * (claimed + 1))
+    {
+        if (early_snapshots.compare_exchange_weak(claimed, claimed + 1))
+            return true;
+    }
+    return false;
 }
 
 void IcebergWriteSession::readLatestMetadata()
@@ -548,10 +570,7 @@ IcebergStorageSink::IcebergStorageSink(
     , partitioner(std::move(partitioner_))
     , data_file_uploads(max_data_files_in_upload)
     , column_sketches(session->createColumnSketches())
-    , snapshots_count(context->getSettingsRef()[Setting::iceberg_insert_snapshots_count])
 {
-    if (snapshots_count == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting `iceberg_insert_snapshots_count` must be greater than 0");
 }
 
 IcebergStorageSink::~IcebergStorageSink()
@@ -565,7 +584,6 @@ void IcebergStorageSink::consume(Chunk & chunk)
     if (isCancelled() || !chunk.hasRows())
         return;
 
-    consumed_rows += chunk.getNumRows();
     if (column_sketches)
         column_sketches->update(chunk.getColumns());
 
@@ -630,13 +648,12 @@ void IcebergStorageSink::consume(Chunk & chunk)
     new_chunk.setChunkInfos(chunk.getChunkInfos());
     chunk = std::move(new_chunk);
 
-    commitEarlyIfDue();
+    commitEarlyIfDue(new_chunk.getNumRows());
 }
 
-void IcebergStorageSink::commitEarlyIfDue()
+void IcebergStorageSink::commitEarlyIfDue(size_t rows)
 {
-    if (early_snapshots + 1 >= snapshots_count)
-        return;
+    session->addConsumedRows(rows);
 
     /// The cursor of an incremental refresh commits atomically with all the data of the refresh.
     if (context->getStreamingCursor())
@@ -649,7 +666,7 @@ void IcebergStorageSink::commitEarlyIfDue()
     if (total_rows_to_read == 0)
         return;
 
-    if (static_cast<UInt128>(consumed_rows) * snapshots_count < static_cast<UInt128>(total_rows_to_read) * (early_snapshots + 1))
+    if (!session->claimEarlySnapshot(total_rows_to_read))
         return;
 
     for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
@@ -669,7 +686,6 @@ void IcebergStorageSink::commitEarlyIfDue()
 
     auto sketches = std::exchange(column_sketches, session->createColumnSketches());
     session->commitEarly(std::move(writers), sketches.get());
-    ++early_snapshots;
 }
 
 MultipleFileWriter & IcebergStorageSink::getWriter(const ChunkPartitioner::PartitionKey & partition_key)
