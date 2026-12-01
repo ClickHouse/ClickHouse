@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Common/HashTable/HashSet.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/BloomFilter.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
@@ -107,6 +108,8 @@ private:
     /// Names of `header`, with all but `JSONAllPaths` of a table column left empty.
     const Names json_index_columns;
     const bool validate_enum_literals_in_operators;
+    /// The same as `ComparisonParams::format_settings` of the comparisons in the predicate.
+    const FormatSettings comparison_format_settings;
     std::vector<RPNElement> rpn;
 
     bool mayBeTrueOnGranule(const MergeTreeIndexGranuleBloomFilter * granule, const UpdatePartialDisjunctionResultFn & update_partial_result_disjuntion_fn) const;
