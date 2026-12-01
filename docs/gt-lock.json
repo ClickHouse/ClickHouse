@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T14:55:43.098Z",
+          "updatedAt": "2026-12-01T14:58:18.767Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T14:55:43.216Z",
+          "updatedAt": "2026-12-01T14:58:18.885Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T14:55:43.334Z",
+          "updatedAt": "2026-12-01T14:58:19.005Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T14:55:43.274Z",
+          "updatedAt": "2026-12-01T14:58:18.945Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T14:55:43.037Z",
+          "updatedAt": "2026-12-01T14:58:18.704Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T14:55:43.156Z",
+          "updatedAt": "2026-12-01T14:58:18.826Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T14:55:42.917Z",
+          "updatedAt": "2026-12-01T14:58:18.575Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T14:55:42.978Z",
+          "updatedAt": "2026-12-01T14:58:18.638Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -38905,47 +38905,47 @@
     },
     {
       "fileId": "6dec506c52be417225ad39653c6a749340be710b52d93545197a0edff983be23",
-      "versionId": "341c051b5ec2f859d31970684612bdb4334d0b6e58f713844181259158f14fd7",
+      "versionId": "2e0441d45fe995886d7a180b01fcda146f476cf1a47d2585ca213b1bd83d62dc",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-22T10:19:05.685Z",
-          "fileName": "es/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "4612bcd799b1a92c6871a17a36b0ab63fd5fed6653487162e1abc875b29d3c76"
-        },
-        "ru": {
-          "updatedAt": "2026-10-22T10:19:05.686Z",
-          "fileName": "ru/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "4b8112289a58daba69f7c31e029ff05fe4af6ae6d01f398c249e1488cd266e42"
-        },
-        "fr": {
-          "updatedAt": "2026-10-22T10:19:05.699Z",
-          "fileName": "fr/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "54ddd2da0f178a643f723ca2738b0a7bf2569751a2bae9816263208b1eea7441"
-        },
-        "zh": {
-          "updatedAt": "2026-10-22T10:19:05.710Z",
-          "fileName": "zh/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "2749a5dec9b6f6600855639a04c04b825df7d5ef16b726b92b72c290488e84ba"
-        },
-        "ar": {
-          "updatedAt": "2026-10-22T10:19:05.711Z",
-          "fileName": "ar/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "a5e96da6b2cea4b827a6df19bb1b2ff4e60a58c515e6fb315e4c947c2024a733"
-        },
         "ko": {
-          "updatedAt": "2026-10-22T10:19:05.712Z",
+          "updatedAt": "2026-12-01T14:58:21.484Z",
           "fileName": "ko/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "1b9b5908e3f5db887d89dae6cda4c8d2ac74f487aca66db090c182fa74d709ba"
-        },
-        "ja": {
-          "updatedAt": "2026-10-22T10:19:05.743Z",
-          "fileName": "ja/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "44366a4663adaa74a7f04a241fdf25810e866ecb465a49d84eb753949d9ae9bc"
+          "postProcessHash": "ef0cd6735f106e8e56c0607913035ce210fe357f3f382f94917214b51e231240"
         },
         "pt-BR": {
-          "updatedAt": "2026-10-22T10:19:05.750Z",
+          "updatedAt": "2026-12-01T14:58:21.485Z",
           "fileName": "pt-BR/integrations/clickpipes/pubsub/auth.mdx",
-          "postProcessHash": "276c06b4448d59bb3dc5845bdcbcda008fec5c5b23e5445b8e46b9a57d2674be"
+          "postProcessHash": "ab6c4d38cb92f59623c577a778f3f411ecd353e3ae9dbafbe5204091efe8f159"
+        },
+        "zh": {
+          "updatedAt": "2026-12-01T14:58:21.485Z",
+          "fileName": "zh/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "90204ef96e1a0b26d8bd47d9cde93b3dde08adb16592dd824446d5d18fff0ea2"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T14:58:21.485Z",
+          "fileName": "es/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "29e661f64116dffb123cb0742710bad7c2a0e5897bb94249c2040d465108cb76"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T14:58:21.485Z",
+          "fileName": "ru/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "705720b09cac59e5922b11a2f0e20ba012a0819749d7848ec9b5098f9c56811c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T14:58:21.485Z",
+          "fileName": "ja/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "b2be7e27495566a5ec24facf55307b62ea141eefb224b81f820155461684d37d"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T14:58:21.486Z",
+          "fileName": "fr/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "7efdfd3260783c8357fc4ea199e68c7574ae61ca9586178379688493e84b82c7"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T14:58:21.487Z",
+          "fileName": "ar/integrations/clickpipes/pubsub/auth.mdx",
+          "postProcessHash": "42d0020895e74486e909dd0d941caf72ccc68f43db9bff5166dbc25bf84588db"
         }
       },
       "fileName": "integrations/clickpipes/pubsub/auth.mdx"
@@ -39000,47 +39000,47 @@
     },
     {
       "fileId": "3d6981d69331c0805e298400c8bb734d6871cd179628f6b0999d154d379cc405",
-      "versionId": "ea8d0ab46467e2027fafb661034b6a1fe9eb685502f41a5b62f855106e46a1b9",
+      "versionId": "13888a9cec8b9d59b123dce5491f598bc2b7710883407945249dcee4a01dced1",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.966Z",
-          "fileName": "es/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "18e52213804a1823bcbb18d828ffe03071434fb082513320b70c5457f974e179"
+        "zh": {
+          "updatedAt": "2026-12-01T14:58:21.477Z",
+          "fileName": "zh/integrations/clickpipes/pubsub/overview.mdx",
+          "postProcessHash": "76313ec8a63e5d908a6a537c98119d93dcf6a2a3690b4ff9f9c3115266bb0cf1"
         },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.967Z",
-          "fileName": "ja/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "61e2a78f359d82d4619d2396cb122fa24a7af53cca9250dc141a4dc7d7b36337"
+        "es": {
+          "updatedAt": "2026-12-01T14:58:21.486Z",
+          "fileName": "es/integrations/clickpipes/pubsub/overview.mdx",
+          "postProcessHash": "a1b66bef1280da31b25f9e9ca98d5fc682be65cc11d582fd28997c6dc9efe190"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:07.967Z",
+          "updatedAt": "2026-12-01T14:58:21.486Z",
           "fileName": "ko/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "adf44abe4616154ac47d359194557310733d317aae9451e5a9072440894880a1"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.967Z",
-          "fileName": "pt-BR/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "d7cb1f9d075b402c8bf8239a51cf69b7826a23a87985b6414ccf44e4f1cc5d6e"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.967Z",
-          "fileName": "ru/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "5d7d062ca87ac19661511460e69d3a5bdf86bcddb41041914b067790a27a242b"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.968Z",
-          "fileName": "zh/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "af67f771aecbb2379db087f5b3034385879fa7e36830010b05739be0463d28c2"
+          "postProcessHash": "a901af74884edad1f7317cfd5758393e6d2333e7a982d7454286351a8f0af602"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.968Z",
+          "updatedAt": "2026-12-01T14:58:21.487Z",
           "fileName": "ar/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "50840a3eb8ab1b065796bff1eeee5e16e2937df41d0f8fef212f6198a89e444b"
+          "postProcessHash": "4b7b103d59024260bad187f5548069b1d6cb8443d64b26b83113d6259af0f656"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T14:58:21.487Z",
+          "fileName": "ja/integrations/clickpipes/pubsub/overview.mdx",
+          "postProcessHash": "28a08a2d1007b07a76edf52da6ba044642b77faf7feba802785f40e77e62dace"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.968Z",
+          "updatedAt": "2026-12-01T14:58:21.487Z",
           "fileName": "fr/integrations/clickpipes/pubsub/overview.mdx",
-          "postProcessHash": "36649f4fabf2b6910890743855144d8bfbd2b52b7cc9a8a88f64c09ee054aee7"
+          "postProcessHash": "9ca41a39b17a8f9d0faaed292d8326aa581a7671d7f54ed449349acdd1c1431e"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T14:58:21.487Z",
+          "fileName": "ru/integrations/clickpipes/pubsub/overview.mdx",
+          "postProcessHash": "cfba4a570e07fcd7a0df67f814a1b88860c69464b5848bd8470765d80b5fa073"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T14:58:21.487Z",
+          "fileName": "pt-BR/integrations/clickpipes/pubsub/overview.mdx",
+          "postProcessHash": "df7c216c8a10295c8f3d83f31952447bf93560f367904e314e5baafcfee1a2dc"
         }
       },
       "fileName": "integrations/clickpipes/pubsub/overview.mdx"
