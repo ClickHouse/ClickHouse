@@ -13,17 +13,13 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(20000);
 CREATE TABLE tab_large (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(8192, 16, 20, 20000, 42)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(8192, 16, 20, 20000, 42)) ORDER BY id FORMAT Null;
 CREATE TABLE tab_small (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 20000, 42)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 20000, 42)) ORDER BY id FORMAT Null;
 " --allow_experimental_clustered_vector_merge_tree 1
 
-# Training runs in the background; inserts are possible once the centroids are complete.
 for table in tab_large tab_small; do
-    for _ in {1..600}; do
-        $CLICKHOUSE_CLIENT -q "INSERT INTO $table (id, vec) SELECT number, $POINT FROM numbers(1000)" > /dev/null 2>&1 && break
-        sleep 0.2
-    done
+    $CLICKHOUSE_CLIENT -q "INSERT INTO $table (id, vec) SELECT number, $POINT FROM numbers(1000)"
 done
 
 function centroids_of()

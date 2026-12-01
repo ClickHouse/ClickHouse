@@ -14,14 +14,10 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(5000);
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 5000, 42)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 3, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 5000, 42)) ORDER BY id FORMAT Null;
 " --allow_experimental_clustered_vector_merge_tree 1
 
-# Training runs in the background; inserts are possible once the centroids are complete.
-for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT number, $POINT FROM numbers(1000)" > /dev/null 2>&1 && break
-    sleep 0.2
-done
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT number, $POINT FROM numbers(1000)"
 
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'tab'")
 centroids="\`_ivf_quantizer_$uuid\`"

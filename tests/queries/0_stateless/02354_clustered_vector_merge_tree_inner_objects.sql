@@ -10,7 +10,7 @@ INSERT INTO samples SELECT [toFloat32(number), toFloat32(number % 10)] FROM numb
 SET allow_experimental_clustered_vector_merge_tree = 1;
 
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id FORMAT Null;
 
 SELECT 'Hidden objects';
 SELECT replaceOne(name, (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'tab'), '<uuid>') AS name, engine, partition_key, sorting_key

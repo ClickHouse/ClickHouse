@@ -5,6 +5,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -22,6 +23,7 @@
 #include <Core/QualifiedTableName.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -35,6 +37,8 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Interpreters/castColumn.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
+#include <Processors/ISource.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -576,9 +580,11 @@ void executeInternalQuery(const String & query, ContextPtr context)
 /// Runs select_query with select_context and inserts its result block by block with insert_query (an INSERT without data) and
 /// insert_context. The result columns are converted to the types of the inserted columns, by position. With transform, the whole
 /// result is collected, passed to transform and inserted as one block.
-void executeInternalInsertSelect(
+/// With use_current_thread_group, the queries run in the thread group of the current thread, so that their memory and progress
+/// belong to the query of that thread. Returns the number of inserted rows.
+UInt64 executeInternalInsertSelect(
     const String & select_query, ContextPtr select_context, const String & insert_query, ContextPtr insert_context,
-    const std::function<void(Block &)> & transform = {})
+    const std::function<void(Block &)> & transform = {}, bool use_current_thread_group = false)
 {
     auto select_query_context = Context::createCopy(select_context);
     select_query_context->makeQueryContext();
@@ -587,12 +593,14 @@ void executeInternalInsertSelect(
     insert_query_context->makeQueryContext();
     insert_query_context->setCurrentQueryId({});
 
-    auto select_thread_group = ThreadGroup::createForQuery(select_query_context);
-    ThreadGroupSwitcher select_switcher(select_thread_group, ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
+    std::optional<ThreadGroupSwitcher> select_switcher;
+    if (!use_current_thread_group)
+        select_switcher.emplace(ThreadGroup::createForQuery(select_query_context), ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
     auto select_io = executeQuery(select_query, select_query_context, QueryFlags{.internal = true}).second;
     PullingPipelineExecutor select_executor(select_io.pipeline);
 
     BlockIO insert_io;
+    UInt64 inserted_rows = 0;
     try
     {
         insert_io = executeQuery(insert_query, insert_query_context, QueryFlags{.internal = true}).second;
@@ -614,6 +622,7 @@ void executeInternalInsertSelect(
                 const auto & target = header.getByPosition(i);
                 converted.insert({castColumn(block.getByPosition(i), target.type), target.type, target.name});
             }
+            inserted_rows += converted.rows();
             if (transform)
                 collected.push_back(std::move(converted));
             else
@@ -637,6 +646,7 @@ void executeInternalInsertSelect(
     }
     select_io.onFinish();
     insert_io.onFinish();
+    return inserted_rows;
 }
 
 }
@@ -680,7 +690,7 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
     const StorageID centroids_dictionary_id = getIvfCentroidsDictionaryID(table_id);
 
-    /// The training runs internally (see scheduleIvfTraining), so the user who creates the table must be allowed to read the
+    /// The training reads the samples as the user who creates the table (see runIvfTraining), who must be allowed to read the
     /// samples it uses.
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     context->checkAccess(AccessType::SELECT, samples_table.database, samples_table.table, arguments.vector_column);
@@ -790,10 +800,8 @@ static void attachLeavesToCoarseCentroids(Block & block, ContextPtr context)
     parents_column = std::move(parents);
 }
 
-void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
+IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
-    if (!metadata.hasOrganization() || isSharedCatalogReplay(context))
-        return;
 
     const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
@@ -875,44 +883,138 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
         centroids_table_id.getFullTableName());
     const String reload_query = fmt::format("SYSTEM RELOAD DICTIONARY {}", centroids_dictionary_id.getFullTableName());
 
-    /// The training runs after CREATE returns and outlives the session, so it gets contexts of its own, with the settings of
-    /// the query which created the table. The samples are read with the user, roles and therefore row policies of the user who
-    /// created the table; the hidden objects are written internally, since they need no grants of the user.
-    auto training_context = Context::createCopy(context->getGlobalContext());
-    training_context->applySettingsChanges(context->getSettingsRef().changes());
-    auto samples_context = Context::createCopy(training_context);
-    if (auto user_id = context->getUserID())
-    {
-        samples_context->setUser(*user_id);
-        samples_context->setCurrentRoles(context->getCurrentRoles());
-        samples_context->setCurrentUserName(context->getClientInfo().current_user);
-        samples_context->setInitialUserName(context->getClientInfo().current_user);
-    }
-    const String table_name = table_id.getNameForLogs();
+    return IvfTraining{
+        .table_id = table_id,
+        .select_query = select_query,
+        .insert_query = insert_query,
+        .reload_query = reload_query,
+        .num_clusters = num_clusters,
+        .dimensions = arguments.dimensions,
+        .derive_coarse_level = derive_coarse_level};
+}
 
-    context->getBackgroundQueryPool().scheduleOrThrow(
-        [training_context, samples_context, select_query, insert_query, reload_query, table_name, derive_coarse_level]
+UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
+{
+    /// The samples are read with the user, roles and therefore row policies of the query, and its progress is the progress of the
+    /// query. The hidden objects are written internally, since they need no grants of the user.
+    auto insert_context = Context::createCopy(query_context->getGlobalContext());
+    insert_context->applySettingsChanges(query_context->getSettingsRef().changes());
+
+    std::function<void(Block &)> attach_leaves;
+    if (training.derive_coarse_level)
+        attach_leaves = [&](Block & block) { attachLeavesToCoarseCentroids(block, insert_context); };
+    const UInt64 rows = executeInternalInsertSelect(
+        training.select_query, query_context, training.insert_query, insert_context, attach_leaves, /*use_current_thread_group=*/ true);
+    executeInternalQuery(training.reload_query, insert_context);
+    return rows;
+}
+
+namespace
+{
+
+/// The pipeline of a CREATE query of a table organized by IVF: trains the centroids, then creates the table, and returns one status
+/// row per phase. Running as a pipeline (rather than inside the interpreter) is what lets the client of the query keep the connection
+/// and see progress, however long training takes: the server sends progress packets while the pipeline runs. If a phase fails, the
+/// hidden objects are dropped again and the table is not created.
+class IvfCreateSource final : public ISource
+{
+public:
+    IvfCreateSource(IvfTraining training_, std::function<void()> publish_table_, ContextPtr context_)
+        : ISource(std::make_shared<const Block>(getHeader()), /*enable_auto_progress=*/ false)
+        , training(std::move(training_))
+        , publish_table(std::move(publish_table_))
+        , context(std::move(context_))
     {
-        auto log = getLogger("IvfTraining");
+    }
+
+    ~IvfCreateSource() override
+    {
+        if (published)
+            return;
         try
         {
-            auto thread_group = ThreadGroup::createForQuery(training_context);
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::BACKGROUND_QUERY);
-
-            LOG_INFO(log, "Training centroids of IVF table {}: {}", table_name, select_query);
-            Stopwatch watch;
-            std::function<void(Block &)> attach_leaves;
-            if (derive_coarse_level)
-                attach_leaves = [&](Block & block) { attachLeavesToCoarseCentroids(block, training_context); };
-            executeInternalInsertSelect(select_query, samples_context, insert_query, training_context, attach_leaves);
-            executeInternalQuery(reload_query, training_context);
-            LOG_INFO(log, "Trained centroids of IVF table {} in {:.3f} sec", table_name, watch.elapsedSeconds());
+            dropIvfInnerObjects(training.table_id, context);
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("Failed to train centroids of IVF table {}", table_name));
+            tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the hidden objects after a failed CREATE");
         }
-    });
+    }
+
+    String getName() const override { return "IvfCreate"; }
+
+    static Block getHeader()
+    {
+        return Block{
+            {ColumnString::create(), std::make_shared<DataTypeString>(), "phase"},
+            {ColumnFloat64::create(), std::make_shared<DataTypeFloat64>(), "elapsed_seconds"},
+            {ColumnString::create(), std::make_shared<DataTypeString>(), "details"}};
+    }
+
+protected:
+    Chunk generate() override
+    {
+        if (phase == Phase::Done)
+            return {};
+
+        Stopwatch watch;
+        String name;
+        String details;
+        if (phase == Phase::Train)
+        {
+            phase = Phase::Done;
+            const UInt64 rows = runIvfTraining(training, context);
+            name = "training";
+            details = fmt::format("{} clusters of {} dimensions", training.num_clusters, training.dimensions);
+            if (rows > training.num_clusters)
+                details += fmt::format(", {} coarse centroids", rows - training.num_clusters);
+            phase = Phase::Create;
+        }
+        else
+        {
+            phase = Phase::Done;
+            publish_table();
+            published = true;
+            name = "created";
+            details = fmt::format("table {} is ready", training.table_id.getFullTableName());
+        }
+
+        MutableColumns columns = getHeader().cloneEmptyColumns();
+        columns[0]->insert(name);
+        columns[1]->insert(watch.elapsedSeconds());
+        columns[2]->insert(details);
+        return Chunk(std::move(columns), 1);
+    }
+
+private:
+    enum class Phase : uint8_t
+    {
+        Train,
+        Create,
+        Done,
+    };
+
+    IvfTraining training;
+    std::function<void()> publish_table;
+    ContextPtr context;
+    Phase phase = Phase::Train;
+    bool published = false;
+};
+
+}
+
+ASTPtr makeIvfOrganization(const ASTCreateQuery & create)
+{
+    auto organization = makeASTFunction("IVF");
+    if (create.storage && create.storage->engine && create.storage->engine->arguments)
+        for (const auto & argument : create.storage->engine->arguments->children)
+            organization->arguments->children.push_back(argument->clone());
+    return organization;
+}
+
+QueryPipeline makeIvfCreatePipeline(IvfTraining training, std::function<void()> publish_table, ContextPtr context)
+{
+    return QueryPipeline(std::make_shared<IvfCreateSource>(std::move(training), std::move(publish_table), std::move(context)));
 }
 
 bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns)

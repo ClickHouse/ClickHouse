@@ -6,12 +6,14 @@
 #include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <functional>
 #include <optional>
 
 namespace DB
 {
 
 class ASTCreateQuery;
+class QueryPipeline;
 class ColumnsDescription;
 struct KeyDescription;
 struct StorageInMemoryMetadata;
@@ -107,9 +109,32 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
 /// Creates the hidden objects of a newly created IVF table (not on ATTACH).
 void createIvfInnerObjects(const StorageID & table_id, const String & table_engine, const StorageInMemoryMetadata & metadata, ContextPtr context);
 
-/// Trains the centroids of a newly created IVF table in the background: runs the clustering function over the samples table,
-/// fills the centroids table and reloads the dictionary. Failures are logged.
-void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);
+/// The organization of a table, as the metadata of the engine has it: IVF(<the arguments of ClusteredVectorMergeTree>).
+ASTPtr makeIvfOrganization(const ASTCreateQuery & create);
+
+/// How to train the centroids of a new IVF table: the query running the clustering function over the samples table, the insert into
+/// the centroids table, and the reload of the dictionary.
+struct IvfTraining
+{
+    StorageID table_id;
+    String select_query;
+    String insert_query;
+    String reload_query;
+    UInt64 num_clusters = 0;
+    UInt64 dimensions = 0;
+    bool derive_coarse_level = false;
+};
+
+IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);
+
+/// Trains the centroids in the current query, with its user, its progress and its memory, fills the centroids table and reloads
+/// the dictionary. Returns the number of centroids written (leaves and coarse centroids).
+UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context);
+
+/// The pipeline of CREATE TABLE ... ENGINE = ClusteredVectorMergeTree: trains the centroids, then calls `publish_table`, which adds the
+/// already built table to its database, and returns a status row per phase. The hidden objects must exist; they are dropped again
+/// unless the table is published (a phase failed or the query was cancelled).
+QueryPipeline makeIvfCreatePipeline(IvfTraining training, std::function<void()> publish_table, ContextPtr context);
 
 /// Drops the hidden objects of an IVF table.
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context);

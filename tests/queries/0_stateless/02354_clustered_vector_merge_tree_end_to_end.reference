@@ -1,3 +1,6 @@
+Create
+training	256 clusters of 16 dimensions
+created	table default.tab is ready
 Insert
 200000	1
 Only the probed clusters are read

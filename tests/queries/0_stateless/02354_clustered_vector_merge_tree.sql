@@ -8,7 +8,7 @@ DROP TABLE IF EXISTS samples_other_column;
 DROP VIEW IF EXISTS samples_view;
 
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO samples SELECT [toFloat32(number), toFloat32(number % 10)] FROM numbers(100);
+INSERT INTO samples SELECT [toFloat32(number + 1), toFloat32(number % 10)] FROM numbers(100); -- no zero vector, which cosineDistance training rejects
 
 SELECT 'Experimental setting';
 SET allow_experimental_clustered_vector_merge_tree = 0;
@@ -60,7 +60,7 @@ REPLACE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeT
 DROP TABLE tab;
 
 SELECT 'No CREATE TABLE ... AS or CLONE AS';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id FORMAT Null;
 CREATE TABLE tab_copy AS tab; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE tab_copy CLONE AS tab; -- { serverError NOT_IMPLEMENTED }
 DROP TABLE tab;
@@ -71,21 +71,21 @@ CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTr
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (intHash32(cid), id); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY (tenant, cid) ORDER BY (tenant, id); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, cluster UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'cluster') ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4));
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) FORMAT Null;
 SELECT name, type, default_kind, default_expression LIKE '__ivfAssign(vec, \'%.\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
-CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id);
+CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id) FORMAT Null;
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
-CREATE TABLE tab (id UInt64, cid String, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = cluster) ORDER BY (cid, id);
+CREATE TABLE tab (id UInt64, cid String, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = cluster) ORDER BY (cid, id) FORMAT Null;
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
 
 SELECT 'Samples table must exist';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'no_such_samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = no_such_database.samples, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = samples, clustering = hierarchicalKMeans(4)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = samples, clustering = hierarchicalKMeans(4)) ORDER BY id FORMAT Null;
 DROP TABLE tab;
 
 SELECT 'Samples table must have the vector column';
@@ -102,11 +102,11 @@ SELECT 'Samples table must have at least k rows';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(101, 16, 20, 1000)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 CREATE VIEW samples_view AS SELECT vec FROM samples;
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_view', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 1000, 42, 1)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 1000, 42, 1)) ORDER BY id FORMAT Null;
 DROP TABLE tab;
 
 SELECT 'Valid declaration';
-CREATE TABLE tab (id UInt64, vec Array(BFloat16)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY id SETTINGS index_granularity = 8192;
+CREATE TABLE tab (id UInt64, vec Array(BFloat16)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY id SETTINGS index_granularity = 8192 FORMAT Null;
 SELECT replaceRegexpAll(replaceRegexpAll(create_table_query, '_ivf_centroids_dict_[0-9a-f-]+', '<centroids dictionary>'), ' SETTINGS .*$', '') FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 

@@ -7,9 +7,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# The hidden centroids dictionary of a table is named after its UUID.
-function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
-
 POINT="arrayMap(j -> toFloat32((cityHash64(number % 32, j) % 2001) / 100 - 10 + ((cityHash64(number, j) % 1001) / 1000 - 0.5)), range(4))"
 
 # t8 and t16 have 8 and 16 clusters; their DEFAULT expressions refer to the tables by qualified and unqualified name.
@@ -17,18 +14,10 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(5000);
 CREATE TABLE t8 (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 5000, 1)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 5000, 1)) ORDER BY id FORMAT Null;
 CREATE TABLE t16 (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(16, 2, 20, 5000, 1)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(16, 2, 20, 5000, 1)) ORDER BY id FORMAT Null;
 " --allow_experimental_clustered_vector_merge_tree 1
-
-# Wait until the centroids of both tables are trained.
-for table in t8 t16; do
-    for _ in {1..600}; do
-        $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0, 0, 0], '$(dictionary_of $table)')" > /dev/null 2>&1 && break
-        sleep 0.2
-    done
-done
 
 function insert_and_check()
 {

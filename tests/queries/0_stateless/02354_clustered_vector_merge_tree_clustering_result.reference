@@ -3,9 +3,10 @@ Tree of centroids
 2	2
 3	3
 4	4
-Malformed trees fail training
-The clustering function must return a parent one level up for each centroid below the top level, and parent 0 at the top level
+Malformed trees fail CREATE TABLE
 The clustering function must return unique non-zero centroid ids per level and levels below 255
+The clustering function must return a parent one level up for each centroid below the top level, and parent 0 at the top level
+2
 Other result types are rejected
 BAD_ARGUMENTS
 BAD_ARGUMENTS

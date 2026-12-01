@@ -7,22 +7,15 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# The hidden centroids dictionary of a table is named after its UUID.
-function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
-
 POINT="arrayMap(j -> toFloat32((cityHash64(number % 8, j) % 2001) / 100 - 10 + ((cityHash64(number, j) % 1001) / 1000 - 0.5)), range(4))"
 
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(2000);
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 2000, 1)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 2000, 1)) ORDER BY id FORMAT Null;
 " --allow_experimental_clustered_vector_merge_tree 1
 
-for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0, 0, 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
-    sleep 0.2
-done
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT number, $POINT FROM numbers(8000)"
 
 QUERY="SELECT id FROM tab ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5"

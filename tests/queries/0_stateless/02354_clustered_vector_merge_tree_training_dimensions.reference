@@ -1,4 +1,3 @@
-training failed
-produced no centroids
-[2,1]
+The clustering function must return centroids with 2 dimensions
+0
 0

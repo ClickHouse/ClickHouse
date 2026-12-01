@@ -2884,6 +2884,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
+    /// A table organized by IVF trains its centroids first, in the pipeline of this query, and is created only then.
+    if (!create.attach && !create.isTemporary() && hasIvfOrganization(create))
+    {
+        ddl_guard.reset();
+        return createIvfTableWithTraining(create, properties, mode);
+    }
+
     /// Actually creates table
     bool created = doCreateTable(create, properties, ddl_guard, mode);
 
@@ -2892,10 +2899,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         ddl_guard.reset();
         return {};
     }
-
-    /// Under the DDL guard of the table, so that a concurrent RENAME, EXCHANGE or DROP cannot see the table without them.
-    if (!create.attach)
-        createIvfInnerObjectsIfNeeded(create);
 
     /// A materialized view with POPULATE subscribes to new inserts of its source table and, at the same
     /// time, must be filled with the data that already exists in the source. Doing these two steps
@@ -2928,45 +2931,96 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     return fillTableIfNeeded(create);
 }
 
-void InterpreterCreateQuery::createIvfInnerObjectsIfNeeded(const ASTCreateQuery & create)
+struct InterpreterCreateQuery::UnpublishedTable
 {
-    if (create.isView() || create.is_dictionary || !hasIvfOrganization(create))
-        return;
+    StoragePtr storage;
+    DatabasePtr database;
+    /// Keeps other queries from taking the UUID until the table is added to the database.
+    TemporaryLockForUUIDDirectory uuid_lock;
+    bool clear_caches = false;
+    bool published = false;
 
-    auto table = DatabaseCatalog::instance().tryGetTable({create.getDatabase(), create.getTable()}, getContext());
-    /// A table which was just created is never deferred, so nothing is loaded here (e.g. tables defined by table functions).
-    if (!castStorage<MergeTreeData>(table, DeferredTable::Skip))
-        return;
+    ~UnpublishedTable()
+    {
+        if (published || !storage)
+            return;
+        /// The storage was not started; dropping it removes the data directory created by its constructor.
+        try
+        {
+            storage->flushAndShutdown();
+            storage->drop();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("InterpreterCreateQuery", "Cannot remove the data of a table which was not created");
+        }
+    }
+};
 
-    const auto metadata = table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
-    const StorageID table_id = table->getStorageID();
+BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
+    ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode)
+{
+    /// The hidden objects are named after the UUID of the table, which is assigned here, before the table exists.
+    auto database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
+    const bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
+    assertOrSetUUID(create, database);
+    if (database->isTableExist(create.getTable(), getContext()))
+    {
+        if (create.if_not_exists)
+            return {};
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists",
+            backQuoteIfNeed(create.getDatabase()), backQuoteIfNeed(create.getTable()));
+    }
+
+    const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
+    StorageInMemoryMetadata metadata;
+    metadata.organization = makeIvfOrganization(create);
+    createIvfInnerObjects(table_id, create.storage->engine->name, metadata, getContext());
+
+    /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
+    /// the training; it is added to the database after the training.
+    UnpublishedTablePtr table;
+    std::optional<IvfTraining> training;
     try
     {
-        createIvfInnerObjects(table_id, table->getName(), *metadata, getContext());
-        scheduleIvfTraining(table_id, *metadata, getContext());
+        DDLGuardPtr ddl_guard;
+        if (!doCreateTable(create, properties, ddl_guard, mode, &table))
+        {
+            dropIvfInnerObjects(table_id, getContext());
+            return {};
+        }
+        ddl_guard.reset();
+        /// The UUID was assigned above, not by the user.
+        table->clear_caches = table->clear_caches && has_explicit_uuid;
+        training.emplace(prepareIvfTraining(table_id, metadata, getContext()));
     }
     catch (...)
     {
-        /// Fail-close: do not leave a table without the hidden objects of its organization. The synchronous drop waits until
-        /// nothing references the table, so the reference held here must be released first.
         table.reset();
         dropIvfInnerObjects(table_id, getContext());
-
-        /// The caller holds the DDL guard of the table, which is not recursive.
-        auto drop_query = make_intrusive<ASTDropQuery>();
-        drop_query->setDatabase(table_id.getDatabaseName());
-        drop_query->setTable(table_id.getTableName());
-        drop_query->kind = ASTDropQuery::Kind::Drop;
-        drop_query->if_exists = true;
-        drop_query->sync = true;
-        drop_query->no_ddl_lock = true;
-        auto drop_context = Context::createCopy(getContext()->getGlobalContext());
-        drop_context->setSettings(getContext()->getSettingsRef());
-        drop_context->setDDLOrOnClusterInternal(true);
-        ASTPtr ast_drop_query = drop_query;
-        InterpreterDropQuery(ast_drop_query, drop_context).execute();
         throw;
     }
+
+    auto publish_table = [table, query = query_ptr, context = getContext()]
+    {
+        auto & create_query = query->as<ASTCreateQuery &>();
+        auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
+        if (table->database->isTableExist(create_query.getTable(), context))
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} was created while its centroids were trained",
+                backQuoteIfNeed(create_query.getDatabase()), backQuoteIfNeed(create_query.getTable()));
+        if (table->clear_caches)
+            context->clearCaches();
+        table->database->createTable(context, create_query.getTable(), table->storage, query);
+        table->published = true;
+        /// As in doCreateTable, the table is started under the DDL guard.
+        table->storage->startup();
+        ddl_guard.reset();
+        addTableDependencies(create_query, query, context);
+    };
+
+    BlockIO io;
+    io.pipeline = makeIvfCreatePipeline(std::move(*training), std::move(publish_table), getContext());
+    return io;
 }
 
 namespace
@@ -3076,8 +3130,12 @@ catch (...)
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
-                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode)
+                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
+                                           UnpublishedTablePtr * unpublished)
 {
+    if (unpublished && (create.isTemporary() || create.attach || create.has_attach_from_path || create.as_table_function))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CREATE of a table with an engine can be split from adding it to the database");
+
     if (create.isTemporary())
     {
         if (create.if_not_exists && getContext()->tryResolveStorageID({"", create.getTable()}, Context::ResolveExternal))
@@ -3397,7 +3455,20 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// A table created with the UUID of a dropped table gets its data path and part names,
     /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+    const bool clear_caches = has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal();
+
+    if (unpublished)
+    {
+        auto table = std::make_shared<UnpublishedTable>();
+        table->storage = std::move(res);
+        table->database = std::move(database);
+        table->uuid_lock = std::move(uuid_lock);
+        table->clear_caches = clear_caches;
+        *unpublished = std::move(table);
+        return true;
+    }
+
+    if (clear_caches)
         getContext()->clearCaches();
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);
