@@ -7365,15 +7365,16 @@ Do not set very small values: Lance may deadlock if a single batch exceeds the b
 )", 0, \
         {"26.12", 0, 0, "New setting for Lance scanner I/O buffer size in bytes (0 = library default)."}) \
     DECLARE(UInt64, lance_batch_queue_capacity, 0, R"(
-Maximum number of Arrow batches in the bounded Lance producer queue. 0 automatically selects
-twice the effective conversion Source count, with a minimum of 2.
+Maximum number of Arrow batches of one Lance scan that are queued by the Lance producer or being converted
+by ClickHouse. 0 automatically selects twice the effective conversion Source count, with a minimum of 2.
 )", 0, \
         {"26.12", 0, 0, "New setting for the bounded Lance producer queue batch capacity (0 = automatic)."}) \
     DECLARE(UInt64, lance_batch_queue_bytes, 0, R"(
-Hard limit for estimated Arrow bytes reserved by the Lance producer queue. 0 selects 64 MiB.
+Hard limit for the estimated Arrow bytes of the batches of one Lance scan that are queued by the Lance producer
+or being converted by ClickHouse. 0 selects 64 MiB per effective conversion Source.
 A single batch larger than this limit raises an exception instead of waiting indefinitely.
 )", 0, \
-        {"26.12", 0, 0, "New setting for the bounded Lance producer queue byte limit (0 = 64 MiB)."}) \
+        {"26.12", 0, 0, "New setting for the bounded Lance producer queue byte limit (0 = 64 MiB per Source)."}) \
     DECLARE(UInt64, lance_max_batch_sources, 0, R"(
 Maximum number of ClickHouse conversion Sources consuming one Lance scan. 0 uses the requested
 pipeline stream count. Ordered scans and count-only reads always use one Source.

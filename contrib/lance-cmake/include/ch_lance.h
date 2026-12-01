@@ -118,9 +118,10 @@ typedef struct ch_lance_scan_options
     /// Otherwise Scanner::with_fragments restricted to these ids (from the pinned version).
     const uint64_t * fragment_ids;
     size_t fragment_ids_size;
-    /// Maximum queued batches. 0 selects a bounded automatic default.
+    /// Maximum number of batches that are queued or handed to a consumer and not released yet.
+    /// 0 selects a bounded automatic default.
     uint64_t queue_capacity;
-    /// Maximum estimated Arrow bytes queued. 0 selects a bounded automatic default.
+    /// Maximum estimated Arrow bytes of these batches. 0 selects a bounded automatic default.
     uint64_t queue_bytes;
 } ch_lance_scan_options;
 
@@ -230,6 +231,7 @@ ch_lance_scan * ch_lance_plan_scan(ch_lance_dataset * dataset, const ch_lance_sc
 /// Export the fixed projected schema once per scan.
 bool ch_lance_export_scan_schema(ch_lance_scan * scan, struct ArrowSchema * schema, ch_lance_error * error);
 /// Pop one unique batch from the producer queue. The ArrowArray owns its buffers.
+/// The batch keeps its share of the queue limits (`queue_capacity`, `queue_bytes`) until `ch_lance_release_batch`.
 bool ch_lance_next_batch(
     ch_lance_scan * scan,
     struct ArrowArray * array,
@@ -237,7 +239,8 @@ bool ch_lance_next_batch(
     uint64_t * batch_bytes,
     bool * has_batch,
     ch_lance_error * error);
-/// Release the in-flight byte reservation after C++ conversion finishes.
+/// Return the share of the queue limits of a batch after C++ conversion finishes and the ArrowArray is released.
+/// Must be called exactly once for every batch that `ch_lance_next_batch` returned.
 void ch_lance_release_batch(ch_lance_scan * scan, uint64_t batch_bytes);
 void ch_lance_get_scan_stats(const ch_lance_scan * scan, ch_lance_scan_stats * out);
 /// Thread-safe: request cooperative cancellation of a scan. Does not free the scan.

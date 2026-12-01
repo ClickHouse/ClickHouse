@@ -1331,8 +1331,13 @@ Pipe LanceMetadata::makeReadPipe(
         source_count = std::max<size_t>(1, std::min(requested_sources, max_sources));
     }
 
+    /// The limits of the queue bound all the batches of the scan that are alive in Rust: the queued ones and the
+    /// ones handed to a Source, which keep their share of the limits until the Source releases them. So the
+    /// automatic limits grow with the number of Sources: every Source can convert one batch while another one
+    /// is queued for it. Lance readahead and one pending batch of the producer are outside of the limits.
+    /// TODO: Charge Rust-owned Arrow allocations to the `MemoryTracker` of the query.
     constexpr UInt64 MAX_QUEUE_CAPACITY = 1U << 20;
-    constexpr UInt64 AUTO_QUEUE_BYTES = 64U * 1024 * 1024;
+    constexpr UInt64 AUTO_QUEUE_BYTES_PER_SOURCE = 64U * 1024 * 1024;
     constexpr UInt64 MAX_QUEUE_BYTES = 16ULL * 1024 * 1024 * 1024;
     UInt64 queue_capacity = settings[Setting::lance_batch_queue_capacity];
     if (queue_capacity == 0)
@@ -1346,12 +1351,13 @@ Pipe LanceMetadata::makeReadPipe(
 
     UInt64 queue_bytes = settings[Setting::lance_batch_queue_bytes];
     if (queue_bytes == 0)
-        queue_bytes = AUTO_QUEUE_BYTES;
+    {
+        queue_bytes = source_count >= MAX_QUEUE_BYTES / AUTO_QUEUE_BYTES_PER_SOURCE
+            ? MAX_QUEUE_BYTES
+            : AUTO_QUEUE_BYTES_PER_SOURCE * source_count;
+    }
     if (queue_bytes > MAX_QUEUE_BYTES)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting lance_batch_queue_bytes is too large: {}", queue_bytes);
-    /// TODO: Charge Rust-owned Arrow allocations to the ClickHouse `MemoryTracker`.
-    /// Until then, this hard queue limit bounds queued memory; Lance readahead, one
-    /// pending producer batch, and one in-flight batch per Source remain untracked.
 
     if (!scan_in_order && !use_row_count_source)
         ProfileEvents::increment(ProfileEvents::LanceScanUnordered);

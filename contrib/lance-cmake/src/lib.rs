@@ -676,9 +676,25 @@ pub struct ch_lance_scan {
     cancel: Arc<ScanCancel>,
     schema: Arc<Schema>,
     schema_exported: AtomicBool,
+    /// The limits of the queue, in batches and in bytes. A batch keeps its share of both from the moment the
+    /// producer queues it until the consumer releases it (`ch_lance_release_batch`), so the limits bound all
+    /// the batches of the scan that are alive: the queued ones and the ones handed to a consumer.
+    batch_budget: Arc<Semaphore>,
     byte_budget: Arc<QueueByteBudget>,
     stats: Arc<ScanRuntimeStats>,
     state: Arc<AtomicU32>,
+}
+
+impl ch_lance_scan {
+    /// Returns the share of the queue limits of a batch that was handed to a consumer.
+    fn release_in_flight_batch(&self, bytes: u64) {
+        self.stats.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+        self.stats
+            .in_flight_bytes
+            .fetch_sub(bytes, Ordering::Relaxed);
+        self.byte_budget.release(bytes);
+        self.batch_budget.add_permits(1);
+    }
 }
 
 /// Race a one-shot future against cooperative cancellation.
@@ -2627,7 +2643,7 @@ unsafe fn ch_lance_plan_scan_impl(
                 Box::pin(stream),
                 Arc::clone(&schema),
                 sender,
-                batch_budget,
+                Arc::clone(&batch_budget),
                 Arc::clone(&byte_budget),
                 Arc::clone(&cancel),
                 Arc::clone(&stats),
@@ -2641,6 +2657,7 @@ unsafe fn ch_lance_plan_scan_impl(
                 cancel,
                 schema,
                 schema_exported: AtomicBool::new(false),
+                batch_budget,
                 byte_budget,
                 stats,
                 state,
@@ -2781,8 +2798,9 @@ unsafe fn ch_lance_next_batch_impl(
             false
         }
         Some(ScanMessage::Batch(envelope)) => {
-            scan.byte_budget.release(envelope.bytes);
-            drop(envelope.batch_permit);
+            // The batch keeps its share of the queue limits while the consumer holds it: the permit is
+            // returned by `release_in_flight_batch`, not when the envelope is dropped.
+            envelope.batch_permit.forget();
             scan.stats.in_flight_batches.fetch_add(1, Ordering::Relaxed);
             scan.stats
                 .in_flight_bytes
@@ -2796,10 +2814,8 @@ unsafe fn ch_lance_next_batch_impl(
                     true
                 }
                 Err(ffi_error) => {
-                    scan.stats.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
-                    scan.stats
-                        .in_flight_bytes
-                        .fetch_sub(envelope.bytes, Ordering::Relaxed);
+                    // The consumer got no batch, so it is not going to release it.
+                    scan.release_in_flight_batch(envelope.bytes);
                     set_error(error, ffi_error);
                     false
                 }
@@ -2813,10 +2829,7 @@ unsafe fn ch_lance_release_batch_impl(scan: *mut ch_lance_scan, batch_bytes: u64
         return;
     }
     let scan = &*scan;
-    scan.stats.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
-    scan.stats
-        .in_flight_bytes
-        .fetch_sub(batch_bytes, Ordering::Relaxed);
+    scan.release_in_flight_batch(batch_bytes);
 }
 
 unsafe fn ch_lance_get_scan_stats_impl(scan: *const ch_lance_scan, out: *mut ch_lance_scan_stats) {
@@ -3337,7 +3350,7 @@ mod tests {
             stream,
             Arc::clone(&schema),
             sender,
-            batch_budget,
+            Arc::clone(&batch_budget),
             Arc::clone(&byte_budget),
             Arc::clone(&cancel),
             Arc::clone(&stats),
@@ -3351,6 +3364,7 @@ mod tests {
             cancel,
             schema,
             schema_exported: AtomicBool::new(false),
+            batch_budget,
             byte_budget,
             stats,
             state,
@@ -3849,6 +3863,17 @@ mod tests {
         assert_eq!(stats.schema_exports, 1);
         assert_eq!(stats.in_flight_batches, 1);
         assert_eq!(stats.in_flight_bytes, batch_bytes);
+        // The batch keeps its share of the queue limits while the consumer holds it: the only permit of the
+        // queue is taken and the bytes of the batch are reserved, although the queue itself is empty.
+        let queue_limits = |scan: *mut ch_lance_scan| {
+            let scan = unsafe { &*scan };
+            (
+                scan.batch_budget.available_permits(),
+                *scan.byte_budget.queued.lock().unwrap(),
+            )
+        };
+        assert_eq!(stats.queued_batches, 0);
+        assert_eq!(queue_limits(scan), (0, batch_bytes));
 
         drop(unsafe { from_ffi(array, &ffi_schema) }.unwrap());
         unsafe {
@@ -3857,6 +3882,7 @@ mod tests {
         }
         assert_eq!(stats.in_flight_batches, 0);
         assert_eq!(stats.in_flight_bytes, 0);
+        assert_eq!(queue_limits(scan), (1, 0));
         unsafe {
             ch_lance_free_scan(scan);
         }
