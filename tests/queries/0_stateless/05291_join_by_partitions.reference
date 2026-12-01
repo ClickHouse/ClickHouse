@@ -1,7 +1,7 @@
 plan
-│  Sharding: [(__table1.d = __table2.d)]
-│  Sharding: [(__table1.d = __table2.d)]
-│  Sharding: [(__table3.dd = __table1.d)]
+['__table1.d','__table2.d']
+['__table1.d','__table2.d']
+['__table1.d','__table3.dd']
 0
 results
 2112	6999553711990172493
@@ -26,7 +26,7 @@ results
 4000	2111866581610108808
 partition keys that do not line up
 0
-│  Sharding: [(__table1.a = __table2.b)]
+['__table1.a','__table2.b']
 100	6888815201060134697
 100	6888815201060134697
 100	8025425492124261328
@@ -36,7 +36,7 @@ partition keys that do not line up
 0
 100
 runtime filters
-│  Sharding: [(__table1.d = __table2.d)]
+['__table1.d','__table2.d']
 2209945
 2209945
 2209945

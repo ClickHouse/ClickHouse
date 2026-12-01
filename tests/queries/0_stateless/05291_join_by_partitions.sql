@@ -5,8 +5,10 @@
 SET enable_analyzer = 1;
 SET max_threads = 4;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
--- The plan must not depend on randomized settings: the order of the sides and the other sharding pass.
-SET query_plan_join_swap_table = 'auto', query_plan_join_shard_by_pk_ranges = 0;
+-- The other sharding pass takes the joins it can shard first.
+SET query_plan_join_shard_by_pk_ranges = 0;
+-- The order of the sides of a join depends on randomized settings (`query_plan_join_swap_table`,
+-- `query_plan_optimize_join_order_randomize`), so the plan checks print the keys of `Sharding` sorted.
 -- A join which may spill to disk (`SpillingHashJoin`) is not sharded.
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
@@ -23,14 +25,14 @@ INSERT INTO jbp_r SELECT toDate('2026-03-01') + number % 184, number % 5, number
 INSERT INTO jbp_r SELECT toDate('2026-03-01') + number % 184, number % 5, number + 1000 FROM numbers(1000);
 
 SELECT 'plan';
-SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d)
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d)
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
-SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k)
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k)
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'parallel_hash';
 -- Filters and expressions between the read and the join keep the partitions.
-SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT * FROM (SELECT d, v FROM jbp_l WHERE v % 3 = 0) AS l LEFT JOIN (SELECT d AS dd, w + 1 AS w FROM jbp_r) AS r ON l.d = r.dd)
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM (SELECT d, v FROM jbp_l WHERE v % 3 = 0) AS l LEFT JOIN (SELECT d AS dd, w + 1 AS w FROM jbp_r) AS r ON l.d = r.dd)
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
 -- A partition key over a column which is not a join key: not sharded.
@@ -109,7 +111,7 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
 -- The keys cross over, so `l.a % 4 = r.b % 4` for joined rows: sharded.
-SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.a = r.b AND l.b = r.a)
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.a = r.b AND l.b = r.a)
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
 
@@ -168,7 +170,7 @@ CREATE TABLE jbp_r (d Date, w UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d
 INSERT INTO jbp_l SELECT toDate('2026-01-01') + number % 181, number FROM numbers(200000);
 INSERT INTO jbp_r SELECT toDate('2026-01-01') + number % 181, number FROM numbers(2000);
 
-SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d)
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d)
 WHERE explain LIKE '%Sharding%'
 SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_from_fixed_hash_table = 1;
 
