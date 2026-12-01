@@ -955,11 +955,15 @@ in `INSERT` and `SELECT` queries.
 | `vortex.time`                       | [Time64](/reference/data-types/time64)                        | `vortex.time`               |
 | `List`                              | [Array](/reference/data-types/array)                          | `List`                      |
 | `Struct`                            | [Tuple](/reference/data-types/tuple)                          | `Struct`                    |
+| `Map`                               | [Map](/reference/data-types/map)                              | `Map`                       |
 | `Null`                              | [Nullable(Nothing)](/reference/data-types/special-data-types/nothing) | `Null`             |
 
-Other types are not supported. In particular, [Map](/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint), [IPv6](/reference/data-types/ipv6)
-and [Interval](/reference/data-types/special-data-types/interval) columns cannot be written to Vortex files.
+Other types are not supported. In particular, [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint),
+[IPv6](/reference/data-types/ipv6) and [Interval](/reference/data-types/special-data-types/interval) columns
+cannot be written to Vortex files. Writing a [Map](/reference/data-types/map) nested in an
+[Array](/reference/data-types/array) or in the value of another `Map`, directly or through a
+[Tuple](/reference/data-types/tuple), can throw an exception depending on the data, because Vortex cannot compare
+`Map` values.
 [String](/reference/data-types/string) columns are written as `Utf8`, which Vortex compresses better
 than `Binary`. Vortex requires `Utf8` values to be valid UTF-8 while ClickHouse strings are arbitrary
 byte sequences, so writing a value that is not valid UTF-8 throws an exception; with
