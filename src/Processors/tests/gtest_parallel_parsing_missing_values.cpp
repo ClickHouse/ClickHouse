@@ -53,7 +53,7 @@ public:
 
         Columns columns;
         for (size_t i = 0; i < getPort().getHeader().columns(); ++i)
-            columns.emplace_back(ColumnUInt8::create(ROWS, 0));
+            columns.emplace_back(ColumnUInt8::create(ROWS));
         return Chunk(std::move(columns), ROWS);
     }
 
@@ -110,7 +110,9 @@ void runCase(const Case & c)
         /* is_server */ false};
 
     ParallelParsingInputFormat format(params);
-    Chunk chunk = format.read();
+    /// `read` is public only in the base class.
+    IInputFormat & base = format;
+    Chunk chunk = base.read();
 
     ASSERT_EQ(static_cast<bool>(chunk), c.expected_chunk);
     if (chunk)
