@@ -415,6 +415,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
             /// After the overrides, so a name in both carriers ends at its default, as in `SET x = 1, x = DEFAULT`.
             context_->resetSettingsToDefaultValue(core.default_names);
             context_->reportObsoleteSettingsReset(core.default_names);
+            setDistributedPlanOffIfReset(core.default_names, context_);
         }
     }
 }

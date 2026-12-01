@@ -1,0 +1,6 @@
+the wrapped statement clears the workers num of the session: no plan
+false
+an explicit off of the session conflicts with a workers num of the wrapped statement
+and stays off when the wrapped statement clears the workers num of the session
+false
+the explicit off also counts for the rest of a session run as another user

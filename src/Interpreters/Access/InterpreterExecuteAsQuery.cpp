@@ -9,6 +9,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/QueryFlags.h>
 #include <Interpreters/executeQuery.h>
+#include <QueryPipeline/DistributedPlanExecutor.h>
 
 
 namespace DB
@@ -72,8 +73,12 @@ namespace
         new_context->setInitialUserName(target_user_name);
 
         auto changed_settings = context->getSettingsRef().changesWithoutCompatibilityDerived();
+        const bool make_distributed_plan_passed = changed_settings.tryGet("make_distributed_plan") != nullptr;
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
+
+        if (make_distributed_plan_passed)
+            markMakeDistributedPlanAsSet(new_context);
 
         return new_context;
     }
@@ -83,6 +88,7 @@ namespace
     {
         auto database = context->getCurrentDatabase();
         auto changed_settings = context->getSettingsRef().changesWithoutCompatibilityDerived();
+        const bool make_distributed_plan_passed = changed_settings.tryGet("make_distributed_plan") != nullptr;
 
         /// `setUser` resets the auth-method limits (`GRANTS` clause, per-method `VALID UNTIL`), but they
         /// belong to the session's credential, not to the principal — capture and re-apply them so an
@@ -102,6 +108,9 @@ namespace
 
         context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         context->applySettingsChanges(changed_settings);
+
+        if (make_distributed_plan_passed)
+            markMakeDistributedPlanAsSet(context);
 
         /// See the note about an empty current database in `impersonateQueryContext`.
         if (!database.empty() && database != context->getCurrentDatabase())
