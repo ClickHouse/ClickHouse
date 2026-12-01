@@ -3059,8 +3059,9 @@ class TestCase:
         # or SETTINGS clause inside the test still wins over any command line value.
         # The same for HTTP requests, which take the settings from `CLICKHOUSE_URL_PARAMS`.
         override_settings = self.feature_tag_override_settings()
+        overrides = self.cli_format_settings(override_settings) if override_settings else ""
         if override_settings:
-            os.environ["CLICKHOUSE_CLIENT_OPT"] += f" {self.cli_format_settings(override_settings)}"
+            os.environ["CLICKHOUSE_CLIENT_OPT"] += f" {overrides}"
             url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
             http_overrides = self.http_format_settings(override_settings)
             os.environ["CLICKHOUSE_URL_PARAMS"] = f"{url_params}&{http_overrides}" if url_params else http_overrides
