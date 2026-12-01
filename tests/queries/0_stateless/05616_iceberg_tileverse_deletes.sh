@@ -11,6 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# A scratch copy of a table is made in the directory the test starts in.
+WORK_DIR="$PWD/${CLICKHOUSE_TEST_UNIQUE_NAME}_positional"
+
 cd "$CUR_DIR/data_iceberg/tileverse" || exit 1
 
 $CLICKHOUSE_LOCAL -q "
@@ -19,7 +22,8 @@ $CLICKHOUSE_LOCAL -q "
 -- but not the \`lower_bounds\`/\`upper_bounds\` of \`file_path\` (field id 2147483546) of the delete file,
 -- which still name the data file at its original path. By these bounds the delete file does not
 -- reference the data file, so Apache Iceberg (\`DeleteFileIndex\`) and PyIceberg do not apply it and
--- read 1000 rows; parquetry ignores the bounds and expects 890.
+-- read 1000 rows; parquetry ignores the bounds and expects 890. The table is read again below from a copy
+-- with corrected bounds, where the delete file is applied.
 SELECT 'positional';
 SELECT count(), sum(id), countIf(id BETWEEN 300 AND 399), countIf(id BETWEEN 595 AND 604), countIf(value != id * 1.5) FROM icebergLocal('iceberg-deletes/positional');
 
@@ -41,3 +45,73 @@ SELECT count(), sum(id), countIf(value != id * 1.5), countIf(category != ['a', '
 SELECT arrayFilter(x -> x NOT IN (SELECT id FROM icebergLocal('iceberg-deletes/deletion-vectors')), range(100));
 SELECT id, _row_number FROM icebergLocal('iceberg-deletes/deletion-vectors') WHERE id BETWEEN 9 AND 15 ORDER BY id;
 "
+
+# The same table with the bounds corrected, in a scratch copy: both bounds of `file_path` in the delete manifest are
+# rewritten to name the vendored data file, as the paths of the data and delete files were. Then the delete file
+# is applied and the 110 positions are deleted, as parquetry expects.
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR/iceberg-deletes"
+cp -r iceberg-deletes/positional "$WORK_DIR/iceberg-deletes/"
+python3 - "$WORK_DIR"/iceberg-deletes/positional/metadata/46d6a0a9-8b4e-45b4-82b4-aa4a756aa15d-m0.avro <<'EOF'
+import re
+import sys
+import zlib
+
+OLD_ROOT = b'/Users/groldan/git/tileverse-io/parquetry-iceberg/internal/parquetry-testkit/fixtures-gen/iceberg-deletes/work/warehouse/db/events'
+NEW_ROOT = b'file:///iceberg-deletes/positional'
+
+
+def read_long(data, pos):
+    shift = result = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            return (result >> 1) ^ -(result & 1), pos
+
+
+def write_long(value):
+    value = (value << 1) ^ (value >> 63)
+    out = b''
+    while value > 0x7f:
+        out += bytes([(value & 0x7f) | 0x80])
+        value >>= 7
+    return out + bytes([value])
+
+
+def correct_bound(match):
+    # A bound is an Avro `bytes` value: its length and the path.
+    old_path = match.group(2)
+    assert match.group(1) == write_long(len(old_path))
+    new_path = NEW_ROOT + old_path[len(OLD_ROOT):]
+    return write_long(len(new_path)) + new_path
+
+
+path = sys.argv[1]
+data = open(path, 'rb').read()
+# The manifest is an Avro file with one deflate block: the header ends with the sync marker, which also ends the file.
+sync_marker = data[-16:]
+count_pos = data.index(sync_marker) + 16
+_, size_pos = read_long(data, count_pos)
+size, block_pos = read_long(data, size_pos)
+assert block_pos + size + 16 == len(data)
+block = zlib.decompress(data[block_pos:block_pos + size], -15)
+block, replaced = re.subn(rb'(..)(' + re.escape(OLD_ROOT) + rb'[\x20-\x7e]*?\.parquet)', correct_bound, block, flags=re.DOTALL)
+assert replaced == 2
+compressor = zlib.compressobj(-1, zlib.DEFLATED, -15)
+block = compressor.compress(block) + compressor.flush()
+open(path, 'wb').write(data[:size_pos] + write_long(len(block)) + block + sync_marker)
+EOF
+
+cd "$WORK_DIR" || exit 1
+
+$CLICKHOUSE_LOCAL -q "
+SELECT 'positional, corrected bounds';
+SELECT count(), sum(id), countIf(id BETWEEN 300 AND 399), countIf(id BETWEEN 595 AND 604), countIf(value != id * 1.5) FROM icebergLocal('iceberg-deletes/positional');
+SELECT id, _row_number FROM icebergLocal('iceberg-deletes/positional') WHERE id BETWEEN 298 AND 401 OR id BETWEEN 593 AND 606 ORDER BY id;
+"
+
+cd "$CUR_DIR" || exit 1
+rm -rf "$WORK_DIR"

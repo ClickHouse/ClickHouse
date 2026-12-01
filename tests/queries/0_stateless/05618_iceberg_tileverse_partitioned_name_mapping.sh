@@ -28,8 +28,11 @@ SELECT count() FROM icebergLocal('iceberg-partitioned/by_category_omitted') WHER
 SELECT * FROM icebergLocal('iceberg-partitioned/by_category_omitted') WHERE id IN (99, 1000, 2099) ORDER BY id;
 
 -- The \`add_files\` migration shape: three data files of 1000 rows (\`alpha-N\`, \`bravo-N\`, \`charlie-N\`) without
--- Parquet field ids, read through \`schema.name-mapping.default\`. The values of \`n\` are pseudo-random; the
--- aggregates are the same as read by PyIceberg and from the Parquet files directly.
+-- Parquet field ids, in a table with \`schema.name-mapping.default\`. The mapping names of this table are the same as
+-- the column names in the schema and in the Parquet files (\`id\`, \`n\`), so this checks that a table without field ids
+-- is readable, but not that the mapping is used: a reader that matches the columns by name gives the same result.
+-- Mapped names that differ from the column names are the subject of https://github.com/ClickHouse/ClickHouse/issues/130019.
+-- The values of \`n\` are pseudo-random; the aggregates are the same as read by PyIceberg and from the Parquet files directly.
 SELECT 'name-mapping/migrated';
 SELECT count(), uniqExact(id), sum(n), countIf(n IS NULL) FROM icebergLocal('iceberg-name-mapping/migrated');
 SELECT splitByChar('-', id)[1] AS part, count(), sum(n) FROM icebergLocal('iceberg-name-mapping/migrated') GROUP BY part ORDER BY part;

@@ -56,5 +56,6 @@ Notes:
   the `lower_bounds`/`upper_bounds` of `file_path` (field id 2147483546) of the position delete file were not
   rewritten and still name the data file at its generation path (`/Users/.../work/warehouse/db/events/data/...`).
   Apache Iceberg (`DeleteFileIndex`) and PyIceberg use these bounds and do not apply the delete file to the data file,
-  so the reference has 1000 rows, as these readers return.
+  so the reference has 1000 rows, as these readers return. The test also reads a scratch copy of the table with
+  these bounds rewritten to the vendored path, where the delete file is applied and 890 rows are left.
 - Not included: the generator scripts (`*.py`), the corpus `README.md` and `LICENSE` files (see the links above).
