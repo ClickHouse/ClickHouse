@@ -31,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -245,7 +246,7 @@ size_t automaticReaders(const SharedState & state)
 ///     GPUCompressedBlocks ×N -> GPUUpload ×N
 ///
 /// A source reads parts and stages their compressed blocks in pinned memory, a batch of whole ranges of marks per chunk,
-/// see `GPUBlockStager`. Its upload sends them to the device, which expands them there, on a stream of its own.
+/// see `GPUHostColumn`. Its upload sends them to the device, which expands them there, on a stream of its own.
 
 /// Staged blocks of a reader, which go back to its pool once the last chunk that holds them is gone.
 struct StagedBatchHolder
@@ -293,7 +294,7 @@ public:
         , state(std::move(state_))
         , query_status(std::move(query_status_))
         , pool(std::make_shared<GPU::GPUHostBatchPool>())
-        , stager(state->column_types, pool)
+        , batch(pool->take(state->column_types))
     {
     }
 
@@ -304,9 +305,6 @@ protected:
     {
         while (true)
         {
-            if (auto batch = stager.takeFinished())
-                return stagedChunk(std::move(batch));
-
             if (!current)
             {
                 /// The next part is opened while this one is read, and its first pieces are read in the background.
@@ -327,15 +325,20 @@ protected:
                 continue;
             }
 
-            if (const auto * block = std::get_if<Reader::ColumnBlock>(&*piece))
-                stage(*block);
-            else
-                stager.finishBatch(std::get<Reader::RangeEnd>(*piece).rows);
-
             if (isCancelled())
                 throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
             if (query_status)
                 query_status->checkTimeLimit();
+
+            if (const auto * block = std::get_if<Reader::ColumnBlock>(&*piece))
+            {
+                stage(*block);
+                continue;
+            }
+
+            /// The range ends: the blocks staged since the last batch make the batch of its rows.
+            batch->rows = std::get<Reader::RangeEnd>(*piece).rows;
+            return stagedChunk(std::exchange(batch, pool->take(state->column_types)));
         }
     }
 
@@ -355,14 +358,9 @@ private:
         const String & name = state->read_columns[block.column].name;
         codecOrThrow(block.block.method, block.stream == Reader::Stream::Sizes ? name + ".size" : name, *current->part);
         ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
-        stager.addCompressedBlock(
-            block.column,
-            block.stream == Reader::Stream::Sizes ? GPU::GPUStream::Sizes : GPU::GPUStream::Values,
-            block.block.method,
-            block.block.payload,
-            block.block.decompressed_bytes,
-            block.skipped,
-            block.kept);
+        GPU::GPUHostColumn & column = batch->columns[block.column];
+        (block.stream == Reader::Stream::Sizes ? column.sizes : column.values)
+            .append(block.block.method, block.block.payload, block.block.decompressed_bytes, block.skipped, block.kept);
         current->bytes += block.kept;
     }
 
@@ -380,18 +378,19 @@ private:
         return OpenPart{.part = part_to_read.part, .reader = std::move(reader)};
     }
 
-    Chunk stagedChunk(std::unique_ptr<GPU::GPUHostBatch> batch) const
+    Chunk stagedChunk(std::unique_ptr<GPU::GPUHostBatch> staged) const
     {
-        Chunk chunk(Columns{}, std::max<size_t>(batch->rows, 1));
+        Chunk chunk(Columns{}, std::max<size_t>(staged->rows, 1));
         chunk.getChunkInfos().add(std::make_shared<StagedBatchInfo>(
-            std::make_shared<StagedBatchHolder>(std::move(batch), pool)));
+            std::make_shared<StagedBatchHolder>(std::move(staged), pool)));
         return chunk;
     }
 
     const SharedStatePtr state;
     const QueryStatusPtr query_status;
     const std::shared_ptr<GPU::GPUHostBatchPool> pool;
-    GPU::GPUBlockStager stager;
+    /// The blocks staged since the last range ended.
+    std::unique_ptr<GPU::GPUHostBatch> batch;
     /// The part being read, and the next one, opened ahead.
     std::optional<OpenPart> current;
     std::optional<OpenPart> ahead;
