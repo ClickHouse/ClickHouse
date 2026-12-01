@@ -6,9 +6,7 @@
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/saturatedDuration.h>
 
-#include <condition_variable>
 #include <functional>
-#include <mutex>
 
 namespace Poco
 {
@@ -60,12 +58,6 @@ public:
 
     const MessageData & currentMessage() { return current; }
     const String & getChannelID() const { return channel_id; }
-    /// Messages read and not acked, also by earlier readers of this consumer, use up the prefetch window. Conservative:
-    /// individually rejected messages and several queues per channel only make it true earlier.
-    bool isWindowFull() const;
-    /// Earlier readers (a direct SELECT) hold the whole window, and acking the last message read settles it.
-    bool isWindowHeld() const;
-    UInt16 getPrefetchCount() const { return prefetch_count; }
 
     /// Return read buffer containing next available message
     /// or nullptr if there are no messages to process.
@@ -96,28 +88,10 @@ public:
 
     void closeConnections();
 
-    /// True once the broker has answered the channel.close sent by closeConnections(). A consumer
-    /// that never had a channel reports true, as there is nothing to wait for.
-    bool isChannelCloseCompleted() const { return !close_state || close_state->completed; }
-
-    /// Stop expecting that answer, so a callback dispatched later becomes a no-op.
-    void abandonChannelClose() { if (close_state) close_state->abandoned = true; }
-
 private:
-    void subscribe(UInt64 generation);
-    bool isCurrentChannel(UInt64 generation) const { return generation == channel_generation; }
+    void subscribe();
     bool isChannelUsable();
-    void notifyReceivedSpace();
     void updateCommitInfo(CommitInfo record);
-
-    /// Shared by value into the close() callbacks, mirroring RabbitMQProducer::finish, so that a
-    /// late dispatch after the wait was abandoned cannot touch a destroyed consumer.
-    struct ChannelCloseState
-    {
-        std::atomic<bool> completed = false;
-        std::atomic<bool> abandoned = false;
-    };
-    std::shared_ptr<ChannelCloseState> close_state;
 
     ChannelPtr consumer_channel;
     RabbitMQHandler & event_handler; /// Used concurrently, but is thread safe.
@@ -125,18 +99,12 @@ private:
     const std::vector<String> queues;
     const String channel_base;
     const size_t channel_id_base;
-    /// basic.qos per queue subscription. It bounds `received`, which must never block the event loop thread:
-    /// the streaming thread waits for that loop to stop, see https://github.com/ClickHouse/ClickHouse/issues/54775.
-    const UInt16 prefetch_count;
 
     LoggerPtr log;
     std::atomic<bool> stopped;
 
     String channel_id;
     UInt64 channel_id_counter = 0;
-    /// Incremented on every channel update and captured by value in the channel callbacks.
-    /// AMQP-CPP can dispatch callbacks of a replaced channel later, they must not touch the consumer state.
-    std::atomic<UInt64> channel_generation = 0;
 
     enum class State : uint8_t
     {
@@ -152,17 +120,9 @@ private:
     MessageData current;
 
     UInt64 last_commited_delivery_tag = 0;
-    UInt64 last_rejected_delivery_tag = 0;
 
     std::condition_variable cv;
     std::mutex mutex;
-
-    /// Held by the channel callbacks while they touch the consumer state and by `updateChannel`
-    /// while it replaces the generation and clears `received`. Recursive because AMQP-CPP calls the error
-    /// callback of a failed `consume` right away, from `subscribe` inside the `onReady` callback.
-    std::recursive_mutex channel_mutex;
-    /// Notified when `received` gets space, the channel is replaced, or the consumer is stopped.
-    std::condition_variable_any received_space_cv;
 };
 
 }
