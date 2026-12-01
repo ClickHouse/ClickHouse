@@ -62,7 +62,7 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 | 排序   | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc`                                                                                                                                                                                                                                                                                                                                                                                        |
 | 其他   | `time`, `step`, `range`, `pi`, `absent`, `timestamp`                                                                                                                                                                                                                                                                                                                                                                                              |
 
-**注意**：`histogram_quantile` 在经典直方图桶 (由 `le` 标签标识) 上使用线性插值。原生直方图不受支持。`phi` (分位数级别) 参数必须是常量标量。像 `histogram_quantile(time() / 1000, ...)` 这样每个时间步都会变化的表达式会因 `NOT_IMPLEMENTED` 异常而被拒绝。
+**注意**：`histogram_quantile` 在经典直方图桶 (由 `le` 标签标识) 上使用线性插值。原生直方图不受支持：PromQL 查询仅计算所选时间序列的浮点样本，并忽略其中的原生直方图样本。`phi` (分位数级别) 参数必须是常量标量。像 `histogram_quantile(time() / 1000, ...)` 这样每个时间步都会变化的表达式会因 `NOT_IMPLEMENTED` 异常而被拒绝。
 
 **注意**：`min_of(a, b)` 和 `max_of(a, b)` 分别返回两个标量值中较小或较大的值。两个参数都必须是标量。
 

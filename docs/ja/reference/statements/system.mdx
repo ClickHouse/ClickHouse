@@ -211,7 +211,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 導入バージョン: v21.6.0
 
-ディスク `disk_name` のメタデータを再読み込みします。すべてのディスクが読み取り専用である `MergeTree` テーブルに対しては、テーブルのデータディレクトリも再スキャンし、前回のスキャン以降に追加されたデータパーツを読み込みます。これにより、別のライターが同じストレージに書き込んだパーツを、テーブルを再アタッチせずに参照できるようになります。ストレージから削除されたパーツは検出されません。MergeTree 設定 [`refresh_parts_interval`](/ja/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) を使用すると、同じ処理が定期的に実行されます。
+ディスク `disk_name` のメタデータを再読み込みします。すべてのディスクが読み取り専用である `MergeTree` テーブルに対しては、テーブルのデータディレクトリも再スキャンし、前回のスキャン以降に追加されたデータパーツを読み込みます。これにより、別のライターが同じストレージに書き込んだパーツを、テーブルを再アタッチせずに参照できるようになります。ストレージから削除されたパーツは、テーブルからも削除されます。MergeTree 設定 [`refresh_parts_interval`](/ja/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) を使用すると、同じ処理が定期的に実行されます。
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

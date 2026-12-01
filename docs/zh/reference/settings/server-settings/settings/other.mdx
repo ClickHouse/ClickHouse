@@ -1919,13 +1919,7 @@ SSH 服务器使用的端口，允许用户通过 PTY 使用嵌入式客户端�
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />确定在接收到 Query 数据包时，是否启用对客户端信息的验证。
-
-默认情况下，该设置为 `false`：
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />用于启用校验：将 Query 数据包中的客户端信息与连接握手时提供的客户端信息进行比对。该设置已弃用且不再生效：该校验已被移除，因为它不适用于次级查询，且查询类型由客户端自行上报。
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

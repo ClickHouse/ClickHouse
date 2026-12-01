@@ -30,6 +30,10 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 
 自适应聚合的合并过程在桶的最后一个单元完成转换后，随即释放其内存分配区槽位的两级分桶数量。该槽位每次仅保存一个单元的已合并状态，因此此前每个单元的状态都会在该单元自身转换完成后释放。
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+自适应聚合线程将未命中的行合并到其已为对应键暂存的记录中 (而非为这些行各自暂存新记录) 的行数。
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 自适应聚合中先统计各分组计数、再仅为计数排名靠前的分组构建其他聚合状态的合并单元数量。采用这种方式是因为该聚合的结果会传给 `ORDER BY count() LIMIT n`，而其最终转换只会保留这些分组。
@@ -81,6 +85,10 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 自适应聚合暂存到其分区缓冲区中的延迟记录数。
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+自适应聚合线程因查找中能找到对应键记录的比例过低，而停止在所属分区的末尾记录中查找其未命中行的次数。
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2831,11 +2839,11 @@ PREWHERE 读取器读取的粒度数 (即执行了 PREWHERE 求值的粒度) 。
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-为哈希连接构建的、拆分为多个分片的哈希表数量。最多可由 `max_threads` 个线程同时填充这些分片；当 `max_threads = 1` 时，则由单个线程填充全部分片。哪些哈希连接采用这种方式构建，由 `parallel_hash_join_threshold` 设置决定。
+为哈希连接构建的、拆分为多个分片的哈希表数量。最多可由 `max_threads` 个线程同时填充这些分片；当 `max_threads = 1` 时，则由单个线程填充全部分片。哪些哈希连接采用这种方式构建，由 `parallel_hash_join_threshold` 设置决定。Grace 哈希连接每以这种布局构建一个桶，该值就加一。
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-为哈希连接以单个整体、逐次插入的方式构建的哈希表数量。每个哈希表只计一次，因此 Grace 哈希连接每将一个桶加载到内存中，该值就加一。另请参阅 HashJoinBuiltWithParallelLayout。
+为哈希连接以单个整体、逐次插入的方式构建的哈希表数量。每个哈希表只计一次，因此 Grace 哈希连接每以此布局构建一个桶，该值就加一。另请参阅 HashJoinBuiltWithParallelLayout。
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5153,6 +5161,14 @@ CPU 时钟，一种高分辨率的按 CPU 计时器
 
 通过 Prometheus 远程写入协议接收、但因 TimeSeries 表不存储 exemplar 而被丢弃的 exemplar 数量。仅在写入的数据成功存储后才计数；若为异步插入，则在刷写成功时计数。
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+通过 Prometheus 远程写入协议接收、但因 TimeSeries 表不存储直方图 (其版本早于直方图功能的引入) 而被丢弃的原生直方图样本数
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+通过 Prometheus 远程写入协议接收的原生直方图样本数量 (含已丢弃的样本)
+
 ### 包含子查询的查询 {#querieswithsubqueries}
 
 统计包含其所有子查询的查询数量
@@ -7092,6 +7108,14 @@ ThreadPoolReader 内部未从 页缓存 读取、而是转交给线程池处理�
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 查询为满足所有限流设置而休眠的总时间。
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+聚合函数 timeSeriesGroupArray 作用于直方图样本时，以仅追加方式构建的结果数量：即按时间戳顺序追加时间上互不重叠的输入数组，且无需对其样本进行排序。
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+聚合函数 timeSeriesGroupArray 基于直方图样本得到的结果数量，其中直方图样本是通过对输入数组中时间上重叠的样本进行排序和去重而构建的。
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

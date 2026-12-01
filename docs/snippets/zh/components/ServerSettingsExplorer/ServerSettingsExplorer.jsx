@@ -258,9 +258,10 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "dictionaries_*",
-      count: 3,
+      count: 4,
       settings: [
         { name: "dictionaries_config", path: "/dictionaries#dictionaries_config" },
+        { name: "dictionaries_external_source_queries_select_only", path: "/dictionaries#dictionaries_external_source_queries_select_only", default: "1" },
         { name: "dictionaries_lazy_load", path: "/dictionaries#dictionaries_lazy_load", default: "1" },
         { name: "dictionaries_lib_path", path: "/dictionaries#dictionaries_lib_path", default: "/var/lib/clickhouse/dictionaries_lib/" }
       ],
@@ -659,7 +660,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 27,
+      count: 28,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
@@ -684,6 +685,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_parts_cleaning_thread_pool_size", path: "/max#max_parts_cleaning_thread_pool_size", default: "128" },
         { name: "max_per_cpu_untracked_memory", path: "/max#max_per_cpu_untracked_memory", default: "8388608" },
         { name: "max_session_timeout", path: "/max#max_session_timeout" },
+        { name: "max_shared_merge_tree_cache_hints_thread_pool_size", path: "/max#max_shared_merge_tree_cache_hints_thread_pool_size", default: "128" },
         { name: "max_temporary_data_on_disk_size", path: "/max#max_temporary_data_on_disk_size", default: "0" },
         { name: "max_unexpected_parts_loading_thread_pool_size", path: "/max#max_unexpected_parts_loading_thread_pool_size", default: "8" },
         { name: "max_waiting_queries", path: "/max#max_waiting_queries", default: "0" },

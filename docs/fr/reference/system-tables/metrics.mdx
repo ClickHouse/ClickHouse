@@ -915,6 +915,18 @@ Taille en octets du code PTX des kernels que le moteur GPU a compilés pour les 
 
 Kernels compilés par le moteur GPU pour les expressions et chargés en mémoire sur le périphérique.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+Nombre de fils d’exécution du thread pool qui charge depuis le disque un bucket d’une jointure par hachage Grace.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+Nombre de fils d’exécution du thread pool chargé de charger depuis le disque un bucket d’une jointure par hachage Grace qui exécutent une task.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+Nombre de jobs en file d’attente ou actifs dans le thread pool chargé de lire depuis le disque un bucket d’une jointure par hachage Grace.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Nombre de threads du pool de threads HashedDictionary.
@@ -1966,6 +1978,18 @@ Nombre de nœuds de comptage de références de blobs (un par blob de données p
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Nombre d&#39;enregistrements de parts condamnés et défectueux stockés dans Keeper
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Nombre de fils d’exécution du thread pool qui alimente le cache de métadonnées sur disque des parts SharedMergeTree au démarrage de la table.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Nombre de fils d’exécution du thread pool des indications du cache de métadonnées SharedMergeTree en train d’exécuter une tâche.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Nombre de jobs en file d’attente ou actifs dans le thread pool des indications du cache de métadonnées SharedMergeTree.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

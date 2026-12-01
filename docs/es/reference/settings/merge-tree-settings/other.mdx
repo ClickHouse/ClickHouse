@@ -347,6 +347,8 @@ Valores posibles:
 Si se habilita junto con la configuración [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/es/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 el recuento de filas eliminadas de las partes de datos existentes se calculará durante el
 arranque de la tabla. Tenga en cuenta que esto puede ralentizar la carga de la tabla al arrancar.
+Estos recuentos exactos de filas también permiten que las proyecciones implícitas optimicen las consultas
+`count` no agrupadas en partes con eliminaciones ligeras.
 
 Valores posibles:
 

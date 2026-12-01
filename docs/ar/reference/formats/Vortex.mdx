@@ -43,11 +43,15 @@ doc_type: 'reference'
 | `vortex.time`                | [Time64](/ar/reference/data-types/time64)                                                    | `vortex.time`                                                         |
 | `List`                       | [Array](/ar/reference/data-types/array)                                                      | `List`                                                                |
 | `Struct`                     | [Tuple](/ar/reference/data-types/tuple)                                                      | `Struct`                                                              |
+| `Map`                        | [Map](/ar/reference/data-types/map)                                                          | `Map`                                                                 |
 | `Null`                       | [Nullable(Nothing)](/ar/reference/data-types/special-data-types/nothing)                     | `Null`                                                                |
 
-الأنواع الأخرى غير مدعومة. وعلى وجه الخصوص، لا يمكن كتابة أعمدة [Map](/ar/reference/data-types/map)
-و[Int128/UInt128/Int256/UInt256](/ar/reference/data-types/int-uint) و[IPv6](/ar/reference/data-types/ipv6)
-و[Interval](/ar/reference/data-types/special-data-types/interval) إلى ملفات Vortex.
+الأنواع الأخرى غير مدعومة. وعلى وجه الخصوص، لا يمكن كتابة أعمدة [Int128/UInt128/Int256/UInt256](/ar/reference/data-types/int-uint)
+و[IPv6](/ar/reference/data-types/ipv6) و[Interval](/ar/reference/data-types/special-data-types/interval)
+إلى ملفات Vortex. وقد تؤدي كتابة [Map](/ar/reference/data-types/map) متداخلة داخل
+[Array](/ar/reference/data-types/array) أو داخل قيمة `Map` أخرى، سواء مباشرةً أو عبر
+[Tuple](/ar/reference/data-types/tuple)، إلى إطلاق استثناء بحسب البيانات، لأن Vortex لا يستطيع مقارنة
+قيم `Map`.
 تُكتب أعمدة [String](/ar/reference/data-types/string) بالنوع `Utf8`، الذي يضغطه Vortex بكفاءة أعلى
 من `Binary`. يشترط Vortex أن تكون قيم `Utf8` بترميز UTF-8 صالح، في حين أن السلاسل النصية في ClickHouse هي متتاليات
 بايتات عشوائية، لذا فإن كتابة قيمة ليست بترميز UTF-8 صالح تُطلق استثناءً؛ أما عند ضبط

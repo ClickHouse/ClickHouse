@@ -331,6 +331,8 @@ Possible values:
 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/ko/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge)와 함께 활성화하면,
 기존 데이터 파트의 삭제된 행 수를 테이블 시작 과정에서 계산합니다. 이로 인해
 시작 시 테이블 로딩이 느려질 수 있습니다.
+또한 이렇게 계산된 정확한 행 수를 바탕으로, 경량 삭제(lightweight deletes)가 적용된 파트에서도 암시적 프로젝션(implicit projection)을 사용해
+그룹화되지 않은 `count` 쿼리를 최적화할 수 있습니다.
 
 가능한 값:
 

@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Essas configurações estão disponíveis em [system.merge&#95;tree&#95;settings](/pt-BR/reference/system-tables/merge_tree_settings) e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-<div id="exclude_deleted_rows_for_part_size_in_merge">
-  ## exclude_deleted_rows_for_part_size_in_merge
-</div>
+## exclude_deleted_rows_for_part_size_in_merge {#exclude_deleted_rows_for_part_size_in_merge}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -23,6 +21,9 @@ Se habilitada, a estimativa do tamanho real das partes de dados (ou seja, exclui
 que foram removidas por `DELETE FROM`) será usada ao selecionar
 partes para mesclar. Observe que esse comportamento só é aplicado a partes de dados
 afetadas por `DELETE FROM` executado depois que essa configuração for habilitada.
+As contagens de linhas calculadas também podem otimizar consultas `count` sem agrupamento.
+Habilitar essa configuração não calcula as contagens das partes já existentes; use
+`load_existing_rows_count_for_old_parts` ao carregar essas partes.
 
 Valores possíveis:
 
@@ -34,9 +35,7 @@ Valores possíveis:
 * [load&#95;existing&#95;rows&#95;count&#95;for&#95;old&#95;parts](/pt-BR/reference/settings/merge-tree-settings/other#load_existing_rows_count_for_old_parts)
   configuração
 
-<div id="exclude_materialize_skip_indexes_on_merge">
-  ## exclude_materialize_skip_indexes_on_merge
-</div>
+## exclude_materialize_skip_indexes_on_merge {#exclude_materialize_skip_indexes_on_merge}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": ""},{"label": "Nova configuração."}]}]} />
 

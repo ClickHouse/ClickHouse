@@ -914,6 +914,18 @@ GPU 엔진이 표현식(Expressions)용으로 컴파일하여 디바이스에 �
 
 GPU 엔진이 표현식(Expressions)용으로 컴파일한 후 디바이스에 로드해 두고 있는 커널 수입니다.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+디스크에서 그레이스 해시 조인(grace hash join)의 버킷을 로드하는 스레드 풀의 스레드 수입니다.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+디스크에서 그레이스 해시 조인(grace hash join)의 버킷을 로드하는 스레드 풀에서 작업을 실행 중인 스레드 수입니다.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+그레이스 해시 조인(grace hash join)의 버킷을 디스크에서 로드하는 스레드 풀에서 큐에 대기 중이거나 활성 상태인 작업의 수입니다.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary 스레드 풀에 있는 스레드 수입니다.
@@ -1965,6 +1977,18 @@ Shared Catalog에서 로컬 삭제 또는 detach를 위해 큐에 대기 중인 
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Keeper에 저장된 손상되어 폐기 대상으로 지정된 파트 레코드 수
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+테이블 시작 시 SharedMergeTree 파트의 디스크 메타데이터 캐시(metadata cache)를 채우는 스레드 풀의 스레드 수입니다.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+SharedMergeTree 메타데이터 캐시(metadata cache) 힌트 스레드 풀에서 작업을 실행 중인 스레드 수입니다.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+SharedMergeTree 메타데이터 캐시(metadata cache) 힌트 스레드 풀에서 큐에 대기 중이거나 실행 중인 작업 수입니다.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

@@ -574,7 +574,7 @@ ClickHouse Keeper 中存储的最后一条日志对应的 Raft 任期。
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-最新日志的内存缓存所占用的内存：包括日志条目本身以及每个条目的分配开销。该值受 `latest_logs_cache_size_threshold` 限制
+最新日志的内存缓存所占用的内存：包括日志条目本身以及每个条目的分配开销。该值受 `latest_logs_cache_size_threshold` 限制，但对于已压缩的日志 (`compress_logs`) ，该阈值会被忽略
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

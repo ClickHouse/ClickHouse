@@ -345,8 +345,10 @@ Valeurs possibles :
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Si ce paramètre est activé avec [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/fr/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
-le nombre de lignes supprimées dans les data parts existantes sera calculé lors du démarrage de la
+le nombre de lignes supprimées dans les parties de données existantes sera calculé lors du démarrage de la
 table. Notez que cela peut ralentir le chargement de la table au démarrage.
+Ces nombres exacts de lignes permettent également aux projections implicites d’optimiser les requêtes `count`
+non regroupées sur les parties de données comportant des suppressions légères.
 
 Valeurs possibles :
 

@@ -1925,13 +1925,7 @@ DDL-запросы будут ожидать только реплики из т
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Определяет, включена ли проверка информации о клиенте при получении пакета запроса.
-
-По умолчанию это `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Включала проверку соответствия информации о клиенте в пакете Query информации, полученной при рукопожатии во время установления соединения. Настройка устарела и ни на что не влияет: проверка была удалена, поскольку она не применялась к вторичным запросам, а вид запроса передаёт сам клиент.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

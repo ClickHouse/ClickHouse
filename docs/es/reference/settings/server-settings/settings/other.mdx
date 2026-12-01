@@ -1923,13 +1923,7 @@ Ejemplo:
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Determina si la validación de la información del client está activada cuando se recibe un paquete de consulta.
-
-De forma predeterminada, es `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Habilitaba la validación de la información del Client incluida en un paquete de consulta, cotejándola con la obtenida en el handshake de la conexión. Este parámetro de configuración está obsoleto y no tiene ningún efecto: la validación se eliminó porque no se aplicaba a las consultas secundarias, y es el Client quien indica el tipo de consulta.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

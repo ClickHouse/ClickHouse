@@ -5101,6 +5101,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+أُضيف في: v26.12.0
+
+تعرض خطة تنفيذ الاستعلام، كما هي مكتوبة في عمود `query_plan` ضمن [`system.query_log`](/ar/reference/system-tables/query_log) عندما يكون الإعداد [`log_query_plans`](/ar/reference/settings/session-settings/log-query#log_query_plans) مفعّلًا، في صورة الشجرة النصية التي يطبعها `EXPLAIN ANALYZE`.
+
+يجري التصيير بأفضل جهد ممكن، إذ يعرض ما تتضمنه الخطة من خطوات وتفاصيلها، والفهارس، والإسقاطات، والإحصاءات الخاصة بكل خطوة. وتُعرض الإسقاطات دائمًا، كما هو الحال مع `EXPLAIN ANALYZE projections = 1`. أما ملخص الاستعلام الذي يطبعه `EXPLAIN ANALYZE` فوق الشجرة فلا يُعرض، لأن وقت التخطيط وعدد الصفوف والبايتات المقروءة وذروة استخدام الذاكرة ليست جزءًا من الخطة، بل توجد في أعمدة أخرى من `system.query_log`.
+
+تُصيَّر الخطة الفارغة، مثل خطة صف `QueryStart`، في صورة سلسلة فارغة. أما الخطة التي تعذّر تسجيلها فتُصيَّر في صورة `Error: ` متبوعةً بالسبب، وكذلك الخطة الصادرة عن إصدار لا يستطيع هذا الخادم قراءته، وذلك حتى لا يتسبب صف واحد من هذا النوع في فشل استعلام يشمل صفوفًا كثيرة.
+
+**الصيغة**
+
+```sql
+planToASCII(query_plan)
+```
+
+**الوسيطات**
+
+* `query_plan` — خطة تنفيذ الاستعلام بتنسيق JSON، بالصيغة المخزَّنة بها في column `query_plan` ضمن `system.query_log`. [`JSON`](/ar/reference/data-types/newjson) أو [`String`](/ar/reference/data-types/string)
+
+**القيمة المعادة**
+
+خطة تنفيذ الاستعلام في صورة شجرة نصية. [`String`](/ar/reference/data-types/string)
+
+**أمثلة**
+
+**تصيير خطة آخر استعلام سُجِّلت له خطة**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 قُدِّمت في: v21.9.0

@@ -43,11 +43,15 @@ doc_type: 'reference'
 | `vortex.time`                | [Time64](/ru/reference/data-types/time64)                                                    | `vortex.time`                                                     |
 | `List`                       | [Array](/ru/reference/data-types/array)                                                      | `List`                                                            |
 | `Struct`                     | [Tuple](/ru/reference/data-types/tuple)                                                      | `Struct`                                                          |
+| `Map`                        | [Map](/ru/reference/data-types/map)                                                          | `Map`                                                             |
 | `Null`                       | [Nullable(Nothing)](/ru/reference/data-types/special-data-types/nothing)                     | `Null`                                                            |
 
-Другие типы не поддерживаются. В частности, столбцы типов [Map](/ru/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/ru/reference/data-types/int-uint), [IPv6](/ru/reference/data-types/ipv6)
-и [Interval](/ru/reference/data-types/special-data-types/interval) нельзя записать в файлы Vortex.
+Другие типы не поддерживаются. В частности, столбцы типов [Int128/UInt128/Int256/UInt256](/ru/reference/data-types/int-uint),
+[IPv6](/ru/reference/data-types/ipv6) и [Interval](/ru/reference/data-types/special-data-types/interval)
+нельзя записать в файлы Vortex. Запись [Map](/ru/reference/data-types/map), вложенного в
+[Array](/ru/reference/data-types/array) или в значение другого `Map` — напрямую или через
+[Tuple](/ru/reference/data-types/tuple), — может в зависимости от данных сгенерировать исключение, поскольку Vortex не умеет сравнивать
+значения `Map`.
 Столбцы [String](/ru/reference/data-types/string) записываются как `Utf8`, который Vortex сжимает лучше,
 чем `Binary`. Vortex требует, чтобы значения `Utf8` были корректным UTF-8, тогда как строки ClickHouse представляют собой произвольные
 последовательности байтов, поэтому при записи значения, не являющегося корректным UTF-8, генерируется исключение; при

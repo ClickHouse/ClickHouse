@@ -557,6 +557,7 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 도입 버전: v26.8.0
 
 지정된 Prometheus 유형의 메트릭 계열에 대한 메트릭 이름 접미사를 반환합니다.
+`histogram` 및 `gaugehistogram` 유형의 빈 접미사는 네이티브 히스토그램을 의미하며, 네이티브 히스토그램은 계열과 같은 이름을 가진 하나의 시계열입니다.
 
 **구문**
 
@@ -581,9 +582,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -854,9 +855,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 
 타임스탬프가 인터벌 `[min_time, max_time]`에 속하는 시계열 샘플을 반환합니다.
 
-샘플은 타임스탬프 기준으로 정렬된 `(timestamp, value)` 튜플 배열(Array of Tuples)로 전달합니다. 예를 들어 `TimeSeries` 테이블의 샘플 테이블(Samples Table)에 있는
-`samples` 컬럼 값이나 집계 함수 `timeSeriesGroupArray`의 결과를 전달할 수 있습니다.
-이 함수는 이진 검색으로 배열에서 요청된 인터벌을 찾으므로, 배열은 반드시 타임스탬프 기준으로 정렬되어 있어야 합니다.
+샘플은 타임스탬프 기준으로 정렬되어 있고 첫 번째 요소가 타임스탬프인 튜플 배열(Array of Tuples)로 전달합니다. 예를 들어 `TimeSeries` 테이블의 샘플 테이블(Samples Table)에 있는 `samples` 컬럼의 `(timestamp, value)`
+쌍이나 집계 함수 `timeSeriesGroupArray`의 결과, 또는 샘플 테이블의 `histograms` 컬럼에 있는 히스토그램 튜플을 전달할 수 있습니다.
+이 함수는 타임스탬프에 대한 이진 검색으로 배열에서 요청된 인터벌을 찾으므로, 배열은 반드시 타임스탬프 기준으로 정렬되어 있어야 합니다.
 
 배열이 정렬되어 있지 않으면 결과는 보장되지 않습니다. 이때 함수는 배열의 일부를 반환하며, 반환 결과에
 인터벌 밖의 샘플이 포함되거나 인터벌 안의 샘플이 누락될 수 있습니다. 함수는 배열의 정렬 여부를 검사하지 않습니다.
@@ -875,13 +876,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **인수**
 
-* `sorted_samples` — 타임스탬프 기준으로 정렬된 시계열 샘플입니다. 배열이 정렬되어 있지 않으면 결과는 정의되지 않습니다. [`Array(Tuple(DateTime64, Float*))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(DateTime, Float*))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(UInt32, Float*))`](/ko/reference/data-types/array)
+* `sorted_samples` — 타임스탬프 기준으로 정렬된 시계열 샘플로, 첫 번째 요소가 타임스탬프인 튜플입니다(예: `(timestamp, value)` 쌍 또는 히스토그램 튜플). 배열이 정렬되어 있지 않으면 결과는 정의되지 않습니다. [`Array(Tuple(DateTime64, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(DateTime, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(UInt32, ...))`](/ko/reference/data-types/array)
 * `min_time` — 인터벌의 시작점이며, 이 값을 포함합니다. 타임스탬프 타입으로 변환됩니다. [`DateTime64`](/ko/reference/data-types/datetime64) 또는 [`DateTime`](/ko/reference/data-types/datetime) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float) 또는 [`Decimal*`](/ko/reference/data-types/decimal)
 * `max_time` — 인터벌의 끝점이며, 이 값을 포함합니다. 타임스탬프 타입으로 변환됩니다. [`DateTime64`](/ko/reference/data-types/datetime64) 또는 [`DateTime`](/ko/reference/data-types/datetime) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float) 또는 [`Decimal*`](/ko/reference/data-types/decimal)
 
 **반환 값**
 
-타임스탬프가 인터벌 `[min_time, max_time]`에 속하는 샘플을 `sorted_samples`와 동일한 순서로 반환합니다. [`Array(Tuple(T1, T2))`](/ko/reference/data-types/array)
+타임스탬프가 인터벌 `[min_time, max_time]`에 속하는 샘플을 `sorted_samples`와 동일한 순서 및 동일한 배열 타입으로 반환합니다. [`Array(Tuple(T1, ...))`](/ko/reference/data-types/array)
 
 **예시**
 

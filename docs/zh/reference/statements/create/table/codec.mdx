@@ -211,7 +211,7 @@ ClickHouse 支持通用编解码器和专用编解码器。
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — 一种压缩方法，将原始值替换为相邻两个值之差，但第一个值保持不变。`delta_bytes` 是原始值的最大字节数，默认值为 `sizeof(type)`。将 `delta_bytes` 指定为参数的做法已弃用，未来版本将不再支持。Delta 是一种数据准备编解码器，因此不能单独使用。
+`Delta(delta_bytes)` — 一种压缩方法，将原始值替换为相邻两个值之差，但第一个值保持不变。`delta_bytes` 是原始值的最大字节数，默认值为 `sizeof(type)`。将 `delta_bytes` 指定为参数的做法已弃用，未来版本将不再支持。适用于大小为 1、2、4、8、16 或 32 字节的任意定长数据类型，包括 `UInt128`、`Int256` 和 `Decimal256` 等宽类型，以及具有上述大小的 `UUID`、`IPv6` 和 `FixedString`。Delta 是一种数据准备编解码器，因此不能单独使用。
 
 ### DoubleDelta {#doubledelta}
 
@@ -253,6 +253,18 @@ pcodec 会识别数值的近似结构 (即一种“模式”，例如近似的�
 
 <Note>
   该编解码器目前处于 Beta 阶段，需要先执行 `SET enable_pco_codec = 1` 才能使用。由于它依赖列类型信息，因此只能按列指定，不能用于未指定类型的压缩设置 (`marks_compression_codec`、`primary_key_compression_codec`、`default_compression_codec`) 或 `TTL ... RECOMPRESS` 中，但作为 [`FirstApplicable`](#firstapplicable) 的备选项时除外，例如 `FirstApplicable(PCO, ZSTD(3))`。
+</Note>
+
+### Wallaby {#wallaby}
+
+<ExperimentalBadge />
+
+`Wallaby` — 一种面向 `Float32` 和 `Float64` 列的无损压缩编解码器，它将浮点值的整数化与熵编码相结合。对于每个最多包含 16384 个值的数据块，该编解码器会从多种方式中选取开销最低的一种，将这些值转换为整数：表示为公共分母的分子 (例如 `12.34` 这样的 Decimal，也包括其他网格，例如 Decimal 在 60 个样本上的平均值) ；表示为某个常量的倍数 (由乘法得到的 Decimal，例如 `x * 0.01`，它们并非正确舍入的 Decimal) ；或者表示为去除公共末尾零之后的位模式。随后，每个整数都会根据前面的整数进行预测 (差值阶数最高为 7，因此平滑或单调的数据系列开销很小) ，残差则使用熵编码器 (tANS) 编码，其字母表会针对该数据块进行拟合：高频出现的精确值使用字典字符表示，其余值归入对数分配桶或定宽分配桶，而重复值的连续序列则用单个字符表示。不符合所选表示方式的值 (`NaN`、无穷大以及少量具有其他精度的值) 会单独存储，因此该编解码器对任意位模式都是无损的。常量数据块会折叠为单个值，不可压缩的数据则按原样存储，每个块仅增加一个字节的开销。
+
+与对整数进行位打包的 `ALP` 相比，`Wallaby` 速度较慢，但压缩率更高，在分布偏斜或聚集、包含重复值或呈平滑趋势的数据上尤为明显。与 `PCO` 相比，它在包含几千个值的块上能更可靠地找到整数表示，且熵模型的描述也更为紧凑。
+
+<Note>
+  此编解码器为实验性功能，需先执行 `SET enable_wallaby_codec = 1` 才能使用。
 </Note>
 
 ### FPC {#fpc}

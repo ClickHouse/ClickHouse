@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/ja/components/CloudOnlyBadge/CloudOnly
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "すべての集約関数が同一カラムに対する argMax、argMin、max、min のいずれかである場合に、アダプティブアグリゲータで同じキーの行を結合するための新しい設定。"}]}]} />
+
+すべての集約関数が、同一の整数、`Decimal32`、`Decimal64`、日付、時刻、`Enum`、または `IPv4` カラムに対する `argMax`、`argMin`、`argAndMax`、`argAndMin`、`max`、`min` のいずれかである場合 (`any` および `count` の併用も可)、アダプティブアグリゲータ (`enable_adaptive_aggregator` を参照) が、近接して到着した同じキーの行を 1 つにまとめられるようにします。これにより、`SELECT id, argMax(value, updated_at) FROM t GROUP BY id` のような重複排除クエリのメモリ使用量が減り、多くの場合は実行速度も向上します。特に、テーブルがキーまたは時刻でソート済みの場合に効果が大きくなります。結果は変わりませんが、順序付けの値が等しい行が複数ある場合に `argMax` または `argMin` がどの行を返すか、また `any` がどの行から値を取得するかは異なる可能性があります。`any` の値は `argMax` または `argMin` が選択した行から取得される場合があります。なお、これらはいずれも並列集約ではもともと定義されていません。
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -882,13 +890,19 @@ Function &#39;geoToH3&#39; は、&#39;lon&#95;lat&#39; に設定すると (lon, 
 
 * `auto` — 右テーブルの推定行数をもとに、`parallel_hash_join_threshold` によって決定されます。推定値がない結合の扱いについては、同設定を参照してください。
 * `serial` — 推定値にかかわらず、ハッシュテーブルは 1 つのパーツで構成され、1 つのスレッドで構築されます。
-* `parallel` — 推定値にかかわらず、ハッシュテーブルは複数のパーツに分割され、最大 `max_threads` 個のスレッドで並行して構築されます (`max_threads = 1` の場合は 1 スレッド) 。
+* `parallel` — 推定値にかかわらず、ハッシュテーブルは複数のパーツに分割され、最大 `max_threads` 個のスレッドで並行して構築されます (`max_threads = 1` の場合は 1 スレッド) 。さらに Grace Hash Join では、ディスクから読み込むバケットのハッシュテーブルも分割され、そのバケットは最大 `max_threads` 個のスレッドで読み込まれます。メモリ制限下では、1 つのスレッドで読み込む場合よりも多くのメモリが必要になります。
+
+  ただし、次のいずれかに該当する場合、Grace Hash Join は引き続き 1 つのスレッドでバケットを読み込みます:
+
+  * バケットの右側のデータが 1 つのパーツで構成されている場合。パーツは、サイズが 8 MiB に達した時点のブロックの直後で区切られます。そのため、8 MiB 未満のバケットや、1 つのブロックとして書き込み済みのバケットは 1 つのパーツになります。
+  * `max_bytes_in_join` が設定されている場合、または `legacy_join_size_limits_trigger_spilling` が有効な場合。
+  * 分割された空のハッシュテーブルのサイズが、スピルのしきい値 (`max_bytes_before_external_join` または `max_bytes_ratio_before_external_join`) の 4 分の 1 を超える場合。
 
 次の結合では、設定値にかかわらず常に 1 つのパーツが構築されます:
 
 * `CROSS` など、上記以外の種類の結合
 * 右側が `Join` テーブルまたはキー・バリューストレージである結合
-* Grace Hash Join の各バケット
+* Grace Hash Join の各バケット (`parallel` により複数のスレッドで読み込まれるバケットを除く)
 * `join_algorithm = 'auto'` で最初に使用されるハッシュ結合のうち、ディスクへスピルできず (例: `max_bytes_before_external_join` と `max_bytes_ratio_before_external_join` がともに `0` の場合) 、代わりに部分マージ結合へ切り替わる可能性があるもの
 * `query_plan_join_shard_by_pk_ranges` による分片ごとの各結合
 

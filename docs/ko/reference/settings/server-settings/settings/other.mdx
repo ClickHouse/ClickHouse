@@ -1922,13 +1922,7 @@ DateTime 필드를 텍스트 포맷(화면이나 파일에 출력되는 형식)�
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Query 패킷을 수신할 때 클라이언트 정보의 유효성 검사를 수행할지 여부를 결정합니다.
-
-기본값은 `false`입니다:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Query 패킷의 클라이언트 정보를 연결 핸드셰이크에서 받은 정보와 대조하여 유효성 검사를 수행했던 설정입니다. 이 설정은 사용 중단 권고 상태이며 아무런 효과가 없습니다. 해당 유효성 검사는 보조 쿼리에는 적용되지 않았고 쿼리 유형은 클라이언트가 보고하는 값이므로 제거되었습니다.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

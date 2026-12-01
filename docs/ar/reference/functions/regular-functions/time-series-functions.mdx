@@ -559,8 +559,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 أُضيف في: v26.8.0
 
 يعيد لواحق أسماء المقاييس لعائلة مقاييس من نوع Prometheus معيّن.
+اللاحقة الفارغة للنوعين `histogram` و`gaugehistogram` تمثّل مُدرَّجًا تكراريًا أصليًا، وهو سلسلة بيانات واحدة تحمل اسم عائلتها نفسه.
 
-**بنية**
+**الصيغة**
 
 ```sql
 timeSeriesMetricTypeToSuffixes(type)
@@ -583,9 +584,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -856,9 +857,10 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 
 تُعيد عينات سلسلة زمنية التي تقع طوابعها الزمنية ضمن الفاصل الزمني `[min_time, max_time]`.
 
-تُمرَّر العينات على شكل مصفوفة من الصفوف `(timestamp, value)` مرتّبة حسب الطابع الزمني، مثل قيمة من
-العمود `samples` في جدول العينات التابع لجدول `TimeSeries`، أو نتيجة الدالة التجميعية `timeSeriesGroupArray`.
-تبحث الدالة عن الفاصل الزمني المطلوب في المصفوفة باستخدام البحث الثنائي، لذا يجب أن تكون المصفوفة مرتّبة حسب الطابع الزمني.
+تُمرَّر العينات على شكل مصفوفة من الصفوف مرتّبة حسب الطابع الزمني، ويكون العنصر الأول في كلٍّ منها هو الطابع الزمني: مثل الأزواج `(timestamp, value)`
+في العمود `samples` من جدول العينات التابع لجدول `TimeSeries` أو نتيجة الدالة التجميعية `timeSeriesGroupArray`،
+أو صفوف المدرج التكراري في العمود `histograms` من جدول العينات. تبحث الدالة عن الفاصل الزمني المطلوب في المصفوفة
+باستخدام البحث الثنائي على الطوابع الزمنية، لذا يجب أن تكون المصفوفة مرتّبة حسب الطابع الزمني.
 
 إذا لم تكن المصفوفة مرتّبة، فالنتيجة غير محددة: إذ تُعيد الدالة جزءًا ما من المصفوفة قد يتضمن
 عينات خارج الفاصل الزمني ويُغفل عينات داخله. ولا تتحقق الدالة من أن المصفوفة مرتّبة.
@@ -877,13 +879,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **الوسيطات**
 
-* `sorted_samples` — عينات سلسلة زمنية مرتّبة حسب الطابع الزمني. تكون النتيجة غير محددة إذا لم تكن المصفوفة مرتّبة. [`Array(Tuple(DateTime64, Float*))`](/ar/reference/data-types/array) أو [`Array(Tuple(DateTime, Float*))`](/ar/reference/data-types/array) أو [`Array(Tuple(UInt32, Float*))`](/ar/reference/data-types/array)
+* `sorted_samples` — عينات سلسلة زمنية مرتّبة حسب الطابع الزمني: صفوف مرتبة يكون العنصر الأول فيها هو الطابع الزمني، مثل الأزواج `(timestamp, value)` أو صفوف المُدرَّج التكراري. تكون النتيجة غير محددة إذا لم تكن المصفوفة مرتّبة. [`Array(Tuple(DateTime64, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(DateTime, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(UInt32, ...))`](/ar/reference/data-types/array)
 * `min_time` — بداية الفاصل الزمني (شاملة). تُحوَّل إلى نوع الطوابع الزمنية. [`DateTime64`](/ar/reference/data-types/datetime64) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Decimal*`](/ar/reference/data-types/decimal)
 * `max_time` — نهاية الفاصل الزمني (شاملة). تُحوَّل إلى نوع الطوابع الزمنية. [`DateTime64`](/ar/reference/data-types/datetime64) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Decimal*`](/ar/reference/data-types/decimal)
 
 **القيمة المُعادة**
 
-تُعيد العينات التي تقع طوابعها الزمنية ضمن الفاصل `[min_time, max_time]`، بالترتيب نفسه الذي وردت به في `sorted_samples`. [`Array(Tuple(T1, T2))`](/ar/reference/data-types/array)
+تُعيد العينات التي تقع طوابعها الزمنية ضمن الفاصل `[min_time, max_time]`، بالترتيب نفسه الذي وردت به في `sorted_samples` وبنوع المصفوفة نفسه. [`Array(Tuple(T1, ...))`](/ar/reference/data-types/array)
 
 **أمثلة**
 

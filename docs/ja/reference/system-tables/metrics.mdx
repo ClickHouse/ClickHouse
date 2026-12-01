@@ -914,6 +914,18 @@ GPU エンジンが式用にコンパイルし、デバイス上に読み込ん�
 
 GPU エンジンが式向けにコンパイルし、デバイス上に読み込んだまま保持しているカーネルの数。
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+Grace Hash Join のバケットをディスクから読み込むスレッドプール内のスレッド数。
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+Grace Hash Join のバケットをディスクから読み込むスレッドプール内で、タスクを実行中のスレッド数。
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+Grace Hash Join のバケットをディスクから読み込むスレッドプールにおいて、キューに入っているジョブまたは実行中のジョブの数。
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary のスレッドプールに含まれるスレッド数。
@@ -1965,6 +1977,18 @@ Shared Catalog における、ローカルで drop または detach するため
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Keeper に保存されている、破損した廃棄対象パーツのレコード数
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+テーブル起動時に SharedMergeTree パーツのディスクメタデータキャッシュへデータを投入するスレッドプール内のスレッド数。
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+SharedMergeTree のメタデータキャッシュヒント用スレッドプール内で、タスクを実行中のスレッド数。
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+SharedMergeTree のメタデータキャッシュヒント用スレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

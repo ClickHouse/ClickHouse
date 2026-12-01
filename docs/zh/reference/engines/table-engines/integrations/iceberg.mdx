@@ -189,8 +189,7 @@ ClickHouse 支持读取使用以下删除方法的 Iceberg 表：
 * [等值删除](https://iceberg.apache.org/spec/#equality-delete-files) (自 25.8+ 版本起支持)
 * [删除向量](https://iceberg.apache.org/spec/#deletion-vectors) (在 v3 中引入)
 
-删除向量仅支持读取。ClickHouse 不会写入、更新或压缩删除向量。
-对于 Iceberg 格式版本 3 的表，不支持 `ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE`。
+`ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE` 要求写入格式为 `Parquet`，且当前快照中的数据文件均为 `Parquet` 格式。对于 format-version 2 的表，这两条语句会写入位置删除文件；对于 format-version 3 的表，则会写入删除向量，因为 format-version 3 不允许新增位置删除文件。一个快照中每个数据文件最多只能有一个删除向量，因此，对已有已删除行的数据文件执行变更时，会写入一个涵盖全部已删除行的新删除向量 (包括从 format-version 2 升级而来的表中由位置删除文件删除的行) ，并移除原有的删除向量。由 `ALTER TABLE ... UPDATE` 修改的行会保留其 `_row_id`。ClickHouse 不会紧凑化删除向量。
 
 ### 基本用法 {#basic-usage}
 
@@ -427,7 +426,7 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 * 元数据文件查找相关：`iceberg_use_version_hint`、`iceberg_recent_metadata_file_by_last_updated_ms_field` 和 `iceberg_metadata_async_prefetch_period_ms`；
 * 后台合并整理及其后续清理相关：`allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (或其别名 `allow_experimental_cleanup_old_data_files_compaction`) 、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_compaction_max_bytes_to_merge` 和 `iceberg_compaction_max_rows_to_merge`。
 
-新值对后续查询生效，并会存储在表定义中。修改设置时，该表的后台作业会先停止，再以新设置重新启动；因此，关闭 `allow_experimental_iceberg_compaction` 会停止该表的后台合并整理，开启则会启动它。其他设置均不可修改，且设置变更不能与其他 `ALTER` 命令在同一查询中组合使用。`DataLakeCatalog` 数据库中的表不支持修改设置。
+新值对后续查询生效，并会存储在表定义中。修改设置时，该表的后台作业会先停止，再以新设置重新启动；因此，关闭 `allow_experimental_iceberg_compaction` 会停止该表的后台合并整理，开启则会启动它。其他设置均不可修改，且设置变更不能与其他 `ALTER` 命令在同一查询中组合使用。`DataLakeCatalog` 数据库中的表没有各自独立的表定义，因此无法修改这些仅限表级的设置。只有数据库统一应用于所有表的设置，才能通过 `ALTER DATABASE ... MODIFY SETTING` 修改；参见[表设置](/zh/engines/database-engines/datalakecatalog#table-settings)。
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

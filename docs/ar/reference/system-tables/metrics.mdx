@@ -914,6 +914,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 النوى (kernels) التي صرّفها محرك GPU للتعبيرات ويُبقيها محمّلة على الجهاز.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+عدد خيوط التنفيذ في مجمّع الخيوط المسؤول عن تحميل حاوية خاصة بعملية الربط بالتجزئة بأسلوب Grace من القرص.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ مهمة حاليًا في مجمّع الخيوط المسؤول عن تحميل حاوية الربط بالتجزئة بأسلوب Grace من القرص.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+عدد المهام المنتظرة في قائمة الانتظار أو النشطة في مجمّع الخيوط المسؤول عن تحميل حاوية خاصة بالربط بالتجزئة بأسلوب Grace من القرص.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 عدد خيوط التنفيذ في تجمع خيوط التنفيذ الخاص بـ HashedDictionary.
@@ -1965,6 +1977,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 عدد سجلات الأجزاء المعطوبة الموسومة condemned والمخزنة في Keeper
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+عدد خيوط التنفيذ في مجمّع الخيوط المسؤول عن ملء ذاكرة التخزين المؤقت للبيانات الوصفية على القرص الخاصة بأجزاء بيانات SharedMergeTree عند بدء تشغيل الجدول.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ مهمة ضمن مجمّع خيوط تلميحات ذاكرة التخزين المؤقت للبيانات الوصفية في SharedMergeTree.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+عدد المهام المُدرجة في قائمة الانتظار أو النشطة في مجمّع خيوط تلميحات ذاكرة التخزين المؤقت للبيانات الوصفية في SharedMergeTree.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

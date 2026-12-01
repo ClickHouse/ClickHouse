@@ -751,7 +751,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "shared_merge_*",
-      count: 55,
+      count: 56,
       settings: [
         { name: "shared_merge_tree_activate_coordinated_merges_tasks", path: "/shared-merge#shared_merge_tree_activate_coordinated_merges_tasks", default: "0" },
         { name: "shared_merge_tree_blobs_list_inline_file_max_bytes", path: "/shared-merge#shared_merge_tree_blobs_list_inline_file_max_bytes", default: "0" },
@@ -789,6 +789,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "shared_merge_tree_merge_coordinator_min_period_ms", path: "/shared-merge#shared_merge_tree_merge_coordinator_min_period_ms", default: "1" },
         { name: "shared_merge_tree_merge_worker_fast_timeout_ms", path: "/shared-merge#shared_merge_tree_merge_worker_fast_timeout_ms", default: "100" },
         { name: "shared_merge_tree_merge_worker_regular_timeout_ms", path: "/shared-merge#shared_merge_tree_merge_worker_regular_timeout_ms", default: "10000" },
+        { name: "shared_merge_tree_metadata_cache_hint_receive_timeout_ms", path: "/shared-merge#shared_merge_tree_metadata_cache_hint_receive_timeout_ms", default: "1000" },
         { name: "shared_merge_tree_outdated_parts_group_size", path: "/shared-merge#shared_merge_tree_outdated_parts_group_size", default: "2" },
         {
           name: "shared_merge_tree_partitions_hint_ratio_to_reload_merge_pred_for_mutations",

@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 
 외부 집계 설정(`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`)도 적용됩니다. 임계값을 초과하면 스레드는 임시 준비된 레코드를 디스크에 기록한 뒤 메모리에서 해제하고, 머지 단계에서 이를 버킷 단위로 다시 읽어 들입니다. 아직 고정되지 않은 테이블은 메모리 사용량이 충분히 커지면 일반 외부 집계와 동일하게 디스크에 기록되고, 고정된 테이블은 `uniqExact`나 `groupArray` 등의 집계 상태(aggregate states)가 충분히 커지면 디스크에 기록됩니다. 그런 다음 스레드는 새 테이블을 채우기 시작합니다.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "새 설정입니다. 메모리 데이터를 외부 스토리지로 적응적으로 디스크 유출(spill)할 수 있도록 설정합니다."}]}]} />
-
-쿼리에 메모리 압력이 발생하면 대상이 되는 집계, 정렬(sorting), `DISTINCT`, 해시 조인 프로세서의 데이터를 외부 스토리지로 적응적으로 디스크 유출(spill)합니다.
-지원되는 해시 조인은 `grace_hash`와 적응형 `hash` / `parallel_hash` 경로입니다.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -927,6 +916,16 @@ MergeTree 계열 엔진에서 `UNIQUE KEY` 절을 사용해 테이블을 생성�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "버그 수정 후 vertical final을 다시 기본적으로 활성화"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "vertical final을 기본적으로 사용"}]}]} />
 
 활성화하면 FINAL 중에 행을 병합하는 대신 행을 삭제된 것으로 표시한 뒤 나중에 필터링하여 중복 행을 제거합니다
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "`allow_experimental_codecs` 없이도 실험적 `Wallaby` 압축 코덱만 개별적으로 활성화할 수 있는 새로운 설정입니다."}]}]} />
+
+실험적 `Wallaby` 압축 코덱을 사용할 수 있도록 허용합니다.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

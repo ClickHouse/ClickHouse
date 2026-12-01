@@ -556,9 +556,10 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 
 ## timeSeriesMetricTypeToSuffixes {#timeSeriesMetricTypeToSuffixes}
 
-Добавленный в: v26.8.0
+Добавлено в: v26.8.0
 
 Возвращает суффиксы имени метрики для семейства метрик указанного типа Prometheus.
+Пустой суффикс для типов `histogram` и `gaugehistogram` соответствует нативной гистограмме — одной серии, имя которой совпадает с именем её семейства.
 
 **Синтаксис**
 
@@ -583,9 +584,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -854,14 +855,15 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 
 Добавлено в: v26.11.0
 
-Возвращает образцы временного ряда, временные метки которых попадают в интервал `[min_time, max_time]`.
+Возвращает выборки временного ряда, временные метки которых попадают в интервал `[min_time, max_time]`.
 
-Образцы передаются в виде массива Tuple `(timestamp, value)`, отсортированного по временной метке, — например, значение
-столбца `samples` таблицы образцов таблицы `TimeSeries` или результат агрегатной функции `timeSeriesGroupArray`.
-Функция ищет запрошенный интервал в массиве с помощью двоичного поиска, поэтому массив должен быть отсортирован по временной метке.
+Выборки передаются в виде массива Tuple, отсортированного по временной метке, где первый элемент каждого Tuple — временная метка: например, пары `(timestamp, value)`
+столбца `samples` таблицы выборок таблицы `TimeSeries` или результат агрегатной функции `timeSeriesGroupArray`,
+либо Tuple гистограмм из столбца `histograms` таблицы выборок. Функция ищет запрошенный интервал в массиве
+с помощью двоичного поиска по временным меткам, поэтому массив должен быть отсортирован по временной метке.
 
 Если массив не отсортирован, результат не определён: функция вернёт некоторую часть массива, которая может
-содержать образцы вне интервала и не включать образцы, попадающие в него. Функция не проверяет, отсортирован ли массив.
+содержать выборки вне интервала и не включать выборки, попадающие в него. Функция не проверяет, отсортирован ли массив.
 
 Функция возвращает массив того же типа, что и `sorted_samples`. Если `min_time` больше `max_time`, функция возвращает пустой массив.
 
@@ -877,13 +879,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **Аргументы**
 
-* `sorted_samples` — Образцы временного ряда, отсортированные по временной метке. Если массив не отсортирован, результат не определён. [`Array(Tuple(DateTime64, Float*))`](/ru/reference/data-types/array) или [`Array(Tuple(DateTime, Float*))`](/ru/reference/data-types/array) или [`Array(Tuple(UInt32, Float*))`](/ru/reference/data-types/array)
+* `sorted_samples` — Выборки временного ряда, отсортированные по временной метке: Tuple, первым элементом которых является временная метка, например пары `(timestamp, value)` или Tuple гистограмм. Если массив не отсортирован, результат не определён. [`Array(Tuple(DateTime64, ...))`](/ru/reference/data-types/array) или [`Array(Tuple(DateTime, ...))`](/ru/reference/data-types/array) или [`Array(Tuple(UInt32, ...))`](/ru/reference/data-types/array)
 * `min_time` — Начало интервала (включительно). Приводится к типу временных меток. [`DateTime64`](/ru/reference/data-types/datetime64) или [`DateTime`](/ru/reference/data-types/datetime) или [`UInt32`](/ru/reference/data-types/int-uint) или [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float) или [`Decimal*`](/ru/reference/data-types/decimal)
 * `max_time` — Конец интервала (включительно). Приводится к типу временных меток. [`DateTime64`](/ru/reference/data-types/datetime64) или [`DateTime`](/ru/reference/data-types/datetime) или [`UInt32`](/ru/reference/data-types/int-uint) или [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float) или [`Decimal*`](/ru/reference/data-types/decimal)
 
 **Возвращаемое значение**
 
-Возвращает образцы, временные метки которых попадают в интервал `[min_time, max_time]`, в том же порядке, что и в `sorted_samples`. [`Array(Tuple(T1, T2))`](/ru/reference/data-types/array)
+Возвращает выборки, временные метки которых попадают в интервал `[min_time, max_time]`, в том же порядке и с тем же типом массива, что и `sorted_samples`. [`Array(Tuple(T1, ...))`](/ru/reference/data-types/array)
 
 **Примеры**
 
@@ -899,7 +901,7 @@ SELECT timeSeriesSliceSortedArray([(100, 1.), (110, 2.), (120, 3.), (130, 4.)]::
 └───────────────────┘
 ```
 
-**Срез образцов с временными метками типа DateTime64**
+**Срез выборок с временными метками типа DateTime64**
 
 ```sql title=Query
 SELECT timeSeriesSliceSortedArray(

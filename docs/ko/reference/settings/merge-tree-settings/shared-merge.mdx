@@ -328,6 +328,15 @@ coordinator가 준비하여 worker들에 분배할 머지 항목 수입니다.
 
 머지 작업자 스레드의 실행 간격
 
+## shared_merge_tree_metadata_cache_hint_receive_timeout_ms {#shared_merge_tree_metadata_cache_hint_receive_timeout_ms}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "새 설정입니다. 이전 값은 `shared_merge_tree_interserver_http_timeout_ms`가 이러한 요청에 적용하던 타임아웃입니다."}]}]} />
+
+다른 레플리카로부터 데이터 파트(part)의 메타데이터 캐시(metadata cache) 힌트를 수신할 때 적용되는 타임아웃입니다. 이 시간이 지나면 다음 레플리카에 요청하며,
+그래도 받지 못하면 Keeper에서 메타데이터를 읽습니다. ClickHouse Cloud에서만 사용할 수 있습니다
+
 ## shared_merge_tree_outdated_parts_group_size {#shared_merge_tree_outdated_parts_group_size}
 
 <SettingsInfoBlock type="UInt64" default_value="2" />

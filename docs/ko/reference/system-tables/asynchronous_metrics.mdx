@@ -575,7 +575,7 @@ ClickHouse Keeper에 저장된 마지막 로그의 Raft 임기입니다.
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한됩니다
+최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한되며, 압축된 로그(`compress_logs`)에는 이 제한이 적용되지 않습니다
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

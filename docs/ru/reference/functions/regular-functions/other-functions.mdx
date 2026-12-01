@@ -5106,6 +5106,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+Добавлено в: v26.12.0
+
+Преобразует план запроса, который записывается в столбец `query_plan` таблицы [`system.query_log`](/ru/reference/system-tables/query_log) при включенной настройке [`log_query_plans`](/ru/reference/settings/session-settings/log-query#log_query_plans), в текстовое дерево в том виде, в каком его выводит `EXPLAIN ANALYZE`.
+
+Рендеринг выполняется по мере возможности: отображаются содержащиеся в плане шаги, их детали, индексы, проекции и статистика по каждому шагу. Проекции отображаются всегда, как при `EXPLAIN ANALYZE projections = 1`. Сводка запроса, которую `EXPLAIN ANALYZE` выводит над деревом, не отображается, поскольку время планирования, количество прочитанных строк и байтов, а также пиковое потребление памяти не входят в план. Эти данные хранятся в других столбцах `system.query_log`.
+
+Пустой план, например план строки `QueryStart`, преобразуется в пустую строку. План, который не удалось записать, преобразуется в `Error: ` с указанием причины; то же самое происходит с планом версии, которую данный сервер не умеет читать. Благодаря этому одна такая строка не приводит к ошибке запроса, обрабатывающего множество строк.
+
+**Синтаксис**
+
+```sql
+planToASCII(query_plan)
+```
+
+**Аргументы**
+
+* `query_plan` — план запроса в формате JSON в том виде, в каком он хранится в столбце `query_plan` таблицы `system.query_log`. [`JSON`](/ru/reference/data-types/newjson) или [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+План запроса в виде текстового дерева. [`String`](/ru/reference/data-types/string)
+
+**Примеры**
+
+**Вывод плана последнего запроса, для которого план был записан в журнал**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 Добавленный в: v21.9.0

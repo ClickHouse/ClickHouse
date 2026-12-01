@@ -211,7 +211,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 도입 버전: v21.6.0
 
-디스크 `disk_name`의 메타데이터를 다시 로드합니다. 모든 디스크가 읽기 전용인 `MergeTree` 테이블의 경우 테이블의 데이터 디렉터리도 다시 스캔하여 마지막 스캔 이후 새로 생긴 데이터 파트를 로드합니다. 따라서 다른 writer가 동일한 저장소에 기록한 파트를 테이블을 다시 ATTACH하지 않고도 조회할 수 있습니다. 단, 저장소에서 제거된 파트는 감지되지 않습니다. MergeTree 설정 [`refresh_parts_interval`](/ko/reference/settings/merge-tree-settings/refresh#refresh_parts_interval)을 사용하면 동일한 작업이 주기적으로 수행됩니다.
+디스크 `disk_name`의 메타데이터를 다시 로드합니다. 모든 디스크가 읽기 전용인 `MergeTree` 테이블의 경우 테이블의 데이터 디렉터리도 다시 스캔하여 마지막 스캔 이후 새로 생긴 데이터 파트를 로드합니다. 따라서 다른 writer가 동일한 저장소에 기록한 파트를 테이블을 다시 ATTACH하지 않고도 조회할 수 있습니다. 저장소에서 제거된 파트는 테이블에서도 제거됩니다. MergeTree 설정 [`refresh_parts_interval`](/ko/reference/settings/merge-tree-settings/refresh#refresh_parts_interval)을 사용하면 동일한 작업이 주기적으로 수행됩니다.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

@@ -559,6 +559,7 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 Introduzido em: v26.8.0
 
 Retorna os sufixos de nomes de métricas de uma família de métricas do tipo Prometheus especificado.
+O sufixo vazio dos tipos `histogram` e `gaugehistogram` corresponde a um histograma nativo, que é uma única série com o mesmo nome de sua família.
 
 **Sintaxe**
 
@@ -583,9 +584,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -856,9 +857,10 @@ Introduzido em: v26.11.0
 
 Retorna as amostras de uma série temporal com timestamps no intervalo `[min_time, max_time]`.
 
-As amostras são passadas como um array de tuplas `(timestamp, value)` ordenado por timestamp, por exemplo, um valor da
-coluna `samples` da tabela samples de uma tabela `TimeSeries` ou um resultado da função de agregação `timeSeriesGroupArray`.
-A função localiza o intervalo solicitado no array por meio de uma busca binária, portanto o array deve estar ordenado por timestamp.
+As amostras são passadas como um array de tuplas ordenado por timestamp, cujo primeiro elemento é o timestamp: por exemplo, os pares `(timestamp, value)`
+da coluna `samples` da tabela samples de uma tabela `TimeSeries` ou um resultado da função de agregação `timeSeriesGroupArray`,
+ou as tuplas de histograma da coluna `histograms` da tabela samples. A função localiza o intervalo solicitado no array
+por meio de uma busca binária nos timestamps, portanto o array deve estar ordenado por timestamp.
 
 Se o array não estiver ordenado, o resultado é indefinido: a função retorna uma parte qualquer do array, que pode
 incluir amostras fora do intervalo e omitir amostras dentro dele. A função não verifica se o array está ordenado.
@@ -877,13 +879,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **Argumentos**
 
-* `sorted_samples` — Amostras de uma série temporal ordenadas por timestamp. O resultado é indefinido se o array não estiver ordenado. [`Array(Tuple(DateTime64, Float*))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(DateTime, Float*))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(UInt32, Float*))`](/pt-BR/reference/data-types/array)
+* `sorted_samples` — Amostras de uma série temporal ordenadas por timestamp: tuplas cujo primeiro elemento é o timestamp, por exemplo, pares `(timestamp, value)` ou tuplas de histograma. O resultado é indefinido se o array não estiver ordenado. [`Array(Tuple(DateTime64, ...))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(DateTime, ...))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(UInt32, ...))`](/pt-BR/reference/data-types/array)
 * `min_time` — Início do intervalo, inclusivo. É convertido para o tipo dos timestamps. [`DateTime64`](/pt-BR/reference/data-types/datetime64) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`Float*`](/pt-BR/reference/data-types/float) ou [`Decimal*`](/pt-BR/reference/data-types/decimal)
 * `max_time` — Fim do intervalo, inclusivo. É convertido para o tipo dos timestamps. [`DateTime64`](/pt-BR/reference/data-types/datetime64) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`Float*`](/pt-BR/reference/data-types/float) ou [`Decimal*`](/pt-BR/reference/data-types/decimal)
 
 **Valor retornado**
 
-Retorna as amostras com timestamps no intervalo `[min_time, max_time]`, na mesma ordem em que aparecem em `sorted_samples`. [`Array(Tuple(T1, T2))`](/pt-BR/reference/data-types/array)
+Retorna as amostras com timestamps no intervalo `[min_time, max_time]`, na mesma ordem e com o mesmo tipo de array que `sorted_samples`. [`Array(Tuple(T1, ...))`](/pt-BR/reference/data-types/array)
 
 **Exemplos**
 

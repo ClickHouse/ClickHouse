@@ -330,6 +330,15 @@ Tempo limite usado pela merge worker thread caso seja necessário atualizar seu 
 
 Intervalo entre execuções da thread do merge worker
 
+## shared_merge_tree_metadata_cache_hint_receive_timeout_ms {#shared_merge_tree_metadata_cache_hint_receive_timeout_ms}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nova configuração. O valor anterior é o tempo limite que `shared_merge_tree_interserver_http_timeout_ms` aplicava a essas requisições."}]}]} />
+
+Tempo limite para receber de outra réplica uma indicação do cache de metadados de uma parte. Esgotado esse tempo, a próxima réplica é consultada e,
+em seguida, os metadados são lidos do Keeper. Disponível apenas no ClickHouse Cloud
+
 ## shared_merge_tree_outdated_parts_group_size {#shared_merge_tree_outdated_parts_group_size}
 
 <SettingsInfoBlock type="UInt64" default_value="2" />

@@ -211,7 +211,7 @@ Estos códecs están diseñados para mejorar la eficacia de la compresión aprov
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — Método de compresión en el que los valores sin procesar se sustituyen por la diferencia entre dos valores consecutivos, excepto el primero, que permanece sin cambios. `delta_bytes` es el tamaño máximo de los valores sin procesar; el valor predeterminado es `sizeof(type)`. Especificar `delta_bytes` como argumento está obsoleto y dejará de ser compatible en una versión futura. Delta es un códec de preparación de datos; es decir, no puede utilizarse de forma independiente.
+`Delta(delta_bytes)` — Método de compresión en el que los valores sin procesar se sustituyen por la diferencia entre dos valores consecutivos, excepto el primero, que permanece sin cambios. `delta_bytes` es el tamaño máximo de los valores sin procesar; el valor predeterminado es `sizeof(type)`. Especificar `delta_bytes` como argumento está obsoleto y dejará de ser compatible en una versión futura. Se puede aplicar a cualquier tipo de datos de tamaño fijo de 1, 2, 4, 8, 16 o 32 bytes. Esto incluye los tipos anchos como `UInt128`, `Int256` y `Decimal256`, así como `UUID`, `IPv6` y `FixedString` de dicho tamaño. Delta es un códec de preparación de datos; es decir, no puede utilizarse de forma independiente.
 
 ### DoubleDelta {#doubledelta}
 
@@ -253,6 +253,18 @@ La carga útil de cada bloque de compresión es un stream [`.pco`](https://githu
 
 <Note>
   Este códec está en fase Beta y, para usarlo, es necesario ejecutar `SET enable_pco_codec = 1`. Como necesita conocer el tipo de columna, solo puede especificarse a nivel de columna; no puede usarse en los ajustes de compresión sin tipo (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) ni en `TTL ... RECOMPRESS`, salvo como alternativa dentro de [`FirstApplicable`](#firstapplicable), p. ej., `FirstApplicable(PCO, ZSTD(3))`.
+</Note>
+
+### Wallaby {#wallaby}
+
+<ExperimentalBadge />
+
+`Wallaby` — Compresión sin pérdida para columnas `Float32` y `Float64` que combina la conversión a enteros de valores de coma flotante con codificación de entropía. Para cada fragmento de hasta 16384 valores, el códec convierte los valores en enteros de la forma más económica entre varias posibles: como numeradores de un denominador común (decimales como `12.34`, pero también otras cuadrículas, como promedios de decimales sobre 60 muestras), como múltiplos de una constante (decimales obtenidos mediante una multiplicación, como `x * 0.01`, que no son decimales correctamente redondeados) o como sus patrones de bits sin los ceros finales comunes. A continuación, los enteros se predicen a partir de los anteriores (diferencias de orden hasta 7, de modo que las series suaves y monótonas apenas tienen coste), y los residuos se codifican con un codificador de entropía (tANS) cuyo alfabeto se ajusta al fragmento: los valores exactos frecuentes reciben símbolos de diccionario, los demás se agrupan en bins logarítmicos o de ancho fijo, y las secuencias de valores repetidos se representan como un único símbolo. Los valores que no encajan en la representación elegida (`NaN`, infinitos, una minoría con otra precisión) se almacenan por separado, por lo que el códec es sin pérdida para cualquier patrón de bits. Los fragmentos constantes se reducen a un único valor, y los datos no comprimibles se almacenan tal cual con un byte de sobrecarga por bloque.
+
+En comparación con `ALP`, que empaqueta los enteros a nivel de bits, `Wallaby` es más lento pero comprime mejor, sobre todo en datos con una distribución sesgada o agrupada, valores repetidos o una tendencia suave. En comparación con `PCO`, encuentra la representación entera de forma más fiable en bloques de unos pocos miles de valores y describe su modelo de entropía de forma más compacta.
+
+<Note>
+  Este códec es experimental y, para usarlo, es necesario ejecutar `SET enable_wallaby_codec = 1`.
 </Note>
 
 ### FPC {#fpc}

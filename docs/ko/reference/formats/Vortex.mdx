@@ -42,11 +42,14 @@ doc_type: 'reference'
 | `vortex.time`            | [Time64](/ko/reference/data-types/time64)                                                    | `vortex.time`                                                     |
 | `List`                   | [Array](/ko/reference/data-types/array)                                                      | `List`                                                            |
 | `Struct`                 | [Tuple](/ko/reference/data-types/tuple)                                                      | `Struct`                                                          |
+| `Map`                    | [Map](/ko/reference/data-types/map)                                                          | `Map`                                                             |
 | `Null`                   | [Nullable(Nothing)](/ko/reference/data-types/special-data-types/nothing)                     | `Null`                                                            |
 
-그 밖의 타입은 지원되지 않습니다. 특히 [Map](/ko/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint), [IPv6](/ko/reference/data-types/ipv6)
-및 [Interval](/ko/reference/data-types/special-data-types/interval) 컬럼은 Vortex 파일에 쓸 수 없습니다.
+그 밖의 타입은 지원되지 않습니다. 특히 [Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint),
+[IPv6](/ko/reference/data-types/ipv6) 및 [Interval](/ko/reference/data-types/special-data-types/interval) 컬럼은
+Vortex 파일에 쓸 수 없습니다. [Array](/ko/reference/data-types/array)나 다른 `Map`의 값 안에 직접 또는
+[Tuple](/ko/reference/data-types/tuple)을 통해 중첩된 [Map](/ko/reference/data-types/map)을 쓰면, Vortex가
+`Map` 값을 비교할 수 없기 때문에 데이터에 따라 예외가 발생할 수 있습니다.
 [String](/ko/reference/data-types/string) 컬럼은 `Utf8`로 기록되며, Vortex는 이를 `Binary`보다
 더 효율적으로 압축합니다. Vortex는 `Utf8` 값이 유효한 UTF-8일 것을 요구하지만 ClickHouse 문자열은 임의의
 바이트 시퀀스이므로, 유효한 UTF-8이 아닌 값을 쓰면 예외가 발생합니다.

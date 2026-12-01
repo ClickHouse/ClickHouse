@@ -26,17 +26,6 @@ Ativa o algoritmo adaptativo de `GROUP BY`: cada thread agrega em sua tabela has
 
 As configurações de agregação externa (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`) são respeitadas: depois de ultrapassar o limite, a thread grava seus registros preparados em disco e libera a memória correspondente, e a mesclagem os lê de volta bucket por bucket. Uma tabela ainda não congelada é gravada em disco, como na agregação externa comum, assim que passa a ocupar memória suficiente; já uma tabela congelada é gravada quando seus estados de agregação, como os de `uniqExact` ou `groupArray`, crescem o suficiente. Em seguida, a thread começa a preencher uma nova tabela.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "Nova configuração. Habilita o spill adaptativo de dados da memória para armazenamento externo."}]}]} />
-
-Realiza, de forma adaptativa, o spill para o armazenamento externo de processadores elegíveis de agregação, ordenação, `DISTINCT` e hash join quando a consulta está sob pressão de memória.
-Os hash joins compatíveis incluem `grace_hash` e o caminho adaptativo `hash` / `parallel_hash`.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -939,6 +928,16 @@ Desativado por padrão.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "Ativa o FINAL vertical por padrão novamente após corrigir o bug"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "Usa o FINAL vertical por padrão"}]}]} />
 
 Se ativado, remove linhas duplicadas durante o FINAL marcando as linhas como excluídas e filtrando-as posteriormente, em vez de mesclar as linhas
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para habilitar individualmente o codec de compressão experimental `Wallaby`, sem precisar de `allow_experimental_codecs`."}]}]} />
+
+Permite usar o codec de compressão experimental `Wallaby`.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

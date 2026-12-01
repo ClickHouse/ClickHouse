@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/pt-BR/components/CloudOnlyBadge/CloudO
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para combinar linhas com a mesma chave no agregador adaptativo quando todas as funções de agregação forem argMax, argMin, max ou min pela mesma coluna."}]}]} />
+
+Permite que o agregador adaptativo (consulte `enable_adaptive_aggregator`) combine em uma única linha as linhas com a mesma chave que chegam próximas umas das outras, quando todas as funções de agregação forem `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` pela mesma coluna do tipo inteiro, `Decimal32`, `Decimal64`, data, hora, `Enum` ou `IPv4`, opcionalmente com `any` e `count`. Com isso, consultas de desduplicação como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` usam menos memória e, muitas vezes, são executadas mais rapidamente, sobretudo quando a tabela está ordenada pela chave ou por tempo. Os resultados são os mesmos, exceto por qual linha, dentre várias com o mesmo valor de ordenação, é retornada por `argMax` ou `argMin`, e por qual linha fornece o valor de `any`: pode ser a linha selecionada por `argMax` ou `argMin`. De todo modo, a agregação paralela não define nenhum dos dois.
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -895,13 +903,19 @@ Valores possíveis:
 
 * `auto` — `parallel_hash_join_threshold` decide, com base no número estimado de linhas na right table. Consulte essa configuração para o caso de uma junção sem estimativa.
 * `serial` — a tabela hash é uma única parte, preenchida por uma única thread, independentemente da estimativa.
-* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa.
+* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa. Nesse caso, um hash join Grace também divide a tabela hash de um bucket que carrega do disco e carrega esse bucket em até `max_threads` threads. Sob um limite de memória, isso exige mais memória do que o carregamento em uma única thread.
+
+  Um hash join Grace ainda carrega um bucket em uma única thread quando:
+
+  * os dados do lado direito do bucket formam uma única parte. Uma parte termina após o bloco que a faz atingir 8 MiB; portanto, um bucket com menos de 8 MiB é uma única parte, assim como um bucket gravado como um único bloco.
+  * `max_bytes_in_join` está definido ou `legacy_join_size_limits_trigger_spilling` está habilitado.
+  * a tabela hash dividida, ainda vazia, ocuparia mais de um quarto do limiar de spill (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).
 
 Algumas junções sempre constroem uma única parte, qualquer que seja o valor:
 
 * junções de outros tipos, como `CROSS`;
 * uma junção com uma tabela `Join` ou um armazenamento chave-valor à direita;
-* cada bucket de um hash join Grace;
+* cada bucket de um hash join Grace, exceto os buckets que `parallel` carrega em várias threads;
 * o hash join com o qual `join_algorithm = 'auto'` começa quando a junção não pode fazer spill para o disco (por exemplo, com `max_bytes_before_external_join` e `max_bytes_ratio_before_external_join` ambos iguais a `0`) e pode passar para uma junção por mesclagem parcial;
 * cada junção por shard de `query_plan_join_shard_by_pk_ranges`.
 

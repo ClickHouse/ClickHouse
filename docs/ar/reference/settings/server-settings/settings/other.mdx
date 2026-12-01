@@ -1923,13 +1923,7 @@ curl 127.0.0.1:9363/metrics
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />يحدّد ما إذا كان التحقق من معلومات العميل مفعّلًا عند استلام حزمة الاستعلام.
-
-تكون قيمته افتراضيًا `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />كان يفعّل التحقق من معلومات العميل الواردة في حزمة الاستعلام بمطابقتها مع المعلومات المستلمة أثناء مصافحة الاتصال. تم إهمال هذا الإعداد ولم يعد له أي تأثير: فقد أُزيل التحقق من الصحة لأنه لم يكن يشمل الاستعلامات الثانوية، فضلًا عن أن العميل هو من يُبلغ عن نوع الاستعلام.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

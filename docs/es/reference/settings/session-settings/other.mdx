@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/es/components/CloudOnlyBadge/CloudOnly
 
 Estos ajustes están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para combinar filas con la misma clave en el agregador adaptativo cuando todas las funciones de agregación son argMax, argMin, max o min sobre la misma columna."}]}]} />
+
+Permite que el agregador adaptativo (consulte `enable_adaptive_aggregator`) combine en una sola las filas con la misma clave que llegan próximas entre sí, cuando todas las funciones de agregación son `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` o `min` sobre la misma columna de tipo integer, `Decimal32`, `Decimal64`, fecha, hora, `Enum` o `IPv4`, opcionalmente junto con `any` y `count`. Así, las consultas de deduplicación como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consumen menos memoria y a menudo se ejecutan más rápido, sobre todo cuando la tabla está ordenada por la clave o por tiempo. Los resultados son los mismos, salvo en cuál de entre varias filas con el mismo valor de ordenación devuelve `argMax` o `argMin`, y de qué fila toma su valor `any`: puede ser la fila que selecciona `argMax` o `argMin`. En cualquier caso, la agregación en paralelo tampoco determina ninguno de los dos.
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -886,23 +894,29 @@ Tiempo de espera, en milisegundos, para recibir el paquete Hello de las réplica
 
 <SettingsInfoBlock type="HashJoinLayout" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "Nueva configuración para forzar la disposición de una unión hash. Con `auto`, se sigue eligiendo mediante `parallel_hash_join_threshold`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "Nueva configuración para forzar la disposición de una Unión hash. Con `auto`, se sigue eligiendo mediante `parallel_hash_join_threshold`."}]}]} />
 
-Determina cómo una unión hash `INNER`, `LEFT`, `RIGHT` o `FULL` construye su tabla hash.
+Determina cómo una Unión hash `INNER`, `LEFT`, `RIGHT` o `FULL` construye su tabla hash.
 Con `auto`, el valor predeterminado, el planificador elige la disposición mediante `parallel_hash_join_threshold`; establezca `serial` o `parallel` para forzar una de ellas.
 
 Valores posibles:
 
 * `auto` — decide `parallel_hash_join_threshold`, a partir del número estimado de filas de la tabla derecha. Para una unión sin estimación, consulte ese parámetro de configuración.
 * `serial` — la tabla hash consta de una sola parte, rellenada por un único thread, independientemente de la estimación.
-* `parallel` — la tabla hash se divide en partes que rellenan simultáneamente hasta `max_threads` threads (un solo thread con `max_threads = 1`), independientemente de la estimación.
+* `parallel` — la tabla hash se divide en partes que rellenan simultáneamente hasta `max_threads` threads (un solo thread con `max_threads = 1`), independientemente de la estimación. En ese caso, una Unión hash Grace también divide la tabla hash de un bucket que carga desde disco, y carga ese bucket con hasta `max_threads` threads. Con un memory limit, esto requiere más memoria que cargarlo con un solo thread.
+
+  Una Unión hash Grace sigue cargando un bucket con un solo thread cuando:
+
+  * los datos del lado derecho del bucket constituyen una sola parte. Una parte se cierra tras el bloque con el que alcanza los 8 MiB, por lo que un bucket de menos de 8 MiB es una sola parte, al igual que un bucket escrito como un solo bloque.
+  * se ha establecido `max_bytes_in_join` o está habilitado `legacy_join_size_limits_trigger_spilling`.
+  * la tabla hash dividida, aún vacía, ocuparía más de una cuarta parte del umbral de volcado a disco (`max_bytes_before_external_join` o `max_bytes_ratio_before_external_join`).
 
 Algunas uniones siempre construyen una sola parte, sea cual sea el valor:
 
 * las uniones de otros tipos, como `CROSS`;
 * una unión con una tabla `Join` o un almacenamiento clave-valor en el lado derecho;
-* cada bucket de una unión hash Grace;
-* la unión hash con la que comienza `join_algorithm = 'auto'` cuando la unión no puede hacer volcado a disco (por ejemplo, con `max_bytes_before_external_join` y `max_bytes_ratio_before_external_join` ambos a `0`) y, en su lugar, puede cambiar a una unión por fusión parcial;
+* cada bucket de una Unión hash Grace, excepto los buckets que `parallel` carga con varios threads;
+* la Unión hash con la que comienza `join_algorithm = 'auto'` cuando la unión no puede hacer volcado a disco (por ejemplo, con `max_bytes_before_external_join` y `max_bytes_ratio_before_external_join` ambos a `0`) y, en su lugar, puede cambiar a una unión por fusión parcial;
 * cada unión por segmento de `query_plan_join_shard_by_pk_ranges`.
 
 ## hedged_connection_timeout_ms {#hedged_connection_timeout_ms}

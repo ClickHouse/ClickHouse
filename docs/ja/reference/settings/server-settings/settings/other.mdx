@@ -1922,13 +1922,7 @@ true に設定すると、特定のエンジンを使用するテーブルを作
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Query パケット受信時にクライアント情報の検証を有効にするかどうかを指定します。
-
-デフォルトでは `false` です。
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Query パケット内のクライアント情報を、接続ハンドシェイク時のクライアント情報と照合して検証する機能を有効にしていました。この設定は非推奨であり、効果はありません。この検証はセカンダリクエリには適用されず、またクエリの種類はクライアント側から報告されるものであるため、削除されました。
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

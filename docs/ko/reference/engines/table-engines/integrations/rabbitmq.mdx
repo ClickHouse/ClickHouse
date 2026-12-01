@@ -61,7 +61,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_exchange_type` – RabbitMQ exchange 유형입니다: `direct`, `fanout`, `topic`, `headers`, `consistent_hash`. 기본값: `fanout`.
 * `rabbitmq_routing_key_list` – 쉼표로 구분된 라우팅 키 목록입니다.
 * `rabbitmq_schema` – 포맷에 schema 정의가 필요한 경우 반드시 사용해야 하는 매개변수입니다. 예를 들어 [Cap&#39;n Proto](https://capnproto.org/)는 schema 파일의 경로와 루트 `schema.capnp:Message` 객체 이름이 필요합니다.
-* `rabbitmq_num_consumers` – table당 consumer 수입니다. consumer 1개의 처리량이 충분하지 않으면 consumer 수를 늘리십시오. 기본값: `1`
+* `rabbitmq_num_consumers` – 테이블당 consumer 수입니다. consumer 1개의 처리량이 충분하지 않으면 consumer 수를 늘리십시오. 기본값: `1`
 * `rabbitmq_num_queues` – 전체 큐 수입니다. 이 값을 늘리면 성능이 크게 향상될 수 있습니다. 기본값: `1`.
 * `rabbitmq_queue_base` - 큐 이름에 대한 힌트를 지정합니다. 이 설정의 사용 사례는 아래에 설명되어 있습니다.
 * `rabbitmq_persistent` - 1(true)로 설정하면 삽입 쿼리의 전달 모드가 2로 설정됩니다(메시지가 &#39;persistent&#39;로 표시됨). 기본값: `0`.
@@ -77,7 +77,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `reject_unhandled_messages` - 오류 발생 시 메시지를 거부합니다(RabbitMQ negative 확인 응답 전송). `rabbitmq_queue_settings_list`에 `x-dead-letter-exchange`가 정의되어 있으면 이 설정은 자동으로 활성화됩니다.
 * `rabbitmq_commit_on_select` - select 쿼리가 실행될 때 메시지를 commit합니다. 기본값: `false`.
 * `rabbitmq_max_rows_per_message` — 행 기반 포맷에서 하나의 RabbitMQ 메시지에 기록할 수 있는 최대 행 수입니다. 기본값: `1`.
-* `rabbitmq_max_idle_producer_connections` - 이후 `INSERT` 쿼리에 재사용하기 위해 테이블이 유지하는 유휴 상태 연결(각 연결마다 채널이 열려 있음)의 최대 개수입니다. 연결을 재사용하면 `INSERT`마다 RabbitMQ에 연결하는 비용(및 TLS 핸드셰이크 비용)이 들지 않습니다. 예를 들어 소스 테이블에 삽입이 발생할 때마다 구체화된 뷰(Materialized View)가 이 테이블에 데이터를 쓰는 경우에 유용합니다. 유휴 상태 연결은 몇 초마다 검사됩니다. 서버와 협상한 heartbeat 타임아웃의 절반 이상 유휴 상태였던 연결은 닫힙니다. 타임아웃이 지나면 서버가 해당 연결을 닫기 때문입니다. 끊어진 연결도 마찬가지로 닫힙니다. `0`으로 설정하면 재사용이 비활성화되어 모든 `INSERT`가 각자 연결을 열고 닫습니다. 기본값: `0`.
+* `rabbitmq_max_idle_producer_connections` - 이후 `INSERT` 쿼리에 재사용하기 위해 테이블이 유지하는 유휴 상태 연결(각 연결마다 채널이 열려 있음)의 최대 개수입니다. 연결을 재사용하면 `INSERT`마다 RabbitMQ에 연결하는 비용(및 TLS 핸드셰이크 비용)이 들지 않습니다. 예를 들어 소스 테이블에 삽입이 발생할 때마다 구체화된 뷰(materialized view)가 이 테이블에 데이터를 쓰는 경우에 유용합니다. 유휴 상태 연결은 몇 초마다 검사되며, 끊어진 연결은 닫힙니다. `0`으로 설정하면 재사용이 비활성화되어 모든 `INSERT`가 각자 연결을 열고 닫습니다. 기본값: `0`.
 * `rabbitmq_empty_queue_backoff_start_ms` — RabbitMQ 큐가 비어 있을 때 읽기를 다시 예약하기 위한 시작 백오프 지점입니다.
 * `rabbitmq_empty_queue_backoff_end_ms` — RabbitMQ 큐가 비어 있을 때 읽기를 다시 예약하기 위한 종료 백오프 지점입니다.
 * `rabbitmq_empty_queue_backoff_step_ms` — RabbitMQ 큐가 비어 있을 때 읽기를 다시 예약하기 위한 백오프 간격입니다.
@@ -87,7 +87,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `rabbitmq_host_port` 형식에서는 TLS를 사용하려면 `rabbitmq_secure = 1`을 설정하십시오.
 `rabbitmq_address` 형식에서는 전송 방식이 URI scheme으로 결정되므로 `amqps`를 사용하십시오: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. 주소 형식에서는 `rabbitmq_secure`가 무시되며, `rabbitmq_secure = 1`을 평문 `amqp://` 주소와 함께 사용하면 암호화되지 않은 상태로 연결하는 대신 거부됩니다.
-사용 중인 라이브러리의 기본 동작은 생성된 TLS 연결이 충분히 안전한지 확인하지 않는 것입니다. 인증서가 만료되었거나, 자체 서명되었거나, 누락되었거나, 유효하지 않더라도 연결은 그대로 허용됩니다. 더 엄격한 인증서 검사는 향후 구현될 수 있습니다.
+서버 인증서는 검증하지 않습니다. 인증서가 만료되었거나, 자체 서명되었거나, 누락되었거나, 유효하지 않더라도 연결은 그대로 허용됩니다. 더 엄격한 인증서 검사는 향후 구현될 수 있습니다.
 
 또한 rabbitmq 관련 설정과 함께 포맷 설정도 추가할 수 있습니다.
 
@@ -152,7 +152,7 @@ Exchange 유형 옵션:
 * 모든 메시지가 성공적으로 처리되지 않았을 때 특정 durable 큐에서 읽기를 복원할 수 있습니다. 특정 큐 하나에서 읽기를 재개하려면 `rabbitmq_queue_base` 설정에 해당 큐 이름을 지정하고 `rabbitmq_num_consumers` 및 `rabbitmq_num_queues`는 지정하지 마십시오(기본값은 1). 특정 테이블에 대해 선언된 모든 큐에서 읽기를 재개하려면 `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`에 이전과 동일한 설정을 지정하면 됩니다. 기본적으로 큐 이름은 테이블마다 고유합니다.
 * 큐가 durable로 선언되어 있고 자동 삭제되지 않으므로 재사용할 수 있습니다. (RabbitMQ CLI 도구를 사용해 삭제할 수 있습니다.)
 
-성능을 높이기 위해 수신된 메시지는 [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size) 크기의 블록으로 그룹화됩니다. [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms) 밀리초 안에 블록이 형성되지 않으면, 블록이 완전하지 않더라도 데이터가 테이블로 플러시됩니다. 브로커는 각 consumer에게 큐당 최대 65535개의 미확인(unacknowledged) 메시지를 전송하므로(큐가 여러 개이면 더 적음), 그만큼의 메시지를 읽고 대기 중인 메시지가 없으면 그 시점에도 블록이 종료됩니다.
+성능을 높이기 위해 수신된 메시지는 [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size) 크기의 블록으로 그룹화됩니다. [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms) 밀리초 안에 블록이 형성되지 않으면, 블록이 완전하지 않더라도 데이터가 테이블로 플러시됩니다. 브로커의 prefetch 윈도가 소진되면 블록이 더 일찍 종료될 수도 있습니다.
 
 `rabbitmq_num_consumers` 및/또는 `rabbitmq_num_queues` 설정이 `rabbitmq_exchange_type`와 함께 지정된 경우:
 

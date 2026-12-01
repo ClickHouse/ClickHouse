@@ -31,6 +31,10 @@ Nombre de commandes de certificats ACME passées.
 
 Nombre de buckets à deux niveaux dont le slot d&#39;arena a été libéré par la fusion de l&#39;agrégation adaptative juste après la conversion de la dernière unité du bucket. Le slot ne contient les états fusionnés que d&#39;une seule unité à la fois ; les états de chaque unité précédente sont donc libérés dès sa propre conversion.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+Nombre de lignes manquées qu’un fil d’exécution de l’agrégation adaptative a combinées dans un enregistrement qu’il avait déjà mis en tampon pour leur clé, au lieu de mettre en tampon des enregistrements distincts pour ces lignes.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 Nombre d’unités de fusion de l’agrégation adaptative qui ont d’abord compté leurs groupes, puis n’ont construit les autres états d’agrégation que pour les groupes ayant les comptages les plus élevés, car l’agrégation alimente `ORDER BY count() LIMIT n` et sa conversion finale ne conserve que ces groupes.
@@ -82,6 +86,10 @@ Nombre d&#39;octets de clés mis en attente par l&#39;agrégation adaptative dan
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Nombre d&#39;enregistrements différés mis en attente par l&#39;agrégation adaptative dans ses tampons de partition.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+Nombre de fois où un fil d’exécution de l’agrégation adaptative a cessé de rechercher ses lignes manquées dans les derniers enregistrements de leurs partitions, car trop peu de recherches avaient trouvé un enregistrement correspondant à leur clé.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2832,11 +2840,11 @@ Le nombre de défauts de page majeurs dans les threads d&#39;exécution des requ
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Nombre de tables de hachage construites en plusieurs parties de données pour les jointures par hachage. Jusqu’à `max_threads` fils d’exécution remplissent les parties de données simultanément ; avec `max_threads = 1`, un seul fil d’exécution les remplit toutes. Le paramètre `parallel_hash_join_threshold` détermine quelles jointures par hachage sont construites de cette manière.
+Nombre de tables de hachage construites en plusieurs parties de données pour les jointures par hachage. Jusqu’à `max_threads` fils d’exécution remplissent les parties de données simultanément ; avec `max_threads = 1`, un seul fil d’exécution les remplit toutes. Le paramètre `parallel_hash_join_threshold` détermine quelles jointures par hachage sont construites de cette manière. Une jointure par hachage Grace incrémente ce compteur d’une unité pour chaque bucket qu’elle construit avec cette disposition.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Nombre de tables de hachage construites pour les jointures par hachage en une seule partie de données, une insertion à la fois. Chaque table de hachage n’est comptée qu’une fois : une jointure par hachage Grace incrémente donc ce compteur d’une unité pour chaque bucket qu’elle charge en mémoire. Voir HashJoinBuiltWithParallelLayout.
+Nombre de tables de hachage construites pour les jointures par hachage en une seule partie de données, une insertion à la fois. Chaque table de hachage n’est comptée qu’une fois : une jointure par hachage Grace incrémente donc ce compteur d’une unité pour chaque bucket qu’elle construit avec cette disposition. Voir HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5154,6 +5162,14 @@ Nombre de fois où une entrée n’a pas été trouvée dans le cache de l’ind
 
 Nombre d&#39;exemplars reçus via le protocole Prometheus remote-write et supprimés, car la table TimeSeries ne stocke pas les exemplars. Ils ne sont comptabilisés qu&#39;une fois l&#39;écriture stockée, c&#39;est-à-dire, dans le cas d&#39;une insertion asynchrone, lorsque son vidage réussit.
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Nombre d&#39;échantillons d&#39;histogrammes natifs reçus via le protocole Prometheus remote-write et supprimés, car la table TimeSeries ne stocke pas d&#39;histogrammes (sa version est antérieure à leur prise en charge)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Nombre d&#39;échantillons d&#39;histogrammes natifs reçus via le protocole Prometheus remote-write, y compris ceux qui ont été supprimés
+
 ### Requêtes avec sous-requêtes {#querieswithsubqueries}
 
 Nombre total de requêtes, sous-requêtes comprises
@@ -7093,6 +7109,14 @@ Temps passé à récupérer les données en lecture asynchrone
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Temps total pendant lequel une requête a été suspendue pour respecter tous les paramètres de limitation de débit.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Nombre de résultats de la fonction d’agrégation timeSeriesGroupArray sur des échantillons d’histogramme construits en ajoutant à la fin des tableaux d’entrée qui ne se chevauchent pas dans le temps, dans l’ordre de leurs timestamps, sans trier leurs échantillons.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Nombre de résultats de la fonction d’agrégation timeSeriesGroupArray appliquée aux échantillons d’histogramme obtenus en triant et en dédupliquant les échantillons des tableaux d’entrée qui se chevauchent dans le temps.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

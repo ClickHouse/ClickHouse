@@ -31,6 +31,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الحاويات ثنائية المستوى التي حرّرت عمليةُ الدمج في التجميع التكيّفي خانةَ الـ arena الخاصة بها مباشرةً بعد تحويل آخر وحدة فيها. تحتفظ الخانة بالحالات المدمجة لوحدة واحدة في كل مرة، ولذلك تُحرَّر حالات كل وحدة سابقة فور اكتمال تحويلها.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+عدد الصفوف الفائتة التي دمجها أحد خيوط تنفيذ التجميع التكيّفي في سجل سبق أن جهّزه لمفتاحها، بدلًا من تجهيز سجلات مستقلة لها.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 عدد وحدات الدمج في التجميع التكيّفي التي أحصت مجموعاتها أولاً، ثم لم تبنِ حالات التجميع الأخرى إلا للمجموعات الأعلى عددًا، لأن نتيجة التجميع تُمرَّر إلى `ORDER BY count() LIMIT n` ولا يحتفظ تحويلها النهائي إلا بتلك المجموعات.
@@ -82,6 +86,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 عدد السجلات المؤجلة التي جهّزها التجميع التكيفي في المخازن المؤقتة لتقسيماته.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+عدد المرات التي توقّف فيها خيط تنفيذ تابع للتجميع التكيّفي عن البحث عن صفوفه التي لم يُعثر عليها ضمن السجلات الأخيرة من أقسامها، نظرًا لقلة عمليات البحث التي عثرت على سجل لمفتاحها.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2832,11 +2840,11 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-عدد جداول التجزئة المبنية لعمليات الربط بالتجزئة في صورة عدة أجزاء. تملأ هذه الأجزاءَ في آنٍ واحد خيوطُ تنفيذ يصل عددها إلى `max_threads`، وعند ضبط `max_threads = 1` يملؤها جميعًا خيط تنفيذ واحد. ويحدد الإعداد `parallel_hash_join_threshold` عمليات الربط بالتجزئة التي تُبنى بهذه الطريقة.
+عدد جداول التجزئة المبنية لعمليات الربط بالتجزئة في صورة عدة أجزاء. تملأ هذه الأجزاءَ في آنٍ واحد خيوطُ تنفيذ يصل عددها إلى `max_threads`، وعند ضبط `max_threads = 1` يملؤها جميعًا خيط تنفيذ واحد. ويحدد الإعداد `parallel_hash_join_threshold` عمليات الربط بالتجزئة التي تُبنى بهذه الطريقة. ويُضيف الربط بالتجزئة بأسلوب Grace واحدًا إلى هذا العدد عن كل حاوية يبنيها بهذا التخطيط.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-عدد جداول التجزئة التي تُبنى لعمليات الربط بالتجزئة كجزء واحد، بعملية إدراج واحدة في كل مرة. يُحتسب كل جدول تجزئة مرة واحدة، ولذلك يزيد الربط بالتجزئة بأسلوب Grace العدد بمقدار واحد عن كل حاوية يحمّلها في الذاكرة. راجع HashJoinBuiltWithParallelLayout.
+عدد جداول التجزئة التي تُبنى لعمليات الربط بالتجزئة كجزء واحد، بعملية إدراج واحدة في كل مرة. يُحتسب كل جدول تجزئة مرة واحدة، ولذلك يزيد الربط بالتجزئة بأسلوب Grace العدد بمقدار واحد عن كل حاوية يبنيها باستخدام هذا التخطيط. راجع HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5154,6 +5162,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد العيّنات النموذجية (exemplars) المستلَمة عبر بروتوكول Prometheus remote-write والتي حُذفت لأن جدول TimeSeries لا يخزّن العيّنات النموذجية. ولا تُحتسب إلا عند تخزين عملية الكتابة، أو عند نجاح عملية التفريغ في حالة الإدراج غير المتزامن.
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+عدد عينات المدرجات التكرارية الأصلية المستلمة عبر بروتوكول Prometheus remote-write والتي حُذفت لأن جدول TimeSeries لا يخزّن المدرجات التكرارية (إذ يعود إصداره إلى ما قبل دعمها)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+عدد عينات المدرجات التكرارية الأصلية المستلمة عبر بروتوكول Prometheus remote-write، بما فيها العينات المحذوفة
+
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
 عدد الاستعلامات شاملاً جميع الاستعلامات الفرعية
@@ -7093,6 +7109,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 إجمالي الوقت الذي قضاه الاستعلام في وضع السكون امتثالًا لجميع إعدادات تقييد المعدل.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+عدد نتائج الدالة التجميعية timeSeriesGroupArray على عينات المُدرَّج التكراري، والتي تُبنى بإلحاق مصفوفات الإدخال غير المتداخلة زمنيًا وفق ترتيب طوابعها الزمنية، دون فرز عيناتها.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+عدد نتائج الدالة التجميعية timeSeriesGroupArray على عينات المُدرَّج التكراري المبنية بفرز عينات مصفوفات الإدخال المتداخلة زمنيًا وإزالة التكرارات منها.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

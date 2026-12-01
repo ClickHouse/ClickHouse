@@ -211,7 +211,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 Introduzido em: v21.6.0
 
-Recarrega os metadados do disco `disk_name`. Para uma tabela `MergeTree` cujos discos são todos read-only, também varre novamente o diretório de dados da tabela e carrega as partes de dados que surgiram ali desde a última varredura. Assim, as partes gravadas no mesmo armazenamento por outro processo de gravação passam a ficar visíveis sem que seja necessário anexar a tabela novamente. Partes removidas do armazenamento não são detectadas. A configuração do MergeTree [`refresh_parts_interval`](/pt-BR/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) faz o mesmo periodicamente.
+Recarrega os metadados do disco `disk_name`. Para uma tabela `MergeTree` cujos discos são todos read-only, também varre novamente o diretório de dados da tabela e carrega as partes de dados que surgiram ali desde a última varredura. Assim, as partes gravadas no mesmo armazenamento por outro processo de gravação passam a ficar visíveis sem que seja necessário anexar a tabela novamente. As partes removidas do armazenamento também são removidas da tabela. A configuração do MergeTree [`refresh_parts_interval`](/pt-BR/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) faz o mesmo periodicamente.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

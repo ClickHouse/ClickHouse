@@ -31,6 +31,10 @@ Número de órdenes de certificados ACME emitidas.
 
 Número de buckets de dos niveles cuyo slot de arena liberó la fusión de la agregación adaptativa justo después de convertirse la última unidad del bucket. El slot contiene los estados fusionados de una sola unidad a la vez, por lo que los estados de cada unidad anterior se liberan tras su propia conversión.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+Número de filas no encontradas que un thread de la agregación adaptativa combinó en un registro que ya había preparado para su clave, en lugar de preparar registros propios para ellas.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 Número de unidades de fusión de la agregación adaptativa que primero contaron sus grupos y construyeron los demás estados de agregación solo para los grupos con mayor recuento, ya que la agregación alimenta `ORDER BY count() LIMIT n` y su conversión final conserva únicamente esos grupos.
@@ -82,6 +86,10 @@ Cuántos bytes de claves preparó la agregación adaptativa en sus búferes de p
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Cuántos registros diferidos preparó la agregación adaptativa en sus búferes de partición.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+Número de veces que un thread de la agregación adaptativa dejó de buscar sus filas no encontradas en los últimos registros de sus particiones porque muy pocas de las búsquedas encontraron un registro con su clave.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2832,11 +2840,11 @@ El número de fallos de página mayores en los hilos de ejecución de consultas.
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Número de tablas hash construidas en varias partes para uniones hash. Hasta `max_threads` thread rellenan las partes simultáneamente y, con `max_threads = 1`, un único thread las rellena todas. El parámetro de configuración `parallel_hash_join_threshold` determina qué uniones hash se construyen de esta forma.
+Número de tablas hash construidas en varias partes para uniones hash. Hasta `max_threads` thread rellenan las partes simultáneamente y, con `max_threads = 1`, un único thread las rellena todas. El parámetro de configuración `parallel_hash_join_threshold` determina qué uniones hash se construyen de esta forma. Un join hash Grace suma uno por cada bucket que construye con esta disposición.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Número de tablas hash construidas para uniones hash como una sola parte, con una inserción cada vez. Cada tabla hash se cuenta una sola vez, por lo que una unión hash Grace suma una por cada bucket que carga en memoria. Consulte HashJoinBuiltWithParallelLayout.
+Número de tablas hash construidas para uniones hash como una sola parte, con una inserción cada vez. Cada tabla hash se cuenta una sola vez, por lo que un join hash Grace suma una por cada bucket que construye con esta disposición. Consulte HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5154,6 +5162,14 @@ Número de veces que no se encontró una entrada en la caché del índice primar
 
 Número de exemplars recibidos mediante el protocolo remote-write de Prometheus y descartados porque la table TimeSeries no almacena exemplars. Solo se contabilizan cuando la escritura se almacena; en el caso de una inserción asíncrona, cuando su vaciado se realiza correctamente.
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Número de muestras de histogramas nativos recibidas mediante el protocolo remote-write de Prometheus y descartadas porque la table TimeSeries no almacena histogramas (su versión es anterior a su incorporación)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Número de muestras de histogramas nativos recibidas a través del protocolo remote-write de Prometheus, incluidas las descartadas
+
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
 Número de consultas con todas las subconsultas
@@ -7093,6 +7109,14 @@ Tiempo dedicado a obtener los datos durante la lectura asíncrona
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Tiempo total que una consulta permaneció en espera para ajustarse a toda la configuración de limitación de velocidad.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Número de resultados de la función de agregación timeSeriesGroupArray sobre muestras de histograma construidas añadiendo, en el orden de sus marcas de tiempo, arrays de entrada que no se solapan en el tiempo, sin ordenar sus muestras.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Número de resultados de la función de agregación timeSeriesGroupArray sobre muestras de histograma, obtenidos mediante la ordenación y la eliminación de duplicados de las muestras de los arrays de entrada que se solapan en el tiempo.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

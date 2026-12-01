@@ -345,6 +345,8 @@ drop や rebuild のようなアクションをトリガーすることなく、
 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/ja/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge) とあわせて有効にすると、
 既存のデータパーツの削除済み行数が、テーブルの起動時に
 計算されます。なお、これにより起動時のテーブル読み込みが遅くなる可能性があります。
+また、この正確な行数を利用することで、論理削除を含むパーツに対するグループ化されていない
+`count` クエリを、暗黙的なプロジェクションで最適化できるようになります。
 
 設定可能な値:
 

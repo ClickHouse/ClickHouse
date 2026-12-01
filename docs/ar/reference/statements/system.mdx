@@ -211,7 +211,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 أُضيف في: v21.6.0
 
-يعيد تحميل البيانات الوصفية للقرص `disk_name`. وفي حالة جدول `MergeTree` تكون جميع أقراصه للقراءة فقط، يعيد أيضًا فحص دليل بيانات الجدول ويحمّل أجزاء البيانات التي ظهرت فيه منذ آخر فحص، بحيث تصبح أجزاء البيانات التي كتبها كاتب آخر في التخزين نفسه مرئية دون الحاجة إلى إعادة إرفاق الجدول. ولا تُكتشف أجزاء البيانات المحذوفة من التخزين. ويؤدي إعداد MergeTree [`refresh_parts_interval`](/ar/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) المهمة نفسها بصورة دورية.
+يعيد تحميل البيانات الوصفية للقرص `disk_name`. وفي حالة جدول `MergeTree` تكون جميع أقراصه للقراءة فقط، يعيد أيضًا فحص دليل بيانات الجدول ويحمّل أجزاء البيانات التي ظهرت فيه منذ آخر فحص، بحيث تصبح أجزاء البيانات التي كتبها كاتب آخر في التخزين نفسه مرئية دون الحاجة إلى إعادة إرفاق الجدول. وتُزال من الجدول أجزاء البيانات المحذوفة من التخزين. ويؤدي إعداد MergeTree [`refresh_parts_interval`](/ar/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) المهمة نفسها بصورة دورية.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

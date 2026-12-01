@@ -211,7 +211,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 引入版本：v21.6.0
 
-重新加载磁盘 `disk_name` 的元数据。对于所有磁盘均为只读的 `MergeTree` 表，该命令还会重新扫描该表的数据目录，并加载自上次扫描以来新出现的数据分区片段。这样，其他写入方写入同一存储的 parts 无需重新附加该表即可见。从存储中删除的 parts 不会被检测到。MergeTree 设置 [`refresh_parts_interval`](/zh/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) 会定期执行相同的操作。
+重新加载磁盘 `disk_name` 的元数据。对于所有磁盘均为只读的 `MergeTree` 表，该命令还会重新扫描该表的数据目录，并加载自上次扫描以来新出现的数据分区片段。这样，其他写入方写入同一存储的 parts 无需重新附加该表即可见。从存储中删除的 parts 也会从该表中移除。MergeTree 设置 [`refresh_parts_interval`](/zh/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) 会定期执行相同的操作。
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

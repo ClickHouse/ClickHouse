@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/fr/components/CloudOnlyBadge/CloudOnly
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de combiner les lignes ayant la même clé dans l’agrégateur adaptatif lorsque toutes les fonctions d’agrégation sont argMax, argMin, max ou min sur la même colonne."}]}]} />
+
+Permet à l’agrégateur adaptatif (voir `enable_adaptive_aggregator`) de fusionner en une seule ligne les lignes de même clé qui arrivent à faible intervalle, lorsque toutes les fonctions d’agrégation sont `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` sur la même colonne de type integer, `Decimal32`, `Decimal64`, date, heure, `Enum` ou `IPv4`, éventuellement accompagnées de `any` et `count`. Les requêtes de déduplication telles que `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consomment alors moins de mémoire et s’exécutent souvent plus rapidement, surtout lorsque la table est triée par clé ou par date. Les résultats sont identiques, à deux exceptions près : la ligne renvoyée par `argMax` ou `argMin` parmi plusieurs lignes ayant la même valeur de tri, et la ligne dont `any` tire sa valeur, qui peut être celle sélectionnée par `argMax` ou `argMin`. Quoi qu’il en soit, l’agrégation parallèle ne garantit ni l’une ni l’autre.
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -886,23 +894,29 @@ Délai d’expiration, en millisecondes, pour la réception du paquet Hello des 
 
 <SettingsInfoBlock type="HashJoinLayout" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "Nouveau paramètre permettant de forcer la disposition d’une jointure par hachage. Avec `auto`, elle reste déterminée par `parallel_hash_join_threshold`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "Nouveau paramètre permettant de forcer la disposition d’une Jointure par hachage. Avec `auto`, elle reste déterminée par `parallel_hash_join_threshold`."}]}]} />
 
-Détermine la manière dont une jointure par hachage `INNER`, `LEFT`, `RIGHT` ou `FULL` construit sa table de hachage.
+Détermine la manière dont une Jointure par hachage `INNER`, `LEFT`, `RIGHT` ou `FULL` construit sa table de hachage.
 Avec `auto`, la valeur par défaut, le planificateur choisit la disposition à l’aide de `parallel_hash_join_threshold` ; définissez `serial` ou `parallel` pour en imposer une.
 
 Valeurs possibles :
 
 * `auto` — `parallel_hash_join_threshold` décide, en fonction du nombre estimé de lignes de la table de droite. Consultez ce paramètre pour le cas d’une jointure sans estimation.
 * `serial` — la table de hachage est constituée d’une seule part, remplie par un seul fil d’exécution, quelle que soit l’estimation.
-* `parallel` — la table de hachage est divisée en parts remplies simultanément par jusqu’à `max_threads` fils d’exécution (un seul fil d’exécution avec `max_threads = 1`), quelle que soit l’estimation.
+* `parallel` — la table de hachage est divisée en parts remplies simultanément par jusqu’à `max_threads` fils d’exécution (un seul fil d’exécution avec `max_threads = 1`), quelle que soit l’estimation. Une Jointure par hachage Grace divise alors également la table de hachage d’un bucket qu’elle charge depuis le disque, et charge ce bucket avec jusqu’à `max_threads` fils d’exécution. En présence d’une limite de mémoire, cela nécessite davantage de mémoire qu’un chargement sur un seul fil d’exécution.
+
+  Une Jointure par hachage Grace charge toujours un bucket sur un seul fil d’exécution lorsque :
+
+  * les données du côté droit du bucket forment une seule part. Une part se termine après le bloc qui lui fait atteindre 8 Mio ; ainsi, un bucket de moins de 8 Mio constitue une seule part, de même qu’un bucket écrit sous la forme d’un seul bloc.
+  * `max_bytes_in_join` est défini, ou `legacy_join_size_limits_trigger_spilling` est activé.
+  * la table de hachage divisée vide occuperait plus d’un quart du seuil de déversement sur disque (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).
 
 Certaines jointures construisent toujours une seule part, quelle que soit la valeur :
 
 * les jointures d’autres types, comme `CROSS` ;
 * une jointure avec une table `Join` ou un stockage clé-valeur à droite ;
-* chaque bucket d’une jointure par hachage Grace ;
-* la jointure par hachage par laquelle commence `join_algorithm = 'auto'` lorsque la jointure ne peut pas déverser sur disque (par exemple lorsque `max_bytes_before_external_join` et `max_bytes_ratio_before_external_join` valent tous deux `0`) et peut basculer à la place vers une jointure par fusion partielle ;
+* chaque bucket d’une Jointure par hachage Grace, à l’exception des buckets que `parallel` charge sur plusieurs fils d’exécution ;
+* la Jointure par hachage par laquelle commence `join_algorithm = 'auto'` lorsque la jointure ne peut pas déverser sur disque (par exemple lorsque `max_bytes_before_external_join` et `max_bytes_ratio_before_external_join` valent tous deux `0`) et peut basculer à la place vers une jointure par fusion partielle ;
 * chaque jointure par shard de `query_plan_join_shard_by_pk_ranges`.
 
 ## hedged_connection_timeout_ms {#hedged_connection_timeout_ms}

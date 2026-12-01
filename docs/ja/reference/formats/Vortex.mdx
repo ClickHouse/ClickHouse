@@ -42,11 +42,14 @@ doc_type: 'reference'
 | `vortex.time`          | [Time64](/ja/reference/data-types/time64)                                                    | `vortex.time`                                                      |
 | `List`                 | [Array](/ja/reference/data-types/array)                                                      | `List`                                                             |
 | `Struct`               | [Tuple](/ja/reference/data-types/tuple)                                                      | `Struct`                                                           |
+| `Map`                  | [Map](/ja/reference/data-types/map)                                                          | `Map`                                                              |
 | `Null`                 | [Nullable(Nothing)](/ja/reference/data-types/special-data-types/nothing)                     | `Null`                                                             |
 
-その他の型はサポートされていません。特に、[Map](/ja/reference/data-types/map)、
-[Int128/UInt128/Int256/UInt256](/ja/reference/data-types/int-uint)、[IPv6](/ja/reference/data-types/ipv6)、
-[Interval](/ja/reference/data-types/special-data-types/interval) のカラムは Vortex ファイルに書き込めません。
+その他の型はサポートされていません。特に、[Int128/UInt128/Int256/UInt256](/ja/reference/data-types/int-uint)、
+[IPv6](/ja/reference/data-types/ipv6)、[Interval](/ja/reference/data-types/special-data-types/interval) のカラムは
+Vortex ファイルに書き込めません。[Array](/ja/reference/data-types/array) 内、または別の `Map` の値の中に、
+直接または [Tuple](/ja/reference/data-types/tuple) を介してネストされた [Map](/ja/reference/data-types/map) を書き込むと、
+Vortex は `Map` の値を比較できないため、データによっては例外がスローされることがあります。
 [String](/ja/reference/data-types/string) カラムは `Utf8` として書き込まれます。Vortex では `Binary` よりも
 `Utf8` のほうが効率よく圧縮されます。Vortex は `Utf8` の値が有効なUTF-8であることを要求しますが、ClickHouse の文字列は任意の
 バイト列であるため、有効なUTF-8ではない値を書き込むと例外がスローされます。

@@ -575,7 +575,7 @@ Número de entradas almacenadas en la caché en memoria de los logs más recient
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Memoria ocupada por la caché en memoria de los logs más recientes: las propias entradas de log más el overhead de allocation por entry. Este es el valor limitado por `latest_logs_cache_size_threshold`
+Memoria ocupada por la caché en memoria de los logs más recientes: las propias entradas de log más la sobrecarga de asignación por entry. Este es el valor limitado por `latest_logs_cache_size_threshold`, que se ignora para los logs comprimidos (`compress_logs`)
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

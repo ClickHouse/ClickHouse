@@ -13,18 +13,19 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.merge&#95;tree&#95;settings](/fr/reference/system-tables/merge_tree_settings) et sont générés automatiquement à partir du code source de ClickHouse.
 
-<div id="exclude_deleted_rows_for_part_size_in_merge">
-  ## exclude_deleted_rows_for_part_size_in_merge
-</div>
+## exclude_deleted_rows_for_part_size_in_merge {#exclude_deleted_rows_for_part_size_in_merge}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-Si ce paramètre est activé, la taille réelle estimée des parties de données (c.-à-d. en excluant les lignes
+Si ce paramètre est activé, la taille réelle estimée des parts de données (c.-à-d. en excluant les lignes
 supprimées via `DELETE FROM`) sera utilisée lors de la sélection des
-parties à fusionner. Notez que ce comportement n&#39;est déclenché que pour les parties de données
+parts à fusionner. Notez que ce comportement n&#39;est déclenché que pour les parts de données
 affectées par un `DELETE FROM` exécuté après l&#39;activation de ce paramètre.
+Le nombre de lignes ainsi calculé permet également d&#39;optimiser les requêtes `count` sans regroupement.
+L&#39;activation de ce paramètre ne calcule pas le nombre de lignes des parts existantes ; utilisez
+`load_existing_rows_count_for_old_parts` lors du chargement de ces parts.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * `true`
 * `false`
@@ -34,9 +35,7 @@ Valeurs possibles :
 * [load&#95;existing&#95;rows&#95;count&#95;for&#95;old&#95;parts](/fr/reference/settings/merge-tree-settings/other#load_existing_rows_count_for_old_parts)
   paramètre
 
-<div id="exclude_materialize_skip_indexes_on_merge">
-  ## exclude_materialize_skip_indexes_on_merge
-</div>
+## exclude_materialize_skip_indexes_on_merge {#exclude_materialize_skip_indexes_on_merge}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": ""},{"label": "Nouveau paramètre."}]}]} />
 

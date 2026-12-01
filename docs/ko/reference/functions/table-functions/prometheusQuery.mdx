@@ -62,7 +62,7 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 | 정렬       | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc`                                                                                                                                                                                                                                                                                                                                                                                        |
 | 기타       | `time`, `step`, `range`, `pi`, `absent`, `timestamp`                                                                                                                                                                                                                                                                                                                                                                                              |
 
-**참고**: `histogram_quantile`은 클래식 히스토그램 버킷(`le` 레이블로 식별됨)에 선형 보간을 사용합니다. 네이티브 히스토그램은 지원되지 않습니다. `phi`(분위수 수준) 인수는 상수 스칼라여야 합니다. `histogram_quantile(time() / 1000, ...)`처럼 각 간격마다 달라지는 표현식은 `NOT_IMPLEMENTED` 예외와 함께 거부됩니다.
+**참고**: `histogram_quantile`은 클래식 히스토그램 버킷(`le` 레이블로 식별됨)에 선형 보간을 사용합니다. 네이티브 히스토그램은 지원되지 않습니다. PromQL 쿼리는 선택된 시계열의 float 샘플만 평가하고 네이티브 히스토그램 샘플은 무시합니다. `phi`(분위수 수준) 인수는 상수 스칼라여야 합니다. `histogram_quantile(time() / 1000, ...)`처럼 각 간격마다 달라지는 표현식은 `NOT_IMPLEMENTED` 예외와 함께 거부됩니다.
 
 **참고**: `min_of(a, b)`와 `max_of(a, b)`는 두 스칼라 값 중 각각 더 작은 값과 더 큰 값을 반환합니다. 두 인수 모두 스칼라여야 합니다.
 

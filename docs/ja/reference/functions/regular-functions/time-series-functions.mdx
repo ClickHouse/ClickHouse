@@ -558,6 +558,7 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 導入バージョン: v26.8.0
 
 指定された Prometheus タイプのメトリクスファミリーに対応するメトリクス名の接尾辞を返します。
+タイプ `histogram` および `gaugehistogram` における空の接尾辞はネイティブヒストグラムを表します。これは、ファミリーと同じ名前を持つ単一の系列です。
 
 **構文**
 
@@ -582,9 +583,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -855,9 +856,10 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 
 時系列のサンプルのうち、タイムスタンプが時間間隔 `[min_time, max_time]` に含まれるものを返します。
 
-サンプルは、タイムスタンプでソート済みの `(timestamp, value)` タプルの配列として渡します。たとえば、`TimeSeries` テーブルのサンプルテーブルにある
-`samples` カラムの値や、集約関数 `timeSeriesGroupArray` の結果などです。
-この関数は二分探索によって配列内から要求された時間間隔を特定するため、配列はタイムスタンプでソートされている必要があります。
+サンプルは、最初の要素がタイムスタンプであるタプルを、タイムスタンプでソート済みの配列として渡します。たとえば、`TimeSeries` テーブルのサンプルテーブルにある `samples` カラムの `(timestamp, value)`
+ペアや、集約関数 `timeSeriesGroupArray` の結果、
+あるいはサンプルテーブルの `histograms` カラムにあるヒストグラムのタプルなどです。この関数はタイムスタンプに対する二分探索によって配列内から要求された時間間隔を特定するため、
+配列はタイムスタンプでソートされている必要があります。
 
 配列がソートされていない場合、結果は不定です。関数は配列の一部を返しますが、その中には
 時間間隔外のサンプルが含まれたり、時間間隔内のサンプルが欠落したりする可能性があります。この関数は配列がソート済みかどうかをチェックしません。
@@ -876,13 +878,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **引数**
 
-* `sorted_samples` — タイムスタンプでソート済みの時系列のサンプル。配列がソートされていない場合、結果は未定義です。[`Array(Tuple(DateTime64, Float*))`](/ja/reference/data-types/array) または [`Array(Tuple(DateTime, Float*))`](/ja/reference/data-types/array) または [`Array(Tuple(UInt32, Float*))`](/ja/reference/data-types/array)
+* `sorted_samples` — タイムスタンプでソート済みの時系列のサンプル。最初の要素がタイムスタンプであるタプル (例: `(timestamp, value)` のペアやヒストグラムのタプル) です。配列がソートされていない場合、結果は未定義です。[`Array(Tuple(DateTime64, ...))`](/ja/reference/data-types/array) または [`Array(Tuple(DateTime, ...))`](/ja/reference/data-types/array) または [`Array(Tuple(UInt32, ...))`](/ja/reference/data-types/array)
 * `min_time` — 時間間隔の開始時刻 (境界を含む) 。タイムスタンプの型に変換されます。[`DateTime64`](/ja/reference/data-types/datetime64) または [`DateTime`](/ja/reference/data-types/datetime) または [`UInt32`](/ja/reference/data-types/int-uint) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Decimal*`](/ja/reference/data-types/decimal)
 * `max_time` — 時間間隔の終了時刻 (境界を含む) 。タイムスタンプの型に変換されます。[`DateTime64`](/ja/reference/data-types/datetime64) または [`DateTime`](/ja/reference/data-types/datetime) または [`UInt32`](/ja/reference/data-types/int-uint) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Decimal*`](/ja/reference/data-types/decimal)
 
 **戻り値**
 
-タイムスタンプが時間間隔 `[min_time, max_time]` 内にあるサンプルを、`sorted_samples` と同じ順序で返します。[`Array(Tuple(T1, T2))`](/ja/reference/data-types/array)
+タイムスタンプが時間間隔 `[min_time, max_time]` 内にあるサンプルを、`sorted_samples` と同じ順序かつ同じ配列型で返します。[`Array(Tuple(T1, ...))`](/ja/reference/data-types/array)
 
 **例**
 

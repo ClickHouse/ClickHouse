@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/ar/components/CloudOnlyBadge/CloudOnly
 
 تتوفّر هذه الإعدادات في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لدمج الصفوف ذات المفتاح نفسه في المُجمِّع التكيّفي عندما تكون كل دالة تجميعية هي argMax أو argMin أو max أو min وفق العمود نفسه."}]}]} />
+
+يتيح للمُجمِّع التكيّفي (راجع `enable_adaptive_aggregator`) دمج الصفوف ذات المفتاح نفسه التي تصل متقاربةً في صف واحد، عندما تكون كل دالة تجميعية هي `argMax` أو `argMin` أو `argAndMax` أو `argAndMin` أو `max` أو `min` وفق العمود نفسه، على أن يكون من نوع عدد صحيح أو `Decimal32` أو `Decimal64` أو تاريخ أو وقت أو `Enum` أو `IPv4`، مع إمكانية استخدام `any` و`count` اختياريًا. وبذلك تستهلك استعلامات إزالة التكرار مثل `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` ذاكرةً أقل وتُنفَّذ في الغالب بسرعة أكبر، ولا سيما عندما يكون الجدول مرتّبًا حسب المفتاح أو حسب الوقت. وتبقى النتائج كما هي، باستثناء الصف الذي تُعيده `argMax` أو `argMin` من بين عدة صفوف تتساوى في قيمة الترتيب، والصف الذي تأخذ منه `any` قيمتها؛ إذ قد يكون هو الصف نفسه الذي تختاره `argMax` أو `argMin`. علمًا بأن التجميع المتوازي لا يضمن أيًّا منهما أصلًا.
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -894,13 +902,19 @@ curl "http://localhost:8123/?framing_output_format=JSONEachPacketString" -d "SEL
 
 * `auto` — يتولى `parallel_hash_join_threshold` اتخاذ القرار استنادًا إلى العدد التقديري للصفوف في الجدول الأيمن. راجع ذلك الإعداد لمعرفة السلوك في حالة الربط الذي لا يتوفر له تقدير.
 * `serial` — يتكون جدول التجزئة من جزء واحد يملؤه خيط تنفيذ واحد، بصرف النظر عن التقدير.
-* `parallel` — يُقسَّم جدول التجزئة إلى أجزاء يملؤها في الوقت نفسه عدد من خيوط التنفيذ يصل إلى `max_threads` (خيط تنفيذ واحد عند `max_threads = 1`)، بصرف النظر عن التقدير.
+* `parallel` — يُقسَّم جدول التجزئة إلى أجزاء يملؤها في الوقت نفسه عدد من خيوط التنفيذ يصل إلى `max_threads` (خيط تنفيذ واحد عند `max_threads = 1`)، بصرف النظر عن التقدير. وعندئذٍ يقسّم الربط بالتجزئة بأسلوب Grace أيضًا جدول التجزئة الخاص بكل حاوية يحمّلها من القرص، ويحمّل تلك الحاوية باستخدام عدد من خيوط التنفيذ يصل إلى `max_threads`. وفي ظل وجود حد أقصى للذاكرة، يستهلك ذلك ذاكرة أكبر مما يستهلكه التحميل باستخدام خيط تنفيذ واحد.
+
+  ومع ذلك، يظل الربط بالتجزئة بأسلوب Grace يحمّل الحاوية باستخدام خيط تنفيذ واحد في الحالات التالية:
+
+  * عندما تتكون بيانات الجانب الأيمن للحاوية من جزء واحد. ينتهي الجزء بعد الكتلة التي يبلغ بها حجمه 8 MiB، ولذا تتكون الحاوية التي يقل حجمها عن 8 MiB من جزء واحد، وكذلك الحاوية المكتوبة في كتلة واحدة.
+  * عند ضبط `max_bytes_in_join`، أو عندما يكون `legacy_join_size_limits_trigger_spilling` مفعّلًا.
+  * عندما يتجاوز حجم جدول التجزئة المقسَّم وهو فارغ ربعَ عتبة الكتابة (`max_bytes_before_external_join` أو `max_bytes_ratio_before_external_join`).
 
 بعض عمليات الربط تبني دائمًا جزءًا واحدًا، أيًّا كانت القيمة:
 
 * عمليات الربط من الأنواع الأخرى، مثل `CROSS`؛
 * الربط الذي يكون على جانبه الأيمن جدول `Join` أو تخزين مفتاح-قيمة؛
-* كل حاوية في الربط بالتجزئة بأسلوب Grace؛
+* كل حاوية في الربط بالتجزئة بأسلوب Grace، باستثناء الحاويات التي تحمّلها القيمة `parallel` باستخدام عدة خيوط تنفيذ؛
 * الربط بالتجزئة الذي يبدأ به `join_algorithm = 'auto'` عندما يتعذر على الربط الكتابة إلى القرص (على سبيل المثال عندما تكون قيمة كلٍّ من `max_bytes_before_external_join` و`max_bytes_ratio_before_external_join` تساوي `0`)، ويمكنه عندئذٍ التحول إلى الربط بالدمج الجزئي بدلًا منه؛
 * كل عملية ربط على مستوى المقطع في `query_plan_join_shard_by_pk_ranges`.
 

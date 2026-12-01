@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 Настройки внешней агрегации (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`) учитываются: после превышения порога поток записывает свои промежуточные записи на диск и освобождает их, а слияние затем считывает их обратно по бакетам. Ещё не замороженная таблица записывается на диск, как при обычной внешней агрегации, когда занимает достаточно памяти, а замороженная — когда её состояния агрегатных функций, например `uniqExact` или `groupArray`, становятся достаточно большими; после этого поток начинает заполнять новую таблицу.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "Новая настройка. Включает адаптивный сброс данных на диск из памяти во внешнее хранилище."}]}]} />
-
-Включает адаптивный сброс данных на диск во внешнее хранилище для подходящих процессоров агрегации, сортировки, `DISTINCT` и хеш-соединения при нехватке памяти для запроса.
-Из хеш-соединений поддерживаются `grace_hash` и адаптивный путь `hash` / `parallel_hash`.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -940,6 +929,16 @@ materialized view обновляется не с настройками сеан
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "Снова включить vertical final по умолчанию после исправления ошибки"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "Использовать vertical final по умолчанию"}]}]} />
 
 Если включено, во время FINAL дублирующиеся строки удаляются путём пометки строк как удалённых и их последующей фильтрации вместо слияния строк
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, позволяющая включить экспериментальный кодек сжатия `Wallaby` отдельно, без `allow_experimental_codecs`."}]}]} />
+
+Разрешает использование экспериментального кодека сжатия `Wallaby`.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

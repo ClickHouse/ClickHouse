@@ -349,6 +349,8 @@ Valores possíveis:
 Se estiver habilitada junto com [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/pt-BR/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 a contagem de linhas excluídas das partes de dados existentes será calculada durante a
 inicialização da tabela. Observe que isso pode tornar mais lento o carregamento da tabela na inicialização.
+Essas contagens exatas de linhas também permitem que projeções implícitas otimizem consultas
+`count` não agrupadas em partes com exclusões leves.
 
 Valores possíveis:
 

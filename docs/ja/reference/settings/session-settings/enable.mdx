@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 
 外部集約の設定 (`max_bytes_before_external_group_by`、`max_bytes_ratio_before_external_group_by`) も考慮されます。しきい値を超えると、スレッドはステージングされたレコードをディスクに書き込んでメモリを解放し、マージ時にそれらをバケット単位で読み戻します。まだ固定されていないテーブルは、保持するメモリ量が一定に達した時点で通常の外部集約と同様にディスクへ書き込まれます。固定済みのテーブルは、`uniqExact` や `groupArray` などの集約状態が十分に大きくなった時点でディスクへ書き込まれます。その後、スレッドは新しいテーブルへの書き込みを開始します。
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "新しい設定。メモリ内のデータを外部ストレージへアダプティブにスピルできるようにします。"}]}]} />
-
-クエリがメモリ逼迫状態になった際に、対象となる集約、ソート、`DISTINCT`、ハッシュ結合の各プロセッサのデータを外部ストレージへアダプティブにスピルします。
-サポートされているハッシュ結合は、`grace_hash` と、アダプティブな `hash` / `parallel_hash` の経路です。
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -921,6 +910,16 @@ MergeTree ファミリーのエンジンで `UNIQUE KEY` 句を使用したテ�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "バグ修正後、再びデフォルトで vertical final を有効化"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "デフォルトで vertical final を使用"}]}]} />
 
 有効にすると、FINAL 時の重複した行は、行をマージする代わりに削除済みとしてマークし、後でフィルタリングして除外します
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。`allow_experimental_codecs` を使わずに、実験的な `Wallaby` 圧縮コーデックを個別に有効化できるようにします。"}]}]} />
+
+実験的な `Wallaby` 圧縮コーデックの使用を許可します。
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

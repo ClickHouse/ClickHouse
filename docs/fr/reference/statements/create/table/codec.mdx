@@ -211,7 +211,7 @@ Ces codecs sont conçus pour améliorer l&#39;efficacité de la compression en e
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — Méthode de compression dans laquelle les valeurs brutes sont remplacées par la différence entre deux valeurs consécutives, à l’exception de la première, qui reste inchangée. `delta_bytes` correspond à la taille maximale des valeurs brutes ; sa valeur par défaut est `sizeof(type)`. Indiquer `delta_bytes` comme argument est obsolète et sa prise en charge sera supprimée dans une prochaine version. Delta est un codec de préparation des données ; il ne peut donc pas être utilisé seul.
+`Delta(delta_bytes)` — Méthode de compression dans laquelle les valeurs brutes sont remplacées par la différence entre deux valeurs consécutives, à l’exception de la première, qui reste inchangée. `delta_bytes` correspond à la taille maximale des valeurs brutes ; sa valeur par défaut est `sizeof(type)`. Indiquer `delta_bytes` comme argument est obsolète et sa prise en charge sera supprimée dans une prochaine version. S’applique à tout type de données de taille fixe de 1, 2, 4, 8, 16 ou 32 octets. Cela inclut les types larges tels que `UInt128`, `Int256` et `Decimal256`, ainsi que les types `UUID`, `IPv6` et `FixedString` de cette taille. Delta est un codec de préparation des données ; il ne peut donc pas être utilisé seul.
 
 ### DoubleDelta {#doubledelta}
 
@@ -253,6 +253,18 @@ La charge utile de chaque bloc de compression est un flux [`.pco`](https://githu
 
 <Note>
   Ce codec est en bêta et son utilisation nécessite `SET enable_pco_codec = 1`. Comme il a besoin du type de colonne, il ne peut être spécifié qu&#39;au niveau de chaque colonne ; il ne peut pas être utilisé dans les paramètres de compression non typés (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) ni dans `TTL ... RECOMPRESS`, sauf comme alternative dans [`FirstApplicable`](#firstapplicable), par exemple `FirstApplicable(PCO, ZSTD(3))`.
+</Note>
+
+### Wallaby {#wallaby}
+
+<ExperimentalBadge />
+
+`Wallaby` — Compression sans perte pour les colonnes `Float32` et `Float64`, qui combine la conversion en integers des valeurs à virgule flottante et un codage entropique. Pour chaque fragment de 16384 valeurs au maximum, le codec convertit les valeurs en integers selon la méthode la moins coûteuse parmi plusieurs : en numérateurs d&#39;un dénominateur commun (décimaux tels que `12.34`, mais aussi d&#39;autres grilles, comme des moyennes de décimaux sur 60 échantillons), en multiples d&#39;une constante (décimaux issus d&#39;une multiplication, tels que `x * 0.01`, qui ne sont pas des décimaux correctement arrondis), ou en leurs représentations binaires, débarrassées des zéros finaux communs. Les integers sont ensuite prédits à partir des précédents (différences d&#39;ordre 7 au maximum, si bien que les séries lisses et monotones coûtent peu), et les résidus sont encodés par un codeur entropique (tANS) dont l&#39;alphabet est adapté au fragment : les valeurs exactes fréquentes reçoivent des symboles de dictionnaire, les autres sont réparties dans des classes de taille logarithmiques ou à largeur fixe, et les séquences de valeurs répétées sont représentées par un seul symbole. Les valeurs qui ne correspondent pas à la représentation choisie (`NaN`, infinis, une minorité de valeurs d&#39;une autre précision) sont stockées séparément, de sorte que le codec est sans perte pour toute représentation binaire. Les fragments constants sont réduits à une seule valeur, et les données incompressibles sont stockées telles quelles, avec un surcoût d&#39;un octet par bloc.
+
+Comparé à `ALP`, qui empaquette les integers en bits, `Wallaby` est plus lent mais compresse mieux, en particulier sur des données à distribution asymétrique ou groupée, comportant des valeurs répétées ou suivant une tendance lisse. Comparé à `PCO`, il trouve la représentation en integers de manière plus fiable sur des blocs de quelques milliers de valeurs et décrit son modèle entropique de façon plus compacte.
+
+<Note>
+  Ce codec est expérimental : son utilisation nécessite `SET enable_wallaby_codec = 1`.
 </Note>
 
 ### FPC {#fpc}

@@ -114,7 +114,7 @@ ClickHouse 访问实体包括：
 行策略只过滤查询返回的行，并不会隐藏行数：表元数据 (例如 [`system.tables`](/zh/reference/system-tables/tables) 中的 `total_rows` 和 [`system.parts`](/zh/reference/system-tables/parts) 中的 `rows`) 以及查询统计信息 (例如 [`EXPLAIN ESTIMATE`](/zh/reference/statements/explain#explain-estimate)、查询进度中的 `read_rows` 以及 [`max_rows_to_read`](/zh/reference/settings/session-settings/max-rows#max_rows_to_read) 限制) 都可能将被该策略隐藏的行计算在内。
 
 <Note>
-  只有在你拥有只读访问权限时，行策略才有意义。如果你可以修改表，或在表之间复制分区，行策略的限制就会被绕过。
+  只有当用户在整个服务端范围内仅拥有只读访问权限时，才应依赖行策略。写入或 DDL 特权 (即使是针对其他表的特权) 都可能被用来绕过行策略。
 </Note>
 
 管理查询：

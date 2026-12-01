@@ -5103,6 +5103,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+引入版本：v26.12.0
+
+将查询计划渲染为 `EXPLAIN ANALYZE` 输出的文本树。此处的查询计划是指启用 [`log_query_plans`](/zh/reference/settings/session-settings/log-query#log_query_plans) 设置后，写入 [`system.query_log`](/zh/reference/system-tables/query_log) 的 `query_plan` 列中的内容。
+
+渲染结果会尽可能完整：显示执行计划中包含的步骤、步骤详情、索引、投影以及各步骤的统计信息。投影始终会显示，效果与 `EXPLAIN ANALYZE projections = 1` 相同。`EXPLAIN ANALYZE` 在树上方输出的查询摘要不会显示，因为规划时间、读取的行数和字节数以及峰值内存占用并不属于执行计划，而是存储在 `system.query_log` 的其他列中。
+
+空的执行计划 (例如 `QueryStart` 行中的执行计划) 会渲染为空字符串。无法记录到日志的执行计划会渲染为 `Error: ` 后接原因；如果执行计划的版本无法被当前服务器读取，也会这样处理。这样，在查询大量行时，不会因为个别此类行而导致整个查询失败。
+
+**语法**
+
+```sql
+planToASCII(query_plan)
+```
+
+**参数**
+
+* `query_plan` — JSON 格式的查询计划，即 `system.query_log` 中 `query_plan` 列所存储的内容。[`JSON`](/zh/reference/data-types/newjson) 或 [`String`](/zh/reference/data-types/string)
+
+**返回值**
+
+以文本树形式呈现的查询计划。[`String`](/zh/reference/data-types/string)
+
+**示例**
+
+**渲染最近一条记录了执行计划的查询的执行计划**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 引入版本：v21.9.0

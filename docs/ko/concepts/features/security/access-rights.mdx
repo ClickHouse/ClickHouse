@@ -126,7 +126,7 @@ ClickHouse를 이제 막 사용하기 시작했다면 다음 시나리오를 고
 행 정책은 쿼리가 반환하는 행을 필터링할 뿐, 행 수(row count)까지 숨기지는 않습니다. [`system.tables`](/ko/reference/system-tables/tables)의 `total_rows`, [`system.parts`](/ko/reference/system-tables/parts)의 `rows` 같은 테이블 메타데이터와 [`EXPLAIN ESTIMATE`](/ko/reference/statements/explain#explain-estimate), 쿼리 진행 상황의 `read_rows`, [`max_rows_to_read`](/ko/reference/settings/session-settings/max-rows#max_rows_to_read) 제한 같은 쿼리 통계에는 정책으로 숨겨진 행도 포함될 수 있습니다.
 
 <Note>
-  행 정책은 readonly 권한이 있는 경우에만 의미가 있습니다. 테이블을 수정하거나 테이블 간에 파티션을 복사할 수 있으면 행 정책의 제한은 무력화됩니다.
+  행 정책은 서버 전체에 대해 읽기 전용 권한만 가진 사용자에 한해서만 신뢰해야 합니다. 다른 테이블에 대한 권한이라도 쓰기(write) 또는 DDL 권한이 있으면 행 정책을 우회할 수 있습니다.
 </Note>
 
 관리 쿼리(Management queries):

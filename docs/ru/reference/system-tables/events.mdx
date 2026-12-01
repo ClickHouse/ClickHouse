@@ -31,6 +31,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество двухуровневых бакетов, слот арены которых был освобождён при слиянии в адаптивной агрегации сразу после преобразования последней единицы этого бакета. Слот одновременно хранит слитые состояния только одной единицы, поэтому состояния каждой предыдущей единицы освобождаются сразу после её собственного преобразования.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+Количество пропущенных строк, которые поток адаптивной агрегации объединил с уже временно буферизованной им записью для их ключа, вместо того чтобы временно буферизовать для них собственные записи.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 Количество единиц слияния адаптивной агрегации, которые сначала подсчитали строки в своих группах и построили остальные состояния агрегатных функций только для групп с наибольшим количеством строк, поскольку результат агрегации передаётся в `ORDER BY count() LIMIT n`, а при финальном преобразовании сохраняются только эти группы.
@@ -82,6 +86,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Сколько промежуточных записей адаптивная агрегация подготовила в своих буферах партиций.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+Сколько раз поток адаптивной агрегации прекращал поиск своих пропущенных строк в последних записях их партиций из-за того, что слишком малая доля операций поиска находила запись с соответствующим ключом.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2832,11 +2840,11 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Количество хеш-таблиц для хеш-соединений, построенных из нескольких частей. Части одновременно заполняют до `max_threads` потоков, а при `max_threads = 1` все части заполняет один поток. Какие хеш-соединения строятся таким образом, определяет настройка `parallel_hash_join_threshold`.
+Количество хеш-таблиц для хеш-соединений, построенных из нескольких частей. Части одновременно заполняют до `max_threads` потоков, а при `max_threads = 1` все части заполняет один поток. Какие хеш-соединения строятся таким образом, определяет настройка `parallel_hash_join_threshold`. Хеш-соединение Grace увеличивает значение на единицу для каждого бакета, построенного с такой структурой.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Количество хеш-таблиц, построенных для хеш-соединений одной частью, с вставкой по одной за раз. Каждая хеш-таблица учитывается один раз, поэтому хеш-соединение Grace добавляет по единице за каждый бакет, загружаемый в память. См. HashJoinBuiltWithParallelLayout.
+Количество хеш-таблиц, построенных для хеш-соединений одной частью, с вставкой по одной за раз. Каждая хеш-таблица учитывается один раз, поэтому хеш-соединение Grace добавляет по единице за каждый бакет, который оно строит с этой структурой. См. HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5154,6 +5162,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество exemplars, полученных по протоколу Prometheus remote-write и отброшенных, так как таблица TimeSeries не хранит exemplars. Они учитываются только после сохранения записи, а при асинхронной вставке — после успешного сброса данных на диск.
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Количество сэмплов нативных гистограмм, полученных по протоколу Prometheus remote-write и отброшенных, поскольку таблица TimeSeries не хранит гистограммы (её версия старше, чем поддержка гистограмм)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Количество сэмплов нативных гистограмм, полученных по протоколу Prometheus remote-write, включая отброшенные
+
 ### Запросы с подзапросами {#querieswithsubqueries}
 
 Количество запросов, включая все подзапросы
@@ -7093,6 +7109,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Общее время, в течение которого запрос ожидал, чтобы соответствовать всем настройкам throttling.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Количество результатов агрегатной функции timeSeriesGroupArray по образцам гистограмм, построенных путём добавления в конец не перекрывающихся по времени входных массивов в порядке их временных меток, без сортировки образцов.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Количество результатов агрегатной функции timeSeriesGroupArray по образцам гистограмм, построенным путём сортировки и дедупликации образцов входных массивов, которые пересекаются по времени.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

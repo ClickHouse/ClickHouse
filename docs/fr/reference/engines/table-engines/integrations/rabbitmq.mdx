@@ -76,22 +76,22 @@ Paramètres facultatifs :
 * `rabbitmq_password` - Mot de passe RabbitMQ.
 * `reject_unhandled_messages` - Rejette les messages (envoie un accusé de réception négatif RabbitMQ) en cas d’erreur. Ce paramètre est activé automatiquement si un `x-dead-letter-exchange` est défini dans `rabbitmq_queue_settings_list`.
 * `rabbitmq_commit_on_select` - Valide les messages lorsqu’une requête SELECT est effectuée. Par défaut : `false`.
-* `rabbitmq_max_rows_per_message` — Le nombre maximal de lignes écrites dans un message RabbitMQ pour les formats basés sur les lignes. Par défaut : `1`.
-* `rabbitmq_max_idle_producer_connections` - Nombre maximal de connexions inactives, disposant chacune d’un canal ouvert, que la table conserve pour les requêtes `INSERT` suivantes. Leur réutilisation évite de devoir se connecter à RabbitMQ (et d’effectuer la négociation TLS) à chaque `INSERT`, par exemple lorsqu’une vue matérialisée écrit dans la table à chaque insertion dans sa table source. Les connexions inactives sont vérifiées à intervalles de quelques secondes : une connexion restée inactive pendant la moitié du délai de heartbeat négocié avec le serveur est fermée, puisque le serveur la fermera de toute façon une fois ce délai écoulé ; il en va de même pour une connexion perdue. `0` désactive la réutilisation : chaque `INSERT` ouvre et ferme sa propre connexion. Par défaut : `0`.
+* `rabbitmq_max_rows_per_message` — Le nombre maximal de lignes écrites dans un message RabbitMQ pour les formats orientés lignes. Par défaut : `1`.
+* `rabbitmq_max_idle_producer_connections` - Nombre maximal de connexions inactives, disposant chacune d’un canal ouvert, que la table conserve pour les requêtes `INSERT` suivantes. Leur réutilisation évite de devoir se connecter à RabbitMQ (et d’effectuer la négociation TLS) à chaque `INSERT`, par exemple lorsqu’une vue matérialisée écrit dans la table à chaque insertion dans sa table source. Les connexions inactives sont vérifiées à intervalles de quelques secondes, et une connexion perdue est fermée. `0` désactive la réutilisation : chaque `INSERT` ouvre et ferme sa propre connexion. Par défaut : `0`.
 * `rabbitmq_empty_queue_backoff_start_ms` — Point de départ du backoff pour replanifier la lecture si la file RabbitMQ est vide.
 * `rabbitmq_empty_queue_backoff_end_ms` — Point de fin du backoff pour replanifier la lecture si la file RabbitMQ est vide.
 * `rabbitmq_empty_queue_backoff_step_ms` — Pas du backoff pour replanifier la lecture si la file RabbitMQ est vide.
-* `rabbitmq_handle_error_mode` — Mode de gestion des erreurs du moteur RabbitMQ. Valeurs possibles : default (une exception sera levée si l’analyse d’un message échoue), stream (le message d’exception et le message brut seront enregistrés dans les colonnes virtuelles `_error` et `_raw_message`), dead&#95;letter&#95;queue (les données liées aux erreurs seront enregistrées dans `system.dead_letter_queue`).
+* `rabbitmq_handle_error_mode` — Mode de gestion des erreurs du moteur RabbitMQ. Valeurs possibles : default (une exception sera levée si l’analyse d’un message échoue), stream (le message d’exception et le message brut seront enregistrés dans les colonnes virtuelles `_error` et `_raw_message`), dead&#95;letter&#95;queue (les données liées aux erreurs seront enregistrées dans `system.dead_letter_queue`).
 
 ### Connexion SSL {#ssl-connection}
 
 Avec la forme `rabbitmq_host_port`, définissez `rabbitmq_secure = 1` pour utiliser TLS.
-Avec la forme `rabbitmq_address`, le transport est déterminé par le schéma URI ; utilisez donc `amqps` : `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` est ignoré pour cette forme d&#39;adresse, et `rabbitmq_secure = 1` associé à une adresse `amqp://` en texte brut est rejeté plutôt que d&#39;établir silencieusement une connexion en clair.
-Par défaut, la bibliothèque utilisée ne vérifie pas si la connexion TLS établie est suffisamment sécurisée. Que le certificat soit expiré, autosigné, absent ou invalide, la connexion est simplement autorisée. Une vérification plus stricte des certificats pourra être mise en œuvre à l&#39;avenir.
+Avec la forme `rabbitmq_address`, le transport est déterminé par le schéma URI ; utilisez donc `amqps` : `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` est ignoré pour cette forme d&#39;adresse, et `rabbitmq_secure = 1` associé à une adresse `amqp://` en texte brut est rejeté plutôt que d&#39;établir silencieusement une connexion en clair.
+Le certificat du serveur n&#39;est pas vérifié. Que le certificat soit expiré, autosigné, absent ou invalide, la connexion est simplement autorisée. Une vérification plus stricte des certificats pourra être mise en œuvre à l&#39;avenir.
 
 Des paramètres de format peuvent également être ajoutés avec les paramètres liés à RabbitMQ.
 
-Exemple :
+Exemple :
 
 ```sql
 CREATE TABLE queue (
@@ -107,7 +107,7 @@ CREATE TABLE queue (
 
 La configuration du serveur RabbitMQ doit être ajoutée dans le fichier de configuration de ClickHouse.
 
-Configuration requise :
+Configuration requise :
 
 ```xml
 <rabbitmq>
@@ -116,7 +116,7 @@ Configuration requise :
 </rabbitmq>
 ```
 
-Configuration supplémentaire :
+Configuration supplémentaire :
 
 ```xml
 <rabbitmq>
@@ -152,7 +152,7 @@ Le paramètre `rabbitmq_queue_base` peut être utilisé dans les cas suivants :
 * pouvoir reprendre la lecture à partir de certaines files durables lorsque tous les messages n’ont pas été consommés avec succès. Pour reprendre la consommation à partir d’une file spécifique, définissez son nom dans le paramètre `rabbitmq_queue_base` et ne spécifiez pas `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (valeur par défaut : 1). Pour reprendre la consommation à partir de toutes les files déclarées pour une table spécifique, indiquez simplement les mêmes paramètres : `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. Par défaut, les noms des files seront uniques pour chaque table.
 * réutiliser des files, puisqu’elles sont déclarées durables et ne sont pas supprimées automatiquement. (Elles peuvent être supprimées via n’importe lequel des outils CLI de RabbitMQ.)
 
-Pour améliorer les performances, les messages reçus sont regroupés en blocs de la taille de [max&#95;insert&#95;block&#95;size](/fr/reference/settings/session-settings/max-insert#max_insert_block_size). Si le bloc n’a pas été formé dans les [stream&#95;flush&#95;interval&#95;ms](/fr/reference/settings/session-settings/stream#stream_flush_interval_ms) millisecondes, les données seront écrites dans la table, même si le bloc n’est pas complet. Le broker envoie à chaque consommateur au plus 65535 messages non acquittés par file (moins s’il y a plusieurs files) ; un bloc se termine donc également lorsque ce nombre de messages a été lu et qu’aucun n’est en attente.
+Pour améliorer les performances, les messages reçus sont regroupés en blocs de la taille de [max&#95;insert&#95;block&#95;size](/fr/reference/settings/session-settings/max-insert#max_insert_block_size). Si le bloc n’a pas été formé dans les [stream&#95;flush&#95;interval&#95;ms](/fr/reference/settings/session-settings/stream#stream_flush_interval_ms) millisecondes, les données seront écrites dans la table, même si le bloc n’est pas complet. Un bloc peut également se terminer plus tôt lorsque la fenêtre de prefetch du broker est épuisée.
 
 Si les paramètres `rabbitmq_num_consumers` et/ou `rabbitmq_num_queues` sont spécifiés avec `rabbitmq_exchange_type`, alors :
 

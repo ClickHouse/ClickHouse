@@ -915,6 +915,18 @@ Bytes del código PTX de los kernels que el motor de GPU ha compilado para las e
 
 Kernels que el motor de GPU ha compilado para expresiones y que mantiene cargados en el dispositivo.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+Número de threads del pool de hilos que carga desde el disco un bucket de un join hash Grace.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+Número de threads del pool de hilos encargado de cargar desde el disco un bucket de un join hash Grace que están ejecutando una tarea.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+Número de trabajos en cola o activos en el pool de hilos que carga desde el disco un bucket de un join hash Grace.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Número de hilos en el pool de hilos de HashedDictionary.
@@ -1966,6 +1978,18 @@ Número de nodos de recuento de referencias de blobs (uno por cada blob de datos
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Cuántos registros dañados de partes condenadas se almacenan en Keeper
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Número de threads del pool de hilos que rellena la caché de metadata en disco de las partes de SharedMergeTree durante el inicio de la tabla.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Número de threads del pool de hilos de indicaciones de la caché de metadata de SharedMergeTree que están ejecutando una tarea.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Número de trabajos en cola o activos en el pool de hilos de indicaciones de la caché de metadata de SharedMergeTree.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

@@ -43,11 +43,15 @@ em consultas `INSERT` e `SELECT`.
 | `vortex.time`                      | [Time64](/pt-BR/reference/data-types/time64)                                                    | `vortex.time`                                                     |
 | `List`                             | [Array](/pt-BR/reference/data-types/array)                                                      | `List`                                                            |
 | `Struct`                           | [Tuple](/pt-BR/reference/data-types/tuple)                                                      | `Struct`                                                          |
+| `Map`                              | [Map](/pt-BR/reference/data-types/map)                                                          | `Map`                                                             |
 | `Null`                             | [Nullable(Nothing)](/pt-BR/reference/data-types/special-data-types/nothing)                     | `Null`                                                            |
 
-Outros tipos não são suportados. Em particular, colunas [Map](/pt-BR/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/pt-BR/reference/data-types/int-uint), [IPv6](/pt-BR/reference/data-types/ipv6)
-e [Interval](/pt-BR/reference/data-types/special-data-types/interval) não podem ser gravadas em arquivos Vortex.
+Outros tipos não são suportados. Em particular, colunas [Int128/UInt128/Int256/UInt256](/pt-BR/reference/data-types/int-uint),
+[IPv6](/pt-BR/reference/data-types/ipv6) e [Interval](/pt-BR/reference/data-types/special-data-types/interval)
+não podem ser gravadas em arquivos Vortex. Gravar um [Map](/pt-BR/reference/data-types/map) aninhado em um
+[Array](/pt-BR/reference/data-types/array) ou no valor de outro `Map`, diretamente ou por meio de uma
+[Tuple](/pt-BR/reference/data-types/tuple), pode lançar uma exceção dependendo dos dados, porque o Vortex não consegue comparar
+valores `Map`.
 Colunas [String](/pt-BR/reference/data-types/string) são gravadas como `Utf8`, que o Vortex comprime melhor
 do que `Binary`. O Vortex exige que os valores `Utf8` sejam UTF-8 válido, enquanto as strings do ClickHouse são sequências
 arbitrárias de bytes; portanto, gravar um valor que não seja UTF-8 válido lança uma exceção. Com

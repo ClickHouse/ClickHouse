@@ -914,6 +914,18 @@ GPU 引擎为表达式编译、并在设备上保持加载的内核的 PTX 字�
 
 GPU 引擎为表达式编译并常驻于设备上的内核。
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+线程池中用于从磁盘加载 Grace 哈希连接桶的线程数。
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+用于从磁盘加载 Grace 哈希连接桶的线程池中，正在执行任务的线程数。
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+负责从磁盘加载 Grace 哈希连接桶的线程池中，处于排队或活跃状态的作业数量。
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary 线程池中的线程数。
@@ -1965,6 +1977,18 @@ Shared Catalog 中本地删除或分离队列里的表数量。
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Keeper 中存储了多少条损坏且已废弃的 parts 记录
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+表启动时，用于填充 SharedMergeTree parts 磁盘元数据缓存的线程池中的线程数。
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+SharedMergeTree 元数据缓存提示线程池中正在执行任务的线程数。
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+SharedMergeTree 元数据缓存提示线程池中排队中或活跃的作业数量。
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

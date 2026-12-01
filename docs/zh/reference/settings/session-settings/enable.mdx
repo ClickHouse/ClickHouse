@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 遵循外部聚合设置 (`max_bytes_before_external_group_by`、`max_bytes_ratio_before_external_group_by`) ：超过阈值后，线程会将其暂存记录写入磁盘并释放，合并时再逐桶读回。尚未冻结的表在占用足够内存后，会像常规外部聚合一样写入磁盘；已冻结的表则在其聚合状态 (例如 `uniqExact` 或 `groupArray` 的聚合状态) 增长到足够大时写入磁盘。随后，线程开始填充新表。
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "新设置。启用将内存数据自适应落盘到外部存储。"}]}]} />
-
-当查询面临内存压力时，将符合条件的聚合、排序、`DISTINCT` 和哈希连接处理器自适应地落盘到外部存储。
-目前支持的哈希连接包括 `grace_hash` 以及自适应的 `hash` / `parallel_hash` 路径。
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -918,6 +907,16 @@ materialized view 在刷新时并不使用创建它的会话的设置，因此�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "修复 bug 后，再次默认启用 vertical final"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "默认使用 vertical final"}]}]} />
 
 如果启用，则在 FINAL 期间会通过将行标记为已删除并在后续进行过滤来移除重复行，而不是通过合并行来实现
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于单独启用实验性的 `Wallaby` 压缩编解码器，无需启用 `allow_experimental_codecs`。"}]}]} />
+
+允许使用实验性的 `Wallaby` 压缩编解码器。
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

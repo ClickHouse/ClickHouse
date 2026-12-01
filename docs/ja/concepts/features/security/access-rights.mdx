@@ -126,7 +126,7 @@ ROW POLICY は、テーブルデータがローカルで読み取られる場合
 ROW POLICY は、クエリが返す行をフィルタリングするものであり、行数を隠すわけではありません。[`system.tables`](/ja/reference/system-tables/tables) の `total_rows` や [`system.parts`](/ja/reference/system-tables/parts) の `rows` といったテーブルメタデータや、[`EXPLAIN ESTIMATE`](/ja/reference/statements/explain#explain-estimate)、クエリ進捗の `read_rows`、[`max_rows_to_read`](/ja/reference/settings/session-settings/max-rows#max_rows_to_read) による制限といったクエリ統計には、ポリシーによって非表示になっている行が含まれる場合があります。
 
 <Note>
-  ROW POLICY が有効なのは、readonly アクセス権限がある場合に限られます。テーブルを変更したり、テーブル間でパーティションをコピーしたりできる場合、ROW POLICY による制限は実質的に意味をなさなくなります。
+  ROW POLICY に依存してよいのは、サーバー全体で読み取り専用アクセス権限しか持たないユーザーに限られます。書き込み権限や DDL 権限があると、たとえ他のテーブルに対するものであっても、ROW POLICY を回避される可能性があります。
 </Note>
 
 管理クエリ:

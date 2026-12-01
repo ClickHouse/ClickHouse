@@ -30,6 +30,10 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 
 適応型集約のマージにおいて、バケットの最後の単位の変換直後にアリーナのスロットが解放された二段階のバケットの数。スロットは一度に 1 つの単位分のマージ済みステートしか保持しないため、それより前の各単位のステートは、それぞれの変換が完了した時点で解放されます。
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+適応型集約のスレッドが、ミスした行に対して専用のレコードを一時バッファリングせず、そのキーについてすでに一時バッファリング済みのレコードへ統合した行の数。
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 適応型集約のマージ単位のうち、まず各グループの件数をカウントし、件数上位のグループに対してのみ他の集約状態を構築したものの数。これは、集約結果が `ORDER BY count() LIMIT n` に渡され、最終変換で保持されるのがそれらのグループのみであるためです。
@@ -81,6 +85,10 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 適応型集約がパーティションバッファにステージングした遅延レコード数。
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+適応型集約のスレッドが、見つからなかった行をそれぞれのパーティションの末尾のレコードから探すのを打ち切った回数。ルックアップのうち、そのキーのレコードが見つかったものが少なすぎた場合に発生します。
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2831,11 +2839,11 @@ PREWHERE によって完全に除外されたグラニュールの数です。�
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-複数のパーツに分割して構築された、ハッシュ結合用のハッシュテーブルの数です。最大 `max_threads` 個のスレッドが各パーツに同時にデータを格納します。`max_threads = 1` の場合は、1 つのスレッドがすべてのパーツを処理します。どのハッシュ結合をこの方式で構築するかは、`parallel_hash_join_threshold` 設定によって決まります。
+複数のパーツに分割して構築された、ハッシュ結合用のハッシュテーブルの数です。最大 `max_threads` 個のスレッドが各パーツに同時にデータを格納します。`max_threads = 1` の場合は、1 つのスレッドがすべてのパーツを処理します。どのハッシュ結合をこの方式で構築するかは、`parallel_hash_join_threshold` 設定によって決まります。Grace Hash Join では、このレイアウトで構築するバケットごとに 1 ずつ加算されます。
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-ハッシュ結合のために、単一のパーツとして 1 回ずつ挿入しながら構築されたハッシュテーブルの数です。ハッシュテーブルは 1 つにつき 1 回カウントされるため、Grace Hash Join では、メモリに読み込むバケットごとに 1 ずつ加算されます。HashJoinBuiltWithParallelLayout も参照してください。
+ハッシュ結合のために、単一のパーツとして 1 回ずつ挿入しながら構築されたハッシュテーブルの数です。ハッシュテーブルは 1 つにつき 1 回カウントされるため、Grace Hash Join では、このレイアウトで構築するバケットごとに 1 ずつ加算されます。HashJoinBuiltWithParallelLayout も参照してください。
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -5153,6 +5161,14 @@ Data TLB の参照
 
 Prometheus remote-write プロトコル経由で受信したものの、TimeSeries テーブルが exemplar を保存しないため削除された exemplar の数です。書き込みが保存された時点でのみカウントされます。非同期 INSERT の場合は、flush が成功した時点でカウントされます。
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Prometheus remote-write プロトコル経由で受信したネイティブヒストグラムのサンプルのうち、TimeSeries テーブルがヒストグラムを保存しない (テーブルのバージョンがヒストグラム導入以前のもの) ために削除されたサンプルの数
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Prometheus remote-write プロトコル経由で受信したネイティブヒストグラムのサンプル数 (破棄されたものを含む)
+
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
 すべてのサブクエリを含めたクエリ数
@@ -7092,6 +7108,14 @@ ThreadPoolReader の非同期ジョブ内で、page cache からではなくデ�
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 すべてのスロットリング設定に従うためにクエリがスリープしていた合計時間です。
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+ヒストグラムのサンプルに対する集約関数 timeSeriesGroupArray の結果のうち、時間的に重複しない入力配列をサンプルをソートせずにタイムスタンプ順に追記するだけで構築されたものの数。
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+時間的に重なり合う入力配列のサンプルをソートおよび重複排除して構築されたヒストグラムサンプルに対する、集約関数 timeSeriesGroupArray の結果の数。
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 

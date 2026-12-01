@@ -26,17 +26,6 @@ Active l’algorithme `GROUP BY` adaptatif : chaque thread agrège dans sa table
 
 Les paramètres d’agrégation externe (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`) sont respectés : au-delà du seuil, un thread écrit ses enregistrements en attente sur disque et libère la mémoire correspondante, puis la fusion les relit bucket par bucket. Une table qui n’est pas encore figée est écrite sur disque, comme dans l’agrégation externe ordinaire, dès qu’elle occupe suffisamment de mémoire ; une table figée l’est dès que ses états d’agrégation, tels que ceux de `uniqExact` ou `groupArray`, ont suffisamment grossi. Le thread commence alors à remplir une nouvelle table.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "Nouveau paramètre. Active le déversement adaptatif des données en mémoire vers un stockage externe."}]}]} />
-
-Permet aux processeurs éligibles d&#39;agrégation, de tri, de `DISTINCT` et de jointure par hachage de déverser de manière adaptative leurs données vers un stockage externe lorsque la requête subit une pression mémoire.
-Les jointures par hachage prises en charge incluent `grace_hash` ainsi que le chemin adaptatif `hash` / `parallel_hash`.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -938,6 +927,16 @@ Désactivé par défaut.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "Réactiver vertical final par défaut après correction du bogue"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "Utiliser vertical final par défaut"}]}]} />
 
 Si cette option est activée, les lignes dupliquées sont supprimées pendant FINAL en marquant les lignes comme supprimées, puis en les filtrant ultérieurement au lieu de les fusionner
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d'activer individuellement le codec de compression expérimental `Wallaby`, sans recourir à `allow_experimental_codecs`."}]}]} />
+
+Permet d&#39;utiliser le codec de compression expérimental `Wallaby`.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

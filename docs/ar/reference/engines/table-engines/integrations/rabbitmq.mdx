@@ -65,8 +65,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_num_queues` – العدد الإجمالي لـ قوائم الانتظار. قد تؤدي زيادة هذا العدد إلى تحسين الأداء بشكل ملحوظ. القيمة الافتراضية: `1`.
 * `rabbitmq_queue_base` - حدّد بادئة لأسماء الـ قوائم الانتظار. ترد حالات استخدام هذا الإعداد أدناه.
 * `rabbitmq_persistent` - إذا ضُبطت على 1 (`true`)، فسيُضبط وضع تسليم `insert query` على 2 (لوضع علامة على الرسائل بأنها &#39;persistent&#39;). القيمة الافتراضية: `0`.
-* `rabbitmq_skip_broken_messages` – مستوى تحمّل محلل رسائل RabbitMQ للرسائل غير المتوافقة مع `schema` لكل كتلة. إذا كانت `rabbitmq_skip_broken_messages = N` فإن الـ engine يتخطى *N* من رسائل RabbitMQ التي يتعذر `parse` لها (الرسالة الواحدة تعادل row بيانات واحدة). القيمة الافتراضية: `0`.
-* `rabbitmq_max_block_size` - عدد الـ row التي تُجمع قبل `flush` البيانات من RabbitMQ. القيمة الافتراضية: [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size).
+* `rabbitmq_skip_broken_messages` – مستوى تحمّل محلل رسائل RabbitMQ للرسائل غير المتوافقة مع `schema` لكل كتلة. إذا كانت `rabbitmq_skip_broken_messages = N` فإن الـ محرك يتخطى *N* من رسائل RabbitMQ التي يتعذر `parse` لها (الرسالة الواحدة تعادل صف بيانات واحد). القيمة الافتراضية: `0`.
+* `rabbitmq_max_block_size` - عدد الـ صفوف التي تُجمع قبل `flush` البيانات من RabbitMQ. القيمة الافتراضية: [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size).
 * `rabbitmq_flush_interval_ms` - `timeout` الخاص بعملية `flush` البيانات من RabbitMQ. القيمة الافتراضية: [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms).
 * `rabbitmq_queue_settings_list` - يتيح ضبط إعدادات RabbitMQ عند إنشاء قائمة انتظار. الإعدادات المتاحة: `x-max-length` و`x-max-length-bytes` و`x-message-ttl` و`x-expires` و`x-priority` و`x-max-priority` و`x-overflow` و`x-dead-letter-exchange` و`x-queue-type`. يتم تمكين الإعداد `durable` تلقائيًا للـ قائمة انتظار.
 * `rabbitmq_address` - عنوان الـ اتصال: `amqp(s)://user:password@host:port/vhost`. استخدم هذا الإعداد أو `rabbitmq_host_port`؛ وإذا تم ضبط كليهما، فسيُستخدم `rabbitmq_address`. يتم التحقق من مضيفه ومنفذه مقابل [remote&#95;url&#95;allow&#95;hosts](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
@@ -77,7 +77,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `reject_unhandled_messages` - ارفض الرسائل (أرسل إقرارًا سلبيًا إلى RabbitMQ) عند حدوث `error`. يتم تمكين هذا الإعداد تلقائيًا إذا كان هناك `x-dead-letter-exchange` معرّف في `rabbitmq_queue_settings_list`.
 * `rabbitmq_commit_on_select` - نفّذ `commit` للرسائل عند تنفيذ `select query`. القيمة الافتراضية: `false`.
 * `rabbitmq_max_rows_per_message` — الحد الأقصى لعدد الـ صفوف المكتوبة في رسالة RabbitMQ واحدة للتنسيقات المعتمدة على الصفوف. القيمة الافتراضية: `1`.
-* `rabbitmq_max_idle_producer_connections` - الحد الأقصى لعدد الاتصالات الخاملة، لكلٍّ منها قناة مفتوحة، التي يحتفظ بها الجدول لاستعلامات `INSERT` اللاحقة. وتُجنّب إعادة استخدامها تكلفة الاتصال بـ RabbitMQ (وتكلفة مصافحة TLS) مع كل `INSERT`، كما هو الحال مثلًا عندما يكتب materialized view إلى الجدول عند كل إدراج في جدوله المصدر. تُفحص الاتصالات الخاملة كل بضع ثوانٍ: فيُغلق الاتصال الذي ظل خاملًا لمدة تعادل نصف مهلة heartbeat المتفاوض عليها مع الخادم، لأن الخادم يغلقه بمجرد انقضاء هذه المهلة، كما يُغلق الاتصال المفقود. تؤدي القيمة `0` إلى تعطيل إعادة الاستخدام، إذ يفتح كل `INSERT` اتصاله الخاص ثم يغلقه. القيمة الافتراضية: `0`.
+* `rabbitmq_max_idle_producer_connections` - الحد الأقصى لعدد الاتصالات الخاملة، لكلٍّ منها قناة مفتوحة، التي يحتفظ بها الجدول لاستعلامات `INSERT` اللاحقة. وتُجنّب إعادة استخدامها تكلفة الاتصال بـ RabbitMQ (وتكلفة مصافحة TLS) مع كل `INSERT`، كما هو الحال مثلًا عندما يكتب عرض مُجسَّد إلى الجدول عند كل إدراج في جدوله المصدر. تُفحص الاتصالات الخاملة كل بضع ثوانٍ، ويُغلق الاتصال المفقود. تؤدي القيمة `0` إلى تعطيل إعادة الاستخدام، إذ يفتح كل `INSERT` اتصاله الخاص ثم يغلقه. القيمة الافتراضية: `0`.
 * `rabbitmq_empty_queue_backoff_start_ms` — نقطة بداية `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
 * `rabbitmq_empty_queue_backoff_end_ms` — نقطة نهاية `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
 * `rabbitmq_empty_queue_backoff_step_ms` — قيمة خطوة `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
@@ -86,10 +86,10 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 ### اتصال SSL {#ssl-connection}
 
 باستخدام صيغة `rabbitmq_host_port`، اضبط `rabbitmq_secure = 1` لاستخدام TLS.
-أما باستخدام صيغة `rabbitmq_address`، فيُحدَّد النقل من مخطط عنوان URI، لذا استخدم `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. يتم تجاهل `rabbitmq_secure` لصيغة العنوان، ويُرفض استخدام `rabbitmq_secure = 1` مع عنوان `amqp://` بنص عادي، بدلًا من الاتصال بصمت دون تشفير.
-السلوك الافتراضي للمكتبة المستخدمة هو عدم التحقق مما إذا كان اتصال TLS المُنشأ آمنًا بما يكفي. فسواء كانت الشهادة منتهية الصلاحية أو موقَّعة ذاتيًا أو مفقودة أو غير صالحة، يُسمح بالاتصال بكل بساطة. وقد يُطبَّق في المستقبل تحقّق أكثر صرامة من الشهادات.
+أما باستخدام صيغة `rabbitmq_address`، فيُحدَّد النقل من مخطط عنوان URI، لذا استخدم `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. يتم تجاهل `rabbitmq_secure` لصيغة العنوان، ويُرفض استخدام `rabbitmq_secure = 1` مع عنوان `amqp://` بنص عادي، بدلًا من الاتصال بصمت دون تشفير.
+لا يجري التحقق من شهادة الخادم. فسواء كانت الشهادة منتهية الصلاحية أو موقَّعة ذاتيًا أو مفقودة أو غير صالحة، يُسمح بالاتصال بكل بساطة. وقد يُطبَّق في المستقبل تحقّق أكثر صرامة من الشهادات.
 
-يمكن أيضًا إضافة إعدادات التنسيق إلى جانب الإعدادات المتعلقة بـ rabbitmq.
+يمكن أيضًا إضافة إعدادات الصيغة إلى جانب الإعدادات المتعلقة بـ rabbitmq.
 
 مثال:
 
@@ -126,14 +126,14 @@ CREATE TABLE queue (
 
 ## الوصف {#description}
 
-لا يُعد `SELECT` مفيدًا كثيرًا لقراءة الرسائل (إلا لأغراض Debug)، لأن كل رسالة لا يمكن قراءتها إلا مرة واحدة. والأكثر عملية هو إنشاء مسارات في الوقت الفعلي باستخدام [العروض المادية](/ar/reference/statements/create/view). وللقيام بذلك:
+لا يُعد `SELECT` مفيدًا كثيرًا لقراءة الرسائل (إلا لأغراض Debug)، لأن كل رسالة لا يمكن قراءتها إلا مرة واحدة. والأكثر عملية هو إنشاء مسارات في الوقت الفعلي باستخدام [العروض المُجسَّدة](/ar/reference/statements/create/view). وللقيام بذلك:
 
 1. استخدم المحرّك لإنشاء مستهلك RabbitMQ واعتبره تدفق بيانات.
 2. أنشئ جدولًا بالبنية المطلوبة.
-3. أنشئ عرضًا ماديًا يحوّل البيانات من المحرّك ويضعها في جدول أُنشئ مسبقًا.
+3. أنشئ عرضًا مُجسَّدًا يحوّل البيانات من المحرّك ويضعها في جدول أُنشئ مسبقًا.
 
-عند ربط `MATERIALIZED VIEW` بالمحرّك، يبدأ في جمع البيانات في الخلفية. يتيح لك ذلك الاستمرار في تلقي الرسائل من RabbitMQ وتحويلها إلى التنسيق المطلوب باستخدام `SELECT`.
-يمكن لجدول RabbitMQ واحد أن يحتوي على أي عدد تريده من العروض المادية.
+عند ربط `MATERIALIZED VIEW` بالمحرّك، يبدأ في جمع البيانات في الخلفية. يتيح لك ذلك الاستمرار في تلقي الرسائل من RabbitMQ وتحويلها إلى الصيغة المطلوبة باستخدام `SELECT`.
+يمكن لجدول RabbitMQ واحد أن يحتوي على أي عدد تريده من العروض المُجسَّدة.
 
 يمكن توجيه البيانات استنادًا إلى `rabbitmq_exchange_type` و`rabbitmq_routing_key_list` المحددَين.
 لا يمكن أن يوجد أكثر من exchange واحد لكل جدول. ويمكن مشاركة exchange واحد بين عدة جداول، مما يتيح التوجيه إلى عدة جداول في الوقت نفسه.
@@ -152,16 +152,16 @@ CREATE TABLE queue (
 * لإتاحة استعادة القراءة من قوائم انتظار durable محددة عندما لا تكون كل الرسائل قد استُهلكت بنجاح. لاستئناف الاستهلاك من قائمة انتظار واحدة محددة، اضبط اسمها في الإعداد `rabbitmq_queue_base` ولا تحدد `rabbitmq_num_consumers` و`rabbitmq_num_queues` (القيمة الافتراضية هي 1). ولاستئناف الاستهلاك من جميع قوائم الانتظار التي أُعلنت لجدول محدد، ما عليك سوى تحديد الإعدادات نفسها: `rabbitmq_queue_base` و`rabbitmq_num_consumers` و`rabbitmq_num_queues`. افتراضيًا، ستكون أسماء قوائم الانتظار فريدة لكل جدول.
 * لإعادة استخدام قوائم الانتظار لأنها مُعلنة كـ durable ولا تُحذف تلقائيًا. (يمكن حذفها عبر أي أداة من أدوات RabbitMQ CLI.)
 
-لتحسين الأداء، تُجمَّع الرسائل المستلمة في كتل بحجم [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size). وإذا لم تتشكّل الكتلة خلال [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms) مللي ثانية، فستُفرَّغ البيانات إلى الجدول بغض النظر عن اكتمال الكتلة. يرسل الوسيط إلى كل مستهلك 65535 رسالة غير مؤكَّدة كحد أقصى لكل قائمة انتظار (وعددًا أقل عند وجود عدة قوائم انتظار)، لذا تنتهي الكتلة أيضًا عند قراءة هذا العدد من الرسائل دون وجود رسائل معلّقة.
+لتحسين الأداء، تُجمَّع الرسائل المستلمة في كتل بحجم [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size). وإذا لم تتشكّل الكتلة خلال [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms) مللي ثانية، فستُفرَّغ البيانات إلى الجدول بغض النظر عن اكتمال الكتلة. وقد تنتهي الكتلة أيضًا قبل اكتمالها عند استنفاد نافذة الجلب المسبق (prefetch) لدى الوسيط.
 
 إذا تم تحديد الإعدادين `rabbitmq_num_consumers` و/أو `rabbitmq_num_queues` مع `rabbitmq_exchange_type`، فعندئذٍ:
 
 * يجب تمكين إضافة `rabbitmq-consistent-hash-exchange`.
 * يجب تحديد الخاصية `message_id` للرسائل المنشورة (فريدة لكل رسالة/دفعة).
 
-بالنسبة إلى استعلام إدراج، توجد بيانات وصفية للرسالة تُضاف لكل رسالة منشورة: `messageID` والعلامة `republished` (تكون قيمته true إذا نُشرت أكثر من مرة) — ويمكن الوصول إليهما عبر headers الرسالة.
+بالنسبة إلى استعلام الإدراج، توجد بيانات وصفية للرسالة تُضاف لكل رسالة منشورة: `messageID` والعلامة `republished` (تكون قيمته true إذا نُشرت أكثر من مرة) — ويمكن الوصول إليهما عبر headers الرسالة.
 
-لا تستخدم الجدول نفسه لعمليات إدراج والعروض المادية.
+لا تستخدم الجدول نفسه لعمليات إدراج والعروض المُجسَّدة.
 
 مثال:
 

@@ -5106,6 +5106,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+Introducido en: v26.12.0
+
+Genera un plan de consulta, tal como se escribe en la columna `query_plan` de [`system.query_log`](/es/reference/system-tables/query_log) cuando el parámetro de configuración [`log_query_plans`](/es/reference/settings/session-settings/log-query#log_query_plans) está habilitado, en forma del árbol de texto que imprime `EXPLAIN ANALYZE`.
+
+La generación se realiza en la medida de lo posible: muestra los pasos, sus detalles, los índices, las proyecciones y las estadísticas por paso que contiene el plan. Las proyecciones se muestran siempre, igual que con `EXPLAIN ANALYZE projections = 1`. No se muestra el resumen de la consulta que `EXPLAIN ANALYZE` imprime encima del árbol, porque el tiempo de planificación, las filas y los bytes leídos y el uso máximo de memoria no forman parte del plan, sino que se encuentran en otras columnas de `system.query_log`.
+
+Un plan vacío, como el de una fila `QueryStart`, se genera como una cadena vacía. Un plan que no se pudo registrar se genera como `Error: ` seguido del motivo, y lo mismo ocurre con un plan de una versión que este Servidor no puede leer, de modo que una sola fila de ese tipo no haga fallar una consulta sobre muchas filas.
+
+**Sintaxis**
+
+```sql
+planToASCII(query_plan)
+```
+
+**Argumentos**
+
+* `query_plan` — El plan de consulta en formato JSON, tal como se almacena en la columna `query_plan` de `system.query_log`. [`JSON`](/es/reference/data-types/newjson) o [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+El plan de consulta como árbol de texto. [`String`](/es/reference/data-types/string)
+
+**Ejemplos**
+
+**Representar el plan de la última consulta que registró un plan**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 Introducido en: v21.9.0

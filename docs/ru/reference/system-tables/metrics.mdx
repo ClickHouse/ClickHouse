@@ -915,6 +915,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Ядра, скомпилированные движком GPU для выражений и хранящиеся загруженными на устройстве.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+Количество потоков в пуле потоков, загружающем с диска бакет хеш-соединения Grace.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+Количество потоков, выполняющих задачу, в пуле потоков, который загружает бакет хеш-соединения Grace с диска.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+Количество заданий в очереди или активных заданий в пуле потоков, загружающем с диска бакет хеш-соединения Grace.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Число потоков в пуле потоков HashedDictionary.
@@ -1966,6 +1978,18 @@ materialized view Number с периодическим обновлением (R
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 Сколько поврежденных записей о частях, помеченных на удаление, хранится в Keeper
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Количество потоков в пуле потоков, заполняющем дисковый кэш метаданных частей SharedMergeTree при запуске таблицы.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Количество потоков в пуле потоков подсказок кэша метаданных SharedMergeTree, которые выполняют задачу.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Количество заданий, находящихся в очереди или выполняющихся в пуле потоков подсказок кэша метаданных SharedMergeTree.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 

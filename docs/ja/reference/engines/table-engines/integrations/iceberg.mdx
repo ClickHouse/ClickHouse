@@ -189,8 +189,7 @@ ClickHouse は、以下の削除方式を使用する Iceberg テーブルの読
 * [等価削除](https://iceberg.apache.org/spec/#equality-delete-files) (バージョン 25.8+ でサポート)
 * [削除ベクター](https://iceberg.apache.org/spec/#deletion-vectors) (v3 で導入)
 
-削除ベクターのサポートは読み取り専用です。ClickHouse は削除ベクターの書き込み、更新、コンパクションを行いません。
-Iceberg フォーマットバージョン 3 のテーブルでは、`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` はサポートされていません。
+`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` を使用するには、書き込みフォーマットが `Parquet` であり、かつ現在のスナップショット内のデータファイルが `Parquet` である必要があります。format-version 2 のテーブルでは、これらの操作により position delete ファイルが書き込まれます。format-version 3 では新たな position delete ファイルの作成が禁止されているため、format-version 3 のテーブルでは代わりに削除ベクターが書き込まれます。1 つのスナップショットが保持できる削除ベクターはデータファイルごとに最大 1 つです。そのため、すでに削除済みの行があるデータファイルに対してミューテーションを実行すると、それらの行をすべて含む新しい削除ベクターが書き込まれ、以前の削除ベクターは削除されます。この新しい削除ベクターには、format-version 2 からアップグレードされたテーブルにおいて position delete ファイルで削除された行も含まれます。`ALTER TABLE ... UPDATE` によって変更された行の `_row_id` は維持されます。ClickHouse は削除ベクターのコンパクションを行いません。
 
 ### 基本的な使い方 {#basic-usage}
 
@@ -427,7 +426,7 @@ Iceberg のメタデータには保存されず、テーブル定義にのみ保
 * メタデータファイルのルックアップ: `iceberg_use_version_hint`、`iceberg_recent_metadata_file_by_last_updated_ms_field`、`iceberg_metadata_async_prefetch_period_ms`
 * バックグラウンドでのコンパクションとその後のクリーンアップ: `allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (またはその別名 `allow_experimental_cleanup_old_data_files_compaction`)、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_compaction_max_bytes_to_merge`、`iceberg_compaction_max_rows_to_merge`
 
-新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルでは、設定の変更はサポートされていません。
+新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルには個別のテーブル定義がないため、これらのテーブル専用の設定は変更できません。`ALTER DATABASE ... MODIFY SETTING` で変更できるのは、データベースがすべてのテーブルに適用する設定のみです。詳しくは[テーブル設定](/ja/engines/database-engines/datalakecatalog#table-settings)を参照してください。
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

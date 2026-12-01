@@ -189,8 +189,7 @@ ClickHouse는 다음 삭제 방식을 사용하는 Iceberg 테이블을 읽을 �
 * [동등성 삭제](https://iceberg.apache.org/spec/#equality-delete-files) (버전 25.8+부터 지원)
 * [삭제 벡터](https://iceberg.apache.org/spec/#deletion-vectors) (v3에 도입됨)
 
-삭제 벡터는 읽기 전용으로만 지원됩니다. ClickHouse는 삭제 벡터를 쓰거나, 업데이트하거나, 압축하지 않습니다.
-Iceberg 형식 버전 3 테이블에서는 `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`가 지원되지 않습니다.
+`ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`를 사용하려면 쓰기 포맷이 `Parquet`이어야 하며, 현재 스냅샷의 데이터 파일도 `Parquet`이어야 합니다. 형식 버전 2 테이블에서는 이 명령이 포지션 삭제 파일을 기록합니다. 형식 버전 3 테이블에서는 새 포지션 삭제 파일 생성이 금지되므로 삭제 벡터를 기록합니다. 하나의 스냅샷에는 데이터 파일당 삭제 벡터가 최대 1개만 존재할 수 있습니다. 따라서 이미 삭제된 행이 있는 데이터 파일에 뮤테이션을 수행하면, 형식 버전 2에서 업그레이드된 테이블의 포지션 삭제 파일로 삭제된 행까지 포함해 삭제된 행 전체를 담은 새 삭제 벡터를 기록하고 이전 삭제 벡터는 제거합니다. `ALTER TABLE ... UPDATE`로 변경된 행은 `_row_id`를 그대로 유지합니다. ClickHouse는 삭제 벡터를 컴팩션하지 않습니다.
 
 ### 기본 사용법 {#basic-usage}
 
@@ -427,7 +426,7 @@ Iceberg 메타데이터에는 저장되지 않고 테이블 정의(table definit
 * 메타데이터 파일 조회(lookup): `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field`, `iceberg_metadata_async_prefetch_period_ms`
 * 백그라운드 컴팩션 및 컴팩션 후 정리: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`(또는 별칭 `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge`
 
-새로운 값은 이후 실행되는 쿼리부터 적용되며 테이블 정의에 저장됩니다. 설정을 변경하는 동안 해당 테이블의 백그라운드 작업은 중지되었다가 새 설정으로 다시 시작됩니다. 따라서 `allow_experimental_iceberg_compaction`을 끄면 테이블의 백그라운드 컴팩션이 중지되고, 켜면 다시 시작됩니다. 그 외의 설정은 수정할 수 없으며, 설정 변경은 다른 `ALTER` 명령어와 하나의 쿼리에서 함께 사용할 수 없습니다. `DataLakeCatalog` 데이터베이스의 테이블은 설정 수정을 지원하지 않습니다.
+새로운 값은 이후 실행되는 쿼리부터 적용되며 테이블 정의에 저장됩니다. 설정을 변경하는 동안 해당 테이블의 백그라운드 작업은 중지되었다가 새 설정으로 다시 시작됩니다. 따라서 `allow_experimental_iceberg_compaction`을 끄면 테이블의 백그라운드 컴팩션이 중지되고, 켜면 다시 시작됩니다. 그 외의 설정은 수정할 수 없으며, 설정 변경은 다른 `ALTER` 명령어와 하나의 쿼리에서 함께 사용할 수 없습니다. `DataLakeCatalog` 데이터베이스의 테이블에는 개별 테이블 정의가 없으므로 이러한 테이블 전용 설정은 수정할 수 없습니다. `ALTER DATABASE ... MODIFY SETTING`으로는 데이터베이스가 모든 테이블에 적용하는 설정만 변경할 수 있습니다. 자세한 내용은 [테이블 설정](/ko/engines/database-engines/datalakecatalog#table-settings)을 참조하십시오.
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

@@ -334,8 +334,10 @@ drop 或 rebuild 之类的操作。
 
 如果启用此设置，并同时启用 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/zh/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge)，
 系统会在表启动时计算现有数据parts中的已删除行数。请注意，这可能会减慢表启动时的加载速度。
+借助这些精确的行数，隐式投影还可以针对包含轻量级删除的 parts 优化未分组的
+`count` 查询。
 
-可能的值：
+可选值：
 
 * `true`
 * `false`

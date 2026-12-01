@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 تُراعى إعدادات التجميع الخارجي (`max_bytes_before_external_group_by`، `max_bytes_ratio_before_external_group_by`): عند تجاوز العتبة، يكتب الخيط سجلاته المرحلية إلى القرص ويحرّرها، ثم يقرؤها الدمج مجددًا bucket تلو الآخر. أما الجدول الذي لم يُجمَّد بعد فيُكتب إلى القرص كما في التجميع الخارجي العادي بمجرد أن يشغل قدرًا كافيًا من الذاكرة، ويُكتب الجدول المجمّد بمجرد أن تكبر حالات التجميع فيه بما يكفي، مثل حالات `uniqExact` أو `groupArray`؛ ثم يبدأ الخيط في ملء جدول جديد.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "إعداد جديد. تمكين كتابة بيانات الذاكرة إلى التخزين الخارجي بشكل تكيّفي."}]}]} />
-
-يكتب بشكل تكيّفي معالجات التجميع والفرز و`DISTINCT` والربط بالتجزئة المؤهلة إلى التخزين الخارجي عند تعرّض الاستعلام لضغط الذاكرة.
-تشمل عمليات الربط بالتجزئة المدعومة `grace_hash` والمسار التكيّفي `hash` / `parallel_hash`.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -938,6 +927,16 @@ ClickHouse. يظل استعلام `SET` محللًا بصيغة SQL عادية،
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "تمكين vertical final افتراضيًا مرة أخرى بعد إصلاح الخطأ"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "استخدام vertical final افتراضيًا"}]}]} />
 
 عند التمكين، تُزال الصفوف المكررة أثناء FINAL عبر تمييز الصفوف على أنها محذوفة ثم ترشيحها لاحقًا بدلًا من دمج الصفوف
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين مرمّز الضغط التجريبي `Wallaby` بشكل منفصل، دون الحاجة إلى `allow_experimental_codecs`."}]}]} />
+
+يتيح استخدام مرمّز الضغط التجريبي `Wallaby`.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

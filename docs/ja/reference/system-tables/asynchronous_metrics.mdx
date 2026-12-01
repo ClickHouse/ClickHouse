@@ -574,7 +574,7 @@ ClickHouse Keeper に保存されている最後の ログ の Raft ターム。
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-最新ログのメモリ内cacheが保持するメモリ量。ログエントリ自体と、エントリごとの割り当てオーバーヘッドを含みます。この値は `latest_logs_cache_size_threshold` によって上限が設定されます
+最新ログのメモリ内cacheが保持するメモリ量。ログエントリ自体と、エントリごとの割り当てオーバーヘッドを含みます。この値は `latest_logs_cache_size_threshold` によって上限が設定されますが、この上限はログを圧縮する場合 (`compress_logs`) には無視されます
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

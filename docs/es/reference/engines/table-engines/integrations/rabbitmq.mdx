@@ -74,10 +74,10 @@ Parámetros opcionales:
 * `rabbitmq_queue_consume` - Use colas definidas por el usuario y no realice ninguna configuración de RabbitMQ: declaración de exchanges, colas y bindings. Predeterminado: `false`.
 * `rabbitmq_username` - Nombre de usuario de RabbitMQ.
 * `rabbitmq_password` - Contraseña de RabbitMQ.
-* `reject_unhandled_messages` - Rechaza mensajes (envía un acuse negativo de RabbitMQ) en caso de error. Esta configuración se habilita automáticamente si hay un `x-dead-letter-exchange` definido en `rabbitmq_queue_settings_list`.
+* `reject_unhandled_messages` - Rechaza mensajes (envía una confirmación de recepción negativa de RabbitMQ) en caso de error. Esta configuración se habilita automáticamente si hay un `x-dead-letter-exchange` definido en `rabbitmq_queue_settings_list`.
 * `rabbitmq_commit_on_select` - Hace commit de los mensajes cuando se realiza una consulta SELECT. Predeterminado: `false`.
 * `rabbitmq_max_rows_per_message` — El número máximo de filas escritas en un mensaje de RabbitMQ para formatos basados en filas. Predeterminado: `1`.
-* `rabbitmq_max_idle_producer_connections` - El número máximo de conexiones inactivas, cada una con un canal abierto, que la tabla mantiene para las consultas `INSERT` posteriores. Al reutilizarlas se evita el coste de conectarse a RabbitMQ (y del handshake TLS) en cada `INSERT`, por ejemplo cuando una vista materializada escribe en la tabla con cada inserción en su tabla de origen. Las conexiones inactivas se comprueban cada pocos segundos: se cierra toda conexión que haya permanecido inactiva durante la mitad del tiempo de espera de heartbeat negociado con el servidor, ya que el servidor la cierra en cuanto vence dicho plazo, así como toda conexión que se haya perdido. `0` desactiva la reutilización: cada `INSERT` abre y cierra su propia conexión. Predeterminado: `0`.
+* `rabbitmq_max_idle_producer_connections` - El número máximo de conexiones inactivas, cada una con un canal abierto, que la tabla mantiene para las consultas `INSERT` posteriores. Al reutilizarlas se evita el coste de conectarse a RabbitMQ (y del handshake TLS) en cada `INSERT`, por ejemplo cuando una vista materializada escribe en la tabla con cada inserción en su tabla de origen. Las conexiones inactivas se comprueban cada pocos segundos y se cierra toda conexión que se haya perdido. `0` desactiva la reutilización: cada `INSERT` abre y cierra su propia conexión. Predeterminado: `0`.
 * `rabbitmq_empty_queue_backoff_start_ms` — Punto inicial de backoff para reprogramar la lectura si la cola de RabbitMQ está vacía.
 * `rabbitmq_empty_queue_backoff_end_ms` — Punto final de backoff para reprogramar la lectura si la cola de RabbitMQ está vacía.
 * `rabbitmq_empty_queue_backoff_step_ms` — Paso de backoff para reprogramar la lectura si la cola de RabbitMQ está vacía.
@@ -87,7 +87,7 @@ Parámetros opcionales:
 
 Con la forma `rabbitmq_host_port`, establezca `rabbitmq_secure = 1` para usar TLS.
 Con la forma `rabbitmq_address`, el transporte se determina mediante el esquema de la URI, por lo que debe usar `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` se ignora para la forma de dirección, y `rabbitmq_secure = 1` junto con una dirección `amqp://` de texto sin cifrar se rechaza en lugar de conectarse silenciosamente sin cifrado.
-El comportamiento predeterminado de la biblioteca utilizada no comprueba si la conexión TLS creada es lo suficientemente segura. Tanto si el certificado está caducado, autofirmado, ausente o no es válido, la conexión simplemente se permite. Es posible que en el futuro se implemente una comprobación más estricta de los certificados.
+El certificado del servidor no se verifica. Tanto si el certificado está caducado, autofirmado, ausente o no es válido, la conexión simplemente se permite. Es posible que en el futuro se implemente una comprobación más estricta de los certificados.
 
 También se pueden añadir ajustes de formato junto con la configuración relacionada con RabbitMQ.
 
@@ -140,10 +140,10 @@ No puede haber más de un exchange por tabla. Un exchange puede compartirse entr
 
 Opciones de tipo de exchange:
 
-* `direct` - El enrutamiento se basa en la coincidencia exacta de keys. Ejemplo de lista de keys de la tabla: `key1,key2,key3,key4,key5`; la key del mensaje puede ser cualquiera de ellas.
-* `fanout` - Enrutamiento a todas las tablas (donde el nombre del exchange es el mismo), independientemente de las keys.
-* `topic` - El enrutamiento se basa en patterns con keys separadas por puntos. Ejemplos: `*.logs`, `records.*.*.2020`, `*.2018,*.2019,*.2020`.
-* `headers` - El enrutamiento se basa en coincidencias de `key=value` con la setting `x-match=all` o `x-match=any`. Ejemplo de lista de keys de la tabla: `x-match=all,format=logs,type=report,year=2020`.
+* `direct` - El enrutamiento se basa en la coincidencia exacta de claves. Ejemplo de lista de claves de la tabla: `key1,key2,key3,key4,key5`; la clave del mensaje puede ser cualquiera de ellas.
+* `fanout` - Enrutamiento a todas las tablas (donde el nombre del exchange es el mismo), independientemente de las claves.
+* `topic` - El enrutamiento se basa en patterns con claves separadas por puntos. Ejemplos: `*.logs`, `records.*.*.2020`, `*.2018,*.2019,*.2020`.
+* `headers` - El enrutamiento se basa en coincidencias de `key=value` con la setting `x-match=all` o `x-match=any`. Ejemplo de lista de claves de la tabla: `x-match=all,format=logs,type=report,year=2020`.
 * `consistent_hash` - Los datos se distribuyen uniformemente entre todas las tablas vinculadas (donde el nombre del exchange es el mismo). Tenga en cuenta que este tipo de exchange debe habilitarse con el plugin de RabbitMQ: `rabbitmq-plugins enable rabbitmq_consistent_hash_exchange`.
 
 La setting `rabbitmq_queue_base` puede usarse en los siguientes casos:
@@ -152,7 +152,7 @@ La setting `rabbitmq_queue_base` puede usarse en los siguientes casos:
 * para poder restaurar la lectura desde determinadas colas duraderas cuando no todos los mensajes se hayan consumido correctamente. Para reanudar el consumo desde una cola específica, establezca su nombre en la setting `rabbitmq_queue_base` y no especifique `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (el valor predeterminado es 1). Para reanudar el consumo desde todas las colas declaradas para una tabla específica, simplemente especifique las mismas settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. De forma predeterminada, los nombres de las colas serán únicos para cada tabla.
 * para reutilizar colas, ya que se declaran como duraderas y no se eliminan automáticamente. (Pueden eliminarse con cualquiera de las herramientas de CLI de RabbitMQ).
 
-Para mejorar el rendimiento, los mensajes recibidos se agrupan en bloques del tamaño de [max&#95;insert&#95;block&#95;size](/es/reference/settings/session-settings/max-insert#max_insert_block_size). Si el bloque no se forma dentro de [stream&#95;flush&#95;interval&#95;ms](/es/reference/settings/session-settings/stream#stream_flush_interval_ms) milisegundos, los datos se volcarán en la tabla independientemente de que el bloque esté completo. El broker envía a cada consumidor como máximo 65535 mensajes sin confirmar por cola (menos si hay varias colas), por lo que un bloque también se cierra cuando se han leído esos mensajes y no queda ninguno pendiente.
+Para mejorar el rendimiento, los mensajes recibidos se agrupan en bloques del tamaño de [max&#95;insert&#95;block&#95;size](/es/reference/settings/session-settings/max-insert#max_insert_block_size). Si el bloque no se forma dentro de [stream&#95;flush&#95;interval&#95;ms](/es/reference/settings/session-settings/stream#stream_flush_interval_ms) milisegundos, los datos se volcarán en la tabla independientemente de que el bloque esté completo. Un bloque también puede cerrarse antes de tiempo cuando se agota la ventana de prefetch del broker.
 
 Si las settings `rabbitmq_num_consumers` y/o `rabbitmq_num_queues` se especifican junto con `rabbitmq_exchange_type`, entonces:
 
