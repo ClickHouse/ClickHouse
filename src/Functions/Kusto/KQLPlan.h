@@ -8,10 +8,12 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -197,6 +199,27 @@ public:
             widened = makeNullable(widened);
         const size_t target = constant(std::make_shared<DataTypeString>(), Field(widened->getName()));
         return step("CAST", {slot, target});
+    }
+
+    /// Appends a step converting an `Int64` slot counting ticks of a fixed-length interval kind
+    /// into nanoseconds. The product is `Int128`: a timespan of a coarser kind can count more
+    /// nanoseconds than `Int64` holds, and a wrapped product would flip the value's sign.
+    size_t toNanoseconds(size_t slot, const IntervalKind & kind)
+    {
+        if (kind.toAvgNanoseconds() == 1)
+            return slot;
+        const size_t ticks = constant(std::make_shared<DataTypeInt128>(), Field(Int128(kind.toAvgNanoseconds())));
+        return step("multiply", {slot, ticks});
+    }
+
+    /// Appends a step narrowing an integer slot back to the `Int64` an interval stores. A value
+    /// that does not fit throws rather than wrapping around.
+    size_t narrowToInt64(size_t slot)
+    {
+        if (WhichDataType(removeNullable(slots[slot].type)).isInt64())
+            return slot;
+        const String target = slots[slot].type->isNullable() ? "Nullable(Int64)" : "Int64";
+        return step("accurateCast", {slot, constant(std::make_shared<DataTypeString>(), Field(target))});
     }
 
     FunctionBasePtr finish(String name, const ColumnsWithTypeAndName & arguments) &&

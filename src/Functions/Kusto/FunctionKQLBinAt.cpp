@@ -333,22 +333,15 @@ private:
                         arguments[0].type->getName(),
                         arguments[1].type->getName(),
                         arguments[2].type->getName());
-                const auto in_nanoseconds = [&](size_t slot, const IntervalKind & kind)
-                {
-                    if (kind.toAvgNanoseconds() == 1)
-                        return slot;
-                    const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
-                    return plan.step("multiply", {slot, ticks});
-                };
-                value_slot = in_nanoseconds(value_slot, value_kind);
-                bin_slot = in_nanoseconds(bin_slot, bin_kind);
-                fixed_slot = in_nanoseconds(fixed_slot, fixed_kind);
+                value_slot = plan.toNanoseconds(value_slot, value_kind);
+                bin_slot = plan.toNanoseconds(bin_slot, bin_kind);
+                fixed_slot = plan.toNanoseconds(fixed_slot, fixed_kind);
                 result_kind = IntervalKind::Kind::Nanosecond;
             }
 
             const size_t difference = plan.step("minus", {value_slot, fixed_slot});
             const size_t rounded = plan.step("kqlBin", {difference, bin_slot});
-            const size_t sum = plan.step("plus", {fixed_slot, rounded});
+            const size_t sum = plan.narrowToInt64(plan.step("plus", {fixed_slot, rounded}));
             plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {sum});
             return std::move(plan).finish(name, arguments);
         }
