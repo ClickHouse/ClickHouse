@@ -6,12 +6,10 @@
 # byte a client sends. This script speaks the raw native protocol to report values outside both
 # enums.
 #
-# The queries are sent as `SECONDARY_QUERY`. That is the query kind whose reported interface is
-# allowed to differ from the receiving session's: a query forwarded to a shard carries the
-# initiator's interface, so an HTTP initiator forwarding over a native TCP connection reports
-# `HTTP` on a TCP session, and `validateClientInfo` exempts it. An `INITIAL_QUERY` reporting
-# anything but the session's own interface is refused with `CLIENT_INFO_DOES_NOT_MATCH` wherever
-# `validate_tcp_client_information` is on, which includes the stateless-test server.
+# The queries are sent as `SECONDARY_QUERY`, the query kind that normally reports an interface
+# other than the receiving session's: a query forwarded to a shard carries the initiator's
+# interface, so an HTTP initiator forwarding over a native TCP connection reports `HTTP` on a TCP
+# session.
 #
 # The revision is pinned to 54484, the newest one whose `ClientInfo` layout is fully written below
 # (`client_agent` is added at 54485), so the set of exchanged fields is fixed and does not drift.

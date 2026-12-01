@@ -501,6 +501,11 @@ UseProjectionsResult optimizeUseNormalProjections(
             return reject_all("the read selects no parts");
     }
 
+    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
+    const auto & parts_to_read = parent_reading_select_result->parts_with_ranges;
+    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, parts_to_read, required_columns))
+        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
+
     PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
 
     auto logger = getLogger("optimizeUseNormalProjections");
