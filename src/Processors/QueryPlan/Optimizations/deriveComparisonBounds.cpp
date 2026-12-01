@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/Concepts.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -19,6 +20,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
+#include <ranges>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -50,6 +52,9 @@ struct Edge
 
 using Edges = UnorderedMapWithMemoryTracking<const Node *, VectorWithMemoryTracking<Edge>>;
 
+/// The values of one kind have an order. All numbers are one kind, decimals of one scale are one kind.
+using OrderKind = std::pair<Field::Types::Which, UInt32>;
+
 /// A comparison of an expression with a constant.
 struct Bound
 {
@@ -57,8 +62,9 @@ struct Bound
     const Node * constant;
     Relation relation;
     const Node * atom;
-    /// The constant as a value of the type of `expression`. It orders the bounds.
+    /// The constant as a value of the type of `expression`. It orders the bounds of its kind.
     Field value;
+    OrderKind kind;
     /// The comparison converts the constant to the type of `expression`, so the bound holds for exactly that type only.
     bool for_same_type_only;
 };
@@ -81,27 +87,36 @@ struct Comparison
 
 std::optional<Comparison> tryGetComparison(const Node & node)
 {
+    using enum Relation;
+    using Named = std::pair<std::string_view, Comparison>;
+    static constexpr std::array<Named, 5> comparisons{{
+        {"less", {Less, true}},
+        {"greater", {Less, false}},
+        {"lessOrEquals", {LessOrEquals, true}},
+        {"greaterOrEquals", {LessOrEquals, false}},
+        {"equals", {Equals, true}},
+    }};
+
     if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2
         || !typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get()))
         return {};
 
     const auto name = node.function_base->getName();
-    if (name == "less")
-        return Comparison{Relation::Less, true};
-    if (name == "greater")
-        return Comparison{Relation::Less, false};
-    if (name == "lessOrEquals")
-        return Comparison{Relation::LessOrEquals, true};
-    if (name == "greaterOrEquals")
-        return Comparison{Relation::LessOrEquals, false};
-    if (name == "equals")
-        return Comparison{Relation::Equals, true};
-    return {};
+    const auto it = std::ranges::find(comparisons, name, &Named::first);
+    return it == comparisons.end() ? std::nullopt : std::optional{it->second};
 }
 
-bool isConstant(const Node & node)
+/// The lower side and the upper side of a comparison.
+std::pair<const Node *, const Node *> getSides(const Node & atom, const Comparison & comparison)
 {
-    return node.type == ActionsDAG::ActionType::COLUMN && node.column;
+    const auto * first = atom.children[0]->getWithoutAlias();
+    const auto * second = atom.children[1]->getWithoutAlias();
+    return comparison.lower_first ? std::pair{first, second} : std::pair{second, first};
+}
+
+bool isConstant(const Node * node)
+{
+    return node->type == ActionsDAG::ActionType::COLUMN && node->column;
 }
 
 /// Every use of the node in a row gives one value.
@@ -126,59 +141,24 @@ bool hasOneValueInRow(const Node * node, UnorderedMapWithMemoryTracking<const No
     return result;
 }
 
-/// The order of the values is the order of the comparisons. NaN has no place in it.
-bool hasOrder(const Field & value)
-{
-    switch (value.getType())
-    {
-        case Field::Types::Float64:
-            return !isNaN(value.safeGet<Float64>());
-        case Field::Types::UInt64:
-        case Field::Types::Int64:
-        case Field::Types::UInt128:
-        case Field::Types::Int128:
-        case Field::Types::UInt256:
-        case Field::Types::Int256:
-        case Field::Types::Bool:
-        case Field::Types::Decimal32:
-        case Field::Types::Decimal64:
-        case Field::Types::Decimal128:
-        case Field::Types::Decimal256:
-        case Field::Types::String:
-        case Field::Types::UUID:
-        case Field::Types::IPv4:
-        case Field::Types::IPv6:
-            return true;
-        default:
-            return false;
-    }
-}
-
+/// The order of the values of one kind is the order of the comparisons. NaN has no place in it.
 /// Values of different kinds are never bounds of one chain. The kind only keeps them apart in the sort:
 /// decimals of different scales can overflow when they are compared.
-std::pair<size_t, UInt32> getOrderKind(const Field & value)
+std::optional<OrderKind> tryGetOrderKind(const Field & value)
 {
-    switch (value.getType())
-    {
-        case Field::Types::Decimal32:
-            return {1, value.safeGet<DecimalField<Decimal32>>().getScale()};
-        case Field::Types::Decimal64:
-            return {1, value.safeGet<DecimalField<Decimal64>>().getScale()};
-        case Field::Types::Decimal128:
-            return {1, value.safeGet<DecimalField<Decimal128>>().getScale()};
-        case Field::Types::Decimal256:
-            return {1, value.safeGet<DecimalField<Decimal256>>().getScale()};
-        case Field::Types::String:
-            return {2, 0};
-        case Field::Types::UUID:
-            return {3, 0};
-        case Field::Types::IPv4:
-            return {4, 0};
-        case Field::Types::IPv6:
-            return {5, 0};
-        default:
-            return {0, 0};
-    }
+    return Field::dispatch(
+        [&]<typename T>(const T & x) -> std::optional<OrderKind>
+        {
+            if constexpr (requires { x.getScale(); })
+                return OrderKind{Field::Types::Decimal32, x.getScale()};
+            else if constexpr (is_arithmetic_v<T>)
+                return isNaN(x) ? std::nullopt : std::optional{OrderKind{Field::Types::UInt64, 0}};
+            else if constexpr (is_any_of<T, String, UUID, IPv4, IPv6>)
+                return OrderKind{value.getType(), 0};
+            else
+                return {};
+        },
+        value);
 }
 
 /// A comparison converts such a constant to the type of the other side once, before it compares.
@@ -200,9 +180,8 @@ public:
     explicit ComparisonChains(const ActionsDAG::NodeRawConstPtrs & atoms)
     {
         UnorderedMapWithMemoryTracking<const Node *, bool> one_value_cache;
-        for (const auto * atom : atoms)
+        for (const auto * atom : atoms | std::views::transform(&Node::getWithoutAlias))
         {
-            atom = atom->getWithoutAlias();
             if (addHintedBounds(*atom))
                 continue;
 
@@ -210,26 +189,25 @@ public:
             if (!comparison || !hasSettingsOfChain(*atom))
                 continue;
 
-            const auto * lower = atom->children[comparison->lower_first ? 0 : 1]->getWithoutAlias();
-            const auto * upper = atom->children[comparison->lower_first ? 1 : 0]->getWithoutAlias();
-            if (isConstant(*lower) == isConstant(*upper))
+            const auto [lower, upper] = getSides(*atom, *comparison);
+            if (isConstant(lower) == isConstant(upper))
             {
-                if (!isConstant(*lower) && atom->function_base->getComparisonOrderDomain().isValid()
+                if (!isConstant(lower) && atom->function_base->getComparisonOrderDomain().isValid()
                     && hasOneValueInRow(lower, one_value_cache) && hasOneValueInRow(upper, one_value_cache))
                     addEdge(lower, upper, comparison->relation, atom);
                 continue;
             }
 
-            const bool is_upper = isConstant(*upper);
-            const auto * expression = is_upper ? lower : upper;
+            const bool is_upper = isConstant(upper);
+            const auto [expression, constant] = is_upper ? std::pair{lower, upper} : std::pair{upper, lower};
             if (!hasOneValueInRow(expression, one_value_cache))
                 continue;
 
             /// An equality bounds from both sides.
             const bool is_equality = comparison->relation == Relation::Equals;
-            if (auto bound = tryGetBound(expression, is_upper ? upper : lower, comparison->relation, atom))
+            if (auto bound = tryGetBound(expression, constant, comparison->relation, atom))
             {
-                known.emplace(expression, bound->constant, bound->relation, is_upper || is_equality);
+                known.emplace(expression, constant, comparison->relation, is_upper || is_equality);
                 if (is_upper || is_equality)
                     upper_bounds.push_back(*bound);
                 if (!is_upper || is_equality)
@@ -268,24 +246,20 @@ private:
 
         for (const auto * output : hint->getActions().getOutputs())
         {
-            for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output))
+            for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output) | std::views::transform(&Node::getWithoutAlias))
             {
-                condition = condition->getWithoutAlias();
                 const auto comparison = tryGetComparison(*condition);
                 if (!comparison)
                     continue;
 
-                const auto * lower = condition->children[comparison->lower_first ? 0 : 1]->getWithoutAlias();
-                const auto * upper = condition->children[comparison->lower_first ? 1 : 0]->getWithoutAlias();
-                if (isConstant(*lower) == isConstant(*upper))
+                const auto [lower, upper] = getSides(*condition, *comparison);
+                if (isConstant(lower) == isConstant(upper))
                     continue;
 
-                const bool is_upper = isConstant(*upper);
+                const bool is_upper = isConstant(upper);
+                const auto [expression, constant] = is_upper ? std::pair{lower, upper} : std::pair{upper, lower};
                 hinted.emplace(
-                    comparison->relation,
-                    is_upper || comparison->relation == Relation::Equals,
-                    (is_upper ? lower : upper)->result_name,
-                    (is_upper ? upper : lower)->result_name);
+                    comparison->relation, is_upper || comparison->relation == Relation::Equals, expression->result_name, constant->result_name);
             }
         }
         return true;
@@ -307,34 +281,42 @@ private:
 
     void addEdge(const Node * lower, const Node * upper, Relation relation, const Node * atom)
     {
-        below[upper].push_back({lower, relation, atom});
-        above[lower].push_back({upper, relation, atom});
+        below[upper].emplace_back(lower, relation, atom);
+        above[lower].emplace_back(upper, relation, atom);
         if (relation == Relation::Equals)
         {
-            below[lower].push_back({upper, relation, atom});
-            above[upper].push_back({lower, relation, atom});
+            below[lower].emplace_back(upper, relation, atom);
+            above[upper].emplace_back(lower, relation, atom);
         }
     }
 
     static std::optional<Bound> tryGetBound(const Node * expression, const Node * constant, Relation relation, const Node * atom)
     {
-        Bound bound{expression, constant, relation, atom, constant->column->getField(), false};
-        if (!atom->function_base->getComparisonOrderDomain().isValid())
+        auto value = constant->column->getField();
+        const bool is_converted = !atom->function_base->getComparisonOrderDomain().isValid();
+        if (is_converted)
         {
             const auto expression_type = removeLowCardinality(expression->result_type);
             const auto constant_type = removeLowCardinality(constant->result_type);
             if (expression_type->isNullable() || !isConvertedToOtherSide(constant_type, expression_type))
                 return {};
             /// A time point that does not fit the scale of the expression is not a bound.
-            bound.value = isStringOrFixedString(constant_type)
-                ? tryConvertFieldToType(bound.value, *expression_type, constant_type.get())
-                : tryConvertFieldToTypeExact(bound.value, *expression_type, constant_type.get());
-            bound.for_same_type_only = true;
+            value = isStringOrFixedString(constant_type)
+                ? tryConvertFieldToType(value, *expression_type, constant_type.get())
+                : tryConvertFieldToTypeExact(value, *expression_type, constant_type.get());
         }
 
-        if (!hasOrder(bound.value))
-            return {};
-        return bound;
+        return tryGetOrderKind(value).transform([&](OrderKind kind)
+        {
+            return Bound{
+                .expression = expression,
+                .constant = constant,
+                .relation = relation,
+                .atom = atom,
+                .value = std::move(value),
+                .kind = kind,
+                .for_same_type_only = is_converted};
+        });
     }
 
     void derive(VectorWithMemoryTracking<Bound> & bounds, const Edges & edges, bool is_upper, VectorWithMemoryTracking<DerivedBound> & result)
@@ -342,39 +324,30 @@ private:
         /// The tightest bound first: an expression takes the first bound that comes to it, a later one follows from it.
         std::ranges::sort(bounds, [&](const Bound & lhs, const Bound & rhs)
         {
-            const auto lhs_kind = getOrderKind(lhs.value);
-            const auto rhs_kind = getOrderKind(rhs.value);
-            if (lhs_kind != rhs_kind)
-                return lhs_kind < rhs_kind;
+            if (const auto order = lhs.kind <=> rhs.kind; order != 0)
+                return order < 0;
             /// The smaller upper bound and the greater lower bound are the tighter ones, then the stronger relation.
-            const auto & smaller = is_upper ? lhs : rhs;
-            const auto & greater = is_upper ? rhs : lhs;
+            const auto & [smaller, greater] = is_upper ? std::tie(lhs, rhs) : std::tie(rhs, lhs);
             if (accurateLess(smaller.value, greater.value))
                 return true;
             return !accurateLess(greater.value, smaller.value) && lhs.relation < rhs.relation;
         });
 
-        struct Step
-        {
-            const Node * expression;
-            Relation relation;
-            const Node * atom;
-        };
-
         UnorderedSetWithMemoryTracking<const Node *> bounded;
-        VectorWithMemoryTracking<Step> steps;
+        /// The expressions to go on from, each with the strongest relation on the way to it.
+        VectorWithMemoryTracking<Edge> reached;
         for (const auto & bound : bounds)
         {
             if (!bounded.insert(bound.expression).second)
                 continue;
 
-            steps.push_back({bound.expression, bound.relation, bound.atom});
-            while (!steps.empty())
+            reached.emplace_back(bound.expression, bound.relation, bound.atom);
+            while (!reached.empty())
             {
-                const auto step = steps.back();
-                steps.pop_back();
+                const auto from = reached.back();
+                reached.pop_back();
 
-                auto it = edges.find(step.expression);
+                const auto it = edges.find(from.to);
                 if (it == edges.end())
                     continue;
 
@@ -383,19 +356,18 @@ private:
                     if (!bounded.insert(edge.to).second)
                         continue;
 
-                    const bool edge_is_stronger = edge.relation < step.relation;
-                    const Step next{edge.to, edge_is_stronger ? edge.relation : step.relation, edge_is_stronger ? edge.atom : step.atom};
-                    steps.push_back(next);
+                    const auto & strongest = std::ranges::min(from, edge, {}, &Edge::relation);
+                    reached.emplace_back(edge.to, strongest.relation, strongest.atom);
 
                     /// By name: `DateTime` types with different time zones are equal, but read a string differently.
                     if (bound.for_same_type_only
                         && removeLowCardinality(edge.to->result_type)->getName() != removeLowCardinality(bound.expression->result_type)->getName())
                         continue;
 
-                    const bool is_known_as_upper = is_upper || next.relation == Relation::Equals;
-                    if (!hinted.contains({next.relation, is_known_as_upper, edge.to->result_name, bound.constant->result_name})
-                        && known.emplace(edge.to, bound.constant, next.relation, is_known_as_upper).second)
-                        result.push_back({edge.to, bound.constant, is_upper, next.atom});
+                    const bool is_known_as_upper = is_upper || strongest.relation == Relation::Equals;
+                    if (!hinted.contains({strongest.relation, is_known_as_upper, edge.to->result_name, bound.constant->result_name})
+                        && known.emplace(edge.to, bound.constant, strongest.relation, is_known_as_upper).second)
+                        result.emplace_back(edge.to, bound.constant, is_upper, strongest.atom);
                 }
             }
         }
@@ -460,7 +432,7 @@ const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, Unorde
 bool hasComparisonOfExpressions(const ActionsDAG::NodeRawConstPtrs & filters)
 {
     UnorderedSetWithMemoryTracking<const Node *> visited;
-    VectorWithMemoryTracking<const Node *> nodes(filters.begin(), filters.end());
+    VectorWithMemoryTracking<const Node *> nodes(std::from_range, filters);
     while (!nodes.empty())
     {
         const auto * node = nodes.back();
@@ -468,9 +440,9 @@ bool hasComparisonOfExpressions(const ActionsDAG::NodeRawConstPtrs & filters)
         if (!visited.insert(node).second)
             continue;
 
-        if (tryGetComparison(*node) && !isConstant(*node->children[0]->getWithoutAlias()) && !isConstant(*node->children[1]->getWithoutAlias()))
+        if (tryGetComparison(*node) && std::ranges::none_of(node->children, isConstant, &Node::getWithoutAlias))
             return true;
-        nodes.insert(nodes.end(), node->children.begin(), node->children.end());
+        nodes.append_range(node->children);
     }
     return false;
 }
