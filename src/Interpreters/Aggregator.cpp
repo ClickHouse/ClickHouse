@@ -36,6 +36,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
@@ -461,6 +462,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_,
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
+    bool adaptive_aggregator_combine_arg_min_max_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -489,6 +491,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold(adaptive_aggregator_freeze_threshold_)
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
+    , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -583,7 +586,7 @@ Block Aggregator::Params::getHeader(
     return materializeBlock(res);
 }
 
-/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys.
+/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys and replacing negative zeros.
 static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t keys_size, Columns & materialized_key_columns)
 {
     ColumnRawPtrs key_columns(keys_size);
@@ -600,6 +603,7 @@ static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t
             key_columns[i] = column.get();
         }
     }
+    replaceNegativeZeros(key_columns, materialized_key_columns);
     return key_columns;
 }
 
@@ -1026,7 +1030,17 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
-        adaptive_argument_layout = AdaptiveArgumentLayout::build(header_, keys_positions, aggregates_positions);
+        if (params.adaptive_aggregator_combine_arg_min_max)
+            adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
+        /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
+        /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
+        /// row. The count bins and the count-first units add the rows that each record carries.
+        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        adaptive_argument_layout = AdaptiveArgumentLayout::build(
+            header_,
+            keys_positions,
+            aggregates_positions,
+            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows());
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
@@ -3163,6 +3177,18 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
         return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 
+    /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
+    if constexpr (MapAggregationMethod<Method>)
+    {
+        const size_t result_top_k = params.result_bucket_top_k;
+        const size_t groups = method.data.impls[bucket].size();
+        if (final && result_top_k && !untruncated_keys
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
+            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
+                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
+            return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
+    }
+
     const bool allow_having_prefilter = final && params.having_prefilter_op != Params::HavingPrefilterOp::Disabled;
 
     auto result = convertToBlockImpl(
@@ -3462,6 +3488,173 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
 #endif
         chunk = insertResultsIntoColumns(places, std::move(out_cols), arena, /*has_null_key_data=*/false, use_compiled_functions);
     }
+
+    finishConvertedTable(data, keep_table_buffer);
+    return AggregatedChunk{std::move(chunk), bucket};
+}
+
+template <typename Method>
+requires MapAggregationMethod<Method>
+Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
+    Method & method, Arena * arena, Arenas & pools_for_output, Int32 bucket, bool keep_table_buffer) const
+{
+    auto & data = method.data.impls[bucket];
+    const size_t rank_index = params.result_bucket_top_k_rank_index;
+    const size_t limit = params.result_bucket_top_k;
+    chassert(rank_index < params.aggregates_size && limit > 0);
+    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
+
+    using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
+    struct Candidate
+    {
+        TableKey key{};
+        AggregateDataPtr * mapped = nullptr;
+    };
+
+    VectorWithMemoryTracking<size_t> nontrivial_destructors;
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        if (!aggregate_functions[i]->hasTrivialDestructor())
+            nontrivial_destructors.push_back(i);
+    const auto discard = [&](AggregateDataPtr * mapped)
+    {
+        for (const auto i : nontrivial_destructors)
+            aggregate_functions[i]->destroy(*mapped + offsets_of_aggregate_states[i]);
+        *mapped = nullptr;
+    };
+
+    const auto & rank_function = *aggregate_functions[rank_index];
+    const size_t rank_offset = offsets_of_aggregate_states[rank_index];
+    /// The comparison of the sort itself: its direction and `nulls_direction`, which also places NaN.
+    const int direction = params.result_bucket_top_k_direction;
+    const int nulls_direction = params.result_bucket_top_k_nulls_direction;
+    const auto sort_direction
+        = direction == -1 ? IColumn::PermutationSortDirection::Descending : IColumn::PermutationSortDirection::Ascending;
+
+    /// After a compaction, row `limit - 1` of `kept_ranks` is the threshold. On a tie the earlier group stays: exact for `LIMIT`.
+    auto kept_ranks = rank_function.getResultType()->createColumn();
+    kept_ranks->reserve(2 * limit);
+    VectorWithMemoryTracking<Candidate> kept;
+    kept.reserve(2 * limit);
+    bool has_threshold = false;
+
+    const auto compact = [&]
+    {
+        IColumn::Permutation best;
+        kept_ranks->getPermutation(sort_direction, IColumn::PermutationSortStability::Unstable, limit, nulls_direction, best);
+        const size_t keep = std::min(limit, kept.size());
+        PODArray<UInt8> selected(kept.size(), 0);
+        for (size_t i = 0; i < keep; ++i)
+            selected[best[i]] = 1;
+        for (size_t i = 0; i < kept.size(); ++i)
+            if (!selected[i])
+                discard(kept[i].mapped);
+
+        auto ranks = kept_ranks->cloneEmpty();
+        ranks->reserve(2 * limit);
+        VectorWithMemoryTracking<Candidate> candidates;
+        candidates.reserve(2 * limit);
+        for (size_t i = 0; i < keep; ++i)
+        {
+            ranks->insertFrom(*kept_ranks, best[i]);
+            candidates.push_back(kept[best[i]]);
+        }
+        kept_ranks = std::move(ranks);
+        kept = std::move(candidates);
+        has_threshold = kept.size() == limit;
+    };
+
+    /// The states sit in the arena in creation order, not in cell order, so they are prefetched and finalized in batches.
+    static constexpr size_t batch_size = 128;
+    std::array<Candidate, batch_size> batch;
+    PaddedPODArray<AggregateDataPtr> batch_places;
+    batch_places.reserve(batch_size);
+    auto batch_ranks = rank_function.getResultType()->createColumn();
+    batch_ranks->reserve(batch_size);
+    PaddedPODArray<Int8> compare_results;
+    const size_t rank_state_lines = std::min<size_t>(4, (rank_function.sizeOfData() + CH_CACHE_LINE_SIZE - 1) / CH_CACHE_LINE_SIZE);
+
+    const auto flush = [&]
+    {
+        const size_t rows = batch_places.size();
+        if (!rows)
+            return;
+        rank_function.insertResultIntoBatchWithoutDestroying(0, rows, batch_places.data(), rank_offset, *batch_ranks, arena);
+        /// A compaction inside the batch only tightens the threshold, so the one of the batch start admits a superset.
+        const bool filter = has_threshold;
+        if (filter)
+        {
+            compare_results.clear();
+            batch_ranks->compareColumn(*kept_ranks, limit - 1, nullptr, compare_results, direction, nulls_direction);
+        }
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (filter && compare_results[i] >= 0)
+            {
+                discard(batch[i].mapped);
+                continue;
+            }
+            kept_ranks->insertFrom(*batch_ranks, i);
+            kept.push_back(batch[i]);
+            if (kept.size() == 2 * limit)
+                compact();
+        }
+        batch_ranks->popBack(rows);
+        batch_places.clear();
+    };
+
+    const auto offer = [&](const TableKey & key, AggregateDataPtr * mapped)
+    {
+        for (size_t line = 0; line < rank_state_lines; ++line)
+            __builtin_prefetch(*mapped + rank_offset + line * CH_CACHE_LINE_SIZE);
+        batch[batch_places.size()] = {key, mapped};
+        batch_places.push_back(*mapped);
+        if (batch_places.size() == batch_size)
+            flush();
+    };
+
+    /// The method of one `Nullable` or `LowCardinality` key keeps the NULL key in a slot of its own.
+    AggregateDataPtr * null_key_place = nullptr;
+    if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
+    {
+        if (data.hasNullKeyData())
+        {
+            null_key_place = &data.getNullKeyData();
+            offer(TableKey{}, null_key_place);
+        }
+    }
+    data.forEachValue([&](const auto & key, auto & mapped) { offer(key, &mapped); });
+    flush();
+    if (kept.size() > limit)
+        compact();
+
+    const size_t keep = kept.size();
+    auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);
+    auto shuffled_key_sizes = method.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
+    const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
+    IColumn::SerializationSettings serialization_settings{
+        .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
+
+    PaddedPODArray<AggregateDataPtr> places;
+    places.reserve(keep);
+    for (const auto & candidate : kept)
+    {
+        if (candidate.mapped == null_key_place)
+            out_cols.key_columns[0]->insertDefault();
+        else
+            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+        places.push_back(*candidate.mapped);
+    }
+
+    /// All keys are materialized before the table gives up the winners' states, so it still owns every state if a key
+    /// insertion throws. `insertResultsIntoColumns` destroys the winners' states after inserting their results.
+    for (const auto & candidate : kept)
+        *candidate.mapped = nullptr;
+
+    bool use_compiled_functions = false;
+#if USE_EMBEDDED_COMPILER
+    use_compiled_functions = compiled_aggregate_functions_holder != nullptr && !Method::low_cardinality_optimization;
+#endif
+    Chunk chunk = insertResultsIntoColumns(places, std::move(out_cols), arena, /*has_null_key_data=*/false, use_compiled_functions);
 
     finishConvertedTable(data, keep_table_buffer);
     return AggregatedChunk{std::move(chunk), bucket};
@@ -5099,7 +5292,7 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
     /// as the memory-efficient merging (`GroupingAggregatedTransform`) of a remote result relies on it.
     std::vector<std::optional<AggregatedChunk>> res(Method::Data::NUM_BUCKETS);
 
-    auto converter = [this, &next_bucket_to_merge, &method, &data_variants, &res, final](size_t thread_id)
+    auto converter = [this, &next_bucket_to_merge, &method, &data_variants, &res, final](const size_t thread_id)
     {
         while (true)
         {
@@ -5120,19 +5313,17 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
     ThreadPoolCallbackRunnerLocal<void> runner(*thread_pool, ThreadName::AGGREGATOR_POOL);
     /// Reserve the tracking slots before scheduling: otherwise `enqueueAndKeepTrack` could throw after the pool
     /// has accepted a job, and nothing would wait for that job while it uses `converter` and `res` by reference.
-    runner.reserve(max_threads);
+    runner.reserve(max_threads - 1);
     try
     {
-        for (size_t thread_id = 0; thread_id < max_threads; ++thread_id)
+        for (size_t thread_id = 0; thread_id < max_threads - 1; ++thread_id)
         {
-            if (use_thread_pool)
-                /// Passing converter as a reference is fine, it will outlive runner. Also it's arguments will outlive it too
-                /// Even if it didn't we capture all exceptions and wait for all tasks, so all of them will be deleted before arguments
-                /// will be destroyed
-                runner.enqueueAndKeepTrack([&converter, thread_id]() { return converter(thread_id); }, Priority{});
-            else
-                converter(thread_id);
+            /// Passing converter as a reference is fine, it will outlive runner. Also it's arguments will outlive it too
+            /// Even if it didn't we capture all exceptions and wait for all tasks, so all of them will be deleted before arguments
+            /// will be destroyed
+            runner.enqueueAndKeepTrack([&converter, thread_id]() { return converter(thread_id); }, Priority{});
         }
+        converter(max_threads - 1);
     }
     catch (...) // Ok: wait for parallel tasks to finish before rethrowing
     {
@@ -5141,7 +5332,7 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
         throw;
     }
 
-    runner.waitForAllToFinishAndRethrowFirstError();
+    runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
 
     AggregatedChunks chunks;
     for (auto & chunk : res)
@@ -5510,9 +5701,8 @@ void Aggregator::mergeDeferredLargeStates(DeferredMerges & deferred, Arena * are
                 for (size_t j = group_begin; j < group_end; ++j)
                     places.push_back(pairs.src_places[order[j]]);
 
-                /// No `parallelizeMergePrepare` here: it converts every single-level source to two-level, which
-                /// is expensive for the many small per-thread states of a group. `parallelizeMergeMulti` merges
-                /// single-level sources without converting them.
+                /// No `parallelizeMergePrepare` here: on a busy pool `parallelizeMergeMulti` merges a single-level destination
+                /// source by source, which converting the destination would bypass.
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, arena);
 
                 if (destroy_sources)
@@ -6091,13 +6281,12 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
             const size_t threads = std::min({params.max_threads, variants_to_convert.size(), max_parallel_two_level_conversions});
             /// Reserve the tracking slots before scheduling: otherwise `enqueueAndKeepTrack` could throw after the pool
             /// has accepted a job, and nothing would wait for that job while it uses `converter` by reference.
-            runner.reserve(threads);
+            runner.reserve(threads - 1);
             try
             {
-                /// Passing converter as a reference is fine: `runner` waits for all tasks before
-                /// this scope (and the captured state) is destroyed.
-                for (size_t i = 0; i < threads; ++i)
-                    runner.enqueueAndKeepTrack([&converter]() { converter(); }, Priority{});
+                for (size_t i = 0; i < threads - 1; ++i)
+                    runner.enqueueAndKeepTrack(converter, Priority{});
+                converter();
             }
             catch (...) // Ok: wait for parallel tasks to finish before rethrowing
             {
@@ -6105,7 +6294,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
                 /// A failure to schedule must not leave some variants unconverted.
                 throw;
             }
-            runner.waitForAllToFinishAndRethrowFirstError();
+            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
         }
         else
         {
@@ -6476,7 +6665,12 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
-            if (aggregate_functions[i]->isAbleToParallelizeMerge())
+            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
+            {
+                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
+            }
+            else if (aggregate_functions[i]->isAbleToParallelizeMerge())
                 aggregate_functions[i]->merge(
                     res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
             else
@@ -6679,11 +6873,12 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
                 CurrentMetrics::AggregatorThreads,
                 CurrentMetrics::AggregatorThreadsActive,
                 CurrentMetrics::AggregatorThreadsScheduled,
-                params.max_threads);
+                params.max_threads - 1);
             ThreadPoolCallbackRunnerLocal<void> runner(merge_bucket_pool, ThreadName::AGGREGATOR_POOL);
+            runner.reserve(params.max_threads - 1);
             try
             {
-                for (size_t i = 0; i < params.max_threads; ++i)
+                for (size_t i = 0; i < params.max_threads - 1; ++i)
                 {
                     result.aggregates_pools.push_back(std::make_shared<Arena>());
                     Arena * aggregates_pool = result.aggregates_pools.back().get();
@@ -6691,6 +6886,8 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
                     /// This is fine as runner has a narrower scope than those references and its destructor will be called first
                     runner.enqueueAndKeepTrack([&merge_bucket, aggregates_pool]() { merge_bucket(aggregates_pool); });
                 }
+                result.aggregates_pools.push_back(std::make_shared<Arena>());
+                merge_bucket(result.aggregates_pools.back().get());
             }
             catch (...)
             {
