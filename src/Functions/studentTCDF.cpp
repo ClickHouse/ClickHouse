@@ -60,7 +60,7 @@ The t-test aggregate functions derive the statistic and the degrees of freedom f
             "0.9392226800749082\t0.9750019662073651"
         }
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 11};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Mathematical;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
