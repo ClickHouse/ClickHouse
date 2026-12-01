@@ -72,7 +72,7 @@ uv add "dlt[clickhouse]"
 </Step>
 <Step title="Add a pipeline" id="4-add-a-pipeline">
 
-The workspace comes with a sample pipeline. Replace the contents of `pipeline.py` with a pipeline that loads two endpoints of the public <a href="https://pokeapi.co/" target="_blank">PokéAPI</a> every hour:
+The workspace comes with a sample pipeline. Replace the contents of `pipeline.py` with a pipeline that loads issues and commits from the <a href="https://docs.github.com/en/rest" target="_blank">GitHub REST API</a> for the `ClickHouse/ClickHouse` repository every hour:
 
 ```python
 import dlt
@@ -81,34 +81,71 @@ from dlt.hub.run import trigger
 from dlt.sources.rest_api import rest_api_source
 
 
-@run.pipeline("pokemon_pipeline", trigger=trigger.schedule("0 * * * *"))
-def load_pokemon():
+@run.pipeline("github_pipeline", trigger=trigger.schedule("0 * * * *"))
+def load_github():
     source = rest_api_source(
         {
-            "client": {"base_url": "https://pokeapi.co/api/v2/"},
-            "resource_defaults": {"endpoint": {"params": {"limit": 1000}}},
-            "resources": ["pokemon", "berry"],
+            "client": {
+                "base_url": "https://api.github.com/repos/ClickHouse/ClickHouse/",
+                "headers": {"Accept": "application/vnd.github+json"},
+            },
+            "resource_defaults": {"endpoint": {"params": {"per_page": 100}}},
+            "resources": [
+                {
+                    "name": "issues",
+                    "primary_key": "id",
+                    "write_disposition": "merge",
+                    "endpoint": {
+                        "path": "issues",
+                        "params": {
+                            "state": "all",
+                            "since": {
+                                "type": "incremental",
+                                "cursor_path": "updated_at",
+                                "initial_value": "2026-11-30T00:00:00Z",
+                            },
+                        },
+                    },
+                },
+                {
+                    "name": "commits",
+                    "primary_key": "sha",
+                    "write_disposition": "merge",
+                    "endpoint": {
+                        "path": "commits",
+                        "params": {
+                            "since": {
+                                "type": "incremental",
+                                "cursor_path": "commit.committer.date",
+                                "initial_value": "2026-11-30T00:00:00Z",
+                            },
+                        },
+                    },
+                },
+            ],
         }
     )
 
     pipeline = dlt.pipeline(
-        pipeline_name="pokemon_pipeline",
+        pipeline_name="github_pipeline",
         destination="clickhouse",
-        dataset_name="pokemon_data",
+        dataset_name="github_data",
     )
     print(pipeline.run(source))
 ```
+
+The pipeline loads only issues and commits updated since `initial_value`, then continues from the last cursor value on each run. Adjust `initial_value` to a recent date to keep the first load small. The GitHub API allows 60 unauthenticated requests per hour, and each page of 100 records is one request. See <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank">GitHub rate limits</a>.
 
 The `trigger` schedules the job with a cron expression. See <a href="https://dlthub.com/docs/hub/pipeline-operations/triggers" target="_blank">triggers and scheduling</a> for cron, intervals and follow-up jobs.
 
 Then replace the contents of `__deployment__.py` to register the pipeline as a job that dltHub can deploy:
 
 ```python
-"""Loads PokéAPI data into ClickHouse."""
+"""Loads GitHub issues and commits into ClickHouse."""
 
-from pipeline import load_pokemon
+from pipeline import load_github
 
-__all__ = ["load_pokemon"]
+__all__ = ["load_github"]
 ```
 </Step>
 <Step title="Set the ClickHouse credentials on dltHub" id="5-set-the-clickhouse-credentials">
@@ -139,7 +176,7 @@ uv run dlthub deploy
 Run the job right away and follow its logs until it finishes:
 
 ```bash
-uv run dlthub run load_pokemon -f
+uv run dlthub run load_github -f
 ```
 
 To open the run and the workspace in the dltHub web app at <a href="https://app.dlthub.com/" target="_blank">app.dlthub.com</a>, run:
@@ -157,21 +194,25 @@ clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLE
 ```
 
 ```response
-pokemon_data____dlt_loads
-pokemon_data____dlt_pipeline_state
-pokemon_data____dlt_version
-pokemon_data___berry
-pokemon_data___dlt_sentinel_table
-pokemon_data___pokemon
+github_data____dlt_loads
+github_data____dlt_pipeline_state
+github_data____dlt_version
+github_data___commits
+github_data___commits__parents
+github_data___dlt_sentinel_table
+github_data___issues
+github_data___issues__assignees
+github_data___issues__labels
 ```
 
-ClickHouse has no concept of a dataset, so dlt prefixes the table names with the dataset name (`pokemon_data`) and the separator `___`. The `_dlt_*` tables hold dlt's own metadata about loads, pipeline state and schema versions. See <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a> in the dlt documentation.
+ClickHouse has no concept of a dataset, so dlt prefixes the table names with the dataset name (`github_data`) and the separator `___`. dlt flattens nested objects into columns such as `user__login` and `commit__author__name`, and unpacks nested lists into child tables such as `issues__labels` and `commits__parents`. The `_dlt_*` tables hold dlt's own metadata about loads, pipeline state and schema versions. See <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a> in the dlt documentation.
 
 Check the status of the loads and the row count:
 
 ```bash
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.pokemon_data____dlt_loads"
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.pokemon_data___pokemon"
+clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
 ```
 
 A `status` of `0` means the load completed successfully.
@@ -182,5 +223,5 @@ Congratulations! You've successfully created a pipeline that loads to ClickHouse
 
 ## Next steps {#next-steps}
 
-- Replace the PokéAPI source with your own. Ask your coding agent to build one with the <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a>, or use the <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>, <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a> or <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> sources from dlt.
+- Replace the GitHub source with your own. Ask your coding agent to build one with the <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a>, or use the <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>, <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a> or <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> sources from dlt.
 - Use <a href="https://dlthub.com/blog/dlthub-clickhouse-ontology-agents" target="_blank">dltHub Ontology</a> to generate business context as data loads, for use by your ClickHouse agents.
