@@ -781,6 +781,62 @@ int ColumnLowCardinality::compareAtWithCollation(size_t n, size_t m, const IColu
     return compareAtImpl(n, m, rhs, nan_direction_hint, &collator);
 }
 
+void ColumnLowCardinality::compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes,
+    PaddedPODArray<Int8> & compare_results, int direction, int nan_direction_hint) const
+{
+    const IColumnUnique & dict = getDictionary();
+    const size_t rows_to_compare = row_indexes ? row_indexes->size() : size();
+    if (dict.size() > rows_to_compare)
+    {
+        IColumnHelper<ColumnLowCardinality>::compareColumn(rhs, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
+    }
+
+    const size_t num_rows = size();
+    if (compare_results.empty())
+        compare_results.resize(num_rows);
+    else if (compare_results.size() != num_rows)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Size of compare_results: {} doesn't match rows_num: {}", compare_results.size(), num_rows);
+
+    /// A row compares as its dictionary entry. The nested column of a nullable dictionary holds the NULL at its index.
+    const auto & rhs_low_cardinality = assert_cast<const ColumnLowCardinality &>(rhs);
+    PaddedPODArray<Int8> entry_results(dict.size());
+    dict.getNestedColumn()->compareColumn(*rhs_low_cardinality.getDictionary().getNestedColumn(),
+        rhs_low_cardinality.getIndexAt(rhs_row_num), nullptr, entry_results, direction, nan_direction_hint);
+
+    auto fill = [&]<typename IndexType>()
+    {
+        const IndexType * indexes = assert_cast<const ColumnVector<IndexType> &>(getIndexes()).getData().data();
+        Int8 * results = compare_results.data();
+        if (!row_indexes)
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                results[row] = entry_results[indexes[row]];
+            return;
+        }
+
+        UInt64 * next = row_indexes->data();
+        for (UInt64 row : *row_indexes)
+        {
+            const Int8 result = entry_results[indexes[row]];
+            results[row] = result;
+            *next = row;
+            next += result == 0;
+        }
+        row_indexes->resize(next - row_indexes->data());
+    };
+
+    switch (getSizeOfIndexType())
+    {
+        case sizeof(UInt8): fill.template operator()<UInt8>(); break;
+        case sizeof(UInt16): fill.template operator()<UInt16>(); break;
+        case sizeof(UInt32): fill.template operator()<UInt32>(); break;
+        case sizeof(UInt64): fill.template operator()<UInt64>(); break;
+        default: throwUnexpectedLowCardinalityIndexType(getSizeOfIndexType());
+    }
+}
+
 size_t ColumnLowCardinality::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const
 {
     /// The fast path searches over dictionary indexes rather than values: in a sorted column a run of equal
