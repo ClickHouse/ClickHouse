@@ -4207,7 +4207,7 @@ def test_comparison_operators_with_bool_modifier():
     )
 
     # group_right(__name__) with bool copies __name__ from the one side (foo), like Prometheus 3.11+ does.
-    # Prometheus 3.7 drops it after copying, so the HTTP API result differs from it.
+    # Prometheus 3.7 drops it after copying, so the ClickHouse HTTP API result differs from the 3.7 reference.
     do_query_test(
         "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
         150,

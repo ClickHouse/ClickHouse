@@ -1,6 +1,12 @@
+bool group_right(__name__) keeps the name of the one side
 [('__name__','foo'),('shape','circle'),('size','l')]	1
+bool group_left(__name__) keeps the name of the one side
 [('__name__','bar'),('size','l')]	1
+bool ignoring() group_right(__name__) keeps the name of the one side
 [('__name__','foo'),('shape','circle'),('size','l')]	1
+no name when the one side has none
 [('shape','circle'),('size','l')]	1
+no name without group_right(__name__)
 [('shape','circle'),('size','l')]	1
+arithmetic group_right(__name__) is unchanged
 [('__name__','foo'),('shape','circle'),('size','l')]	7
