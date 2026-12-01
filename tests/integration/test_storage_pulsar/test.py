@@ -2085,15 +2085,41 @@ def test_stream_error_mode_uses_type_defaults(pulsar_cluster):
         instance.query(f"DROP TABLE IF EXISTS {writer} SYNC")
 
 
+# Publishes its arguments (after the topic) as one batch of a producer, in this order.
+PRODUCE_BATCH_JAVA = """
+import org.apache.pulsar.client.api.Producer;
+import org.apache.pulsar.client.api.PulsarClient;
+import java.util.concurrent.TimeUnit;
+
+public class ProduceBatch {
+    public static void main(String[] args) throws Exception {
+        try (PulsarClient client = PulsarClient.builder().serviceUrl("pulsar://localhost:6650").build();
+             Producer<byte[]> producer = client.newProducer().topic(args[0])
+                 .enableBatching(true)
+                 .batchingMaxMessages(args.length - 1)
+                 .batchingMaxPublishDelay(1, TimeUnit.MINUTES)
+                 .create()) {
+            for (int i = 1; i < args.length; ++i)
+                producer.sendAsync(args[i].getBytes());
+            producer.flush();
+        }
+    }
+}
+"""
+
+
 def test_read_ends_at_producer_batch_boundary(pulsar_cluster):
     # A producer may send several messages as one batch, and the broker takes an
     # acknowledgement only for a whole batch. So a read must not stop inside a batch:
     # the batch would stay unacknowledged after the read is committed, and closing
     # the consumer would bring back the messages that were already returned.
+    #
+    # The batch has a message without a payload in the middle, which the engine
+    # skips, and every poll returns one message, so the skipped message makes a poll
+    # of its own that returns nothing: the read must go on to the end of the batch.
     suffix = uuid.uuid4().hex[:8]
     reader = f"test.pulsar_batch_reader_{suffix}"
     topic = f"producer_batch_topic_{suffix}"
-    batch_size = 20
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     try:
         instance.query(
@@ -2101,47 +2127,41 @@ def test_read_ends_at_producer_batch_boundary(pulsar_cluster):
                 reader,
                 topic,
                 f"producer_batch_group_{suffix}",
-                extra_settings=", pulsar_commit_on_select = 1, pulsar_poll_timeout_ms = 200",
+                extra_settings=", pulsar_commit_on_select = 1, pulsar_poll_timeout_ms = 200"
+                ", pulsar_poll_max_batch_size = 1",
             )
         )
 
-        def in_broker(command):
-            return subprocess.check_output(
-                ["docker", "exec", pulsar_cluster.pulsar_docker_id, "bash", "-c", command]
-            )
-
-        # `pulsar-perf` sends asynchronously, so with a long batching window it sends
-        # batches of `batch_size` messages. It stops only when the receipts arrive, so
-        # it may publish more than one batch: ask the broker how many messages it got.
-        in_broker(
-            f"""echo '{{"key":1,"value":1}}' > /tmp/payload_{suffix}"""
-            f" && bin/pulsar-perf produce -m {batch_size} -r 200 -b 10000"
-            f" -bm {batch_size} -f /tmp/payload_{suffix} {topic}"
+        # The broker image has a JDK and the client libraries, and `java` runs a source file.
+        subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                pulsar_cluster.pulsar_docker_id,
+                "bash",
+                "-c",
+                f"cat > /tmp/ProduceBatch_{suffix}.java"
+                f" && java -cp '/pulsar/lib/*' /tmp/ProduceBatch_{suffix}.java"
+                f""" {topic} '{{"key":1,"value":1}}' '' '{{"key":2,"value":2}}'""",
+            ],
+            input=PRODUCE_BATCH_JAVA.encode(),
+            check=True,
         )
-        published = json.loads(in_broker(f"bin/pulsar-admin topics stats {topic}"))[
-            "msgInCounter"
-        ]
-        assert published >= batch_size
 
-        # A direct SELECT returns one block per consumer. It used to hold one message.
-        query = f"SELECT count() FROM {reader}"
+        # A direct SELECT returns one block per consumer. It must hold the whole batch.
+        query = f"SELECT key, value FROM {reader} ORDER BY key"
         deadline = time.monotonic() + 120
-        first = 0
-        while time.monotonic() < deadline and first == 0:
-            first = int(instance.query(query))
-        assert first > 1, f"the first read returned {first} of {published} messages"
+        result = ""
+        while time.monotonic() < deadline and not result.strip():
+            result = instance.query(query)
+        assert TSV(result) == TSV("1\t1\n2\t2")
 
-        # Closing the consumer makes the broker deliver again whatever is not acknowledged.
+        # Closing the consumer makes the broker deliver again whatever is not
+        # acknowledged: nothing of the batch must come back.
         instance.query(f"DETACH TABLE {reader}")
         instance.query(f"ATTACH TABLE {reader}")
-
-        total = first
-        while time.monotonic() < deadline:
-            count = int(instance.query(query))
-            if count == 0:
-                break
-            total += count
-        assert total == published, f"{total} messages were read, {published} were published"
+        assert instance.query(query) == ""
     finally:
         instance.query(f"DROP TABLE IF EXISTS {reader} SYNC")
 

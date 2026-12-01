@@ -45,6 +45,8 @@ public:
 
     /// Whether some messages were handed to the parser but not yet acknowledged.
     [[nodiscard]] bool hasUncommitted() const { return !pending_acks.empty(); }
+    /// How many: every message that `consume` has passed, also those without a payload, which it skips.
+    [[nodiscard]] size_t numUncommitted() const { return pending_acks.size(); }
 
     [[nodiscard]] String currentTopic() const { return next_message[-1].topic(); }
     [[nodiscard]] String currentOrderingKey() const { return next_message[-1].orderingKey(); }

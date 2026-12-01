@@ -273,11 +273,12 @@ Chunk PulsarSource::generateImpl()
         }
 
         size_t new_rows = 0;
-        bool got_message = false;
         exception_message.reset();
+        /// `consume` returns nothing also when it has only passed messages without a payload, so whether it
+        /// has read anything is told by the number of the messages it has passed.
+        const size_t consumed_before = consumer->numUncommitted();
         if (auto buf = consumer->consume(should_stop_polling))
         {
-            got_message = true;
             /// The cancel may have arrived while `consume` was blocked polling; check again so the
             /// just-polled message is dropped with the rest of the block rather than acknowledged.
             if (is_cancelled())
@@ -287,7 +288,7 @@ Chunk PulsarSource::generateImpl()
             }
             new_rows = executor.execute(*buf);
         }
-        else
+        else if (consumer->numUncommitted() == consumed_before)
             ++failed_poll_attempts;
 
         if (new_rows)
@@ -337,7 +338,9 @@ Chunk PulsarSource::generateImpl()
         /// acknowledged. So a block does not end inside a batch: otherwise the batch would stay unacknowledged
         /// after a successful commit, and closing the consumer would redeliver the rows that are already
         /// written. The whole batch is received at once, so reading the rest of it does not wait for the broker.
-        if (got_message && consumer->isInsideBatch())
+        /// If nothing was read this time, the rest of the batch is not there (the connection was lost), and
+        /// the block ends as usual.
+        if (consumer->numUncommitted() > consumed_before && consumer->isInsideBatch())
             continue;
 
         if (total_rows >= max_block_size || is_time_limit_exceeded() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS
