@@ -628,7 +628,7 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (searchFallback(fallback_needles[i], haystack, haystack_end))
                 return true;
 
         /// check if we have one non empty volnitsky searcher
@@ -661,7 +661,7 @@ public:
         size_t answer = std::numeric_limits<size_t>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer = std::min(answer, fallback_needles[i]);
 
         /// check if we have one non empty volnitsky searcher
@@ -699,7 +699,7 @@ public:
         UInt64 answer = std::numeric_limits<UInt64>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (auto pos = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end); pos != haystack_end)
+            if (const auto * pos = searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer = std::min<UInt64>(answer, pos - haystack);
 
         /// check if we have one non empty volnitsky searcher
@@ -731,11 +731,8 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-        {
-            const UInt8 * ptr = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end);
-            if (ptr != haystack_end)
+            if (const UInt8 * ptr = searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer[fallback_needles[i]] = count_chars(haystack, ptr);
-        }
 
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
@@ -775,6 +772,14 @@ public:
         inserted_cells.push_back(cell_num);
 
         hash[cell_num] = {static_cast<VolnitskyTraits::Id>(num), static_cast<VolnitskyTraits::Offset>(offset)};
+    }
+
+private:
+    /// Where the fallback needle `ind` occurs, or nullptr. An empty needle occurs at the start, `haystack_end` in an empty haystack.
+    const UInt8 * searchFallback(size_t ind, const UInt8 * haystack, const UInt8 * haystack_end) const
+    {
+        const UInt8 * pos = fallback_searchers[ind].search(haystack, haystack_end);
+        return pos != haystack_end || needles[ind].empty() ? pos : nullptr;
     }
 };
 

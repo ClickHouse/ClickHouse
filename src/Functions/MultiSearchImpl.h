@@ -116,7 +116,7 @@ struct MultiSearchImpl
                 if (iteration == 0 || !res[i])
                 {
                     const auto * match = searcher.search(haystack, haystack_length);
-                    res[i] = (match != haystack + haystack_length);
+                    res[i] = needle.empty() || match != haystack + haystack_length;
                 }
                 ++iteration;
             }
