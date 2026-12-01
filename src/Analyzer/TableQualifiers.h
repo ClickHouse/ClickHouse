@@ -26,8 +26,7 @@ namespace DB
 /// the query tree is not available and normalizing such text cannot cause harm on its own, e.g. for a hash that also
 /// mixes in each node's type and each constant's value, which keep two such names apart regardless.
 ///
-/// `qualifier` replaces `__tableN` (pass a table alias to name the column as that table's); a `__tableN` in
-/// `kept_qualifiers` is left as written.
+/// `qualifier` replaces the `__tableN` of each genuine qualifier, unless `kept_qualifiers` contains it.
 String normalizeGeneratedTableQualifiers(
     const String & name, const std::unordered_set<String> * genuine_tails = nullptr, std::string_view qualifier = "__table",
     const std::unordered_set<String> * kept_qualifiers = nullptr);

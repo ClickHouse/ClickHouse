@@ -30,7 +30,6 @@ size_t skipQuotedSpan(const String & name, size_t at)
     return name.size();
 }
 
-/// Copy `name`, letting `append_qualifier(result, generated)` write each genuine `__table<digits>` qualifier.
 template <typename AppendQualifier>
 String rewriteGeneratedTableQualifiers(
     const String & name, const std::unordered_set<String> * genuine_tails, AppendQualifier && append_qualifier)

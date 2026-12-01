@@ -3075,7 +3075,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & column_name : column_names_read)
             genuine_tails.insert(backQuoteIfNeed(column_name));
 
-        /// User text that looks like a qualifier reads the same in the header, so a `__tableN` the header uses is kept.
         std::unordered_set<String> header_qualifiers;
         for (const auto & column : header)
             collectGeneratedTableQualifiers(column.name, genuine_tails, header_qualifiers);
@@ -3083,12 +3082,11 @@ void ReadFromMerge::convertAndFilterSourceStream(
         bool requalified = false;
         for (auto & output : requalify_dag.getOutputs())
         {
-            /// A name the header has is this query's own text, e.g. a projection alias at `Complete`.
             if (header.has(output->result_name))
                 continue;
 
             auto requalified_name = normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails, qualifier, &header_qualifiers);
-            if (!names.insert(requalified_name).second) /// Unchanged, or it would collide with another column.
+            if (!names.insert(requalified_name).second)
                 continue;
 
             output = &requalify_dag.addAlias(*output, std::move(requalified_name));
