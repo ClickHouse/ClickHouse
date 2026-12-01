@@ -25,7 +25,7 @@ public:
         }
     }
 
-    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         if (formatted_type && isDateTime(removeNullable(removeLowCardinality(type))))
             return detail::ToStringMonotonicity::get(*formatted_type, left, right);

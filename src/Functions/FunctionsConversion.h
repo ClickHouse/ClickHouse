@@ -3990,7 +3990,7 @@ public:
         return name;
     }
 
-    const FunctionConvertSettings & getSettings() const { return settings; }
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
