@@ -446,6 +446,8 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 exemplars are not supported");
         if (element.samples().empty() && element.histograms().empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series must contain samples or histograms");
+        if (!element.samples().empty() && !element.histograms().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series cannot contain both samples and histograms");
         if (element.labels_refs_size() % 2 != 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
 

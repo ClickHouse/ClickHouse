@@ -483,16 +483,14 @@ def test_remote_write_v2_zstd():
 
 
 @pytest.mark.parametrize(
-    "case, include_float, separate_histogram_series",
+    "case, include_float, same_labels",
     [
         ("histogram_only", False, False),
-        ("separate_float_and_histogram_series", True, True),
-        ("samples_and_histograms_in_one_series", True, False),
+        ("separate_float_and_histogram_series", True, False),
+        ("same_labels_separate_series", True, True),
     ],
 )
-def test_remote_write_v2_native_histograms(
-    case, include_float, separate_histogram_series
-):
+def test_remote_write_v2_native_histograms(case, include_float, same_labels):
     start_time = 1724118350
     metric_name = f"rw2_{case}"
     protobuf = convert_time_series_to_write_v2_protobuf(
@@ -500,13 +498,14 @@ def test_remote_write_v2_native_histograms(
     )
     histogram_metric_name = metric_name
     histogram_series = protobuf.timeseries[0]
-    if separate_histogram_series:
-        histogram_metric_name = f"{metric_name}_histogram"
-        protobuf.symbols.append(histogram_metric_name)
+    if include_float:
+        if not same_labels:
+            histogram_metric_name = f"{metric_name}_histogram"
+            protobuf.symbols.append(histogram_metric_name)
         histogram_series = protobuf.timeseries.add(
             labels_refs=[
                 list(protobuf.symbols).index("__name__"),
-                len(protobuf.symbols) - 1,
+                list(protobuf.symbols).index(histogram_metric_name),
             ]
         )
 
@@ -607,6 +606,60 @@ def test_remote_write_v2_native_histograms(
             )
             == f"{histogram_metric_name}\thistogram\tseconds\tLatency histogram\n"
         )
+
+
+@pytest.mark.parametrize("with_valid_series", [False, True])
+def test_remote_write_v2_rejects_samples_and_histograms_in_same_series(
+    with_valid_series,
+):
+    start_time = 1724118360
+    suffix = "batch" if with_valid_series else "single"
+    valid_metric = f"rw2_mixed_valid_{suffix}"
+    mixed_metric = f"rw2_mixed_series_{suffix}"
+    series = []
+    if with_valid_series:
+        series.append(({"__name__": valid_metric}, {start_time: 1.0}))
+    series.append(({"__name__": mixed_metric}, {start_time: 2.0}))
+    protobuf = convert_time_series_to_write_v2_protobuf(series)
+    for item in protobuf.timeseries:
+        item.metadata.type = item.metadata.MetricType.Value("METRIC_TYPE_GAUGE")
+    protobuf.timeseries[-1].histograms.add(
+        count_int=1,
+        sum=1.0,
+        positive_spans=[write_v2_pb2.BucketSpan(offset=0, length=1)],
+        positive_deltas=[1],
+        timestamp=(start_time + 1) * 1000,
+    )
+
+    response = get_response_to_remote_write(
+        node.ip_address,
+        9093,
+        "/write",
+        protobuf,
+        content_type=WRITE_V2_CONTENT_TYPE,
+        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
+    )
+    assert response.status_code == requests.codes.bad_request
+    assert "cannot contain both samples and histograms" in response.text
+    assert_remote_write_v2_written_headers(response, 0, histograms_written=0)
+    assert (
+        node.query(
+            f"SELECT count() FROM prometheus WHERE metric_name IN ('{valid_metric}', '{mixed_metric}')"
+        )
+        == "0\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name IN ('{valid_metric}', '{mixed_metric}')"
+        )
+        == "0\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family IN ('{valid_metric}', '{mixed_metric}')"
+        )
+        == "0\n"
+    )
 
 
 def test_remote_write_v2_invalid_first_symbol():
