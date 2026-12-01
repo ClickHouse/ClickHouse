@@ -739,8 +739,9 @@ bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & conte
 
 /// The committing SELECT locks of one initial query, shared by all its reading steps and pipelines and by its secondary
 /// queries on this server. The query takes the locks of all queues it reads at once and never waits while it holds one,
-/// so queries cannot wait for each other in a cycle; a queue joining after the first lock (a secondary query discovering
-/// its table at execution time) is rejected, since taking it would wait while a lock is held.
+/// so queries cannot wait for each other in a cycle; a queue that joins while the query holds a live unit (a secondary
+/// query discovering its table at execution time) is rejected — its reader re-checks at acquisition time and takes it
+/// if the query has since released everything — since taking it then would wait while a lock is held.
 class StorageObjectStorageQueue::CommittingSelectLocks
 {
 public:
@@ -792,6 +793,15 @@ private:
     /// True while no committing SELECT holds a unit of `metadata`. Must be called under `mutex`.
     static bool isFree(const ObjectStorageQueueMetadata * metadata);
 
+    /// True while this query holds a unit of any of its locked queues. Must be called under `mutex`.
+    [[nodiscard]] bool holdsLiveUnit() const
+    {
+        for (size_t i = 0; i < num_locked; ++i)
+            if (queues[i].unit_live)
+                return true;
+        return false;
+    }
+
     /// Decrements the count of `metadata` in `locked_queues`, erasing it at zero. Must be called under `mutex`;
     /// the decrement cannot allocate, so it is safe to use as a rollback.
     static void decrementLocked(const ObjectStorageQueueMetadata * metadata);
@@ -808,8 +818,8 @@ private:
     /// (not annotated: the analysis does not see `std::unique_lock` needed for waiting).
     std::vector<Queue> queues;
     size_t num_locked = 0;
-    /// Queues that joined this query only after it had locked its first queue (a secondary query discovering its table at
-    /// execution time): taking them would wait while a lock is held, so their readers fail with a clear error instead.
+    /// Queues that joined while the query still held a live queue unit (a secondary query discovering its table at
+    /// execution time): their readers take them if the query has since released everything, or fail with a clear error.
     std::vector<Queue> rejected;
 };
 
@@ -2339,12 +2349,12 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
     if (std::ranges::find(locks->queues, metadata, &Queue::metadata) == locks->queues.end()
         && std::ranges::find(locks->rejected, metadata, &Queue::metadata) == locks->rejected.end())
     {
-        if (locks->num_locked != 0)
-        {
-            /// A secondary query (e.g. a loopback `remote`) discovers its table at execution time, after the query already
-            /// locked another queue; taking it would wait while a lock is held and opposite-order queries could deadlock.
+        /// A queue can only join via a secondary query that discovers its table at execution time. If the query still
+        /// holds a live unit of another queue, taking it would wait while a lock is held and opposite-order queries
+        /// could deadlock, so route it to `rejected` (its reader re-checks at acquisition time); with no unit held it
+        /// joins `queues`, and its later wait in `lock` can only happen while holding nothing.
+        if (locks->holdsLiveUnit())
             locks->rejected.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
-        }
         else
             locks->queues.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
     }
@@ -2426,15 +2436,25 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
         /// the queues of this lock set; then there is nothing to register or lock for this reader.
         if (queue_it == locks->queues.end())
         {
-            /// A queue that joined after the first lock is in `rejected` (not in `queues`): taking it would wait while
-            /// a lock is held, which opposite-order loopback queries could turn into a deadlock, so fail clearly.
-            if (std::ranges::find_if(locks->rejected, [&](const Queue & queue) { return queue.metadata.get() == &metadata; }) != locks->rejected.end())
-                throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
-                    "Cannot read {} (keeper path {}) with commit_on_select=1 in a loopback `remote` of a query that "
-                    "already locked another queue: the table was discovered only at execution time, and taking its "
-                    "lock then risks a deadlock; split the read into a separate query",
-                    storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
-            return reading;
+            /// A queue that joined while the query held a live unit is in `rejected` (not in `queues`). The rejection
+            /// only matters at acquisition time: if the query has since released everything, taking this queue cannot
+            /// wait while holding one, so promote it and read it; otherwise fail clearly (opposite-order loopback
+            /// queries would turn the wait into a deadlock).
+            auto rejected_it = std::ranges::find_if(locks->rejected, [&](const Queue & queue) { return queue.metadata.get() == &metadata; });
+            if (rejected_it != locks->rejected.end())
+            {
+                if (locks->holdsLiveUnit())
+                    throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                        "Cannot read {} (keeper path {}) with commit_on_select=1 in a loopback `remote` of a query that "
+                        "still holds another queue: taking its lock then risks a deadlock; split the read into a "
+                        "separate query",
+                        storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
+                locks->queues.push_back(std::move(*rejected_it));
+                locks->rejected.erase(rejected_it);
+                queue_it = std::ranges::find_if(locks->queues, [&](const Queue & queue) { return queue.metadata.get() == &metadata; });
+            }
+            else
+                return reading;
         }
         auto & queue = *queue_it;
         reading->queue_index = queue_it - locks->queues.begin();
