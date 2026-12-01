@@ -102,9 +102,30 @@ $CLIENT -q "
 mssql_new_log_lines main '^query: SELECT'
 errors "SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name != 'two' SETTINGS external_table_strict_query = 1"
 
+echo "--- A NULL that is read as a default value is not compared by the server, and a comparison is not checked for NULL by it"
+$CLIENT -q "
+    SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name = '' SETTINGS external_table_functions_use_nulls = 0;
+    SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name != 'two' AND id > 1 SETTINGS external_table_functions_use_nulls = 0;
+    CREATE TABLE mssql_not_nullable (id Int32, name String) ENGINE = MSSQL($SOURCE, 'numbers', $LOGIN) $OPTIONS;
+    SELECT count() FROM mssql_not_nullable WHERE name IS NOT NULL;
+    SELECT count() FROM mssql_not_nullable WHERE name IN ('', 'one');
+    DROP TABLE mssql_not_nullable;
+    SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE isNull(c_int > 3);
+    SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_int IS NULL;"
+mssql_new_log_lines main '^query: SELECT'
+
+echo "--- Local times close to a change of the offset of the time zone: an equality is not sent, a bound is sent moved by two days"
+$CLIENT -q "
+    SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-03-10 01:30:00' SETTINGS session_timezone = 'America/New_York';
+    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 < '2024-03-10 01:30:00' AND NOT (c_datetime2_7 < '2024-03-09 12:00:00') LIMIT 1 SETTINGS session_timezone = 'America/New_York';
+    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime >= '2024-11-01 00:00:00' AND c_smalldatetime > '2024-11-04 23:59:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';
+    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-06-10 01:30:00' OR c_datetime2_7 < '2024-03-07 01:30:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';"
+mssql_new_log_lines main '^query: SELECT'
+
 echo "--- Errors of the server"
 errors "
     SELECT count() FROM mssql($SOURCE, 'error_after_rows', $LOGIN, $OPTIONS);
+    SELECT * FROM mssql($SOURCE, 'error_without_message', $LOGIN, $OPTIONS);
     SELECT count() FROM mssql($SOURCE, 'no_such_table', $LOGIN, $OPTIONS);
     SELECT * FROM mssql($SOURCE, 'variant', $LOGIN, $OPTIONS);"
 

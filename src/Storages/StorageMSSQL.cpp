@@ -44,6 +44,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_mssql;
     extern const SettingsBool external_table_functions_use_nulls;
     extern const SettingsBool transform_null_in;
 }
@@ -66,6 +67,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -163,6 +165,34 @@ struct DateTimeLiteral
         return true;
     }
 
+    /// Moves the date by a number of days. Returns false if the year leaves the range from 1 to 9999.
+    bool addDays(Int64 delta)
+    {
+        /// Days from 0000-03-01 of the proleptic Gregorian calendar and back, by the algorithms of Howard Hinnant.
+        const Int64 shifted_year = month <= 2 ? year - 1 : year;
+        const Int64 era = shifted_year / 400;
+        const Int64 year_of_era = shifted_year - era * 400;
+        const Int64 day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+        const Int64 days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year + delta;
+        if (days < 0)
+            return false;
+
+        const Int64 new_era = days / 146097;
+        const Int64 new_day_of_era = days - new_era * 146097;
+        const Int64 new_year_of_era = (new_day_of_era - new_day_of_era / 1460 + new_day_of_era / 36524 - new_day_of_era / 146096) / 365;
+        const Int64 new_day_of_year = new_day_of_era - (365 * new_year_of_era + new_year_of_era / 4 - new_year_of_era / 100);
+        const Int64 month_index = (5 * new_day_of_year + 2) / 153;
+        const Int64 new_month = month_index < 10 ? month_index + 3 : month_index - 9;
+        const Int64 new_year = new_year_of_era + new_era * 400 + (new_month <= 2 ? 1 : 0);
+        if (new_year < 1 || new_year > 9999)
+            return false;
+
+        year = static_cast<int>(new_year);
+        month = static_cast<int>(new_month);
+        day = static_cast<int>(new_day_of_year - (153 * month_index + 2) / 5 + 1);
+        return true;
+    }
+
     /// The form that SQL Server reads the same way with any language and date format of the session.
     [[nodiscard]] String format() const
     {
@@ -172,6 +202,21 @@ struct DateTimeLiteral
         return res;
     }
 };
+
+/// The offsets of a time zone from UTC differ by less than this.
+constexpr Int64 TIME_ZONE_OFFSET_MARGIN_DAYS = 2;
+
+/// Whether the offset of the time zone from UTC is the same for two days before and after a local time.
+bool hasStableOffsetAround(const DateLUTImpl & time_zone, const DateTimeLiteral & value)
+{
+    const auto time = time_zone.makeDateTime(
+        static_cast<Int16>(value.year), static_cast<UInt8>(value.month), static_cast<UInt8>(value.day),
+        static_cast<UInt8>(value.hour), static_cast<UInt8>(value.minute), static_cast<UInt8>(value.second));
+
+    static constexpr Int64 window = TIME_ZONE_OFFSET_MARGIN_DAYS * 86400;
+    const auto offset = time_zone.timezoneOffset(time);
+    return time_zone.timezoneOffset(time - window) == offset && time_zone.timezoneOffset(time + window) == offset;
+}
 
 /** Decides whether a comparison of a column with a constant gives the same result in SQL Server and in ClickHouse,
   * so that it can be sent to SQL Server, and returns the constant in the form to send.
@@ -185,6 +230,11 @@ struct DateTimeLiteral
   * Strings are compared by SQL Server with the collation of the column, which usually ignores the case and the
   * trailing spaces. So only an equality is sent for them, and only where matching more rows is harmless:
   * ClickHouse applies its own comparison to the rows that it receives. `has_inexact_condition` is set then.
+  *
+  * A local time of SQL Server is read as a point in time in the time zone of the session. Where the offset of
+  * the time zone changes, some local times do not exist and some repeat, so the points in time are not compared
+  * like the local times. Close to such a change an equality is not sent, and a bound of a range is sent moved
+  * by two days to the side that matches more rows, with `has_inexact_condition` set.
   */
 std::optional<Field> convertLiteralForPushDown(
     const String & function, bool negated, const DataTypePtr & column_type, const MSSQL::TypeInfo & remote_type,
@@ -235,6 +285,18 @@ std::optional<Field> convertLiteralForPushDown(
         if (value.fraction.size() > max_fraction_digits || !is_exact(value))
             return {};
 
+        if (hasStableOffsetAround(DateLUT::instance(), value))
+            return Field(value.format());
+
+        /// Two points in time are in the order of their local times if these are more than two days apart.
+        if (!is_ordering)
+            return {};
+
+        const bool is_upper_bound = (function == "less" || function == "lessOrEquals") != negated;
+        if (!value.addDays(is_upper_bound ? TIME_ZONE_OFFSET_MARGIN_DAYS : -TIME_ZONE_OFFSET_MARGIN_DAYS) || !is_exact(value))
+            return {};
+
+        has_inexact_condition = true;
         return Field(value.format());
     };
 
@@ -352,34 +414,37 @@ std::optional<Field> convertLiteralForPushDown(
     }
 }
 
-/// The types of the columns of the remote table, asked from SQL Server when the first comparison needs them.
-class RemoteColumnTypes
+/// The columns of the remote table, asked from SQL Server when the first condition needs them.
+class RemoteColumns
 {
 public:
-    RemoteColumnTypes(MSSQL::ConnectionPoolPtr pool_, String table_name_)
+    RemoteColumns(MSSQL::ConnectionPoolPtr pool_, String table_name_)
         : pool(std::move(pool_)), table_name(std::move(table_name_))
     {
     }
 
-    const MSSQL::TypeInfo * tryGet(const String & column_name)
+    const MSSQL::ColumnInfo * tryGet(const String & column_name)
     {
         if (!loaded)
         {
             auto connection = pool->get();
             for (auto & column : connection->describe("SELECT TOP 0 * FROM " + table_name))
-                types.emplace(std::move(column.name), column.type);
+            {
+                String name = column.name;
+                columns.emplace(std::move(name), std::move(column));
+            }
             loaded = true;
         }
 
-        auto it = types.find(column_name);
-        return it == types.end() ? nullptr : &it->second;
+        auto it = columns.find(column_name);
+        return it == columns.end() ? nullptr : &it->second;
     }
 
 private:
     MSSQL::ConnectionPoolPtr pool;
     String table_name;
     bool loaded = false;
-    UnorderedMapWithMemoryTracking<String, MSSQL::TypeInfo> types;
+    UnorderedMapWithMemoryTracking<String, MSSQL::ColumnInfo> columns;
 };
 
 
@@ -446,16 +511,25 @@ public:
             if (limit && !filter_actions_dag)
                 transform_query_limit = limit;
 
-            RemoteColumnTypes remote_types(pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()));
+            RemoteColumns remote_columns(pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()));
             bool has_inexact_condition = false;
 
             auto literal_converter = [&](const String & function, bool negated, const NameAndTypePair & column, const Field & literal)
                 -> std::optional<Field>
             {
-                const auto * remote_type = remote_types.tryGet(column.name);
-                if (!remote_type)
+                const auto * remote_column = remote_columns.tryGet(column.name);
+                if (!remote_column)
                     return {};
-                return convertLiteralForPushDown(function, negated, column.type, *remote_type, literal, has_inexact_condition);
+
+                /// A `NULL` is read into a column that is not `Nullable` as the default value of its type,
+                /// which a condition may match, while no comparison of SQL Server matches a `NULL`.
+                if (remote_column->isNullable() && !removeLowCardinality(column.type)->isNullable())
+                    return {};
+
+                if (function == "isNull" || function == "isNotNull")
+                    return literal;
+
+                return convertLiteralForPushDown(function, negated, column.type, remote_column->type, literal, has_inexact_condition);
             };
 
             /// `LIKE` has other wildcards and follows the collation in SQL Server.
@@ -511,8 +585,9 @@ private:
 
 
 /** Inserts rows with the bulk load of SQL Server: the `INSERT BULK` statement followed by a stream of rows.
-  * All the blocks of an `INSERT` query make one stream, so the query is one statement for SQL Server:
-  * either all its rows are inserted, or none.
+  * All the blocks of an `INSERT` query make one stream, so the query is one statement for SQL Server,
+  * which inserts either all its rows or none. If the connection is lost before SQL Server confirms the statement,
+  * the outcome is not known.
   */
 class MSSQLSink final : public SinkToStorage
 {
@@ -942,6 +1017,10 @@ void registerStorageMSSQL(StorageFactory & factory)
 {
     factory.registerStorage("MSSQL", [](const StorageFactory::Arguments & args)
     {
+        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_mssql])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `MSSQL` table engine is experimental. Set the setting `enable_mssql` to enable it");
+
         /// The settings in the `SETTINGS` clause take precedence over those of a named collection.
         MSSQLSettings settings;
         auto configuration = StorageMSSQL::getConfiguration(
@@ -972,6 +1051,13 @@ The `MSSQL` engine allows `SELECT` and `INSERT` queries on data that is stored i
 
 ClickHouse connects to SQL Server itself, with its own implementation of the Tabular Data Stream protocol.
 Neither an ODBC driver nor `clickhouse-odbc-bridge` is needed. SQL Server 2012 and newer versions are supported.
+
+<Info>
+This is an experimental feature that may change in backwards-incompatible ways in future releases.
+Enable the `MSSQL` table engine and the `mssql` table function with the setting [enable_mssql](/reference/settings/session-settings/enable#enable_mssql):
+
+`SET enable_mssql = 1`.
+</Info>
 
 ## Creating a table {#creating-a-table}
 
@@ -1032,7 +1118,7 @@ Default value: `false`.
 
 ### `connect_timeout` {#connect-timeout}
 
-The timeout of connecting and logging in to SQL Server, in seconds.
+The timeout of connecting and logging in to SQL Server, in seconds. It is for all of it together: the attempts for every address of the host, the login, and a redirect of the server.
 
 Default value: `10`.
 
@@ -1112,6 +1198,8 @@ A condition of `WHERE` is sent to SQL Server only if it gives the same result th
 - The column has the ClickHouse type from the table above, or, for an integer, a wider one.
 - The constant is a value of the type of the column in SQL Server: an integer for an integer column; a date without a time for `date`; for `datetime2(s)`, `datetime` and `smalldatetime`, a time that the type can hold (not more fractional digits than `s`; a number of milliseconds that ends with 0, 3 or 7 for `datetime`, which counts in 1/300 of a second; whole minutes for `smalldatetime`).
 - A column of date and time has no time zone in its ClickHouse type, and the constant has no time zone of its own.
+- The values of `datetime2`, `datetime` and `smalldatetime` are local times, which ClickHouse reads as points in time in the time zone of the session. Within two days of a change of the offset of this time zone from UTC (a transition to or from daylight saving time), where some local times do not exist and some repeat, `=`, `!=` and `IN` for such a column are not sent, and `<`, `<=`, `>`, `>=` are sent with the constant moved by two days, so that SQL Server returns all the rows that the condition matches and some more. ClickHouse filters them out. With a time zone without such changes, like UTC, this never happens.
+- A column that is not [Nullable](/reference/data-types/nullable) in ClickHouse and allows `NULL` in SQL Server has no conditions sent, also not `IS NULL` and `IS NOT NULL`: its `NULL` values are read as the default value of the type, which a condition may match.
 - For `char`, `varchar`, `nchar` and `nvarchar` columns only `=` and `IN` are sent, and not under `NOT`. SQL Server compares strings with the collation of the column, which usually ignores the case and the trailing spaces, so it may return more rows than the condition matches in ClickHouse. ClickHouse filters them out.
 - `uniqueidentifier` columns are compared for equality only.
 
@@ -1135,7 +1223,9 @@ ClickHouse puts the query into `SELECT ... FROM (<query>) AS __subquery`, so it 
 
 ### Inserting data {#inserting-data}
 
-An `INSERT` uses the bulk load of SQL Server (`INSERT BULK`, the mechanism of `bcp`). All the rows of one `INSERT` query are one statement for SQL Server: either all of them are inserted, or none. The constraints are checked, the triggers are fired, and a `NULL` is inserted as `NULL`, like with an ordinary `INSERT`.
+An `INSERT` uses the bulk load of SQL Server (`INSERT BULK`, the mechanism of `bcp`). All the rows of one `INSERT` query are one statement for SQL Server, which inserts either all of them or none. The constraints are checked, the triggers are fired, and a `NULL` is inserted as `NULL`, like with an ordinary `INSERT`.
+
+If the connection is lost after all the rows are sent and before SQL Server confirms the statement, the `INSERT` query fails with a network error, and ClickHouse does not know whether the rows are inserted. Repeating the query may then insert them the second time, unless a unique key of the table in SQL Server prevents it.
 
 A value is sent as a value of the SQL Server type that corresponds to its ClickHouse type, and SQL Server converts it to the type of the column of its table with its own rules, like in an ordinary `INSERT`. A number or a time with more digits than the column has is rounded. A number out of range, a string that is longer than the column, and a string that is not a number for a numeric column are errors.
 

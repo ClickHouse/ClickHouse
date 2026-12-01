@@ -24,6 +24,8 @@ class IAST;
   *
   * `function` is the comparison: `equals`, `notEquals`, `less`, `greater`, `lessOrEquals`, `greaterOrEquals`,
   * `in` or `notIn`; for the last two the converter is called for every element of the set.
+  * It is also called for `isNull` and `isNotNull` of a column, with a `NULL` constant: a `NULL` of the external
+  * database may be read into the column as another value.
   * `negated` tells that the comparison is under an odd number of `NOT`, where a remote comparison that matches
   * more rows than the one of ClickHouse turns into one that matches fewer.
   *
@@ -50,8 +52,8 @@ using ExternalDatabaseLiteralConverter = std::function<std::optional<Field>(
   * the syntax of its dialect (`TOP`, `FETCH FIRST ... ROWS ONLY`).
   *
   * If `literal_converter` is passed, the only comparisons that are pushed down are those of a column with
-  * a constant that the converter accepts (see `ExternalDatabaseLiteralConverter`), together with `IS NULL`,
-  * `IS NOT NULL` and the logical operators over them. The text of a constant of a date and time type with an
+  * a constant that the converter accepts (see `ExternalDatabaseLiteralConverter`), together with `IS NULL`
+  * and `IS NOT NULL` of a column that it accepts, and the logical operators over them. The text of a constant of a date and time type with an
   * explicit time zone is then the local time of the time zone of the session and not of its own one, the way
   * the converter gets every other constant of these types (without the analyzer, such a constant expression
   * is not replaced with its value at all, so its condition is not pushed down).

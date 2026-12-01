@@ -13,7 +13,7 @@ if is_arm():
     pytestmark = pytest.mark.skip(reason="There is no SQL Server for ARM")
 
 cluster = ClickHouseCluster(__file__)
-node = cluster.add_instance("node", with_mssql=True)
+node = cluster.add_instance("node", user_configs=["configs/users.xml"], with_mssql=True)
 
 DATABASE = "clickhouse_test"
 UTC = {"session_timezone": "UTC"}
@@ -169,7 +169,11 @@ def test_conditions(started_cluster):
         (2, N'TWO', 'TWO', '2024-01-02T00:00:00.003', '2024-01-02 00:00:00.003', '2024-01-02', 2.20, 0, 'ffffffff-ffff-ffff-ffff-ffffffffffff'),
         (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
         (4, N'four  ', 'four  ', '2024-01-04T12:00:00.997', '2024-01-04 12:00:00.997', '2024-01-04', 4.40, 1, '10000000-0000-0000-0000-000000000000'),
-        (5, N'fünf', 'f?nf', '2024-01-05T23:59:59', '2024-01-05 23:59:59', '2024-01-05', 5.50, 0, '00000000-0000-0000-0000-0000000000ff')
+        (5, N'fünf', 'f?nf', '2024-01-05T23:59:59', '2024-01-05 23:59:59', '2024-01-05', 5.50, 0, '00000000-0000-0000-0000-0000000000ff'),
+        (6, N'before', 'before', '2024-03-10T01:30:00', '2024-03-10 01:30:00', '2024-03-10', 0, 0, NULL),
+        (7, N'skipped', 'skipped', '2024-03-10T02:30:00', '2024-03-10 02:30:00', '2024-03-10', 0, 0, NULL),
+        (8, N'after', 'after', '2024-03-10T03:30:00', '2024-03-10 03:30:00', '2024-03-10', 0, 0, NULL),
+        (9, N'repeated', 'repeated', '2024-11-03T01:30:00', '2024-11-03 01:30:00', '2024-11-03', 0, 0, NULL)
         """
     )
 
@@ -188,15 +192,47 @@ def test_conditions(started_cluster):
         "amount = 2.2", "amount >= 2.20", "amount < 4.4::Decimal(18, 2)", "amount IN (1.1, 5.5)", "amount > 3",
         "flag", "flag = 1", "NOT flag", "flag != true",
         "g = '00000000-0000-0000-0000-0000000000FF'", "g != 'ffffffff-ffff-ffff-ffff-ffffffffffff'", "g > '00000000-0000-0000-0000-000000000002'",
+        # The rows 6 to 9 have local times around the changes of the offset of the time zone of New York: in March
+        # the times from 02:00 to 03:00 are skipped (ClickHouse reads them as other points in time), in November
+        # the times from 01:00 to 02:00 repeat. A point in time is not compared like a local time there.
+        "updated = '2024-03-10 01:30:00'", "updated = '2024-03-10 03:30:00'", "updated != '2024-03-10 01:30:00'",
+        "updated IN ('2024-03-10 01:30:00', '2024-01-01 00:00:00')", "updated < '2024-03-10 01:45:00'", "updated <= '2024-03-10 01:30:00'",
+        "updated >= '2024-03-10 03:00:00'", "updated > '2024-03-10 01:30:00'", "NOT (updated < '2024-03-10 01:45:00')",
+        "updated > '2024-03-08 12:00:00' AND updated < '2024-03-12 12:00:00'", "updated < '2024-03-09 02:30:00' OR updated > '2024-03-11 02:30:00'",
+        "updated = '2024-11-03 01:30:00'", "updated > '2024-11-03 01:00:00'", "updated <= '2024-11-03 01:30:00'", "updated < '2024-11-03 02:00:00'",
+        "created = '2024-03-10 01:30:00'", "created < '2024-03-10 03:00:00'", "created >= '2024-11-03 01:30:00'",
+        # A `NULL` is read as the default value of the type if the column is not `Nullable`: the row 3 matches then.
+        "amount = 0", "amount < 1", "amount != 0", "name = ''", "name IN ('', 'one')", "name IS NULL", "name IS NOT NULL", "code = ''",
+        "d = '1970-01-01'", "d < '2024-01-02'", "updated = '1970-01-01 00:00:00'", "updated < '2024-01-02 00:00:00'",
+        "g = '00000000-0000-0000-0000-000000000000'", "flag = 0", "isNull(amount > 3)", "isNotNull(name = 'one')", "id = 3 AND amount = 0",
     ]
 
     table = mssql("'conditions'")
     query = mssql("query('SELECT * FROM dbo.conditions')")
     for condition in conditions:
-        for settings in (UTC, {"session_timezone": "America/New_York"}):
-            sent = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {table} WHERE {condition} ORDER BY id)", settings=settings)
-            local = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {query} WHERE {condition} ORDER BY id)", settings=settings)
-            assert sent == local, f"{condition} with {settings}"
+        for time_zone in ("UTC", "America/New_York"):
+            for use_nulls in (1, 0):
+                settings = {"session_timezone": time_zone, "external_table_functions_use_nulls": use_nulls}
+                sent = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {table} WHERE {condition} ORDER BY id)", settings=settings)
+                local = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {query} WHERE {condition} ORDER BY id)", settings=settings)
+                assert sent == local, f"{condition} with {settings}"
+
+    # The same with a table whose columns are not `Nullable`, whatever the setting is.
+    node.query("DROP TABLE IF EXISTS conditions_not_nullable")
+    node.query(
+        f"""
+        CREATE TABLE conditions_not_nullable (id Int32, name String, updated DateTime64(3), amount Decimal(18, 2), flag Bool)
+        ENGINE = MSSQL('{cluster.mssql_host}:{cluster.mssql_internal_port}', '{DATABASE}', 'conditions', '{mssql_user}', '{mssql_pass}')
+        SETTINGS trust_server_certificate = 1
+        """
+    )
+    for condition, expected in [
+        ("amount = 0", "[3,6,7,8,9]"), ("name = ''", "[3]"), ("name IS NOT NULL", "[1,2,3,4,5,6,7,8,9]"),
+        ("NOT flag AND amount < 3", "[2,3,6,7,8,9]"), ("updated = '1970-01-01 00:00:00'", "[3]"),
+    ]:
+        result = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM conditions_not_nullable WHERE {condition} ORDER BY id)", settings=UTC)
+        assert result.strip() == expected, condition
+    node.query("DROP TABLE conditions_not_nullable")
 
 
 def test_insert(started_cluster):

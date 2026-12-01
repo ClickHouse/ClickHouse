@@ -73,6 +73,13 @@ errors "
     SELECT count() FROM mssql('127.0.0.1:$MAIN_PORT', 'no_such_database', 'numbers', $LOGIN, $OPTIONS);
     SELECT count() FROM mssql($MAIN, '$(printf 'u%.0s' {1..129})', '', $OPTIONS);"
 
+echo "--- The names are limited to 128 characters, not bytes: units of UTF-16, of which a character outside of the basic plane is two"
+errors "
+    SELECT count() FROM mssql($MAIN, repeat('é', 128), 'wrong', $OPTIONS);
+    SELECT count() FROM mssql($MAIN, repeat('é', 129), 'wrong', $OPTIONS);
+    SELECT count() FROM mssql($MAIN, repeat('😀', 64), 'wrong', $OPTIONS);
+    SELECT count() FROM mssql($MAIN, repeat('😀', 65), 'wrong', $OPTIONS);"
+
 echo "--- A small packet size chosen by the server"
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(length(payload)) FROM mssql('127.0.0.1:$SMALL_PACKETS_PORT', 'testdb', 'big', $LOGIN, $OPTIONS);

@@ -83,6 +83,7 @@ namespace DoneStatus
     constexpr UInt16 ERROR = 0x0002;
     constexpr UInt16 COUNT = 0x0010;
     constexpr UInt16 ATTENTION = 0x0020;
+    constexpr UInt16 SERVER_ERROR = 0x0100;
 }
 
 namespace EnvChange

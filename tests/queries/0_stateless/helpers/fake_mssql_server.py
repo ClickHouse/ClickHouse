@@ -537,6 +537,10 @@ def add_hostile_tables():
     TABLES["hostile_precision"] = Table(
         [], [], raw_response=bytes([0x81]) + struct.pack("<HIH", 1, 0, 0) + bytes([0x6A, 17, 77, 0]) + b_varchar("v")
     )
+    # Not hostile, but rare: a statement that fails without a message, which only the status of its completion tells.
+    TABLES["error_without_message"] = Table(
+        TABLES["numbers"].columns, [], raw_response=token_metadata(TABLES["numbers"].columns) + token_done(0x02)
+    )
     # A packet whose size is less than the size of its header.
     TABLES["hostile_packet"] = Table([], [], raw_response=None)
 

@@ -831,6 +831,26 @@ bool isCompatible(
             && !convertLiteralsOfComparison(*function, available_columns, negated, literal_converter))
             return false;
 
+        if (name == "isNull" || name == "isNotNull")
+        {
+            /// Transact-SQL has no value for the result of a comparison, so `IS NULL` is only about a column there.
+            /// A caller with a converter decides about the column too: it may read a `NULL` as another value.
+            if (literal_converter || literal_escaping_style == LiteralEscapingStyle::MSSQL)
+            {
+                const auto & is_null_arguments = function->arguments->children;
+                const auto * identifier = is_null_arguments.size() == 1 ? is_null_arguments[0]->as<ASTIdentifier>() : nullptr;
+                if (!identifier)
+                    return false;
+
+                if (literal_converter)
+                {
+                    const auto column = std::ranges::find(available_columns, identifier->name(), &NameAndTypePair::name);
+                    if (column == available_columns.end() || !literal_converter(name, negated, *column, Field()))
+                        return false;
+                }
+            }
+        }
+
         const bool arguments_negated = name == "not" ? !negated : negated;
 
         auto & arguments = function->arguments->children;

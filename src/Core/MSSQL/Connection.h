@@ -75,6 +75,7 @@ public:
     Connection & operator=(const Connection &) = delete;
 
     /// Connects and logs in, unless it is already connected. Follows a redirect of the server (Azure SQL) once.
+    /// All of it has to fit into `connect_timeout`: the attempts for every address of the host, the login, the redirect.
     void connect();
     void disconnect();
 
@@ -167,7 +168,8 @@ private:
         UInt16 port = 0;
     };
 
-    void connectTo(const String & host, UInt16 port);
+    /// `watch` counts the time of the whole `connect`, which `connect_timeout` limits.
+    void connectTo(const String & host, UInt16 port, const Stopwatch & watch);
     void sendPreLogin();
     UInt8 receivePreLogin();
     void startTLS(const String & host);

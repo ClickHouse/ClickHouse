@@ -18,6 +18,11 @@ reported the error 18456 (MSSQL_ERROR)
 reported the error 18456 (MSSQL_ERROR)
 reported the error 4060 (MSSQL_ERROR)
 (BAD_ARGUMENTS)
+--- The names are limited to 128 characters, not bytes: units of UTF-16, of which a character outside of the basic plane is two
+reported the error 18456 (MSSQL_ERROR)
+(BAD_ARGUMENTS)
+reported the error 18456 (MSSQL_ERROR)
+(BAD_ARGUMENTS)
 --- A small packet size chosen by the server
 1000	227690
 bulk load into sink: 10 rows

@@ -4,6 +4,9 @@
 # they start fake SQL Servers (helpers/fake_mssql_server.py), which listen on 127.0.0.1.
 # Source it after shell_config.sh.
 
+# The table engine and the table function are experimental.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_mssql 1"
+
 MSSQL_TEST_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 MSSQL_SERVER_PIDS=()
 MSSQL_PORT=0

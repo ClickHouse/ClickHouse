@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -13,6 +14,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool enable_mssql;
+}
+
 namespace MSSQLSetting
 {
     extern const MSSQLSettingsBool keep_identity;
@@ -22,6 +28,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -82,6 +89,10 @@ ColumnsDescription TableFunctionMSSQL::getActualTableStructure(ContextPtr contex
 
 void TableFunctionMSSQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
+    if (!context->getSettingsRef()[Setting::enable_mssql])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `mssql` table function is experimental. Set the setting `enable_mssql` to enable it");
+
     const auto & func_args = ast_function->as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function `mssql` must have arguments");
@@ -121,6 +132,13 @@ void registerTableFunctionMSSQL(TableFunctionFactory & factory)
 Allows `SELECT` and `INSERT` queries on data that is stored in Microsoft SQL Server or Azure SQL.
 
 ClickHouse connects to SQL Server itself, with its own implementation of the Tabular Data Stream protocol: neither an ODBC driver nor `clickhouse-odbc-bridge` is needed.
+
+<Info>
+This is an experimental feature that may change in backwards-incompatible ways in future releases.
+Enable the `mssql` table function and the `MSSQL` table engine with the setting [enable_mssql](/reference/settings/session-settings/enable#enable_mssql):
+
+`SET enable_mssql = 1`.
+</Info>
 
 ## Syntax {#syntax}
 

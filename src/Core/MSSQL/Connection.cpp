@@ -39,6 +39,7 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int OPENSSL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
+    extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
@@ -66,6 +67,26 @@ constexpr size_t MAX_LOGGED_SERVER_MESSAGE_SIZE = 1000;
 
 /// A name of a host is at most 253 characters.
 constexpr size_t MAX_HOST_NAME_SIZE = 255;
+
+/// The size of the longest prefix of a UTF-8 string that is at most `max_units` units of UTF-16
+/// and does not end inside a character. The fields of the login request are limited in these units.
+size_t getPrefixSizeInUTF16Units(std::string_view text, size_t max_units)
+{
+    size_t units = 0;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        const UInt8 byte = static_cast<UInt8>(text[pos]);
+        const size_t length = byte < 0x80 ? 1 : (byte < 0xE0 ? 2 : (byte < 0xF0 ? 3 : 4));
+        /// A character outside of the Basic Multilingual Plane is a pair of units.
+        const size_t character_units = length == 4 ? 2 : 1;
+        if (units + character_units > max_units)
+            break;
+        units += character_units;
+        pos += length;
+    }
+    return std::min(pos, text.size());
+}
 
 String truncateForLog(const String & text)
 {
@@ -314,8 +335,9 @@ Connection::Connection(ConnectionParameters parameters_, HostChecker host_checke
     , host_checker(std::move(host_checker_))
     , log(getLogger("MSSQLConnection"))
 {
-    if (parameters.user.size() > MAX_LOGIN_NAME_LENGTH || parameters.password.size() > MAX_LOGIN_NAME_LENGTH
-        || parameters.database.size() > MAX_LOGIN_NAME_LENGTH)
+    auto is_too_long = [](const String & value) { return getPrefixSizeInUTF16Units(value, MAX_LOGIN_NAME_LENGTH) < value.size(); };
+
+    if (is_too_long(parameters.user) || is_too_long(parameters.password) || is_too_long(parameters.database))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The user name, the password and the database name for SQL Server cannot be longer than {} characters", MAX_LOGIN_NAME_LENGTH);
 }
@@ -345,6 +367,8 @@ void Connection::connect()
     String host = parameters.host;
     UInt16 port = parameters.port;
 
+    const Stopwatch watch;
+
     for (size_t redirects = 0;; ++redirects)
     {
         /// An empty name would switch off the check of the name in the certificate of the server.
@@ -356,7 +380,7 @@ void Connection::connect()
 
         try
         {
-            connectTo(host, port);
+            connectTo(host, port, watch);
         }
         catch (...)
         {
@@ -381,7 +405,7 @@ void Connection::connect()
     }
 }
 
-void Connection::connectTo(const String & host, UInt16 port)
+void Connection::connectTo(const String & host, UInt16 port, const Stopwatch & watch)
 {
     {
         std::lock_guard lock(socket_mutex);
@@ -389,15 +413,27 @@ void Connection::connectTo(const String & host, UInt16 port)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
     }
 
+    /// What is left of the time for the whole connection: the addresses and a redirect share it.
+    auto get_remaining_time = [&]
+    {
+        const Poco::Timespan::TimeDiff remaining
+            = parameters.connect_timeout.totalMicroseconds() - static_cast<Poco::Timespan::TimeDiff>(watch.elapsedMicroseconds());
+        if (remaining <= 0)
+            throw NetException(ErrorCodes::SOCKET_TIMEOUT,
+                "Timeout exceeded while connecting to SQL Server at {}:{} ({} seconds)", host, port, parameters.connect_timeout.totalSeconds());
+        return Poco::Timespan(remaining);
+    };
+
     const auto addresses = DNSResolver::instance().resolveAddressList(host, port);
 
     Poco::Net::StreamSocket new_socket;
     for (size_t i = 0; i < addresses.size(); ++i)
     {
+        const Poco::Timespan timeout = get_remaining_time();
         try
         {
             new_socket = Poco::Net::StreamSocket();
-            new_socket.connect(addresses[i], parameters.connect_timeout);
+            new_socket.connect(addresses[i], timeout);
             break;
         }
         catch (const Poco::Exception & e)
@@ -424,9 +460,9 @@ void Connection::connectTo(const String & host, UInt16 port)
     socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
     socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
 
-    /// The whole login has to fit into the timeout of the connection, also if the server
+    /// The whole login has to fit into what is left of the timeout of the connection, also if the server
     /// keeps sending something: a timeout of the socket alone limits only the silence.
-    socket_in->setHandshakeTimeout(static_cast<size_t>(parameters.connect_timeout.totalMilliseconds()));
+    socket_in->setHandshakeTimeout(std::max<size_t>(1, static_cast<size_t>(get_remaining_time().totalMilliseconds())));
 
     in = std::make_unique<MessageReadBuffer>(*this);
     out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
@@ -851,13 +887,12 @@ void Connection::sendLogin(const String & host)
         writeBinaryLittleEndian(static_cast<UInt16>(0), offsets);
     };
 
+    /// These two are for information only: a name that is too long is cut.
     String client_host_name = getFQDNOrHostName();
-    if (client_host_name.size() > MAX_LOGIN_NAME_LENGTH)
-        client_host_name.resize(MAX_LOGIN_NAME_LENGTH);
+    client_host_name.resize(getPrefixSizeInUTF16Units(client_host_name, MAX_LOGIN_NAME_LENGTH));
 
     String server_name = host;
-    if (server_name.size() > MAX_LOGIN_NAME_LENGTH)
-        server_name.resize(MAX_LOGIN_NAME_LENGTH);
+    server_name.resize(getPrefixSizeInUTF16Units(server_name, MAX_LOGIN_NAME_LENGTH));
 
     add_string(client_host_name);
     add_string(parameters.user);
@@ -1148,6 +1183,14 @@ void Connection::readDone(UInt8)
 
     if (status & DoneStatus::COUNT)
         last_row_count = row_count;
+
+    /// A statement may fail without a message about the reason.
+    if ((status & (DoneStatus::ERROR | DoneStatus::SERVER_ERROR)) && !pending_error)
+    {
+        ServerError error;
+        error.message = "The statement failed, and SQL Server sent no message about the reason";
+        pending_error = std::move(error);
+    }
 }
 
 void Connection::readServerMessage(bool is_error)
