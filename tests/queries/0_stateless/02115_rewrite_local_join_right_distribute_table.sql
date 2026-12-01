@@ -1,5 +1,8 @@
 -- Tags: global, no-parallel, no-random-detach
 -- no-random-detach: test uses Distributed tables with local tables
+-- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
+SET force_primary_key_reverse_order = 0;
+
 CREATE DATABASE IF NOT EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 

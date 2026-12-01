@@ -3,6 +3,8 @@
 -- implicit time zone of a `DateTime` / `DateTime64` column is resolved when the table is attached.
 -- A random `DETACH`/`ATTACH` re-resolves it in another context, which changes what the stored
 -- values mean whenever that context's time zone differs from the one the test set.
+-- Disable force_primary_key_reverse_order: Test checks granule counts of primary key analysis, which depend on the physical layout of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 -- Regression test for https://github.com/ClickHouse/ClickHouse/issues/119173 on plain MergeTree.
 --

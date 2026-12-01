@@ -2529,6 +2529,7 @@ void InterpreterSystemQuery::waitQueryRunner()
 
 void InterpreterSystemQuery::restartDisk(const String & disk_name)
 {
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::restartDisk");
     getContext()->checkAccess(AccessType::SYSTEM_RESTART_DISK);
 
     auto disk = getContext()->getDisk(disk_name);

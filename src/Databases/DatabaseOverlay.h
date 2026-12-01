@@ -65,6 +65,8 @@ public:
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
+    VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
+
     bool empty() const override;
 
     void shutdown() override;
@@ -140,6 +142,7 @@ public:
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
+    VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
     ASTPtr getCreateTableQueryImpl(const String & table_name, ContextPtr context, bool throw_on_error) const override;
 
     bool shouldBeEmptyOnDetach() const override { return false; }
@@ -158,9 +161,6 @@ protected:
     ASTPtr getCreateDatabaseQueryImpl() const override TSA_REQUIRES(mutex);
 
 private:
-    /// Whether the caller can see the table of the source database, i.e. has `SHOW_TABLES` on it.
-    static bool isSourceTableVisible(const String & source, const String & table_name, const ContextPtr & context);
-
     /// The name of the first source database that has the table visible to the caller, or an empty string.
     String findSourceDatabase(const String & table_name, ContextPtr context) const;
 

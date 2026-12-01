@@ -1,6 +1,8 @@
 -- Tags: no-random-detach, no-flaky-check, long, no-msan
 -- no-random-detach: long test, DETACH/ATTACH adds too much overhead
 -- no-flaky-check: long test consistently runs too long in the flaky check (which reruns each test many times)
+-- Disable force_primary_key_reverse_order: tests join with nested types on MergeTree, output depends on key direction
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS ta;
 DROP TABLE IF EXISTS tb;
@@ -38,7 +40,6 @@ INSERT INTO nnnb VALUES (1, [[([([(1,'d')],'d')], 's')]], ['s']);
 SET join_algorithm = 'hash';
 
 {% for join_use_nulls in [0, 1] -%}
-
 SET join_use_nulls = {{ join_use_nulls }};
 
 SELECT t FROM (SELECT [(1, 'a')] :: Nested(t UInt32, s String) AS t) AS na, (SELECT [(1, 'a')] :: Nested(t Int32, s String) AS t) AS t;

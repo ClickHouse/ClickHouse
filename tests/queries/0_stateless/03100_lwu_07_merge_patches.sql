@@ -1,5 +1,7 @@
 -- Tags: no-random-detach
 -- no-random-detach: test checks system.parts
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_lightweight SYNC;
 SET enable_lightweight_update = 1;

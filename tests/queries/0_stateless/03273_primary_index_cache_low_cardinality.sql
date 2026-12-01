@@ -1,6 +1,8 @@
 -- Tags: no-parallel, no-random-detach
 -- no-random-detach: the internal `ATTACH` before the reload query prewarms the primary index cache again,
 -- so the query finds the index in the cache and its `LoadedPrimaryIndex*` profile events are zero.
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
 
 SET parallel_replicas_local_plan = 1;
 
