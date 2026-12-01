@@ -452,7 +452,7 @@ possible_properties = {
     "max_prefixes_deserialization_thread_pool_free_size": threshold_generator(
         0.2, 0.2, 0, 1000
     ),
-    "max_prefixes_deserialization_thread_pool_size": threads_lambda,
+    "max_prefixes_deserialization_thread_pool_size": no_zero_threads_lambda,
     # 0 disables ReaderExecutor connection reuse
     "max_remote_read_connections": threshold_generator(0.2, 0.2, 0, 1000),
     "max_remote_read_network_bandwidth_for_server": threshold_generator(
@@ -715,7 +715,6 @@ possible_properties = {
     "use_separate_cache_arena": true_false_lambda,
     "use_shared_merge_tree_log_pipeline": true_false_lambda,  # Cloud setting
     "user_profile_events_per_cpu": true_false_lambda,
-    "validate_tcp_client_information": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
