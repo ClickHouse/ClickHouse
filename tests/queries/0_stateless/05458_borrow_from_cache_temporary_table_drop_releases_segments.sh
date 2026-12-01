@@ -38,7 +38,10 @@ SETTINGS disk = disk(
     object_storage_type = 'borrow_from_cache',
     metadata_type = 'memory',
     cache_name = '${cache_name}',
-    name = '${disk_name}'
+    name = '${disk_name}',
+    -- The test config sets \`disk_transaction_wait_for_blob_removal\` to false, and then the blobs (and their
+    -- cache segments) are removed asynchronously after the transaction. Wait for the removal to check the count.
+    wait_for_blob_removal = 1
 );
 
 -- The borrowed \`MergeTree\` table keeps a few files of its own on the disk, so compare with this baseline.
