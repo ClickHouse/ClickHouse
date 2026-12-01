@@ -26,9 +26,15 @@ namespace DB
 /// the query tree is not available and normalizing such text cannot cause harm on its own, e.g. for a hash that also
 /// mixes in each node's type and each constant's value, which keep two such names apart regardless.
 ///
-/// `qualifier` replaces `__tableN` (pass a table alias to name the column as that table's).
+/// `qualifier` replaces `__tableN` (pass a table alias to name the column as that table's); a `__tableN` in
+/// `kept_qualifiers` is left as written.
 String normalizeGeneratedTableQualifiers(
-    const String & name, const std::unordered_set<String> * genuine_tails = nullptr, std::string_view qualifier = "__table");
+    const String & name, const std::unordered_set<String> * genuine_tails = nullptr, std::string_view qualifier = "__table",
+    const std::unordered_set<String> * kept_qualifiers = nullptr);
+
+/// Insert the `__tableN` of every genuine qualifier of `name` (see above) into `qualifiers`.
+void collectGeneratedTableQualifiers(
+    const String & name, const std::unordered_set<String> & genuine_tails, std::unordered_set<String> & qualifiers);
 
 /// Write a column name that a query plan step carries into a build-independent cache key.
 ///

@@ -33,6 +33,7 @@ SELECT * FROM (SELECT * FROM (SELECT id, b, count() OVER () AS c FROM t_m)) ORDE
 SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY id) AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table1.y` -> `__table1.y` + id, [1])) AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table999.id` -> `__table999.id` + id, [1])) AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table5.id` -> `__table5.id` + id, [1])) AS c, row_number() OVER (ORDER BY arrayMap(`__table6.id` -> `__table6.id` + id, [1]) DESC) AS d FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b + 1 AS y, sum(id) OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b FROM t_m ORDER BY id) ORDER BY id;
 SELECT * FROM (SELECT id, b FROM t_m ORDER BY id LIMIT 1 BY id) ORDER BY id;

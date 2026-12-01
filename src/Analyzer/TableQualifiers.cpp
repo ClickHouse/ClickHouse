@@ -30,9 +30,10 @@ size_t skipQuotedSpan(const String & name, size_t at)
     return name.size();
 }
 
-}
-
-String normalizeGeneratedTableQualifiers(const String & name, const std::unordered_set<String> * genuine_tails, std::string_view qualifier)
+/// Copy `name`, letting `append_qualifier(result, generated)` write each genuine `__table<digits>` qualifier.
+template <typename AppendQualifier>
+String rewriteGeneratedTableQualifiers(
+    const String & name, const std::unordered_set<String> * genuine_tails, AppendQualifier && append_qualifier)
 {
     static constexpr std::string_view prefix = "__table";
     String result;
@@ -73,8 +74,7 @@ String normalizeGeneratedTableQualifiers(const String & name, const std::unorder
                     && (!genuine_tails || genuine_tails->contains(name.substr(tail_begin, tail_end - tail_begin)));
                 if (tail_is_genuine)
                 {
-                    /// Genuine qualifier `__table<digits>.<tail>`: replace `__table<digits>` with `qualifier`.
-                    result.append(qualifier);
+                    append_qualifier(result, std::string_view(name).substr(pos, digit_end - pos));
                     result.push_back('.');
                     pos = digit_end + 1;
                     continue;
@@ -85,6 +85,27 @@ String normalizeGeneratedTableQualifiers(const String & name, const std::unorder
         ++pos;
     }
     return result;
+}
+
+}
+
+String normalizeGeneratedTableQualifiers(
+    const String & name, const std::unordered_set<String> * genuine_tails, std::string_view qualifier,
+    const std::unordered_set<String> * kept_qualifiers)
+{
+    return rewriteGeneratedTableQualifiers(name, genuine_tails, [&](String & result, std::string_view generated)
+    {
+        if (kept_qualifiers && kept_qualifiers->contains(String(generated)))
+            result.append(generated);
+        else
+            result.append(qualifier);
+    });
+}
+
+void collectGeneratedTableQualifiers(
+    const String & name, const std::unordered_set<String> & genuine_tails, std::unordered_set<String> & qualifiers)
+{
+    rewriteGeneratedTableQualifiers(name, &genuine_tails, [&](String &, std::string_view generated) { qualifiers.emplace(generated); });
 }
 
 

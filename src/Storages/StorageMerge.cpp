@@ -3075,15 +3075,10 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & column_name : column_names_read)
             genuine_tails.insert(backQuoteIfNeed(column_name));
 
-        /// User text is the same in the header, so names are matched with qualifier numbers erased on both sides; nullptr = shared key.
-        std::unordered_map<String, const String *> header_name_by_normalized;
+        /// User text that looks like a qualifier reads the same in the header, so a `__tableN` the header uses is kept.
+        std::unordered_set<String> header_qualifiers;
         for (const auto & column : header)
-        {
-            auto [it, inserted] = header_name_by_normalized.emplace(
-                normalizeGeneratedTableQualifiers(column.name, &genuine_tails), &column.name);
-            if (!inserted)
-                it->second = nullptr;
-        }
+            collectGeneratedTableQualifiers(column.name, genuine_tails, header_qualifiers);
 
         bool requalified = false;
         for (auto & output : requalify_dag.getOutputs())
@@ -3092,13 +3087,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (header.has(output->result_name))
                 continue;
 
-            String requalified_name;
-            auto header_it = header_name_by_normalized.find(normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails));
-            if (header_it != header_name_by_normalized.end() && header_it->second)
-                requalified_name = *header_it->second;
-            else /// No unique header counterpart, e.g. a subcolumn's parent.
-                requalified_name = normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails, qualifier);
-
+            auto requalified_name = normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails, qualifier, &header_qualifiers);
             if (!names.insert(requalified_name).second) /// Unchanged, or it would collide with another column.
                 continue;
 
