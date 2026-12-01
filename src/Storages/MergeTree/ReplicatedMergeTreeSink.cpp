@@ -870,9 +870,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         log_entry.quorum = getQuorumSize(total_replicas_count);
         log_entry.new_part_format = part->getFormat();
 
-        if (!is_async_insert && !deduplication_hashes.empty() && deduplicate)
+        /// An async part has one id per squashed insert; only a failed quorum reads them.
+        if (!deduplication_hashes.empty() && deduplicate && (!is_async_insert || log_entry.quorum))
         {
-            chassert(deduplication_hashes.size() == 1);
+            chassert(is_async_insert || deduplication_hashes.size() == 1);
             log_entry.deduplication_block_ids = deduplication_block_ids;
         }
 

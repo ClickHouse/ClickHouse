@@ -358,6 +358,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/promql_compliance_job.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_comment_hook.py",
             "./tests/integration/",
+            # The gRPC tests import these through symlinks.
+            "./utils/grpc-client/pb2",
             "./ci/docker/integration",
             "./ci/jobs/scripts/docker_in_docker.sh",
             "./ci/jobs/scripts/prefetch-integration-test-images",
@@ -1585,6 +1587,8 @@ class JobConfigs:
                 # upgrade_runner.sh symlinks and runs both of these
                 "./ci/tools/get_previous_release_tag.py",
                 "./ci/tools/download_release_packages.py",
+                # ... and both download through this one
+                "./ci/tools/build_download_helper.py",
             ]
         ),
         timeout=3600 * 2,
