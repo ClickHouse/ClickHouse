@@ -12,6 +12,7 @@
 #include <base/getPageSize.h>
 
 #include <atomic>
+#include <tuple>
 
 #include <Poco/Environment.h>
 #include <Poco/Logger.h>
@@ -362,8 +363,14 @@ void HugePageAllocator::free(void * buf, size_t size, size_t alignment, size_t r
         checkSize(size);
         chassert(released <= size);
         munmapWithHugePages(buf, size, released);
-        auto trace = CurrentMemoryTracker::free(size - released);
-        trace.onFree(buf, size - released);
+        /// `releasePart` has already subtracted `released` bytes from the memory tracker, but it did not emit
+        /// allocation samples: a sample of a free must match the sample of the allocation by both pointer and size
+        /// (see `flameGraph(trace, size, ptr)` over `system.trace_log`). So free the whole area here, to obtain
+        /// the allocation trace for the original size, and give the already released bytes back to the tracker.
+        auto trace = CurrentMemoryTracker::free(size);
+        if (released)
+            std::ignore = CurrentMemoryTracker::allocNoThrow(released);
+        trace.onFree(buf, size);
     }
     catch (...)
     {
@@ -394,14 +401,16 @@ size_t HugePageAllocator::releasePart(void * area, size_t area_size, void * part
     /// It cannot fail for a range of a private anonymous mapping; if it does, the memory stays in use and tracked.
     if (0 != ::madvise(reinterpret_cast<void *>(begin), length, MADV_DONTNEED))
         return 0;
-#else
-    return 0;
-#endif
 
     directly_mapped_bytes.fetch_sub(length, std::memory_order_relaxed);
-    auto trace = CurrentMemoryTracker::free(length);
-    trace.onFree(reinterpret_cast<void *>(begin), length);
+    /// Only the accounting: the allocation sample of the whole area is balanced by `free`, see there.
+    std::ignore = CurrentMemoryTracker::free(length);
     return length;
+#else
+    /// `useHugePages` is always false here.
+    UNUSED(length);
+    return 0;
+#endif
 }
 
 size_t HugePageAllocator::hugePageSize()
