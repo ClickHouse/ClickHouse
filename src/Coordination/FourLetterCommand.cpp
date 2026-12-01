@@ -82,19 +82,10 @@ String IFourLetterCommand::toName(int32_t code)
 
 int32_t IFourLetterCommand::toCode(std::string_view name)
 {
-    chassert(name.size() == sizeof(int32_t));
     int32_t res = 0;
     std::memcpy(&res, name.data(), sizeof(int32_t));
     /// keep consistent with Coordination::read method by changing big endian to little endian.
     return std::byteswap(res);
-}
-
-std::optional<int32_t> IFourLetterCommand::tryToCode(std::string_view name)
-{
-    name = trimWhitespace(name);
-    if (name.size() != sizeof(int32_t))
-        return std::nullopt;
-    return toCode(name);
 }
 
 IFourLetterCommand::~IFourLetterCommand() = default;
@@ -279,8 +270,8 @@ void FourLetterCommandFactory::initializeAllowList(KeeperDispatcher & keeper_dis
             return;
         }
 
-        if (auto code = IFourLetterCommand::tryToCode(token); code && commands.contains(*code))
-            allow_list.push_back(*code);
+        if (auto code = IFourLetterCommand::toCode(token); commands.contains(code))
+            allow_list.push_back(code);
         else
             LOG_WARNING(log, "Find invalid keeper 4lw command {} when initializing, ignore it.", token);
     }
@@ -618,7 +609,7 @@ String LogInfoCommand::run()
         writeText('\n', ret);
     };
     append("first_log_idx", log_info.first_log_idx);
-    append("first_log_term", log_info.first_log_term);
+    append("first_log_term", log_info.first_log_idx);
     append("last_log_idx", log_info.last_log_idx);
     append("last_log_term", log_info.last_log_term);
     append("last_committed_log_idx", log_info.last_committed_log_idx);
@@ -729,7 +720,6 @@ String JemallocDumpStats::run()
 
 String JemallocFlushProfile::run()
 {
-    /// The dump keeps runtime addresses: it stays on the local disk, and only its path is returned.
     return std::string{Jemalloc::flushProfile("/tmp/jemalloc_keeper")};
 }
 

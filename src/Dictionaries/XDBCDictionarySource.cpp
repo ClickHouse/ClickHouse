@@ -12,11 +12,9 @@
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Dictionaries/DictionarySourceFactory.h>
-#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Common/escapeForFileName.h>
-#include <IO/Operators.h>
 #include <Core/ServerSettings.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -89,11 +87,9 @@ XDBCDictionarySource::XDBCDictionarySource(
     , bridge_url(bridge_helper->getMainURI())
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
 {
-    if (configuration.check_queries_are_select)
-    {
-        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "ODBC");
-        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "ODBC");
-    }
+    auto url_params = bridge_helper->getURLParams(max_block_size);
+    for (const auto & [name, value] : url_params)
+        bridge_url.addQueryParameter(name, value);
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -133,7 +129,7 @@ BlockIO XDBCDictionarySource::loadAll()
 {
     LOG_TRACE(log, fmt::runtime(load_all_query));
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, load_all_query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, load_all_query);
     return io;
 }
 
@@ -141,12 +137,10 @@ BlockIO XDBCDictionarySource::loadAll()
 BlockIO XDBCDictionarySource::loadUpdatedAll()
 {
     std::string load_query_update = getUpdateFieldAndDate();
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source");
 
     LOG_TRACE(log, fmt::runtime(load_query_update));
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, load_query_update);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, load_query_update);
     return io;
 }
 
@@ -155,7 +149,7 @@ BlockIO XDBCDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 {
     const auto query = query_builder.composeLoadIdsQuery(ids);
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
     return io;
 }
 
@@ -164,7 +158,7 @@ BlockIO XDBCDictionarySource::loadKeys(const Columns & key_columns, const Vector
 {
     const auto query = query_builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
     return io;
 }
 
@@ -207,37 +201,34 @@ bool XDBCDictionarySource::isModified() const
 
 std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request) const
 {
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query");
-
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     bridge_helper->startBridgeSync();
 
-    QueryPipeline pipeline = loadFromQuery(invalidate_sample_block, request);
+    auto invalidate_url = bridge_helper->getMainURI();
+    auto url_params = bridge_helper->getURLParams(max_block_size);
+    for (const auto & [name, value] : url_params)
+        invalidate_url.addQueryParameter(name, value);
+
+    QueryPipeline pipeline = loadFromQuery(invalidate_url, invalidate_sample_block, request);
     return readInvalidateQuery(pipeline);
 }
 
 
-QueryPipeline XDBCDictionarySource::loadFromQuery(const Block & required_sample_block, const std::string & query) const
+QueryPipeline XDBCDictionarySource::loadFromQuery(const Poco::URI & uri, const Block & required_sample_block, const std::string & query) const
 {
     bridge_helper->startBridgeSync();
 
-    Poco::URI request_uri(bridge_url);
-    auto url_params = bridge_helper->getURLParams(max_block_size);
-    for (const auto & [name, value] : url_params)
-        request_uri.addQueryParameter(name, value);
-
-    auto write_body_callback = [required_sample_block, query](WriteBuffer & out)
+    auto write_body_callback = [required_sample_block, query](std::ostream & os)
     {
-        out << "sample_block=" << escapeForFileName(required_sample_block.getNamesAndTypesList().toString());
-        out << "&";
-        out << "query=" << escapeForFileName(query);
+        os << "sample_block=" << escapeForFileName(required_sample_block.getNamesAndTypesList().toString());
+        os << "&";
+        os << "query=" << escapeForFileName(query);
     };
 
-    auto buf = BuilderRWBufferFromHTTP(request_uri)
+    auto buf = BuilderRWBufferFromHTTP(uri)
                    .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
                    .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
                    .withTimeouts(timeouts)
@@ -260,7 +251,7 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
                                    Block & sample_block,
                                    ContextPtr global_context,
                                    const std::string & /* default_database */,
-                                   bool created_from_ddl) -> DictionarySourcePtr {
+                                   bool /* check_config */) -> DictionarySourcePtr {
 
         if (global_context->getSettingsRef()[Setting::cloud_mode])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Dictionary source of type `odbc` is disabled");
@@ -283,14 +274,12 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
             .where = config.getString(settings_config_prefix + ".where", ""),
             .invalidate_query = config.getString(settings_config_prefix + ".invalidate_query", ""),
             .update_field = config.getString(settings_config_prefix + ".update_field", ""),
-            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
-            .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
+            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1)
         };
 
         return std::make_unique<XDBCDictionarySource>(dict_struct, configuration, sample_block, global_context, bridge);
     };
-    /// The connection string goes to the driver verbatim and can carry the password (`PWD=...`).
-    factory.registerSource("odbc", create_table_source, SecretArgumentsSpec{.secret_keys = {"connection_string"}}, Documentation{
+    factory.registerSource("odbc", create_table_source, Documentation{
         .description = R"DOCS_MD(
 # ODBC dictionary source
 
@@ -339,7 +328,7 @@ Setting fields:
 | `connection_string` | Connection string. |
 | `invalidate_query` | Query for checking the dictionary status. Optional. Read more in the section [Refreshing dictionary data using LIFETIME](/reference/statements/create/dictionary/lifetime). |
 | `background_reconnect` | Reconnect to replica in background if connection fails. Optional. |
-| `query` | The custom query. Optional. Its columns are taken by position, so it must return them in the [order the dictionary expects](/reference/statements/create/dictionary/sources/overview#custom-query-column-order). |
+| `query` | The custom query. Optional. |
 
 <Note>
 The `table` and `query` fields cannot be used together. And either one of the `table` or `query` fields must be declared.
@@ -595,7 +584,7 @@ void registerDictionarySourceJDBC(DictionarySourceFactory & factory)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `jdbc` is disabled until consistent support for nullable fields.");
     };
-    factory.registerSource("jdbc", create_table_source, SecretArgumentsSpec{.secret_keys = {"datasource"}}, Documentation{
+    factory.registerSource("jdbc", create_table_source, Documentation{
         .description = "Reads dictionary data from an external database over JDBC, via the `clickhouse-jdbc-bridge` program. Currently disabled, pending consistent support for nullable fields.",
         .syntax = "SOURCE(JDBC(datasource '...' table 'table'))",
         .related = {"odbc"}});
