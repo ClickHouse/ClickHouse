@@ -35,6 +35,13 @@ $CLICKHOUSE_BENCHMARK -d 0 -t $TIMELIMIT -c 1 --continue_on_errors <<< "TRUNCATE
 $CLICKHOUSE_BENCHMARK -d 0 -t $TIMELIMIT -c 1 --continue_on_errors <<< "ALTER TABLE join_get_race DELETE WHERE 1" > /dev/null 2>&1 &
 wait
 
+# Every loop must have completed some queries, otherwise nothing was tested.
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+$CLICKHOUSE_CLIENT -q "
+    SELECT countIf(query LIKE 'SELECT joinGet%') > 0, countIf(query LIKE 'TRUNCATE%') > 0, countIf(query LIKE 'ALTER%') > 0
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'"
+
 # The server is alive and the table works.
 $CLICKHOUSE_CLIENT -q "INSERT INTO join_get_race (k1, v) VALUES ('', 42)"
 $CLICKHOUSE_CLIENT -q "SELECT joinGet('join_get_race', 'v'${arguments})"
