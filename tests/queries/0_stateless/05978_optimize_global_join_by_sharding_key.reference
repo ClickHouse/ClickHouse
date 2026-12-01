@@ -1,0 +1,14 @@
+default_disabled_enforces_transfer_limit
+direct_sharding_key_localized
+300	2458500
+300	2458500
+hash_sharding_key_localized
+300	2458500
+string_hash_sharding_key_localized
+160	18960
+negative_guards_keep_global_materialization
+query_log_check
+300
+600
+1	1
+1

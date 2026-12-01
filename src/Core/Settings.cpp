@@ -1935,6 +1935,16 @@ See also:
 Right now it requires `optimize_skip_unused_shards` (the reason behind this is that one day it may be enabled by default, and it will work correctly only if data was inserted via Distributed table, i.e. data is distributed according to sharding_key).
 </Note>
 )", 0) \
+    DECLARE(Bool, optimize_global_join_by_sharding_key, false, R"(
+Avoid collecting and broadcasting the right table of a `GLOBAL INNER ALL JOIN` when both `Distributed` tables use the same cluster and compatible sharding keys.
+
+This optimization requires that matching rows actually reside on the same logical shard. Enable it only when both tables' data follows their declared sharding keys. Direct writes to local tables or changes to the sharding layout can invalidate this assumption and produce incorrect results.
+
+Only direct table operands and a single `ON` equality between ordinary integer or `String` columns of the same type are supported. The sharding expression must be that column itself, or the same unary `cityHash64`, `sipHash64`, `intHash32`, `intHash64`, or `xxHash64` function on both sides. Subqueries, table modifiers, other join kinds or strictnesses, and distributed-table row policies are not optimized. The optimization is also disabled when `prefer_global_in_and_join` or `additional_table_filters` is set.
+
+This setting does not remove local join hash tables; it avoids materializing and transferring a global temporary table. It is disabled by default.
+)", 0, \
+        {"26.12", false, false, "New setting to avoid broadcasting co-located global inner joins."}) \
     DECLARE(UInt64, optimize_skip_unused_shards_limit, 1000, R"(
 Limit for number of sharding key values, turns off `optimize_skip_unused_shards` if the limit is reached.
 

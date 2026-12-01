@@ -1,0 +1,7 @@
+shards_populated	1	1	1	1
+direct_sharding_exact_equivalence
+480	66960	381600	19408560
+480	66960	381600	19408560
+hash_sharding_exact_equivalence
+300	22350	67050
+300	22350	67050

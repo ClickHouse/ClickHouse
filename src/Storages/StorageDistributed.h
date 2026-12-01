@@ -157,6 +157,11 @@ public:
 
     size_t getShardCount() const;
 
+    /// Check a single equality key against both tables' sharding expressions and the captured cluster.
+    bool hasSameShardingKeyForJoin(
+        const StorageDistributed & other, const ClusterPtr & cluster,
+        const NameAndTypePair & key, const NameAndTypePair & other_key) const;
+
     bool initializeDiskOnConfigChange(const std::set<String> & new_added_disks) override;
 
 private:

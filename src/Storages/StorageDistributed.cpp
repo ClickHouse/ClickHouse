@@ -190,6 +190,7 @@ namespace Setting
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
+    extern const SettingsBool optimize_global_join_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
@@ -1063,6 +1064,79 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+QueryTreeNodePtr optimizeColocatedGlobalJoin(
+    QueryTreeNodePtr query_tree, const QueryTreeNodePtr & source_table, const ClusterPtr & cluster, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::optimize_global_join_by_sharding_key]
+        || settings[Setting::prefer_global_in_and_join]
+        || !settings[Setting::additional_table_filters].value.empty())
+        return query_tree;
+
+    const auto * source = source_table->as<TableNode>();
+    const auto * source_storage = source ? typeid_cast<const StorageDistributed *>(source->getStorage().get()) : nullptr;
+    auto * query = query_tree->as<QueryNode>();
+    auto * join = query ? query->getJoinTreeNode()->as<JoinNode>() : nullptr;
+    if (!source_storage || !join || query->hasPrewhere()
+        || join->getLocality() != JoinLocality::Global
+        || join->getKind() != JoinKind::Inner || join->getStrictness() != JoinStrictness::All
+        || !join->isOnJoinExpression() || join->isLateral())
+        return query_tree;
+
+    const auto * left = join->getLeftTableExpressionNode()->as<TableNode>();
+    const auto * right = join->getRightTableExpressionNode()->as<TableNode>();
+    const auto * right_storage = right ? typeid_cast<const StorageDistributed *>(right->getStorage().get()) : nullptr;
+    /// The left table has already been replaced with the remote table by the caller.
+    if (!left || !typeid_cast<const StorageDummy *>(left->getStorage().get()) || !right_storage
+        || source->hasTableExpressionModifiers() || right->hasTableExpressionModifiers()
+        || source->isMaterializedCTE() || right->isMaterializedCTE())
+        return query_tree;
+
+    const auto * equality = join->getJoinExpression()->as<FunctionNode>();
+    if (!equality || equality->getFunctionName() != "equals" || equality->getArguments().getNodes().size() != 2)
+        return query_tree;
+
+    const auto * left_key = equality->getArguments().getNodes()[0]->as<ColumnNode>();
+    const auto * right_key = equality->getArguments().getNodes()[1]->as<ColumnNode>();
+    if (!left_key || !right_key || left_key->hasExpression() || right_key->hasExpression())
+        return query_tree;
+    if (left_key->getColumnSource().get() == right)
+        std::swap(left_key, right_key);
+    if (left_key->getColumnSource().get() != left || right_key->getColumnSource().get() != right)
+        return query_tree;
+
+    const auto * left_description = source->getStorageSnapshot()->metadata->getColumns().tryGet(left_key->getColumnName());
+    const auto * right_description = right->getStorageSnapshot()->metadata->getColumns().tryGet(right_key->getColumnName());
+    if (!left_description || !right_description || left_description->default_desc.expression || right_description->default_desc.expression)
+        return query_tree;
+
+    /// Replacing the distributed right table must not bypass its access checks or filters.
+    const auto & right_id = right->getStorageID();
+    if (!context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
+        || getEffectiveRowPolicyFilter(*source_storage, context) || getEffectiveRowPolicyFilter(*right_storage, context))
+        return query_tree;
+
+    if (!source_storage->hasSameShardingKeyForJoin(
+            *right_storage, cluster,
+            {left_key->getColumnName(), left_key->getColumnType()},
+            {right_key->getColumnName(), right_key->getColumnType()}))
+        return query_tree;
+
+    /// Preserve virtual columns on the replaced right table the same way `buildQueryTreeDistributed` does for the left.
+    auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+    auto right_columns = right->getStorageSnapshot()->getColumns(column_options);
+    StorageID remote_id{right_storage->getRemoteDatabaseName(), right_storage->getRemoteTableName()};
+    if (!cluster->maybeCrossReplication())
+        remote_id = context->resolveStorageID(remote_id);
+    else if (!remote_id.database_name.empty())
+        return query_tree;
+    auto storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_columns});
+    auto local_table = std::make_shared<TableNode>(std::move(storage), context);
+    local_table->setAlias(right->getAlias());
+    join->setLocality(JoinLocality::Local);
+    return query_tree->cloneAndReplace(join->getRightTableExpressionNode(), std::move(local_table));
+}
+
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
     const StorageSnapshotPtr & distributed_storage_snapshot,
     const StorageID & remote_storage_id,
@@ -1150,6 +1224,8 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         rewriteJoinToGlobalJoinIfNeeded(query_node.getJoinTreeNode());
     }
 
+    query_tree_to_modify = optimizeColocatedGlobalJoin(
+        std::move(query_tree_to_modify), query_info.table_expression, query_info.cluster, query_context);
     return buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
 }
 
@@ -2179,6 +2255,61 @@ size_t StorageDistributed::getShardCount() const
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
+}
+
+bool StorageDistributed::hasSameShardingKeyForJoin(
+    const StorageDistributed & other, const ClusterPtr & cluster,
+    const NameAndTypePair & key, const NameAndTypePair & other_key) const
+{
+    if (!cluster || cluster->getShardCount() < 2
+        || !hasShardingKeyForReads() || !other.hasShardingKeyForReads()
+        || remote_table_function_ptr || other.remote_table_function_ptr
+        || !sharding_key_is_deterministic || !other.sharding_key_is_deterministic
+        || sharding_key_has_unbuilt_set || other.sharding_key_has_unbuilt_set)
+        return false;
+
+    const auto other_cluster = other.tryGetCluster();
+    if (!other_cluster || (cluster != other_cluster
+        && (cluster->getShardsAddresses() != other_cluster->getShardsAddresses()
+            || cluster->getSlotToShard() != other_cluster->getSlotToShard())))
+        return false;
+
+    /// Equality of these types implies equality of their hash input, unlike floating-point signed zero.
+    if (!key.type->equals(*other_key.type) || !(isInteger(*key.type) || isString(*key.type)))
+        return false;
+
+    const auto & left_dag = sharding_key_expr->getActionsDAG();
+    const auto & right_dag = other.sharding_key_expr->getActionsDAG();
+    const auto left_inputs = left_dag.getRequiredColumnsNames();
+    const auto right_inputs = right_dag.getRequiredColumnsNames();
+    if (left_inputs.size() != 1 || right_inputs.size() != 1 || left_inputs.front() != key.name || right_inputs.front() != other_key.name)
+        return false;
+
+    auto unwrap_alias = [](const ActionsDAG::Node * node)
+    {
+        while (node && node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+        return node;
+    };
+    const auto * left = unwrap_alias(left_dag.tryFindInOutputs(sharding_key_column_name));
+    const auto * right = unwrap_alias(right_dag.tryFindInOutputs(other.sharding_key_column_name));
+    if (!left || !right || !left->result_type->equals(*right->result_type))
+        return false;
+
+    if (left->type == ActionsDAG::ActionType::FUNCTION && right->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        const auto & name = left->function_base->getName();
+        /// Only unary hashes without captured settings are supported.
+        if ((name != "cityHash64" && name != "sipHash64" && name != "intHash32" && name != "intHash64" && name != "xxHash64")
+            || name != right->function_base->getName() || left->children.size() != 1 || right->children.size() != 1)
+            return false;
+        left = unwrap_alias(left->children.front());
+        right = unwrap_alias(right->children.front());
+    }
+
+    return left && right && left->type == ActionsDAG::ActionType::INPUT && right->type == ActionsDAG::ActionType::INPUT
+        && left->result_name == key.name && right->result_name == other_key.name
+        && left->result_type->equals(*key.type) && right->result_type->equals(*other_key.type);
 }
 
 ClusterPtr StorageDistributed::tryGetCluster() const
