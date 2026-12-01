@@ -14,7 +14,7 @@ CREATE TABLE test_05854_barrier
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
-    enable_row_mask_update_coalescing = 1, enable_row_mask_action_batching = 1;
+    enable_row_mask_update_coalescing = 1;
 
 INSERT INTO test_05854_barrier VALUES
     (1, NULL, 10, 0), (2, -1, 120, 0), (3, 0, 30, 0),

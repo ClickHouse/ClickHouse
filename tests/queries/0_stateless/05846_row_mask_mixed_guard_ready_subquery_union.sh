@@ -11,7 +11,6 @@ run_case()
     local label=$1
     local enabled=$2
     local expected_ready_batches=$3
-    local expected_action_batches=$4
     local table="ready_mixed_guard_${label}"
 
     $CLICKHOUSE_CLIENT --multiquery --query "
@@ -30,7 +29,7 @@ run_case()
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0,
-            enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 1,
+            enable_row_mask_update_coalescing = 0,
             enable_row_mask_typed_set_union = ${enabled};
 
         INSERT INTO ${table}
@@ -119,7 +118,6 @@ run_case()
     $CLICKHOUSE_CLIENT --multiquery --query "
         SELECT '${label}_dispatch', count() = 1 AND arraySort(any(mutation_ids)) = ${queued_ids},
             sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = ${expected_ready_batches},
-            sum(ProfileEvents['RowMaskActionBatches']) = ${expected_action_batches},
             sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) = 0,
             sum(ProfileEvents['SetsBuiltFromSubquery']) = 4
         ${log_filter};
@@ -136,5 +134,5 @@ run_case()
     "
 }
 
-run_case off 0 0 1
-run_case on 1 1 0
+run_case off 0 0
+run_case on 1 1

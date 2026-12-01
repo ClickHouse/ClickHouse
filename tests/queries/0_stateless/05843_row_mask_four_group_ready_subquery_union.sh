@@ -11,9 +11,8 @@ run_case()
     local label=$1
     local enabled=$2
     local expected_ready_batches=$3
-    local expected_action_batches=$4
-    local fifth_group=$5
-    local expected_sets=$6
+    local fifth_group=$4
+    local expected_sets=$5
     local expected_visible=$((1 - fifth_group))
     local expected_sum=$((90 * expected_visible))
     local table="ready_four_groups_${label}"
@@ -36,7 +35,7 @@ run_case()
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0,
-            enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 1,
+            enable_row_mask_update_coalescing = 0,
             enable_row_mask_typed_set_union = ${enabled};
 
         INSERT INTO ${table}
@@ -130,7 +129,6 @@ run_case()
     $CLICKHOUSE_CLIENT --multiquery --query "
         SELECT '${label}_dispatch', count() = 1 AND arraySort(arrayFlatten(groupArray(mutation_ids))) = ${queued_ids},
             sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = ${expected_ready_batches},
-            sum(ProfileEvents['RowMaskActionBatches']) = ${expected_action_batches},
             sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) = 0,
             sum(ProfileEvents['SetsBuiltFromSubquery']) = ${expected_sets}
         ${log_filter};
@@ -147,6 +145,6 @@ run_case()
     "
 }
 
-run_case off 0 0 1 0 8
-run_case on 1 1 0 0 8
-run_case five 1 0 1 1 9
+run_case off 0 0 0 8
+run_case on 1 1 0 8
+run_case five 1 0 1 9

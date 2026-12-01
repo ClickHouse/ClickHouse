@@ -92,7 +92,6 @@
 namespace ProfileEvents
 {
     extern const Event MutationAffectedRowsUpperBound;
-    extern const Event RowMaskActionBatches;
     extern const Event RowMaskTypedSetUnionBatches;
     extern const Event RowMaskTypedSetUnionPrechecks;
 }
@@ -141,50 +140,6 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
     extern const int INCORRECT_QUERY;
     extern const int UNKNOWN_TABLE;
-}
-
-namespace
-{
-
-/// Inspect the resolved condition, including aliases, rather than the spelling of the predicate.
-bool isBatchableRowMaskPredicate(QueryTreeNodePtr assignment, const QueryTreeNodePtr & table, const ColumnsDescription & columns)
-{
-    while (const auto * function = assignment->as<FunctionNode>())
-    {
-        if ((function->getFunctionName() != "_CAST" && function->getFunctionName() != "CAST")
-            || function->getArguments().getNodes().empty())
-            break;
-        assignment = function->getArguments().getNodes().front();
-    }
-
-    const auto * conditional = assignment->as<FunctionNode>();
-    if (!conditional || conditional->getFunctionName() != "if" || conditional->getArguments().getNodes().size() != 3)
-        return false;
-
-    const auto supported = [&](const QueryTreeNodePtr & node, const auto & self) -> bool
-    {
-        if (!node)
-            return true;
-        if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
-            return false;
-        if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "in")
-        {
-            const auto & arguments = function->getArguments().getNodes();
-            if (arguments.size() == 2 && arguments[0] && arguments[1]
-                && (arguments[1]->getNodeType() == QueryTreeNodeType::QUERY
-                    || arguments[1]->getNodeType() == QueryTreeNodeType::UNION))
-                return self(arguments[0], self);
-        }
-        if (const auto * column = node->as<ColumnNode>(); column && column->getColumnSourceOrNull() == table)
-        {
-            if (column->getColumnName() == RowExistsColumn::name || !columns.hasPhysical(column->getColumnName()))
-                return false;
-        }
-        return std::ranges::all_of(node->getChildren(), [&](const auto & child) { return self(child, self); });
-    };
-    return supported(conditional->getArguments().getNodes().front(), supported);
-}
-
 }
 
 void checkNoRowPolicyForSetOperands(
@@ -1654,13 +1609,12 @@ void MutationsInterpreter::prepare(bool dry_run)
             auto alter = command.ast();
             auto column_to_update = alter ? getColumnToUpdateExpression(*alter) : std::unordered_map<String, ASTPtr>{};
 
-            if (settings.batch_row_mask_actions || settings.unite_row_mask_sets)
+            if (settings.unite_row_mask_sets)
             {
                 const auto it = column_to_update.find(RowExistsColumn::name);
                 const auto * value = it == column_to_update.end() ? nullptr : it->second->as<ASTLiteral>();
                 const bool clear_mask = alter && alter->predicate && !alter->partition && !alter->partitions
                     && column_to_update.size() == 1 && value && value->value == Field(UInt64(0));
-                settings.batch_row_mask_actions &= clear_mask;
                 settings.unite_row_mask_sets &= clear_mask;
             }
 
@@ -2681,10 +2635,6 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto updates_begin = expression_nodes.begin() + num_filters;
             auto update_tree = std::make_shared<ListNode>(QueryTreeNodes(
                 updates_begin, updates_begin + stage.column_to_updated.size()));
-            if (settings.batch_row_mask_actions)
-                settings.batch_row_mask_actions = update_tree->getChildren().size() == 1
-                    && isBatchableRowMaskPredicate(update_tree->getChildren().front(), table_node, metadata_snapshot->getColumns());
-
             auto update_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             update_actions->dag = ActionsDAG(available_columns_for_step);
             PlannerActionsVisitor update_visitor(planner_context, empty_correlated_columns, false);
@@ -3016,107 +2966,6 @@ void MutationsInterpreter::initQueryPlan(Stage & first_stage, QueryPlan & plan)
     plan.setConcurrencyControl(false);
 
     source.read(first_stage, plan, metadata_snapshot, context, settings);
-}
-
-bool MutationsInterpreter::canBatchRowMaskActions(const std::vector<Stage> & prepared_stages, const Block & input_header) const
-{
-    if (!settings.batch_row_mask_actions || !settings.can_execute || settings.apply_on_fly_for_read
-        || settings.return_all_columns || settings.return_mutated_rows || settings.apply_deleted_mask
-        || !source.isMutatingDataPart() || commands.size() < 2)
-        return false;
-
-    /// Bound added DAGs, their possible pass-through inputs, retained headers and JIT conversions.
-    constexpr size_t max_actions = 8192;
-    constexpr size_t max_nodes = 65536;
-    constexpr size_t max_header_columns = 65536;
-    size_t actions = 0;
-    size_t nodes = 0;
-    size_t header_columns = 0;
-    size_t current_columns = input_header.columns();
-    size_t updates = 0;
-    for (size_t stage_index = 0; stage_index < prepared_stages.size(); ++stage_index)
-    {
-        const auto & stage = prepared_stages[stage_index];
-        if (!stage.filters.empty() || !stage.filter_column_names.empty() || stage.is_readonly || stage.affects_all_columns
-            || stage.mutation_version != commands.front().mutation_version
-            || (stage.new_prepared_sets && !stage.new_prepared_sets->getSetsFromTuple().empty()))
-            return false;
-
-        /// Every admitted Set must belong to this stage and retain its original build gate.
-        std::unordered_set<const FutureSetFromSubquery *> prepared_subqueries;
-        if (stage.new_prepared_sets)
-        {
-            for (const auto & subquery : stage.new_prepared_sets->getSubqueries())
-            {
-                if (!subquery || subquery->hasExternalTable() || subquery->isMutableDuringQuery())
-                    return false;
-                prepared_subqueries.insert(subquery.get());
-            }
-        }
-        std::unordered_set<const FutureSetFromSubquery *> used_subqueries;
-        if (!stage.column_to_updated.empty())
-        {
-            if (stage.column_to_updated.size() != 1 || !stage.column_to_updated.contains(RowExistsColumn::name))
-                return false;
-            ++updates;
-        }
-        else if (stage_index != 0)
-            return false;
-
-        for (const auto & step : stage.new_actions_chain->getSteps())
-        {
-            const auto & dag = step->getActions()->dag;
-            if (++actions > max_actions || dag.hasArrayJoin() || dag.hasCorrelatedColumns()
-                || dag.hasNonDeterministicOrStatefulFunctions())
-                return false;
-
-            std::unordered_set<const ActionsDAG::Node *> set_rhs_nodes;
-            for (const auto & node : dag.getNodes())
-            {
-                if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base
-                    || node.function_base->getName() != "in" || node.children.size() != 2)
-                    continue;
-
-                const auto * rhs = node.children[1]->getWithoutAlias();
-                if (!WhichDataType(rhs->result_type).isSet())
-                    continue;
-                const auto * set_column = rhs->column ? typeid_cast<const ColumnSet *>(&rhs->column->getDataColumn()) : nullptr;
-                if (rhs->type != ActionsDAG::ActionType::COLUMN || !set_column)
-                    return false;
-                const auto future = set_column->getData();
-                const auto * subquery = dynamic_cast<const FutureSetFromSubquery *>(future.get());
-                if (!subquery || !prepared_subqueries.contains(subquery)
-                    || future->isMutableDuringQuery() || subquery->hasExternalTable())
-                    return false;
-                set_rhs_nodes.insert(rhs);
-                used_subqueries.insert(subquery);
-            }
-            for (const auto & node : dag.getNodes())
-            {
-                /// Only an exact stage-owned subquery Set leaf may be non-deterministic.
-                if (WhichDataType(node.result_type).isFunction()
-                    || (WhichDataType(node.result_type).isSet() && !set_rhs_nodes.contains(&node))
-                    || (!node.isDeterministic() && !set_rhs_nodes.contains(&node)))
-                    return false;
-            }
-
-            const size_t extra_inputs = step->getActions()->project_input ? current_columns : 0;
-            if (dag.getNodes().size() > max_nodes - nodes || extra_inputs > max_nodes - nodes - dag.getNodes().size())
-                return false;
-            nodes += dag.getNodes().size() + extra_inputs;
-
-            const size_t next_columns = dag.getOutputs().size() + (step->getActions()->project_input ? 0 : current_columns);
-            /// Two headers per original action also cover an optional compiled-header conversion.
-            if (current_columns > max_header_columns - header_columns
-                || next_columns > max_header_columns - header_columns - current_columns)
-                return false;
-            header_columns += current_columns + next_columns;
-            current_columns = next_columns;
-        }
-        if (used_subqueries.size() != prepared_subqueries.size())
-            return false;
-    }
-    return updates == commands.size() && actions > 1;
 }
 
 MutationsInterpreter::RowMaskSetUnion MutationsInterpreter::tryUniteRowMaskSets(
@@ -3815,11 +3664,9 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
     auto united_sets = tryUniteRowMaskSets(prepared_stages, *plan.getCurrentHeader());
     const bool unite_sets = united_sets.immediate.has_value();
     const bool defer_union = bool(united_sets.after_sets);
-    const bool batch_actions = !unite_sets && !defer_union && canBatchRowMaskActions(prepared_stages, *plan.getCurrentHeader());
-    size_t batched_action_count = 0;
     if (unite_sets)
         plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(*united_sets.immediate)));
-    else if (batch_actions || defer_union)
+    else if (defer_union)
     {
         VectorWithMemoryTracking<ActionsDAG> actions;
         auto header = plan.getCurrentHeader();
@@ -3834,7 +3681,6 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
                 actions.push_back(std::move(dag));
             }
         }
-        batched_action_count = actions.size();
         plan.addStep(std::make_unique<RowMaskActionsBatchStep>(
             plan.getCurrentHeader(), std::move(actions), std::move(united_sets.after_sets)));
     }
@@ -3892,12 +3738,6 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
     {
         LOG_TRACE(logger, "Prepared a ready-Set row-mask union candidate for part {} (commands {})",
             source.getMergeTreeDataPart()->name, commands.size());
-    }
-    else if (batch_actions)
-    {
-        ProfileEvents::increment(ProfileEvents::RowMaskActionBatches);
-        LOG_TRACE(logger, "Batched row-mask actions for part {} (stages {}, actions {})",
-            source.getMergeTreeDataPart()->name, prepared_stages.size(), batched_action_count);
     }
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)

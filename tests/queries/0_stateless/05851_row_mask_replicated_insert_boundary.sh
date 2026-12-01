@@ -72,7 +72,7 @@ run_case()
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             max_replicated_mutations_in_queue = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0,
-            enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0,
+            enable_row_mask_update_coalescing = 0,
             enable_row_mask_typed_set_union = ${enabled};
 
         CREATE TABLE ${r2}
@@ -90,7 +90,7 @@ run_case()
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             max_replicated_mutations_in_queue = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0,
-            enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0,
+            enable_row_mask_update_coalescing = 0,
             enable_row_mask_typed_set_union = ${enabled};
 
         INSERT INTO ${r1}

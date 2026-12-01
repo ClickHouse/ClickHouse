@@ -463,7 +463,7 @@ def test_typed_row_mask_union(engine, case, enabled):
             f"ENGINE = {engine_sql} ORDER BY (tenant, key_gap, item) "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+            "enable_row_mask_update_coalescing = 0, "
             f"enable_row_mask_typed_set_union = {enabled}"
         )
         replicated_node.query(
@@ -538,7 +538,7 @@ def test_typed_row_mask_union_precheck(case, enabled):
             "ENGINE = AggregatingMergeTree ORDER BY (row_key, tenant) "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+            "enable_row_mask_update_coalescing = 0, "
             f"enable_row_mask_typed_set_union = {enabled}"
         )
         replicated_node.query(
@@ -620,7 +620,7 @@ def test_typed_row_mask_union_respects_background_set_limit():
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+            "enable_row_mask_update_coalescing = 0, "
             "enable_row_mask_typed_set_union = 1"
         )
         node.query(
@@ -671,7 +671,7 @@ def test_ready_subquery_union_respects_background_set_limit():
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+            "enable_row_mask_update_coalescing = 0, "
             "enable_row_mask_typed_set_union = 1"
         )
         node.query(
@@ -716,7 +716,7 @@ def test_ready_subquery_union_respects_background_byte_limit():
                 "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
                 "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
-                "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+                "enable_row_mask_update_coalescing = 0, "
                 "enable_row_mask_typed_set_union = 1"
             )
             instance.query(
@@ -762,7 +762,7 @@ def test_ready_subquery_union_original_actions_fit_nonconstant_limit():
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "allow_dimensions_outside_sorting_key = 1, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+            "enable_row_mask_update_coalescing = 0, "
             "enable_row_mask_typed_set_union = 1"
         )
         nonconst_node.query(
@@ -813,7 +813,7 @@ def test_ready_subquery_union_respects_background_temporary_column_limits():
                 "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
                 "allow_dimensions_outside_sorting_key = 1, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
-                "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+                "enable_row_mask_update_coalescing = 0, "
                 "enable_row_mask_typed_set_union = 1"
             )
             instance.query(
@@ -867,7 +867,7 @@ def test_temporary_column_exception_with_ready_subquery_predicates():
                 "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
                 "allow_dimensions_outside_sorting_key = 1, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
-                "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+                "enable_row_mask_update_coalescing = 0, "
                 f"enable_row_mask_typed_set_union = {enabled}"
             )
             finite_background_limits_node.query(
@@ -931,7 +931,7 @@ def test_ready_subquery_rhs_replaced_between_main_sets(rhs_change):
                 "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
                 "number_of_free_entries_in_pool_to_execute_mutation = 0, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
-                "enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0, "
+                "enable_row_mask_update_coalescing = 0, "
                 "max_row_mask_update_coalescing_commands = 4096, "
                 "max_row_mask_update_coalescing_ast_bytes = 1048576, "
                 f"enable_row_mask_typed_set_union = {enabled}"

@@ -28,7 +28,7 @@ run_case()
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0,
-            enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0,
+            enable_row_mask_update_coalescing = 0,
             enable_row_mask_typed_set_union = ${enabled},
             max_row_mask_typed_set_union_source_rows = ${source_rows},
             max_row_mask_typed_set_union_source_key_bytes = ${source_key_bytes},

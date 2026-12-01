@@ -25,7 +25,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
     number_of_free_entries_in_pool_to_execute_mutation = 0,
     enable_block_number_column = 0, enable_block_offset_column = 0,
-    enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0,
+    enable_row_mask_update_coalescing = 0,
     enable_row_mask_typed_set_union = 0;
 
 CREATE TABLE test_05857_on
@@ -38,7 +38,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
     number_of_free_entries_in_pool_to_execute_mutation = 0,
     enable_block_number_column = 0, enable_block_offset_column = 0,
-    enable_row_mask_update_coalescing = 0, enable_row_mask_action_batching = 0,
+    enable_row_mask_update_coalescing = 0,
     enable_row_mask_typed_set_union = 1;
 
 INSERT INTO test_05857_off

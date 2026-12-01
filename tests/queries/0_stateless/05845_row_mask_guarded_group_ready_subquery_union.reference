@@ -1,4 +1,4 @@
-off_dispatch	1	1	1	1	1
+off_dispatch	1	1	1	1
 off_mask	0	1	0	10	0	10
 off_mask	1	2	1	20	0	20
 off_mask	2	1	2	12	0	30
@@ -10,7 +10,7 @@ off_mask	7	2	7	80	1	80
 off_mask	8	3	0	20	0	90
 off_mask	9	3	2	40	1	100
 off_visible	1	1
-on_dispatch	1	1	1	1	1
+on_dispatch	1	1	1	1
 on_mask	0	1	0	10	0	10
 on_mask	1	2	1	20	0	20
 on_mask	2	1	2	12	0	30

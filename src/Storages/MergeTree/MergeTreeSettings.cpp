@@ -714,23 +714,6 @@ Set to false to execute each command separately.
 )", 0, \
         {"26.10", true, true, "The change was backported to 26.8 and is recorded there."}, \
         {"26.8", false, true, "Enable row-mask update coalescing by default"}) \
-    DECLARE(Bool, enable_row_mask_action_batching, false, R"(
-Execute compatible prepared `UPDATE _row_exists = 0` actions in one processor,
-in their original order. This experimental optimization applies only to a
-bounded, complete sequence of scalar row-mask updates on a Wide part with Full
-storage, without transactions or patch parts. It preserves the original
-mutation commands, expression preparation and intermediate projections.
-Ready positive `IN` subquery `Set` operands are admitted. Their original
-stage-specific build gates remain before row-mask execution, and the original
-actions still run in order. Literal,
-external and mutable `Set` operands, virtual-column predicates and unrelated
-nondeterministic functions are excluded.
-The command and AST budgets are controlled by
-`max_row_mask_update_coalescing_commands` and
-`max_row_mask_update_coalescing_ast_bytes`. Prepared actions also have fixed
-limits of 8192 actions, 65536 nodes and 65536 total header columns.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting"}) \
     DECLARE(Bool, enable_row_mask_typed_set_union, false, R"(
 Unite compatible `Set`s for a bounded complete sequence of `UPDATE _row_exists = 0`
 commands with positive `IN` predicates over the same direct integer key or tuple.

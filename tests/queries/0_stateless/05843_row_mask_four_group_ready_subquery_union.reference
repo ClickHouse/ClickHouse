@@ -1,4 +1,4 @@
-off_dispatch	1	1	1	1	1
+off_dispatch	1	1	1	1
 off_mask	0	0	10	20	30	40	0	10
 off_mask	1	1	11	21	31	41	0	20
 off_mask	2	2	12	22	32	42	0	30
@@ -9,7 +9,7 @@ off_mask	6	6	16	26	36	46	0	70
 off_mask	7	7	17	27	37	47	0	80
 off_mask	8	8	18	28	38	48	1	90
 off_visible	1	1
-on_dispatch	1	1	1	1	1
+on_dispatch	1	1	1	1
 on_mask	0	0	10	20	30	40	0	10
 on_mask	1	1	11	21	31	41	0	20
 on_mask	2	2	12	22	32	42	0	30
@@ -20,7 +20,7 @@ on_mask	6	6	16	26	36	46	0	70
 on_mask	7	7	17	27	37	47	0	80
 on_mask	8	8	18	28	38	48	1	90
 on_visible	1	1
-five_dispatch	1	1	1	1	1
+five_dispatch	1	1	1	1
 five_mask	0	0	10	20	30	40	0	10
 five_mask	1	1	11	21	31	41	0	20
 five_mask	2	2	12	22	32	42	0	30

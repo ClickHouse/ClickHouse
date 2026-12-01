@@ -10,14 +10,14 @@
 namespace DB
 {
 
-/// Executes already prepared row-mask expressions in their original order with one chunk handoff.
+/// Runs the original row-mask actions if a deferred union of ready `Set`s cannot replace them.
 /// Admission and the original per-action projections are owned by `MutationsInterpreter`.
 class RowMaskActionsBatchStep final : public ITransformingStep
 {
 public:
     using MakeUnion = std::function<std::optional<ActionsDAG>()>;
 
-    RowMaskActionsBatchStep(SharedHeader input_header_, VectorWithMemoryTracking<ActionsDAG> actions_, MakeUnion make_union_ = {});
+    RowMaskActionsBatchStep(SharedHeader input_header_, VectorWithMemoryTracking<ActionsDAG> actions_, MakeUnion make_union_);
 
     [[nodiscard]] String getName() const override { return "RowMaskActionsBatch"; }
 
