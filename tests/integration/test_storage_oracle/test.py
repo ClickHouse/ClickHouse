@@ -144,7 +144,7 @@ def test_types(started_cluster):
     # so the conditions on the column are executed by ClickHouse, including IS NOT NULL. Oracle would drop the row 3.
     node.query("DROP TABLE IF EXISTS oracle_not_nullable")
     node.query(
-        f"CREATE TABLE oracle_not_nullable (ID UInt8, N_INT Int32) ENGINE = Oracle"
+        f"CREATE TABLE oracle_not_nullable (ID UInt8, N_INT Int32, N_BIG String) ENGINE = Oracle"
         f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'types_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
     )
     assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT = 0") == "1\n"
@@ -152,6 +152,8 @@ def test_types(started_cluster):
     assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT IS NOT NULL") == "4\n"
     assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT IS NULL") == "0\n"
     assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT < 0 OR N_INT IS NOT NULL") == "4\n"
+    # The default value is the one of the type of the column in ClickHouse, not of the type in Oracle.
+    assert node.query("SELECT N_INT, N_BIG = '', length(N_BIG) FROM oracle_not_nullable WHERE ID IN (1, 3) ORDER BY ID") == "123456789\t0\t38\n0\t1\t0\n"
     node.query("DROP TABLE oracle_not_nullable")
 
     # An empty value of bytes is NULL, like an empty string: Oracle has no RAW of zero length,
@@ -220,6 +222,9 @@ def test_pushdown(started_cluster):
         ("ID > 29990 AND true", "number > 29990"),
         ("ID > 29990 AND NULL", "0"),
         ("ID > 29990 OR 0", "number > 29990"),
+        # The constant on the left, and a number written as a string.
+        ("29990 < ID AND 3 >= GRP", "number > 29990 AND number % 7 <= 3"),
+        ("ID = '29991' OR GRP = '5'", "number = 29991 OR number % 7 = 5"),
         ("1", "1"),
         ("0", "0"),
     ]:

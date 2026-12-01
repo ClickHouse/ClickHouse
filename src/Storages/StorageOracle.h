@@ -30,6 +30,9 @@ public:
         String password;
         TableNameOrQuery table_or_query;
         String schema;
+
+        /// The named collection that the arguments refer to, if any.
+        String named_collection_name;
     };
 
     StorageOracle(

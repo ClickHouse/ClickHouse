@@ -28,6 +28,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -126,6 +127,10 @@ struct ComparedConstants
     /// The text of a constant is converted by Oracle to the type of the column, and a `DATE` has no fraction.
     UInt32 max_time_scale = 0;
 
+    /// A string. It is sent to Oracle only for a column of dates, and only in the format below,
+    /// so the text of a string from a query never gets into the query for Oracle as it is.
+    bool has_text = false;
+
     /// A string that is not a date and time in the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`.
     /// ClickHouse and Oracle may read it differently as a date.
     bool has_other_text = false;
@@ -164,6 +169,8 @@ struct ComparedConstants
 
     void addText(std::string_view text)
     {
+        has_text = true;
+
         static constexpr std::string_view pattern = "dddd-dd-dd dd:dd:dd";
         const auto matches = [&](size_t size)
         {
@@ -510,6 +517,8 @@ private:
                 {
                     if (which.isDecimal() && constants->second.has_float)
                         safe = false;
+                    if (!is_time && constants->second.has_text)
+                        safe = false;
                     if (is_time
                         && (constants->second.has_time_in_other_time_zone
                             || constants->second.has_other_text
@@ -837,6 +846,9 @@ StorageOracle::Configuration StorageOracle::getConfiguration(
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
+        if (const auto * identifier = engine_args.front()->as<ASTIdentifier>())
+            configuration.named_collection_name = identifier->name();
+
         ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> required_arguments = {"host", "hostname", "user", "username", "password", "service_name"};
         /// The data source is either a table or a query passed to Oracle as is.
         required_arguments.insert(named_collection->has("query") ? "query" : "table");

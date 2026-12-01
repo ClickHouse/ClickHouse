@@ -53,6 +53,9 @@ private:
     const char * getStorageEngineName() const override { return "Oracle"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    /// A table that is created from the table function depends on the named collection of its arguments.
+    String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
+
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     Oracle::ConnectionPoolPtr connection_pool;
@@ -92,7 +95,9 @@ ColumnsDescription TableFunctionOracle::getActualTableStructure(ContextPtr conte
 
 void TableFunctionOracle::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
-    if (!context->getSettingsRef()[Setting::enable_oracle])
+    /// The setting is for using the table function in a query. The definition of a table that was created
+    /// from the table function keeps it, and such a table is loaded without the setting.
+    if (!arguments_from_stored_definition && !context->getSettingsRef()[Setting::enable_oracle])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The `oracle` table function is experimental. Set the setting `enable_oracle` to enable it");
 
