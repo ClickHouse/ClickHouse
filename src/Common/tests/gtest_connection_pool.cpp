@@ -2598,7 +2598,7 @@ struct OneResponseServer
 
     ~OneResponseServer() { responder.join(); }
 
-    Poco::UInt16 port() const { return server.address().port(); }
+    [[nodiscard]] Poco::UInt16 port() const { return server.address().port(); }
 
     const std::string response;
     Poco::Net::ServerSocket server;
