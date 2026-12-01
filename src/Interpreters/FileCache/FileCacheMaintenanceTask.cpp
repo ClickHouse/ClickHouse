@@ -48,12 +48,13 @@ void FileCacheMaintenanceTask::stop()
 
 void FileCacheMaintenanceTask::run()
 {
-    const auto now = Clock::now();
-    const auto next_run_time = runJobs(now);
+    const auto next_run_time = runJobs();
     /// No job is due on its own: the task stays idle until `wake`.
     if (next_run_time == until_next_wake)
         return;
 
+    /// The clock is read after the jobs: they can take long, and the delay counts from now.
+    const auto now = Clock::now();
     if (next_run_time <= now)
     {
         task->schedule();
@@ -65,13 +66,15 @@ void FileCacheMaintenanceTask::run()
     task->scheduleAfter(std::chrono::ceil<std::chrono::milliseconds>(next_run_time - now).count());
 }
 
-FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint now)
+FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs()
 {
     TimePoint earliest_next_due_time = until_next_wake;
     for (auto & named_job : jobs)
     {
         /// The flag is reset before the job is called, so that a `wake` during the call schedules one more run.
         const bool woken = named_job.wake_requested.exchange(false);
+        /// The clock is read for every job: a job which became due while an earlier job ran is called in this run.
+        const auto now = Clock::now();
         if (woken || named_job.next_due_time <= now)
         {
             try

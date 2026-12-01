@@ -633,10 +633,19 @@ void FileCache::initializeImpl(bool load_metadata)
             /* queue_size */drop_cache_threads);
     }
 
+    try
+    {
+        /// Started after the metadata is loaded. No earlier `wake` is lost: the first run calls every job.
+        maintenance_task.start();
+    }
+    catch (...)
+    {
+        init_exception = std::current_exception();
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        throw;
+    }
+
     is_initialized = true;
-    /// Started last, so that the jobs run only on an initialized cache. No earlier `wake` is lost: the first run
-    /// calls every job.
-    maintenance_task.start();
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
 

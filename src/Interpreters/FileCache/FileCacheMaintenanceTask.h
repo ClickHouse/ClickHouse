@@ -73,7 +73,7 @@ private:
     void run();
 
     /// Returns the earliest time at which a job is next due, or `until_next_wake`.
-    TimePoint runJobs(TimePoint now);
+    TimePoint runJobs();
 
     const String log_name;
     /// A `std::deque`, so that a `JobHandle` keeps pointing at its job when more jobs are added.
