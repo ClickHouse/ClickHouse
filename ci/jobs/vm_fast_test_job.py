@@ -15,7 +15,6 @@ from ci.jobs.scripts import macos_vm
 
 REPO = Path.cwd()
 CI_TMP = REPO / "ci" / "tmp"
-SHARE = "/Volumes/My Shared Files/ci-tmp"
 DIAGNOSTIC_REPORTS = "/Library/Logs/DiagnosticReports"
 # Host-specific variables; everything else (praktika's job context, secrets) is forwarded.
 NOT_FORWARDED = {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PWD", "OLDPWD", "TMPDIR", "TART_HOME"}
@@ -33,12 +32,12 @@ def guest_env():
 def main():
     golden = macos_vm.ensure_golden()
     vm = macos_vm.VM.clone(golden, f"job-ft-{int(time.time())}")
-    vm.start(dirs=[f"ci-tmp:{CI_TMP}"])
+    vm.start(dirs=[f"{CI_TMP}:tag=ci-tmp"])
     vm.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {macos_vm.GUEST_USER} {shlex.quote(str(REPO))}")
     vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     macos_vm.log("copying the checkout and job inputs into the VM")
     vm.rsync(f"{REPO}/", str(REPO), excludes=["/ci/tmp"])
-    vm.ssh(f"for i in $(seq 30); do [ -d {shlex.quote(SHARE)} ] && break; sleep 2; done; [ -d {shlex.quote(SHARE)} ] && ln -s {shlex.quote(SHARE)} {shlex.quote(str(CI_TMP))}")
+    vm.ssh(f"sudo mkdir -p {shlex.quote(str(CI_TMP))} && sudo mount_virtiofs ci-tmp {shlex.quote(str(CI_TMP))}")
     rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
     macos_vm.log(f"fast test in the VM exited with {rc}")
     for record in CI_TMP.glob("clickhouse_test_group_pid.*"):
