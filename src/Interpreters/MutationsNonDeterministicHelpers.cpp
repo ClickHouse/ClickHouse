@@ -147,22 +147,19 @@ FirstNonDeterministicFunctionResult findFirstNonDeterministicFunction(const Muta
     {
         case MutationCommand::UPDATE:
         {
-            auto alter = command.ast();
-            auto update_assignments_ast = alter->update_assignments->clone();
+            auto update_assignments_ast = command.ast->as<const ASTAlterCommand &>().update_assignments->clone();
             FirstNonDeterministicFunctionFinder(finder_data).visit(update_assignments_ast);
 
             if (finder_data.result.nondeterministic_function_name)
                 return finder_data.result;
 
-            ASTPtr predicate_ast(alter->predicate);
-            FirstNonDeterministicFunctionFinder(finder_data).visit(predicate_ast);
-            return finder_data.result;
+            /// Currently UPDATE and DELETE both always have predicates so we can use fallthrough
+            [[fallthrough]];
         }
 
         case MutationCommand::DELETE:
         {
-            auto alter = command.ast();
-            ASTPtr predicate_ast(alter->predicate);
+            auto predicate_ast = command.predicate->clone();
             FirstNonDeterministicFunctionFinder(finder_data).visit(predicate_ast);
             return finder_data.result;
         }
@@ -211,7 +208,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
     {
         Scalars scalars;
         Scalars local_scalars;
-        /// The rewritten command is stored, so read table names in its subqueries as written.
+
         ExecuteScalarSubqueriesVisitor::Data data{
             WithContext{context},
             /*subquery_depth=*/0,
@@ -220,8 +217,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
             /*only_analyze=*/false,
             /*is_create_parameterized_view=*/false,
             /*replace_only_to_literals=*/true,
-            settings[Setting::mutations_max_literal_size_to_replace],
-            /*allow_compound_table_identifier_qualification=*/ false};
+            settings[Setting::mutations_max_literal_size_to_replace]};
 
         ExecuteScalarSubqueriesVisitor visitor(data);
         visit(visitor);

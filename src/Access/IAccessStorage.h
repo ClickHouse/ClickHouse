@@ -9,7 +9,6 @@
 
 #include <functional>
 #include <optional>
-#include <unordered_set>
 #include <vector>
 
 #include <boost/noncopyable.hpp>
@@ -26,7 +25,6 @@ class ExternalAuthenticators;
 enum class AuthenticationType : uint8_t;
 class BackupEntriesCollector;
 class RestorerFromBackup;
-class MultipleAccessStorage;
 
 /// Result of authentication
 struct AuthResult
@@ -149,9 +147,9 @@ public:
     /// Reads only name of an entity.
     String readName(const UUID & id) const;
     std::optional<String> readName(const UUID & id, bool throw_if_not_exists) const;
-    Strings readNames(const UUIDs & ids, bool throw_if_not_exists = true) const;
+    Strings readNames(const std::vector<UUID> & ids, bool throw_if_not_exists = true) const;
     std::optional<String> tryReadName(const UUID & id) const;
-    Strings tryReadNames(const UUIDs & ids) const;
+    Strings tryReadNames(const std::vector<UUID> & ids) const;
 
     std::pair<String, AccessEntityType> readNameWithType(const UUID & id) const;
     std::optional<std::pair<String, AccessEntityType>> readNameWithType(const UUID & id, bool throw_if_not_exists) const;
@@ -181,10 +179,6 @@ public:
     std::vector<UUID> insertOrReplace(const std::vector<AccessEntityPtr> & multiple_entities);
 
     /// Removes an entity from the storage. Throws an exception if couldn't remove.
-    /// After a successful removal, references to the removed entity are stripped from
-    /// any other access entities that referenced it (e.g. a user's `DEFAULT ROLE` list,
-    /// a settings profile's `TO` list, a row policy's grantees, etc.). Affected entities
-    /// are re-serialized so the cleanup is persisted on disk.
     bool remove(const UUID & id, bool throw_if_not_exists = true);
     std::vector<UUID> remove(const std::vector<UUID> & ids, bool throw_if_not_exists = true);
 
@@ -224,13 +218,6 @@ public:
         bool allow_no_password,
         bool allow_plaintext_password) const;
 
-    /// Whether `authenticate` lets `user` log in with an empty password at `now`, ignoring the network restrictions (`HOST`):
-    /// methods disabled by `allow_no_password` / `allow_plaintext_password` are ignored, and the login expires at the earliest
-    /// `VALID UNTIL` of all methods that accept the empty password. If the login succeeds, `valid_until` (unless null) receives
-    /// that time, or 0 if the login does not expire. Methods verified by an external system are not probed and do not count.
-    static bool acceptsEmptyPassword(
-        const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until = nullptr);
-
     /// Returns true if this storage can be stored to or restored from a backup.
     virtual bool isBackupAllowed() const { return false; }
     virtual bool isRestoreAllowed() const { return isBackupAllowed() && !isReadOnly(); }
@@ -268,11 +255,6 @@ protected:
     virtual bool isAddressAllowed(const User & user, const Poco::Net::IPAddress & address) const;
     static UUID generateRandomID();
     LoggerPtr getLogger() const;
-    /// Iterates over all access entities in this storage and strips any reference to
-    /// the given (already removed) IDs. Failures for individual entities are logged
-    /// and swallowed so a single broken or read-only entity cannot block the cascade.
-    /// Called automatically after a successful `remove`.
-    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids);
     static String formatEntityTypeWithName(AccessEntityType type, const String & name) { return AccessEntityTypeInfo::get(type).formatEntityNameWithType(name); }
     static void clearConflictsInEntitiesList(std::vector<std::pair<UUID, AccessEntityPtr>> & entities, LoggerPtr log_);
     virtual bool acquireReplicatedRestore(RestorerFromBackup &) const { return false; }
@@ -285,8 +267,6 @@ protected:
     [[noreturn]] void throwRestoreNotAllowed() const;
 
 private:
-    friend class MultipleAccessStorage;
-
     const String storage_name;
 
     mutable OnceFlag log_initialized;

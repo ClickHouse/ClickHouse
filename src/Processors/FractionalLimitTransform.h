@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Common/DequeWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <deque>
+#include <vector>
 #include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
@@ -45,7 +45,7 @@ private:
     const SortDescription limit_with_ties_sort_description;
 
     Chunk ties_last_row; /// for WITH TIES, contains only sort columns
-    VectorWithMemoryTracking<size_t> sort_key_positions;
+    std::vector<size_t> sort_key_positions;
 
     /// Total number of rows already accounted for from the cache
     /// (dropped due to offset / evicted / pushed to output).
@@ -61,14 +61,10 @@ private:
         InputPort * input_port = nullptr;
         OutputPort * output_port = nullptr;
         bool is_input_finished = false;
-        bool input_port_has_counter = false;
     };
 
-    VectorWithMemoryTracking<PortsData> ports_data;
+    std::vector<PortsData> ports_data;
     UInt64 num_finished_input_ports = 0;
-
-    /// Inputs are not requested before an output asks for data.
-    bool was_output_needed = false;
 
     /// Total number of input rows.
     UInt64 total_input_rows = 0;
@@ -83,7 +79,7 @@ private:
     /// Round-robin cursor for selecting an available output port.
     size_t next_output_port = 0;
 
-    DequeWithMemoryTracking<Chunk> cached_chunks;
+    std::deque<Chunk> cached_chunks;
 
     /// Convert fractional limit/offset to integral values once total_input_rows is known.
     void finalizeLimits();
@@ -119,7 +115,6 @@ public:
     OutputPort & getOutputPort() { return outputs.front(); }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
-    void setInputPortHasCounter(size_t pos) { ports_data[pos].input_port_has_counter = true; }
 };
 
 }
