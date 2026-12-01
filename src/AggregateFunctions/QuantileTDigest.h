@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <span>
 #include <Common/Exception.h>
 #include <Common/RadixSort.h>
 #include <Common/PODArray.h>
@@ -18,6 +19,7 @@ namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int DECIMAL_OVERFLOW;
+    extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
@@ -39,15 +41,21 @@ namespace ErrorCodes
   * the size of the digest grows like O(log(n)), while the version on java
   * does not depend on the expected number of points. Also an variant on java
   * uses asin, which slows down the algorithm a bit.
+  *
+  * `TValue` and `TCount` are the types of the mean and the count of a centroid. `Float32` keeps the state small, which
+  * the aggregate functions rely on. `Float64` keeps the values above 2^24 (e.g. `DateTime`) and the counts above 2^24 exact.
   */
-template <typename T>
+template <typename T, typename TValue = Float32, typename TCount = Float32>
 class QuantileTDigest
 {
     friend class TDigestStatistic;
-    using Value = Float32;
-    using Count = Float32;
-    using BetterFloat = Float64; // For intermediate results and sum(Count). Must have better precision, than Count
+    using Value = TValue;
+    using Count = TCount;
+    using BetterFloat = Float64; // For intermediate results and sum(Count). Must have at least the precision of Count
 
+    static_assert(std::is_floating_point_v<Value> && std::is_floating_point_v<Count> && sizeof(Count) <= sizeof(BetterFloat));
+
+public:
     /** The centroid stores the weight of points around their mean value
       */
     struct Centroid
@@ -68,7 +76,7 @@ class QuantileTDigest
         }
     };
 
-
+private:
     /** :param epsilon: value \delta from the article - error in the range
       *                    quantile 0.5 (default is 0.01, i.e. 1%)
       *                    if you change epsilon, you must also change max_centroids
@@ -82,7 +90,7 @@ class QuantileTDigest
       */
     struct Params
     {
-        Value epsilon = 0.01f;
+        Value epsilon = static_cast<Value>(0.01f); /// The same value for all types of `Value`.
         size_t max_centroids = 2048;
         size_t max_unmerged = 2048;
     };
@@ -94,8 +102,11 @@ class QuantileTDigest
     static constexpr Params params{};
 
     static constexpr size_t bytes_in_arena = 128 - sizeof(PODArray<Centroid>) - sizeof(BetterFloat) - sizeof(size_t); // If alignment is imperfect, sizeof(TDigest) will be more than naively expected
+
+public:
     using Centroids = PODArrayWithStackMemory<Centroid, bytes_in_arena>;
 
+private:
     Centroids centroids;
     BetterFloat count = 0;
     size_t unmerged = 0;
@@ -114,7 +125,7 @@ class QuantileTDigest
         using Result = Element;
         using Key = Value;
         using CountType = UInt32;
-        using KeyBits = UInt32;
+        using KeyBits = std::conditional_t<sizeof(Key) == 8, UInt64, UInt32>;
 
         static constexpr size_t PART_SIZE_BITS = 8;
 
@@ -166,7 +177,7 @@ class QuantileTDigest
                     l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
                 }
                 l->mean = static_cast<Value>(l_mean);
-                l->count = static_cast<Value>(l_count);
+                l->count = static_cast<Count>(l_count);
                 batch_pos += 1;
             }
             else
@@ -202,6 +213,48 @@ class QuantileTDigest
 public:
     /// The memory allocated for the centroids. It counts the memory inside the object when there are few centroids.
     [[nodiscard]] size_t allocatedBytes() const { return centroids.allocated_bytes(); }
+
+    /// The maximum number of centroids after `compress`.
+    [[nodiscard]] static constexpr size_t getMaxCentroids() { return params.max_centroids; }
+
+    /// The centroids after `compress`, in the order of their means, without modifying the digest: the centroids
+    /// that `serialize` writes.
+    [[nodiscard]] Centroids getCompressedCentroids() const
+    {
+        QuantileTDigest compressed;
+        compressed.centroids.assign(centroids);
+        compressed.count = count;
+        compressed.unmerged = unmerged;
+        compressed.compress();
+        return std::move(compressed.centroids);
+    }
+
+    /// Replaces the state with a compressed digest of `compressed_centroids`, which are kept as they are, like the
+    /// centroids read by `deserialize`. They are the centroids of `getCompressedCentroids`, which the caller stored in
+    /// its own format and validated: at most `getMaxCentroids` centroids with finite means in non-decreasing order and
+    /// positive finite counts. Throws `LOGICAL_ERROR` otherwise.
+    void restoreCompressed(std::span<const Centroid> compressed_centroids)
+    {
+        if (compressed_centroids.size() > params.max_centroids)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Cannot restore a t-digest with {} centroids, at most {} are allowed",
+                compressed_centroids.size(),
+                params.max_centroids);
+
+        BetterFloat restored_count = 0;
+        for (size_t i = 0; i < compressed_centroids.size(); ++i)
+        {
+            const Centroid & c = compressed_centroids[i];
+            if (!std::isfinite(c.mean) || !std::isfinite(c.count) || c.count <= 0 || (i > 0 && c.mean < compressed_centroids[i - 1].mean))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot restore a t-digest with an invalid centroid {}:{}", c.count, c.mean);
+            restored_count += static_cast<BetterFloat>(c.count);
+        }
+
+        centroids.assign(compressed_centroids.data(), compressed_centroids.data() + compressed_centroids.size());
+        count = restored_count;
+        unmerged = 0;
+    }
 
     /** Performs compression of accumulated centroids
       * When merging, the invariant is retained to the maximum size of each
@@ -255,7 +308,7 @@ public:
                         l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
                     }
                     l->mean = static_cast<Value>(l_mean);
-                    l->count = static_cast<Value>(l_count);
+                    l->count = static_cast<Count>(l_count);
                 }
                 else
                 {
