@@ -870,6 +870,7 @@ class ClickHouseCluster:
         self.base_rabbitmq_cmd = []
         self.base_nats_cmd = []
         self.base_cassandra_cmd = []
+        self.base_oracle_cmd = []
         self.base_jdbc_bridge_cmd = []
         self.base_postgres_cmd = []
         self.base_mongo_cmd = []
@@ -910,6 +911,7 @@ class ClickHouseCluster:
         self.with_redis = False
         self.with_elasticsearch = False
         self.with_cassandra = False
+        self.with_oracle = False
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
@@ -1007,6 +1009,14 @@ class ClickHouseCluster:
         self.cassandra_port = 9042
         self.cassandra_ip = None
         self.cassandra_id = self.get_instance_docker_id(self.cassandra_host)
+
+        # available when with_oracle == True
+        self.oracle_host = "oracle1"
+        self.oracle_port = 1521
+        self.oracle_service_name = "FREEPDB1"
+        self.oracle_user = "clickhouse"
+        self.oracle_password = "ClickHouse_Oracle_Passw0rd"
+        self.oracle_id = self.get_instance_docker_id(self.oracle_host)
 
         # available when with_ldap == True
         self.ldap_host = "openldap"
@@ -2194,6 +2204,22 @@ class ClickHouseCluster:
         )
         return self.base_cassandra_cmd
 
+    def setup_oracle_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_oracle = True
+        env_variables["ORACLE_PORT"] = str(self.oracle_port)
+        env_variables["ORACLE_APP_USER"] = self.oracle_user
+        env_variables["ORACLE_APP_PASSWORD"] = self.oracle_password
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_oracle.yml")]
+        )
+        self.base_oracle_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_oracle.yml"),
+        )
+        return self.base_oracle_cmd
+
     def setup_ldap_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_ldap = True
         env_variables["LDAP_EXTERNAL_PORT"] = str(self.ldap_external_port)
@@ -2387,6 +2413,7 @@ class ClickHouseCluster:
         with_remote_database_disk=None,
         with_azurite=False,
         with_cassandra=False,
+        with_oracle=False,
         with_ldap=False,
         with_jdbc_bridge=False,
         with_hive=False,
@@ -2544,6 +2571,7 @@ class ClickHouseCluster:
             with_hive=with_hive,
             with_coredns=with_coredns,
             with_cassandra=with_cassandra,
+            with_oracle=with_oracle,
             with_ldap=with_ldap,
             with_iceberg_catalog=with_iceberg_catalog,
             with_glue_catalog=with_glue_catalog,
@@ -2823,6 +2851,11 @@ class ClickHouseCluster:
                 self.setup_cassandra_cmd(
                     instance, env_variables, docker_compose_yml_dir
                 )
+            )
+
+        if with_oracle and not self.with_oracle:
+            cmds.append(
+                self.setup_oracle_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_ldap and not self.with_ldap:
@@ -3939,6 +3972,34 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
+    def run_oracle_sql(self, sql, timeout=120):
+        """Runs a script with `sqlplus` inside the Oracle container as the application user and returns its output."""
+        script = "WHENEVER SQLERROR EXIT FAILURE\nSET ECHO OFF FEEDBACK OFF HEADING OFF PAGESIZE 0 LINESIZE 32767 TRIMSPOOL ON DEFINE OFF\n" + sql + "\nEXIT\n"
+        return self.exec_in_container(
+            self.oracle_id,
+            [
+                "bash",
+                "-c",
+                f"NLS_LANG=AMERICAN_AMERICA.AL32UTF8 sqlplus -S -L {self.oracle_user}/{self.oracle_password}@//localhost:{self.oracle_port}/{self.oracle_service_name} <<'ORACLE_SQL_EOF'\n{script}ORACLE_SQL_EOF",
+            ],
+            timeout=timeout,
+        )
+
+    def wait_oracle_to_start(self, timeout=600):
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # The script of the image; it succeeds when the pluggable database is open.
+                self.exec_in_container(self.oracle_id, ["bash", "-c", "healthcheck.sh"])
+                self.run_oracle_sql("SELECT 1 FROM dual;")
+                logging.info("Oracle Online")
+                return
+            except Exception as ex:
+                logging.warning("Can't connect to Oracle: %s", str(ex))
+                time.sleep(1)
+
+        raise Exception("Can't wait Oracle to start")
+
     def wait_ldap_to_start(self, timeout=180):
         self.ldap_container = self.get_docker_handle(self.ldap_id)
         start = time.time()
@@ -4585,6 +4646,11 @@ class ClickHouseCluster:
                 subprocess_check_call(self.base_cassandra_cmd + ["up", "-d"])
                 self.up_called = True
                 self.wait_cassandra_to_start()
+
+            if self.with_oracle and self.base_oracle_cmd:
+                subprocess_check_call(self.base_oracle_cmd + ["up", "-d"])
+                self.up_called = True
+                self.wait_oracle_to_start()
 
             if self.with_ldap and self.base_ldap_cmd:
                 ldap_start_cmd = self.base_ldap_cmd + common_opts
@@ -5417,6 +5483,7 @@ class ClickHouseInstance:
         with_hive,
         with_coredns,
         with_cassandra,
+        with_oracle,
         with_ldap,
         with_iceberg_catalog,
         with_glue_catalog,
@@ -5550,6 +5617,7 @@ class ClickHouseInstance:
         self.with_remote_database_disk = with_remote_database_disk
         self.with_azurite = with_azurite
         self.with_cassandra = with_cassandra
+        self.with_oracle = with_oracle
         self.with_ldap = with_ldap
         self.with_jdbc_bridge = with_jdbc_bridge
         self.with_hive = with_hive

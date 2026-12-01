@@ -1,0 +1,213 @@
+import pytest
+
+from helpers.cluster import ClickHouseCluster
+
+cluster = ClickHouseCluster(__file__)
+node = cluster.add_instance(
+    "node",
+    main_configs=["configs/named_collections.xml"],
+    with_oracle=True,
+)
+
+
+@pytest.fixture(scope="module")
+def started_cluster():
+    try:
+        cluster.start()
+        cluster.run_oracle_sql(
+            """
+CREATE TABLE types_table
+(
+    id NUMBER(10) NOT NULL,
+    n_int NUMBER(9),
+    n_big NUMBER(38),
+    n_dec NUMBER(12, 4),
+    n_any NUMBER,
+    n_float FLOAT,
+    bf BINARY_FLOAT,
+    bd BINARY_DOUBLE,
+    v VARCHAR2(100),
+    c CHAR(5),
+    nv NVARCHAR2(50),
+    r RAW(16),
+    d DATE,
+    ts TIMESTAMP(6),
+    tstz TIMESTAMP(3) WITH TIME ZONE,
+    iym INTERVAL YEAR TO MONTH,
+    ids INTERVAL DAY TO SECOND,
+    cl CLOB,
+    bl BLOB,
+    b BOOLEAN
+);
+INSERT INTO types_table VALUES (1, 123456789, 12345678901234567890123456789012345678, 12345.6789, 3.25, 1.5,
+    1.25, -2.5, 'hello', 'ab', N'привет 😀', HEXTORAW('DEADBEEF'), DATE '2024-02-29', TIMESTAMP '2024-02-29 13:14:15.123456',
+    TIMESTAMP '2024-02-29 13:14:15.5 +03:00', INTERVAL '1-2' YEAR TO MONTH, INTERVAL '3 04:05:06.789' DAY TO SECOND,
+    TO_CLOB(RPAD('x', 4000, 'x')) || RPAD('y', 4000, 'y'), HEXTORAW('0001FF'), TRUE);
+INSERT INTO types_table VALUES (2, -999999999, -99999999999999999999999999999999999999, -0.0001, -1234567890.0987654321, -1e30,
+    -0.5f, 1.0E300D, 'it''s "quoted" \\ back', 'x', N'ж', HEXTORAW('00'), TO_DATE('0001-01-01', 'YYYY-MM-DD'), TIMESTAMP '9999-12-31 23:59:59.999999',
+    TIMESTAMP '1999-12-31 23:59:59 -08:00', INTERVAL '-0-11' YEAR TO MONTH, INTERVAL '-1 00:00:00.5' DAY TO SECOND,
+    'clob', HEXTORAW('FF'), FALSE);
+INSERT INTO types_table (id) VALUES (3);
+
+CREATE TABLE numbers_table (id NUMBER(10) NOT NULL, grp NUMBER(3), val NUMBER(12, 2), name VARCHAR2(30), created DATE NOT NULL);
+INSERT INTO numbers_table SELECT level, MOD(level, 7), level * 1.5, 'name' || MOD(level, 100), DATE '2024-01-01' + level / 24 FROM dual CONNECT BY level <= 30000;
+
+CREATE VIEW guarded_view AS
+SELECT id, grp, val, name, created,
+    1 / (CASE WHEN id > 29000 AND grp IN (1, 2) AND val < 44000 AND created >= DATE '2027-05-01' THEN 1 ELSE 0 END) AS guard
+FROM numbers_table;
+
+CREATE TABLE insert_table (id NUMBER(10), i64 NUMBER(19), dec NUMBER(20, 5), f BINARY_DOUBLE, s VARCHAR2(200), d DATE, ts TIMESTAMP(6), big CLOB);
+COMMIT;
+"""
+        )
+        yield cluster
+    finally:
+        cluster.shutdown()
+
+
+def oracle(table):
+    return (
+        f"oracle('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', {table}, "
+        f"'{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+
+
+def test_types(started_cluster):
+    types_table = oracle("'types_table'")
+
+    expected_structure = [
+        ("ID", "Int64"),
+        ("N_INT", "Nullable(Int32)"),
+        ("N_BIG", "Nullable(Int128)"),
+        ("N_DEC", "Nullable(Decimal(12, 4))"),
+        ("N_ANY", "Nullable(Decimal(38, 10))"),
+        ("N_FLOAT", "Nullable(Float64)"),
+        ("BF", "Nullable(Float32)"),
+        ("BD", "Nullable(Float64)"),
+        ("V", "Nullable(String)"),
+        ("C", "Nullable(String)"),
+        ("NV", "Nullable(String)"),
+        ("R", "Nullable(String)"),
+        ("D", "Nullable(DateTime64(0))"),
+        ("TS", "Nullable(DateTime64(6))"),
+        ("TSTZ", "Nullable(DateTime64(3, 'UTC'))"),
+        ("IYM", "Nullable(Int32)"),
+        ("IDS", "Nullable(Int64)"),
+        ("CL", "Nullable(String)"),
+        ("BL", "Nullable(String)"),
+        ("B", "Nullable(Bool)"),
+    ]
+    assert node.query(f"DESCRIBE TABLE {types_table} FORMAT TSVRaw") == "".join(
+        f"{name}\t{type}\t\t\t\t\t\n" for name, type in expected_structure
+    )
+
+    long_text_hash = node.query("SELECT cityHash64(repeat('x', 4000) || repeat('y', 4000))").strip()
+    short_text_hash = node.query("SELECT cityHash64('clob')").strip()
+    assert node.query(
+        f"""
+        SELECT ID, N_INT, N_BIG, N_DEC, N_ANY, N_FLOAT, BF, BD, V, C, NV, hex(R), D, TS, TSTZ, IYM, IDS,
+               length(CL), cityHash64(CL), hex(BL), B
+        FROM {types_table} ORDER BY ID FORMAT TSVRaw
+        """,
+        settings={"session_timezone": "UTC"},
+    ) == (
+        "1\t123456789\t12345678901234567890123456789012345678\t12345.6789\t3.25\t1.5\t1.25\t-2.5\thello\tab   \tпривет 😀\tDEADBEEF\t"
+        "2024-02-29 00:00:00\t2024-02-29 13:14:15.123456\t2024-02-29 10:14:15.500\t14\t273906789000000\t"
+        f"8000\t{long_text_hash}\t0001FF\ttrue\n"
+        "2\t-999999999\t-99999999999999999999999999999999999999\t-0.0001\t-1234567890.0987654321\t-1e30\t-0.5\t1e300\t"
+        "it's \"quoted\" \\ back\tx    \tж\t00\t"
+        "0001-01-01 00:00:00\t9999-12-31 23:59:59.999999\t2000-01-01 07:59:59.000\t-11\t-86400500000000\t"
+        f"4\t{short_text_hash}\tFF\tfalse\n"
+        "3\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\n"
+    )
+
+    # A value that does not fit the type of the column is an error, not a rounded or a clamped value.
+    node.query("DROP TABLE IF EXISTS oracle_declared")
+    node.query(
+        f"CREATE TABLE oracle_declared (ID UInt8, N_ANY Nullable(Int64), D Nullable(String)) ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'types_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+    assert "it has a fractional part" in node.query_and_get_error("SELECT N_ANY FROM oracle_declared WHERE ID = 1")
+    assert node.query("SELECT ID, N_ANY, D FROM oracle_declared WHERE ID = 3") == "3\t\\N\t\\N\n"
+    assert node.query("SELECT D FROM oracle_declared WHERE ID = 2") == "0001-01-01 00:00:00\n"
+    node.query("DROP TABLE oracle_declared")
+
+
+def test_pushdown(started_cluster):
+    # The view fails with a division by zero for every row that does not satisfy the conditions,
+    # so the query succeeds only if all of them are executed by Oracle.
+    guarded_view = oracle("'guarded_view'")
+    assert node.query(
+        f"SELECT count(), sum(VAL), sum(GUARD) FROM {guarded_view} WHERE ID > 29000 AND GRP IN (1, 2) AND VAL < 44000 AND CREATED >= '2027-05-01 00:00:00'",
+        settings={"session_timezone": "UTC"},
+    ) == node.query(
+        "SELECT count(), sum(toDecimal64(number * 1.5, 2)), count() FROM numbers(1, 30000) WHERE number > 29000 AND number % 7 IN (1, 2)"
+        " AND number * 1.5 < 44000 AND toDateTime64('2024-01-01 00:00:00', 0, 'UTC') + INTERVAL number HOUR >= '2027-05-01 00:00:00'"
+    )
+
+    # A condition on a string is executed by ClickHouse (an empty string is NULL in Oracle), so all the rows are read.
+    assert "ORA-01476" in node.query_and_get_error(f"SELECT sum(GUARD) FROM {guarded_view} WHERE NAME = 'name7'")
+
+    numbers_table = oracle("'numbers_table'")
+    assert node.query(f"SELECT count() FROM {numbers_table} WHERE NAME = 'name7' AND ID <= 1000") == "10\n"
+    assert node.query(f"SELECT count() FROM (SELECT ID FROM {numbers_table} WHERE ID > 100 LIMIT 3)") == "3\n"
+
+    # A query passed to Oracle as is.
+    passed_query = oracle("query('SELECT grp, COUNT(*) AS cnt FROM numbers_table WHERE name LIKE ''name1%'' GROUP BY grp')")
+    assert node.query(f"SELECT GRP, CNT FROM {passed_query} ORDER BY GRP") == node.query(
+        "SELECT number % 7 AS grp, count() FROM numbers(1, 30000) WHERE ('name' || toString(number % 100)) LIKE 'name1%' GROUP BY grp ORDER BY grp"
+    )
+
+
+def test_insert_and_named_collection(started_cluster):
+    node.query("DROP TABLE IF EXISTS oracle_insert")
+    node.query("CREATE TABLE oracle_insert ENGINE = Oracle(oracle_collection, table = 'insert_table') SETTINGS insert_batch_size = 1000")
+    node.query(
+        """
+        INSERT INTO oracle_insert
+        SELECT number, 9000000000000000000 + number, toDecimal128(number, 5) / 8, number / 4, if(number % 10 = 0, NULL, 'строка ' || toString(number)),
+               toDateTime64('2024-01-01 00:00:00', 0) + number, toDateTime64('2024-01-01 00:00:00.123456', 6) + number,
+               if(number = 7, repeat('long ', 20000), 'short')
+        FROM numbers(2500)
+        """
+    )
+    assert node.query(
+        "SELECT count(), sum(ID), max(I64), sum(DEC), countIf(S IS NULL), min(D), max(TS), max(length(BIG)), anyIf(S, ID = 1), sum(F) FROM oracle_insert"
+    ) == node.query(
+        """
+        SELECT count(), sum(number), max(9000000000000000000 + number), sum(toDecimal128(number, 5) / 8), countIf(number % 10 = 0),
+               min(toDateTime64('2024-01-01 00:00:00', 0) + number), max(toDateTime64('2024-01-01 00:00:00.123456', 6) + number),
+               100000, 'строка 1', sum(number / 4)
+        FROM numbers(2500)
+        """
+    )
+
+    # A failed INSERT leaves nothing behind: the rows are committed at the end.
+    assert "ORA-01438" in node.query_and_get_error(
+        "INSERT INTO oracle_insert (ID) SELECT if(number < 1500, number, 99999999999) FROM numbers(2000) SETTINGS max_block_size = 500, min_insert_block_size_rows = 500"
+    )
+    assert node.query("SELECT count() FROM oracle_insert") == "2500\n"
+    assert cluster.run_oracle_sql("SELECT COUNT(*) FROM insert_table;").strip() == "2500"
+
+    node.query("DROP TABLE oracle_insert")
+
+
+def test_errors(started_cluster):
+    address = f"'{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}'"
+    credentials = f"'{cluster.oracle_user}', '{cluster.oracle_password}'"
+
+    assert "AUTHENTICATION_FAILED" in node.query_and_get_error(
+        f"SELECT * FROM oracle({address}, 'numbers_table', '{cluster.oracle_user}', 'wrong')"
+    )
+    assert "ORA-00942" in node.query_and_get_error(f"SELECT * FROM oracle({address}, 'no_such_table', {credentials})")
+    assert "ORA-12514" in node.query_and_get_error(
+        f"SELECT * FROM oracle('{cluster.oracle_host}:{cluster.oracle_port}', 'no_such_service', 'numbers_table', {credentials})"
+    )
+    # An error in the middle of the result.
+    assert "ORA-01476" in node.query_and_get_error(
+        f"SELECT * FROM oracle({address}, query('SELECT 1 / (15000 - id) AS x FROM numbers_table ORDER BY id'), {credentials})"
+    )
+    # The connections are usable after the errors.
+    numbers_table = oracle("'numbers_table'")
+    assert node.query(f"SELECT count() FROM {numbers_table}") == "30000\n"

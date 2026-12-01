@@ -9,6 +9,7 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Core/Oracle/TypeConversion.h>
@@ -214,7 +215,7 @@ struct FilterAnalysis
     bool has_long_list = false;
 
     /// By the name of a column.
-    std::unordered_map<String, ComparedConstants> constants;
+    UnorderedMapWithMemoryTracking<String, ComparedConstants> constants;
 };
 
 FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
@@ -658,8 +659,9 @@ StorageOracle::Configuration StorageOracle::getConfiguration(
         required_arguments.insert(named_collection->has("query") ? "query" : "table");
 
         ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> optional_arguments = {"port", "schema"};
+        /// The set keeps views of the names, which are owned by the settings.
         for (const auto & name : storage_settings.getAllRegisteredNames())
-            optional_arguments.insert(String(name));
+            optional_arguments.insert(name);
 
         validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(*named_collection, required_arguments, optional_arguments);
 
