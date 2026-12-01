@@ -5,8 +5,6 @@ if (USE_CLANG_TIDY)
 endif ()
 
 configure_file(GitHash.cpp.in GitHash.generated.cpp)
-# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
-set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/GitHash.generated.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
 
 set (SRCS
     argsToConfig.cpp
@@ -37,11 +35,6 @@ set (SRCS
     GitHash.generated.cpp
     wide_integer_to_string.cpp
 )
-
-# The UBSan runtime of a CFI diagnostic build lists modules through `dl_iterate_phdr` with a callback that has no CFI type.
-if (ENABLE_CFI_DIAGNOSTICS)
-    set_source_files_properties (phdr_cache.cpp PROPERTIES COMPILE_OPTIONS "-fno-sanitize=cfi-icall")
-endif ()
 
 add_library (common ${SRCS})
 

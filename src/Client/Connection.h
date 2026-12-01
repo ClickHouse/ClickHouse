@@ -174,11 +174,6 @@ public:
 
     void forceConnected(const ConnectionTimeouts & timeouts) override;
 
-    UInt64 getNumberOfEstablishedConnections() const override { return number_of_established_connections; }
-    void setReconnectInSendQueryAllowed(bool allowed) override { reconnect_in_send_query_allowed = allowed; }
-    void reconnectIfNeeded(const ConnectionTimeouts & timeouts) override;
-    void setSettingsAlwaysSent(NameSet names) override { settings_always_sent = std::move(names); }
-
     bool isConnected() const override { return connected && in && out && !in->isCanceled() && !out->isCanceled(); }
 
     bool checkConnected(const ConnectionTimeouts & timeouts) override { return isConnected() && ping(timeouts); }
@@ -278,10 +273,6 @@ private:
 
     bool connected = false;
 
-    /// See `getNumberOfEstablishedConnections` and `setReconnectInSendQueryAllowed`.
-    UInt64 number_of_established_connections = 0;
-    bool reconnect_in_send_query_allowed = true;
-
     String server_name;
     UInt64 server_version_major = 0;
     UInt64 server_version_minor = 0;
@@ -293,8 +284,6 @@ private:
     String server_timezone;
     String server_display_name;
     SettingsChanges settings_from_server;
-    /// See `setSettingsAlwaysSent`.
-    NameSet settings_always_sent;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     std::shared_ptr<ReadBufferFromPocoSocketChunked> in;
@@ -321,8 +310,6 @@ private:
     /// From where to read query execution result.
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     std::unique_ptr<NativeReader> block_in;
-    /// The result of the query that was sent can have rows that carry no columns: it is an intermediate result.
-    bool rows_without_columns_expected = false;
     std::unique_ptr<NativeReader> block_logs_in;
     std::unique_ptr<NativeReader> block_profile_events_in;
 
@@ -367,10 +354,6 @@ private:
 
     std::optional<FormatSettings> optionalFormatSettings() const;
     void connect(const ConnectionTimeouts & timeouts);
-
-    /// Renews an access token that is about to expire and connects if not connected, like every
-    /// `sendQuery` does first. Throws instead of connecting when `reconnect_allowed` is false.
-    void reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed);
 
     /// Establishes the transport for `connect`: either by connecting to one of the addresses the host
     /// resolves to, or by taking over a connection that has already been established (see setAdoptedSocket).

@@ -883,13 +883,13 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto sleep_before_commit_for_tests = [&] ()
     {
-        const UInt64 sleep_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms].totalMilliseconds();
-        if (!sleep_ms)
-            return;
-        LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}", part->name, sleep_ms);
-        /// Ends at server shutdown, which waits for asynchronous inserts before it shuts down the tables.
-        for (UInt64 slept_ms = 0; slept_ms < sleep_ms && !context->isShutdownCalled(); slept_ms += 100)
-            sleepForMilliseconds(std::min<UInt64>(100, sleep_ms - slept_ms));
+        auto sleep_before_commit_local_part_in_replicated_table_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms];
+        if (sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds())
+        {
+            LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}",
+                     part->name, sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
+            sleepForMilliseconds(sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
+        }
     };
 
     auto commit_new_part_stage = [&]() -> CommitRetryContext::Stages
@@ -1153,17 +1153,6 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             zkutil::KeeperMultiException::check(multi_code, ops, responses);
         }
 
-        if (!Coordination::isUserError(multi_code))
-        {
-            transaction.rollback();
-            throw Exception(
-                    ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
-                    "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
-                    block_number,
-                    fmt::join(deduplication_block_ids, ", "),
-                    multi_code);
-        }
-
         auto failed_op_idx = zkutil::getFailedOpIndex(multi_code, responses);
         std::filesystem::path failed_op_path = ops[failed_op_idx]->getPath();
 
@@ -1195,6 +1184,14 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         }
 
         transaction.rollback();
+
+        if (!Coordination::isUserError(multi_code))
+            throw Exception(
+                    ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
+                    "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
+                    block_number,
+                    fmt::join(deduplication_block_ids, ", "),
+                    multi_code);
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,

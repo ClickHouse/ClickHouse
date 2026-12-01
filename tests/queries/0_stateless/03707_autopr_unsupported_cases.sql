@@ -34,11 +34,9 @@ SETTINGS log_comment='unsupported_union_all';
 -- The preliminary `LIMIT` puts a `Limit` step on top of the read from the other replicas, and
 -- `findTopNodeOfReplicasPlan` only looks through `Expression`, `Filter` and `CreatingSets` steps, so
 -- it does not recognize that branch and reports "Top node for parallel replicas plan is already
--- found". This holds for any query with a `LIMIT`, not only for a trivial read. Plan-based parallel replicas
--- ships the `LIMIT` with the plan fragment and supports the shape (see 05961_autopr_plan_based_limit), so the
--- case is pinned to query-based parallel replicas.
+-- found". This holds for any query with a `LIMIT`, not only for a trivial read.
 SELECT * FROM t LIMIT 1 FORMAT Null
-SETTINGS parallel_replicas_plan_based=0, log_comment='unsupported_limit';
+SETTINGS log_comment='unsupported_limit';
 
 -- `min` over the primary key is answered by the implicit `minmax_count` projection, so the plan
 -- reads no data at all: "Unsupported steps: ReadFromPreparedSource". The projection settings are
@@ -58,15 +56,13 @@ SETTINGS log_comment='supported_aggregation';
 -- plan builds name their columns differently (`__table3.number` in one, `__table4.number` in the
 -- other) and those names reached the cache key. They no longer do, so the shape is supported.
 --
--- `max_bytes_before_external_group_by` and `max_bytes_ratio_before_external_group_by` are pinned off
--- because the test runner randomizes them together with `max_threads`: with a single thread the whole
--- 1e6-key table lands in one aggregation state and exceeds the randomized threshold, the aggregation
--- spills, and a spilling aggregation calls `markUnsupportedCase` and collects nothing (see
--- `AggregatingTransform`). That is about statistics collection, not about the matching this case is
--- here to cover.
+-- `max_bytes_before_external_group_by` is pinned off because the test runner randomizes it together
+-- with `max_threads`: with a single thread the whole 1e6-key table lands in one aggregation state and
+-- exceeds the randomized threshold, the aggregation spills, and a spilling aggregation calls
+-- `markUnsupportedCase` and collects nothing (see `AggregatingTransform`). That is about statistics
+-- collection, not about the matching this case is here to cover.
 SELECT AVG(transfer) FROM (SELECT number, SUM(number) AS transfer FROM t GROUP BY number) FORMAT Null
-SETTINGS max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0,
-    log_comment='supported_aggregation_over_aggregation';
+SETTINGS max_bytes_before_external_group_by=0, log_comment='supported_aggregation_over_aggregation';
 
 -- `query_plan_optimize_join_order_randomize` is pinned off: the single-node plan and the plan with
 -- parallel replicas are built independently, so a randomized join order makes them diverge and the

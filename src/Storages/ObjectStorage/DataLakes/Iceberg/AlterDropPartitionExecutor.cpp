@@ -22,7 +22,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
@@ -57,14 +56,12 @@ extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int CONCURRENT_ACCESS_NOT_SUPPORTED;
-extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace Setting
 {
 extern const SettingsInt64 iceberg_snapshot_id;
 extern const SettingsInt64 iceberg_timestamp_ms;
-extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
 namespace DataLakeStorageSetting
@@ -546,7 +543,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
     /// TODO: make generateNextMetadata to accept SnapshotSummaryUpdate
-    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
+    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object}.generateNextMetadata(
         filename_generator,
         metadata_info.path,
         parent_snapshot_id,
@@ -696,35 +693,17 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     filename_generator.setBaseMetadataFile(state.table_state.metadata_version, state.table_state.metadata_file_path);
     filename_generator.setCompressionMethod(compression_method);
 
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     std::vector<std::string> files_for_cleanup;
     bool committed = false;
-    bool uncertain = false;
 
     SCOPE_EXIT({
-        if (!committed && !uncertain)
+        if (!committed)
             cleanupNotCommited(std::move(files_for_cleanup));
     });
 
     auto [metadata_info, new_snapshot] = writeManifestList(state, plan, filename_generator, files_for_cleanup);
 
-    /// DROP PARTITION writes no rows.
-    if (write_statistics)
-        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
-                /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-                components.path_resolver, object_storage, context))
-            files_for_cleanup.push_back(*statistics_file_path);
-
-    try
-    {
-        committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
-    }
-    catch (const Exception & e)
-    {
-        /// Keep the staged files if the catalog may already reference them.
-        uncertain = e.code() == ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN;
-        throw;
-    }
+    committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
     if (!committed)
         return false;
 

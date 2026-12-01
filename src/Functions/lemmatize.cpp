@@ -34,22 +34,29 @@ struct LemmatizeImpl
         const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
-        const Lemmatizer & lemmatizer)
+        Lemmatizers::LemmPtr & lemmatizer)
     {
-        res_data.reserve(data.size());
-        res_offsets.resize(offsets.size());
+        res_data.resize(data.size());
+        res_offsets.assign(offsets);
 
-        size_t prev_offset = 0;
-        for (size_t i = 0; i < offsets.size(); ++i)
+        UInt64 data_size = 0;
+        String buffer;
+        for (UInt64 i = 0; i < offsets.size(); ++i)
         {
-            std::string_view word(reinterpret_cast<const char *>(data.data() + prev_offset), offsets[i] - prev_offset);
-            prev_offset = offsets[i];
-            auto lemma = lemmatizer.lemmatize(word);
+            /// `lemmatize` requires terminating zero
+            buffer.assign(reinterpret_cast<const char *>(data.data() + offsets[i - 1]), offsets[i] - offsets[i - 1]);
+            auto result = lemmatizer->lemmatize(buffer.c_str());
+            size_t new_size = strlen(result.get());
 
-            res_data.insert(lemma.stem.begin(), lemma.stem.end());
-            res_data.insert(lemma.suffix.begin(), lemma.suffix.end());
-            res_offsets[i] = res_data.size();
+            if (data_size + new_size > res_data.size())
+                res_data.resize(data_size + new_size);
+
+            memcpy(res_data.data() + data_size, reinterpret_cast<const unsigned char *>(result.get()), new_size);
+
+            data_size += new_size;
+            res_offsets[i] = data_size;
         }
+        res_data.resize(data_size);
     }
 };
 
@@ -109,7 +116,7 @@ public:
         auto lemmatizer = lemmatizers.getLemmatizer(language);
 
         auto col_res = ColumnString::create();
-        LemmatizeImpl::vector(words_col->getChars(), words_col->getOffsets(), col_res->getChars(), col_res->getOffsets(), *lemmatizer);
+        LemmatizeImpl::vector(words_col->getChars(), words_col->getOffsets(), col_res->getChars(), col_res->getOffsets(), lemmatizer);
         return col_res;
     }
 };

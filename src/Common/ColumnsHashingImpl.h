@@ -57,7 +57,6 @@ struct LastElementCacheStats
 
     void update(size_t num_tries, size_t num_misses)
     {
-        chassert(num_misses <= num_tries);
         hits += num_tries - num_misses;
         misses += num_misses;
     }
@@ -396,8 +395,6 @@ public:
             cache.empty = true;
             cache.found = false;
             cache.misses = 0;
-            if constexpr (nullable)
-                cache.is_null = false;
         }
     }
 

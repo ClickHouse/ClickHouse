@@ -7,7 +7,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
@@ -77,7 +76,6 @@ namespace Setting
     extern const SettingsString input_format;
     extern const SettingsString output_format;
     extern const SettingsUInt64 interactive_delay;
-    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
@@ -108,12 +106,6 @@ namespace ErrorCodes
     extern const int NO_DATA_TO_INSERT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
-    extern const int CANNOT_SCHEDULE_TASK;
-}
-
-namespace FailPoints
-{
-    extern const char grpc_call_start_thread_fail[];
 }
 
 namespace
@@ -996,20 +988,7 @@ namespace
             }
             on_finish_call_callback();
         };
-        try
-        {
-            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
-            {
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
-            });
-            call_thread = ThreadFromGlobalPool(runner_function);
-        }
-        catch (...)
-        {
-            /// Nothing else would finish the call for the client.
-            call_responder->cancel();
-            throw;
-        }
+        call_thread = ThreadFromGlobalPool(runner_function);
     }
 
     void Call::run()
@@ -1531,9 +1510,7 @@ namespace
         {
             write_buffer = wrapWriteBufferWithCompressionMethod(
                 std::move(write_buffer), output_compression_method, output_compression_level,
-                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-                query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
             compressing_write_buffer = write_buffer.get();
         }
 
@@ -1860,9 +1837,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, totals);
         format->write(materializeBlock(totals));
         format->finalize();
@@ -1882,9 +1857,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, extremes);
         format->write(materializeBlock(extremes));
         format->finalize();
@@ -2143,16 +2116,7 @@ private:
             auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
             auto * new_call_ptr = new_call.get();
             current_calls[new_call_ptr] = std::move(new_call);
-            try
-            {
-                new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
-            }
-            catch (...)
-            {
-                /// An exception here would stop the queue thread, and with it every other call.
-                tryLogCurrentException(log, "Cannot start a call");
-                current_calls.erase(new_call_ptr);
-            }
+            new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
         }
     }
 

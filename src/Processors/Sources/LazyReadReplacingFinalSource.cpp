@@ -377,17 +377,16 @@ void LazyReadReplacingFinalSource::work()
     processors = Pipe::detachProcessors(std::move(pipe));
 }
 
-void LazyReadReplacingFinalSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyReadReplacingFinalSource::updatePipeline()
 {
-    update.to_add = std::move(processors);
-
     inputs.emplace_back(pipeline_output->getHeader(), this);
     connect(*pipeline_output, inputs.back());
     inputs.back().setNeeded();
 
     /// We need to retag the processors in order to track their execution time correctly in EXPLAIN ANALYZE
-    for (auto & processor : update.to_add)
+    for (auto & processor : processors)
         processor->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 }

@@ -5,7 +5,7 @@
 #include <Core/UUID.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/FailPoint.h>
 #include <IO/HashingWriteBuffer.h>
 #include <Interpreters/Context.h>
@@ -380,7 +380,7 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
     /// onto the per-user tracker permanently. Reset before the finalizer, which is the query's own work.
     /// Deliberately starts after `finalizePartOnDisk` above: the blocker is thread-wide and the block
     /// write must stay accounted.
-    ServerOwnedMemoryScope not_charged_to_the_query;
+    MemoryTrackerBlockerInThread not_charged_to_the_query;
 
     {
         /// The checksums map lives on the part for its whole lifetime: copy it into the part under the
@@ -411,9 +411,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
     if (auto computed_index = writer->releaseIndexColumns())
         new_part->setIndex(std::move(*computed_index));
 
-    /// Without a deletion mask, the written row count is exact even after a row-removing mutation.
-    /// Otherwise keep the count calculated by `PartMergerWriter`, or leave it unknown.
-    if (!new_part->hasLightweightDelete())
+    /// In mutation, existing_rows_count is already calculated in PartMergerWriter
+    /// In merge situation, lightweight deleted rows was physically deleted, existing_rows_count equals rows_count
+    if (!new_part->existing_rows_count.has_value())
         new_part->existing_rows_count = rows_count;
 
     if (default_codec != nullptr)
@@ -550,13 +550,13 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
     {
         if (isFullPartStorage(new_part->getDataPartStorage()))
         {
-            auto out = serializeStatisticsPacked(new_part->getDataPartStorage(), checksums, statistics, default_codec, writer_settings.query_write_settings, getStatisticsFileVersion(*new_part->storage.getSettings()));
+            auto out = serializeStatisticsPacked(new_part->getDataPartStorage(), checksums, statistics, default_codec, writer_settings.query_write_settings);
             written_files.emplace_back(std::move(out));
         }
         /// Write statistics as separate compressed files in packed parts to avoid double buffering.
         else
         {
-            auto files = serializeStatisticsWide(new_part->getDataPartStorage(), checksums, statistics, default_codec, writer_settings.query_write_settings, getStatisticsFileVersion(*new_part->storage.getSettings()));
+            auto files = serializeStatisticsWide(new_part->getDataPartStorage(), checksums, statistics, default_codec, writer_settings.query_write_settings);
             std::move(files.begin(), files.end(), std::back_inserter(written_files));
         }
     }
