@@ -58,7 +58,11 @@ SELECT struct_1_col.string_col, struct_2_col.struct_3_col.float_col FROM iceberg
 SELECT 'iceberg_mixed_file_format_test';
 SELECT * FROM icebergLocal('iceberg_mixed_file_format_test') ORDER BY ALL;
 
--- A table with a Puffin statistics file written by Trino.
+-- A table with a Puffin statistics file written by Trino. Reading the table does not use the statistics, so the file
+-- is also read with the \`PuffinMetadata\` format: two theta sketches with the number of distinct values of the two columns
+-- for the current snapshot, the same blobs as in \`statistics\` of the table metadata.
 SELECT 'iceberg_with_puffin_stats';
 SELECT * FROM icebergLocal('iceberg_with_puffin_stats') ORDER BY ALL;
+SELECT blob_type, snapshot_id, sequence_number, fields, offset, length, compression_codec, properties
+FROM file('iceberg_with_puffin_stats/metadata/*.stats', PuffinMetadata) ORDER BY offset;
 " 2>&1

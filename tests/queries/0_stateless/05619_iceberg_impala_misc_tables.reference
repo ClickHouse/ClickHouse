@@ -42,3 +42,5 @@ iceberg_mixed_file_format_test
 iceberg_with_puffin_stats
 1	1
 2	2
+apache-datasketches-theta-v1	8614787612208071008	0	[1]	4	45	zstd	{'ndv':'2'}
+apache-datasketches-theta-v1	8614787612208071008	0	[2]	49	45	zstd	{'ndv':'2'}
