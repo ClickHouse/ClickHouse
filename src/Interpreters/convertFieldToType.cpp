@@ -1665,6 +1665,26 @@ Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_
     return converted;
 }
 
+Field tryConvertConstantOfComparison(
+    const Field & constant, const DataTypePtr & constant_type, const DataTypePtr & other_type, const FormatSettings & format_settings)
+{
+    const auto from_type = removeLowCardinality(constant_type);
+    const auto to_type = removeLowCardinality(other_type);
+    if (to_type->isNullable())
+        return {};
+
+    if (isStringOrFixedString(from_type))
+        return isStringOrFixedString(to_type) ? Field{} : tryConvertFieldToType(constant, *to_type, from_type.get(), format_settings);
+
+    const auto * to_date_time64 = typeid_cast<const DataTypeDateTime64 *>(to_type.get());
+    if (!to_date_time64)
+        return {};
+    const auto * from_date_time64 = typeid_cast<const DataTypeDateTime64 *>(from_type.get());
+    if (isDateTime(from_type) || (from_date_time64 && from_date_time64->getScale() < to_date_time64->getScale()))
+        return tryConvertFieldToTypeExact(constant, *to_type, from_type.get());
+    return {};
+}
+
 Field convertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     checkStackSize();

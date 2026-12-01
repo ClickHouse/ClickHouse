@@ -481,18 +481,6 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     return converted;
 }
 
-/// A comparison of `DateTime` or a lower-scale `DateTime64` with a `DateTime64` widens the former to the latter's scale.
-static bool isLowerScaleTimePoint(const DataTypePtr & from, const DataTypePtr & to)
-{
-    const auto * to_date_time64 = typeid_cast<const DataTypeDateTime64 *>(to.get());
-    if (!to_date_time64)
-        return false;
-    if (isDateTime(from))
-        return true;
-    const auto * from_date_time64 = typeid_cast<const DataTypeDateTime64 *>(from.get());
-    return from_date_time64 && from_date_time64->getScale() < to_date_time64->getScale();
-}
-
 enum class BoundaryCheckResult : uint8_t
 {
     ABOVE_MAX,
@@ -2406,18 +2394,10 @@ private:
 
         auto & constant_side = lhs_constant ? lhs : rhs;
         const auto & other_side = lhs_constant ? rhs : lhs;
-        const auto constant_type = removeLowCardinality(constant_side->getResultType());
         const auto other_type = removeLowCardinality(other_side->getResultType());
-        if (other_type->isNullable())
-            return {};
-
         const auto * constant_node = lhs_constant ? lhs_constant : rhs_constant;
-        Field converted;
-        if (isStringOrFixedString(constant_type) && !isStringOrFixedString(other_type))
-            converted = tryConvertFieldToType(
-                constant_node->getValue(), *other_type, constant_type.get(), getFormatSettings(getContext()));
-        else if (isLowerScaleTimePoint(constant_type, other_type))
-            converted = tryConvertFieldToTypeExact(constant_node->getValue(), *other_type, constant_type.get());
+        auto converted = tryConvertConstantOfComparison(
+            constant_node->getValue(), constant_side->getResultType(), other_type, getFormatSettings(getContext()));
         if (converted.isNull())
             return {};
 

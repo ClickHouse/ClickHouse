@@ -107,6 +107,13 @@ Field convertFieldToTypeOrThrow(const Field & from_value, const IDataType & to_t
 /// those skip the round trip. Returns Null when the value is not representable.
 Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_type, const IDataType * from_type);
 
+/// A comparison with a constant of another type can convert the constant to the type of the other side once,
+/// before it compares: a string to a type that is not a string, a `DateTime` or a `DateTime64` of a lower scale
+/// to a `DateTime64`. Returns the constant as the comparison reads it, or Null when the comparison does not
+/// convert it this way or the conversion fails.
+Field tryConvertConstantOfComparison(
+    const Field & constant, const DataTypePtr & constant_type, const DataTypePtr & other_type, const FormatSettings & format_settings = {});
+
 /// For a string `src` that `convertFieldToType` rejects because an integer element does not fit an `Array`, `Tuple`
 /// or `Map` type: converts it with the integer elements widened to 256 bits and replaces `type` with the wider type.
 /// Returns Null otherwise, and when the integers fit neither `Int256` nor `UInt256` elements.
