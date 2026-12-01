@@ -320,7 +320,14 @@ public:
                 sampled.reserve_exact(std::min(sampled_len, std::max<size_t>(2 * sampled.capacity(), 1)));
             sampled.push_back(stats);
         }
-        count -= nan_g;
+        /// Older versions could write a state with NaN whose other samples are unsorted and whose `g` sum to less than the count.
+        /// `delta` is kept within the bound checked above for the corrected count, so that the state reads back.
+        count = sum_of_g - nan_g;
+        for (auto & stats : sampled)
+            stats.delta = std::min(stats.delta, static_cast<Int64>(2 * count));
+        auto by_value = [](const Stats & lhs, const Stats & rhs) { return lhs.value < rhs.value; };
+        if (!std::is_sorted(sampled.begin(), sampled.end(), by_value))
+            ::stableSort(sampled.begin(), sampled.end(), by_value);
         /// A valid state holds the capacity it serialized, whatever the payload arrived in.
         chassert(sampled.capacity() <= sampled_len);
     }
