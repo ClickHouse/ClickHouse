@@ -23,6 +23,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStateSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
@@ -94,6 +95,7 @@ extern const int FILE_ALREADY_EXISTS;
 extern const int STALE_VERSION;
 extern const int S3_ERROR;
 extern const int CANNOT_WRITE_TO_FILE;
+extern const int ICEBERG_COMMIT_REJECTED;
 }
 
 namespace DB::DataLakeStorageSetting
@@ -126,6 +128,7 @@ namespace DB::Setting
 {
     extern const SettingsBool iceberg_list_only_v_prefixed_metadata_files;
     extern const SettingsUInt64 iceberg_metadata_staleness_ms;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 output_format_compression_level;
 }
 
@@ -375,7 +378,8 @@ void writeMessageToFile(
             static_cast<int>(settings[Setting::output_format_compression_level]),
             /*zstd_window_log=*/ 0,
             SnappyMode::Basic,
-            buf_size);
+            buf_size, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            settings[Setting::max_generic_compression_threads]);
         compressed_buffer_metadata->write(data.data(), data.size());
         compressed_buffer_metadata->finalize();
     }
@@ -706,8 +710,21 @@ bool commitMetadataFile(
 
             const auto catalog_filename = resolver.resolveForCatalog(metadata_file_info.path);
             const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-            committed = catalog->updateMetadata(
-                namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+            try
+            {
+                committed = catalog->updateMetadata(
+                    namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                {
+                    commit_outcome_unknown = false;
+                    if (!catalog_writes_metadata_file)
+                        removeRejectedMetadataFile(resolver, metadata_file_info, object_storage);
+                }
+                throw;
+            }
 
             if (!committed)
             {
@@ -2548,16 +2565,25 @@ std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::J
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object)
 {
-    /// we have two ways to get current schema id
-    /// 1. check field schema, which is required in V1 format, and there is schema-id in schema
-    /// 2. check "schemas" and "current-schema-id", which is required in V2 format, but can also exist in V1.
     if (!metadata_object->has(f_schema))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse Iceberg table schema: '{}' field is missing in metadata", f_schema);
     Poco::JSON::Object::Ptr schema = metadata_object->getObject(f_schema);
-    if (!schema->has(f_schema_id))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse Iceberg table schema: '{}' field is missing in schema", f_schema_id);
-    auto current_schema_id = schema->getValue<int>(f_schema_id);
-    return {schema, current_schema_id};
+    /// `schema-id` of the legacy `schema` is optional, the schema is then the schema 0 (as in Java).
+    if (!schema->has(f_schema_id) || schema->isNull(f_schema_id))
+    {
+        /// A copy: the metadata object is shared through the metadata files cache.
+        schema = deepCopy(schema);
+        schema->set(f_schema_id, 0);
+    }
+    return {schema, schema->getValue<Int32>(f_schema_id)};
+}
+
+std::pair<Poco::JSON::Object::Ptr, Int32> parseCurrentTableSchema(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    /// `schema` is deprecated and may be stale (a writer that evolved the schema only via `schemas`), so `schemas` wins when present.
+    if (metadata_object->has(f_schemas) || metadata_object->getValue<Int32>(f_format_version) >= 2)
+        return parseTableSchemaV2Method(metadata_object);
+    return parseTableSchemaV1Method(metadata_object);
 }
 
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object)
@@ -2581,7 +2607,7 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
         return KeyDescription{};
 
     std::unordered_map<Int64, String> source_id_to_column_name;
-    auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
 
     auto mapper = createColumnMapper(schema)->getStorageColumnEncoding();
     for (const auto & [col_name, source_id] : mapper)
@@ -2786,6 +2812,12 @@ Field normalizePartitionValue(const Field & value, const DataTypePtr & type)
 
     if (value.getType() == Field::Types::String && WhichDataType(value_type).isDecimal())
         return decodePartitionDecimalByType(value.safeGet<String>(), *value_type);
+
+    if (value.getType() == Field::Types::String && WhichDataType(value_type).isUUID())
+    {
+        if (auto uuid = deserializeUUIDFromBinaryRepr(value.safeGet<String>()))
+            return *uuid;
+    }
 
     /// A decimal that a manifest already carried in a decoded form: bring it to the canonical carrier
     /// too, so that it matches the value decoded from the raw `fixed` of another manifest.
