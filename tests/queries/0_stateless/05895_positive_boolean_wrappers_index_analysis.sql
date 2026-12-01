@@ -88,7 +88,7 @@ SELECT 'values null_in', groupArray(hasToken(s, 'w5') IN (true)) = groupArray(ha
 SELECT 'bool result', (materialize(true) AND number = 0) != false, (materialize(true) AND number = 0) IN (true), (materialize(true) AND number = 0) IS TRUE FROM numbers(1);
 SELECT 'global not null in', count() FROM (EXPLAIN QUERY TREE SELECT (number GLOBAL NOT IN (1, 2)) != false FROM numbers(3) SETTINGS transform_null_in = 1) WHERE explain LIKE '%function_name: notEquals%';
 
--- With `group_by_use_nulls` the keys become Nullable, and the rewrite keeps their types.
+-- With `group_by_use_nulls` the keys become Nullable.
 SELECT (2 = dummy) IS TRUE GROUP BY GROUPING SETS ((1)) SETTINGS group_by_use_nulls = 1;
 SELECT (2 = dummy) != false GROUP BY GROUPING SETS ((1)) SETTINGS group_by_use_nulls = 1;
 SELECT (2 = dummy) IN (true) GROUP BY GROUPING SETS ((1)) SETTINGS group_by_use_nulls = 1;
@@ -133,7 +133,8 @@ SELECT 'and expr GLOBAL IN (true)', trimBoth(replaceAll(explain, '│', '')) FRO
 SELECT 'and expr null_in', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr != true', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) != true) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr values', (SELECT count() FROM e_and WHERE (a AND b) GLOBAL IN (true)), (SELECT count() FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1), (SELECT count() FROM e_and WHERE (a AND b) != true), (SELECT count() FROM e_and WHERE (a AND b) IS TRUE);
--- A key and its wrapped spelling in different grouping sets stay two keys; in the same grouping sets the wrapper is removed.
+-- With ROLLUP, CUBE, GROUPING SETS or WITH TOTALS the wrappers outside WHERE are kept: a key and its wrapped spelling stay
+-- two keys, and an expression does not become equal to a key whose value is filled in.
 SELECT 'grouping sets', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 SELECT 'grouping sets no nulls', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
 SELECT 'grouping sets = 1', number = 1 AS a, (number = 1) = 1 AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
@@ -143,6 +144,15 @@ SELECT 'rollup', number = 1 AS a, (number = 1) != false AS b, count() FROM numbe
 SELECT 'cube', number = 1 AS a, (number = 1) IN (true) AS b, count() FROM numbers(2) GROUP BY CUBE(a, b) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 SELECT 'same grouping set', number = 1 AS a, (number = 1) IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a, b), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 SELECT 'same grouping set wrappers', count() FROM (EXPLAIN QUERY TREE SELECT number = 1 AS a, (number = 1) IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a, b), ())) WHERE explain LIKE '%isNotDistinctFrom%';
+SELECT 'having', number, (number != 0) IS TRUE AS k, count() FROM numbers(2) GROUP BY GROUPING SETS ((number), (k)) HAVING number != 0 ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'having = 1', number, (number != 0) = 1 AS k, count() FROM numbers(2) GROUP BY GROUPING SETS ((number), (k)) HAVING number != 0 ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'select list', number, (number != 0) IS TRUE AS k, number != 0, count() FROM numbers(2) GROUP BY GROUPING SETS ((number), (k)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'select list not', number, NOT (number != 0) AS k, (number != 0) IS FALSE, count() FROM numbers(2) GROUP BY GROUPING SETS ((number), (k)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'order by', number, (number != 0) != false AS k FROM numbers(2) GROUP BY GROUPING SETS ((number), (k)) ORDER BY number != 0, number, k SETTINGS group_by_use_nulls = 0;
+SELECT 'totals', number, (number = 0) IS TRUE AS k, number = 0 FROM numbers(2) GROUP BY number, k WITH TOTALS ORDER BY ALL;
+SELECT 'rollup where', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT hasToken(s, 'w5') IS TRUE AS w FROM t WHERE hasToken(s, 'w5') = true GROUP BY ROLLUP(w)) WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'rollup where alias', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT hasToken(s, 'w5') = true AS w FROM t WHERE w GROUP BY ROLLUP(w)) WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'where alias', number, (number != 0) IS TRUE AS k, count() FROM numbers(3) WHERE k OR number = 0 GROUP BY GROUPING SETS ((number), (k)) HAVING number != 0 ORDER BY ALL SETTINGS group_by_use_nulls = 0;
 
 DROP TABLE t;
 DROP TABLE m;

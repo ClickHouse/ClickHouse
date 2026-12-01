@@ -2,8 +2,6 @@
 
 #include <Analyzer/IQueryTreePass.h>
 
-#include <functional>
-
 namespace DB
 {
 
@@ -29,9 +27,6 @@ public:
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 
 };
-
-/// Whether `fold`, applied to each ROLLUP, CUBE or GROUPING SETS key of `query_node`, makes keys of different grouping sets equal.
-bool foldingMergesGroupingKeys(const QueryNode & query_node, const std::function<void(QueryTreeNodePtr &)> & fold);
 
 /// Whether `IfConstantConditionPass` leaves the expressions of `query_node` unfolded, because folding them would merge
 /// ROLLUP, CUBE or GROUPING SETS keys of different grouping sets.

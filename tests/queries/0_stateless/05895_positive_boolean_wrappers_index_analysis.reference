@@ -85,4 +85,26 @@ cube	\N	\N	2
 same grouping set	0	0	1
 same grouping set	1	1	1
 same grouping set	\N	\N	2
-same grouping set wrappers	0
+same grouping set wrappers	2
+having	1	0	1
+having = 1	1	\N	1
+select list	0	0	0	1
+select list	0	0	0	1
+select list	0	1	0	1
+select list	1	0	1	1
+select list not	0	0	1	1
+select list not	0	0	1	1
+select list not	0	1	1	1
+select list not	1	0	0	1
+order by	0	0
+order by	0	0
+order by	0	1
+order by	1	0
+totals	0	1	1
+totals	1	0	0
+
+totals	0	0	1
+rollup where	Parts: 1 | Granules: 1
+rollup where alias	Parts: 1 | Granules: 1
+where alias	1	0	1
+where alias	2	0	1

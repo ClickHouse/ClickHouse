@@ -8,11 +8,12 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
-#include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -102,6 +103,44 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     else if (!isBooleanFunction(child->getFunctionName(), /*with_index_functions=*/ true))
         return {};
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
+}
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries.
+static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
+    while (!nodes_to_process.empty())
+    {
+        const auto * node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!nodes.insert(node).second || isQueryOrUnionNode(node))
+            continue;
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(child.get());
+    }
+    return nodes;
+}
+
+/// ROLLUP, CUBE, GROUPING SETS and WITH TOTALS fill in the keys a row omits, and an expression equal to a key reads the
+/// filled-in value: for such a query, returns the nodes of the clauses other than FROM, PREWHERE and WHERE, and copies
+/// PREWHERE or WHERE when it shares a node with those clauses.
+static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadingFilledInKeys(QueryNode & query_node)
+{
+    if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets()
+        && !query_node.isGroupByWithTotals())
+        return {};
+
+    VectorWithMemoryTracking<const IQueryTreeNode *> roots;
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            roots.push_back(child.get());
+    auto nodes = collectNodes(std::move(roots));
+
+    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+        if (*filter && std::ranges::any_of(collectNodes({filter->get()}), [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->clone();
+    return nodes;
 }
 
 
@@ -1970,8 +2009,8 @@ public:
     /// Shared nodes (identifier resolve cache) are rewritten once, after their arguments, and every reference reuses the result.
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> visited_nodes;
 
-    /// Per enclosing query: whether its rewrites would merge keys of different grouping sets, so redundant comparisons are kept.
-    std::vector<bool> skip_redundant_equals;
+    /// Per enclosing query: the nodes where a redundant comparison is kept, since removing it can make an expression equal to a key.
+    VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_redundant_equals;
 
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
     TableExpressionNodes preserved_join_tables;
@@ -2065,9 +2104,7 @@ public:
     void enterImpl(QueryTreeNodePtr & node)
     {
         if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
-            skip_redundant_equals.push_back(foldingMergesGroupingKeys(
-                node->as<QueryNode &>(),
-                [this](QueryTreeNodePtr & key) { LogicalExpressionOptimizerVisitor(getContext(), mode).visit(key); }));
+            nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(node->as<QueryNode &>()));
 
         if (auto * join_node = node->as<JoinNode>())
         {
@@ -2107,14 +2144,14 @@ public:
             return;
         }
 
-        if (skip_redundant_equals.empty() || !skip_redundant_equals.back())
+        if (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()))
             tryOptimizeOutRedundantEquals(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
         if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
-            skip_redundant_equals.pop_back();
+            nodes_keeping_redundant_equals.pop_back();
 
         /// A node with a single reference is not reached again, so it needs no entry.
         QueryTreeNodePtr original_node;
