@@ -130,16 +130,27 @@ int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds)
     return res;
 }
 
+static int tryGetBytesInPipe(int fd) noexcept
+{
+    int available = 0;
+    int result;
+    do
+        result = ::ioctl(fd, FIONREAD, &available);
+    while (result < 0 && errno == EINTR);
+
+    return result == 0 ? std::max(available, 0) : -1;
+}
+
 static size_t bytesInPipe(int fd)
 {
     if (fd < 0)
         return 0;
 
-    int available = 0;
-    if (0 != ::ioctl(fd, FIONREAD, &available))
+    const int available = tryGetBytesInPipe(fd);
+    if (available < 0)
         throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot query the pipe {} for buffered bytes", fd);
 
-    return static_cast<size_t>(std::max(available, 0));
+    return static_cast<size_t>(available);
 }
 
 String readWhatThePipeHolds(int fd, size_t max_size)
@@ -350,22 +361,37 @@ TimeoutReadBufferFromFileDescriptor::channelState() const noexcept
     return probeChannel(stdout_fd, stderr_fd, stderrThrows(), hasPendingData(), /*autonomous=*/ false);
 }
 
+static bool stderrPipeHasUnreadOutput(int fd) noexcept
+{
+    const Int16 events = ShellCommand::pendingEvents(fd);
+    if ((events & (POLLERR | POLLNVAL)) != 0)
+        return true;
+
+    /// `POLLIN` can also mean that a read returns EOF. Confirm that there are buffered bytes
+    /// before discarding a worker that closed its stderr. An error probing the pipe still
+    /// makes the worker unfit for reuse.
+    return (events & POLLIN) != 0 && tryGetBytesInPipe(fd) != 0;
+}
+
+bool TimeoutReadBufferFromFileDescriptor::stderrHasPendingOutput() const noexcept
+{
+    return stderrPipeHasUnreadOutput(stderr_fd);
+}
+
 TimeoutReadBufferFromFileDescriptor::ChannelState TimeoutReadBufferFromFileDescriptor::probeChannel(
     int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout, bool autonomous) noexcept
 {
     const Int16 stdout_events = ShellCommand::pendingEvents(stdout_fd);
-    const bool has_output = buffered_stdout || (stdout_events & POLLIN) != 0;
+    /// An autonomous producer that closed stdout can still have queued results. Check for actual
+    /// bytes when `poll` reports both readable and hung up, since the read may only reach EOF.
+    const bool has_output = buffered_stdout || ((stdout_events & POLLIN) != 0
+        && ((stdout_events & POLLHUP) == 0 || tryGetBytesInPipe(stdout_fd) > 0));
 
     ChannelState state;
     state.stdout_has_unread_output = has_output && !autonomous;
     state.stdout_hung_up = (stdout_events & (POLLERR | POLLNVAL)) != 0
         || ((stdout_events & POLLHUP) != 0 && !(autonomous && has_output));
 
-    /// A hangup on stderr, unlike on stdout, is not asked about: a command may close its own
-    /// stderr, and it stays hung up for the rest of its life, so reading that as leftover output
-    /// would discard a healthy worker on every borrow and turn the pool into a process per call.
-    /// A child that has actually exited hangs up stdout too, which is where that is caught.
-    ///
     /// Asked only under `ExternalCommandStderrReaction::THROW`, the one reaction under which
     /// stderr that reaches the wrong query is a wrong verdict rather than a log line in the
     /// wrong place. Under every other one the next borrow takes what is left off the pipe
@@ -373,7 +399,7 @@ TimeoutReadBufferFromFileDescriptor::ChannelState TimeoutReadBufferFromFileDescr
     /// `canReuseAfterIdleStderr`), and a command that keeps logging is not worth
     /// a process per call.
     if (stderr_throws)
-        state.stderr_has_unread_output = (ShellCommand::pendingEvents(stderr_fd) & (POLLIN | POLLERR | POLLNVAL)) != 0;
+        state.stderr_has_unread_output = stderrPipeHasUnreadOutput(stderr_fd);
 
     return state;
 }

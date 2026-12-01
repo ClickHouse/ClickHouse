@@ -3,7 +3,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Processors/Sources/TimeoutPipeBuffers.h>
 
-#include <functional>
 #include <string_view>
 
 /// What the pipe and the shared-memory transports of `ShellCommandSourceCoordinator` share about the
@@ -88,9 +87,6 @@ void waitForCommandExit(
     ShellCommand::WaitDrainingOptions options,
     CommandThatDidNotExit what_happened);
 
-/// For `ShellCommand::waitDrainingOutput`: interrupts the wait for a command once its query is killed.
-std::function<void()> queryKilledCheck(const ContextPtr & context);
-
 /// What makes a pooled worker that served an earlier borrow unfit to build this one on - found
 /// before anything is sent to it, which is the last point at which it can still be replaced
 /// instead of failing the query that borrowed it, for something that happened before it started.
@@ -113,9 +109,9 @@ enum class UnfitReusedWorker : uint8_t
     STRAY_STDERR,
 };
 
-TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(const ShellCommand & worker, bool stderr_throws, bool autonomous);
+TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(ShellCommand & worker, bool stderr_throws, bool autonomous);
 
-UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws, bool autonomous = false);
+UnfitReusedWorker inspectReusedWorker(ShellCommand & worker, bool stderr_throws, bool autonomous = false);
 
 /// Logs why a worker `inspectReusedWorker` found unfit is discarded, with what it left on its stderr -
 /// read now, before the process goes with its pipes: nobody else will ever read it. `subject` names

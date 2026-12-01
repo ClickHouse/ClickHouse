@@ -232,14 +232,9 @@ namespace
       * (`releaseAll`), on the same thread, only after the worker and the region are gone - the
       * region stays resident until its process is (see `shared_memory_region`).
       *
-      * While a pooled worker sits idle, the holder accounts its region globally. The charge is
-      * handed from the holder to the query right before the query is charged
-      * (`ShellCommandHolder::releaseChargeToBorrower`) and back after `releaseAll`
-      * (`acquireChargeFromBorrower`), so it is held by neither tracker for the moment of a hand-over
-      * and never by both. There is no atomic move between trackers, and this is the side to err on:
-      * undercounting for a moment can at most let a concurrent allocation through (memory limits are
-      * approximate anyway - see `max_untracked_memory`), while double counting could fail a query
-      * that fits and would inflate the peak the server reports.
+      * Moving an existing charge between the borrower and an idle holder leaves the server's
+      * tracker and `MemoryTrackingUnmeasured` unchanged. Only changes in the accounted footprint
+      * update them, so handing a region back cannot wake an allocation waiting for server memory.
       *
       * Every operation that commits pages - creating the region, growing it, mapping a reused file
       * whole, scrubbing it - is charged first, for the most it can commit (a query at its memory
@@ -317,6 +312,19 @@ namespace
                 charge(settled - charged);
         }
 
+        void acquireFromHolder(ShellCommandHolder & holder, size_t bytes)
+        {
+            const size_t transferred = holder.releaseChargeToBorrower(bytes);
+            charged_bytes += transferred;
+            if (bytes > transferred)
+                charge(bytes - transferred);
+        }
+
+        void handOverToHolder(ShellCommandHolder & holder, size_t bytes) noexcept
+        {
+            charged_bytes -= holder.acquireChargeFromBorrower(bytes, charged_bytes);
+        }
+
         /// Gives the whole charge back.
         void releaseAll()
         {
@@ -391,7 +399,7 @@ namespace
                             if (configuration.sampler)
                                 configuration.sampler->discardPooledBaseline();
                             timeout_command_in->cancel();
-                            timeout_command_in.reset();
+                            timeout_command_in = nullptr;
                             timeout_command_out.reset();
                             command->discardWithoutGrace();
                             command.reset();
@@ -608,7 +616,7 @@ namespace
                             .check_exit_status = check_exit_code,
                             .unbounded_status_wait = !is_pooled && !output_abandoned,
                             .limit_stdout_drain = output_abandoned,
-                            .check_cancelled = queryKilledCheck(context),
+                            .check_cancelled = CurrentThread::checkIfNotCancelled,
                         },
                         {.subject = "The process of an executable UDF", .after = " after its stdin was closed"});
                 }
@@ -660,14 +668,14 @@ namespace
                 /// size, as read by the cap check before this - and a missing one is created at
                 /// exactly `shared_memory_size`. `takeOverReusedRegion` reads the file again
                 /// before anything is sized by it, and settles the charge with that.
-                size_t existing_size = command_holder->lastSeenSharedMemorySize();
+                const size_t existing_size = command_holder->lastSeenSharedMemorySize();
                 /// Within the cap, or the worker would be gone: the footprint this is, re-read by
                 /// `discardPooledWorkerOverTheCap` a moment ago, is at most what the region costs
                 /// mapped whole, which that check held against the same figure.
                 chassert(existing_size <= shared_memory_max_footprint);
-                command_holder->releaseChargeToBorrower();
-                /// Whole pages: what a fresh region of `shared_memory_size` bytes holds.
-                query_memory_charge.charge(existing_size ? existing_size : SharedMemoryRegion::roundUpToPages(shared_memory_size));
+                const size_t bytes = command_holder->hasSharedMemory()
+                    ? existing_size : SharedMemoryRegion::roundUpToPages(shared_memory_size);
+                query_memory_charge.acquireFromHolder(*command_holder, bytes);
                 shared_memory_region = command_holder->getOrCreateSharedMemory(shared_memory_size, borrow.region_created_by_this_borrow);
 
                 if (!borrow.region_created_by_this_borrow)
@@ -873,7 +881,8 @@ namespace
                     /// all. Only here: the request sent below leaves the worker mid-protocol again
                     /// until its answer has been read.
                     borrow.command_can_be_reused = true;
-                    if (const auto query_status = context->getProcessListElement())
+                    const auto query_context = CurrentThread::tryGetQueryContext();
+                    if (const auto query_status = query_context ? query_context->getProcessListElementSafe() : nullptr)
                     {
                         /// Throws for a killed query and, under `timeout_overflow_mode = throw`, for
                         /// one past its time limit; under `break` it only says so, and breaking out
@@ -902,7 +911,7 @@ namespace
         UInt64 readResponseVarUInt()
         {
             UInt64 value = 0;
-            char byte;
+            char byte = 0;
             for (unsigned shift = 0; shift < 63; shift += 7)
             {
                 readChar(byte, *timeout_command_out);
@@ -1064,7 +1073,7 @@ namespace
                         command->waitDrainingOutput({
                             .stderr_sink = [this](std::string_view bytes) { timeout_command_out->consumeStderrBytes(bytes); },
                             .check_exit_status = false,
-                            .check_cancelled = queryKilledCheck(context),
+                            .check_cancelled = CurrentThread::checkIfNotCancelled,
                         });
                     }
                     catch (...)
@@ -1516,25 +1525,42 @@ namespace
 
         std::optional<ShellCommandHolder::BorrowerIdentity> getBorrowerIdentity() const
         {
-            ShellCommandHolder::BorrowerIdentity borrower{{context->getUserID(), context->getCurrentRoles()}, std::nullopt};
-            if (context->isSQLSecurityOverriddenBody())
-            {
-                /// The view runs under its effective user. The outer query retains the invoker's UUID and roles.
-                const auto query_status = context->getProcessListElement();
-                if (!query_status)
-                    return std::nullopt;
-                const auto invoker = query_status->getContext();
-                ShellCommandHolder::UserAndRoles invoker_identity{invoker->getUserID(), invoker->getCurrentRoles()};
-                if (!invoker_identity.user_id)
-                    return std::nullopt;
-                if (invoker_identity != borrower.effective_user)
-                    borrower.invoker = std::move(invoker_identity);
-            }
+            /// A stored expression can outlive the query that built it. Reuse an identity only if
+            /// its context belongs to the executing query. A global context, such as the one that
+            /// builds `PARTITION BY`, does not carry the access context of the expression's caller.
+            const auto running_query = CurrentThread::tryGetQueryContext();
+            const auto effective_user_id = context->getUserID();
+            if (!running_query || !effective_user_id)
+                return std::nullopt;
+
+            const auto running_status = running_query->getProcessListElementSafe();
+            if (context != running_query && (!running_status || running_status != context->getProcessListElementSafe()))
+                return std::nullopt;
+
+            const auto invoker = running_status ? running_status->getContext() : running_query;
+            const auto & client_info = invoker->getClientInfo();
+            /// A shard may run queries from different initiators under the same cluster account.
+            /// The forwarded user and roles do not establish an authenticated caller on every hop.
+            if (client_info.query_kind != ClientInfo::QueryKind::INITIAL_QUERY || client_info.initial_user != client_info.current_user
+                || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+                return std::nullopt;
+
+            const auto invoker_user_id = invoker->getUserID();
+            if (!invoker_user_id)
+                return std::nullopt;
+
+            ShellCommandHolder::BorrowerIdentity borrower{{*effective_user_id, context->getCurrentRoles()}, std::nullopt};
+            if (invoker == context)
+                return borrower;
+
+            ShellCommandHolder::UserAndRoles invoker_identity{*invoker_user_id, invoker->getCurrentRoles()};
+            if (invoker_identity != borrower.effective_user)
+                borrower.invoker = std::move(invoker_identity);
             return borrower;
         }
 
-        /// Clears the region when this borrow belongs to a different user, or to the same user
-        /// under different roles, than the previous one (`ShellCommandHolder::BorrowerIdentity`).
+        /// Clears the region unless both borrows have the same known users and roles
+        /// (`ShellCommandHolder::BorrowerIdentity`).
         /// What a query wrote into a pooled region stays there until overwritten. This does not hide
         /// anything from the command: it was sent that input and could have kept it. It guards
         /// against a command that is merely wrong - one that answers with an offset into what the
@@ -2099,14 +2125,11 @@ namespace
                 shared_memory_region.reset();
             }
 
-            /// Release the per-borrow memory charge on the query thread.
-            query_memory_charge.releaseAll();
-
-            /// A region the holder still owns outlives this borrow, so it is charged again -
-            /// globally this time - now that the borrow's charge is gone, not before (see
-            /// `QueryMemoryCharge` for the order).
+            /// Transfer the retained footprint before releasing any reservation the worker no longer needs.
             if (command_holder)
-                command_holder->acquireChargeFromBorrower(hand_back.persistent_bytes);
+                query_memory_charge.handOverToHolder(*command_holder, hand_back.persistent_bytes);
+
+            query_memory_charge.releaseAll();
 
             if (command_holder)
                 returnHolderToPool(hand_back.keep_command);

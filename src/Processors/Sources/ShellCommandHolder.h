@@ -59,7 +59,7 @@ public:
     /// Account IDs distinguish accounts recreated under the same name. Roles can change which rows a query sees.
     struct UserAndRoles
     {
-        std::optional<UUID> user_id;
+        UUID user_id;
         std::vector<UUID> current_roles; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- as `Context::getCurrentRoles` returns it
 
         bool operator==(const UserAndRoles &) const = default;
@@ -68,7 +68,7 @@ public:
     struct BorrowerIdentity
     {
         UserAndRoles effective_user;
-        /// A view can run with its definer's privileges for several different callers.
+        /// A query can evaluate the function under a different user or set of roles than its caller.
         std::optional<UserAndRoles> invoker;
 
         bool operator==(const BorrowerIdentity &) const = default;
@@ -82,6 +82,7 @@ public:
     /// Creating and growing the region does not charge any memory tracker here: while the holder is
     /// borrowed, the borrowing query owns the charge (see `releaseChargeToBorrower`).
     SharedMemoryRegionPtr getOrCreateSharedMemory(size_t size, bool & created);
+    bool hasSharedMemory() const { return shared_memory != nullptr; }
 
     /// What the region costs - its footprint as `sharedMemoryRegionOverTheCap` last read it, or the
     /// source's own cap check on the same region - or zero if there is none. Lets the borrower charge
@@ -110,18 +111,10 @@ public:
     /// to drop, and the borrower's own charge covers the region until it is gone.
     void discardWorkerAndRegion() noexcept;
 
-    /// A region is charged to one memory tracker at a time, chosen by who can observe it:
-    /// while the holder is borrowed, the borrowing query's tracker owns the charge, so the memory
-    /// limit of that query still covers the region; while the holder sits idle in the process pool
-    /// the region stays mapped with no query to charge, so the global tracker owns it instead.
-    /// The charge is handed over in both directions rather than taken twice, because a query
-    /// charge already propagates up into `total_memory_tracker` — charging both would count the
-    /// same bytes twice there and let a handful of pooled workers exhaust
-    /// `max_server_memory_usage` on paper. A charge cannot be moved between trackers atomically,
-    /// so for the moment between releasing it on one side and taking it on the other the region
-    /// is charged to neither (see `cleanup`): the global figure is low by the region's size, and
-    /// by the sum of them when several hand-overs coincide. The invariant is about the states
-    /// between hand-overs, not inside them.
+    /// The server tracks the region throughout its lifetime. While a worker is borrowed, the
+    /// query and user trackers also count its bytes. Handing off the existing charge changes
+    /// only the trackers below `total_memory_tracker`, so the transfer cannot wake allocators
+    /// waiting for the server to free memory.
     ///
     /// With `memory_worker_correct_memory_tracker` on (the default) `MemoryWorker` replaces the
     /// global tracker's value with a measurement on every tick, and no measurement it uses sees the
@@ -130,16 +123,13 @@ public:
     /// measurement: the charge survives the correction and keeps counting towards
     /// `max_server_memory_usage`.
     ///
-    /// Called by the borrower right before it charges its query for the region, after it has
-    /// inspected the returned worker and discarded it if it had to: a discarded worker takes its
-    /// charge with it (`discardWorkerAndRegion`), so the region stays counted while the process
-    /// is being destroyed.
-    void releaseChargeToBorrower();
+    /// Moves up to `bytes` of the idle charge to the borrower, subject to its memory limits.
+    /// Returns the number of bytes moved. A smaller measured footprint releases the excess.
+    size_t releaseChargeToBorrower(size_t bytes);
 
-    /// Restore the idle charge from a footprint measured and capped by the borrower before it
-    /// released the query charge. The borrower discards the worker if that measurement fails.
-    /// This changes accounting for existing memory and must not throw during cleanup.
-    void acquireChargeFromBorrower(size_t bytes) noexcept;
+    /// Accounts for the measured idle footprint. Returns how much of `borrower_charge` was
+    /// transferred and still counts at server level. Called during cleanup.
+    size_t acquireChargeFromBorrower(size_t bytes, size_t borrower_charge) noexcept;
 
 private:
     /// Straight into the server-wide tracker, past this thread's: no query owns these bytes. And

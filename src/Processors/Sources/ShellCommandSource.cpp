@@ -371,6 +371,11 @@ namespace
                 {
                     if (!executor && configuration.read_number_of_rows_from_process_output)
                     {
+                        /// Formats such as `JSONEachRow` can leave the last row's trailing whitespace
+                        /// in the buffer. Skip it before reading the next count in the same stream.
+                        if (autonomous)
+                            skipWhitespaceIfAny(*timeout_command_out);
+
                         readText(configuration.number_of_rows_to_read, *timeout_command_out);
                         char dummy = 0;
                         readChar(dummy, *timeout_command_out);
@@ -576,7 +581,7 @@ namespace
                             .check_exit_status = check_exit_code && !output_abandoned,
                             .unbounded_status_wait = !is_pooled && !output_abandoned,
                             .limit_stdout_drain = output_abandoned,
-                            .check_cancelled = queryKilledCheck(context),
+                            .check_cancelled = CurrentThread::checkIfNotCancelled,
                         },
                         {.subject = "The command", .after = " after its stdin was closed"});
                 }
@@ -590,6 +595,19 @@ namespace
         String getName() const override { return "ShellCommandSource"; }
 
     private:
+
+        TimeoutReadBufferFromFileDescriptor::ChannelState getPooledPipeState()
+        {
+            try
+            {
+                return pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
+            }
+            catch (...)
+            {
+                command_is_invalid = true;
+                throw;
+            }
+        }
 
         /// Decides whether the answer this borrow just read can be trusted, and whether the worker
         /// that produced it kept the obligations of `check_exit_code` - both while this query can
@@ -607,7 +625,7 @@ namespace
             if (!command || command->isWaitCalled() || command->isStdoutClosed())
                 return;
 
-            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
+            const auto state = getPooledPipeState();
 
             if (!state.stdout_hung_up)
                 return;
@@ -644,7 +662,7 @@ namespace
                     .check_exit_status = check_exit_code,
                     .unbounded_status_wait = false,
                     .limit_stdout_drain = false,
-                    .check_cancelled = queryKilledCheck(context),
+                    .check_cancelled = CurrentThread::checkIfNotCancelled,
                 },
                 {.subject = "The command closed its stdout but", .after = ""});
         }
@@ -668,7 +686,7 @@ namespace
                 throw;
             }
 
-            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
+            const auto state = getPooledPipeState();
             if (state.stderr_has_unread_output)
                 return false;
             if (!state.stdout_has_unread_output && !state.stdout_hung_up)
@@ -722,11 +740,13 @@ namespace
 
             /// The drain polls and reads; either can fail, and this function may not throw. A
             /// worker whose pipes could not even be probed is not one to hand on: discard it.
+            TimeoutReadBufferFromFileDescriptor::ChannelState state;
             try
             {
                 static constexpr size_t stderr_drain_budget_ms = 100;
                 if (!timeout_command_out->stderrThrows())
                     timeout_command_out->drainStderrFully(stderr_drain_budget_ms);
+                state = getPooledPipeState();
             }
             catch (...)
             {
@@ -734,7 +754,6 @@ namespace
                 return false;
             }
 
-            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
             if (state.isClean())
                 return true;
 

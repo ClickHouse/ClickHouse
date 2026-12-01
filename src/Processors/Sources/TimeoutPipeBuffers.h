@@ -102,11 +102,8 @@ public:
         [[nodiscard]] bool isClean() const { return !stdout_has_unread_output && !stdout_hung_up && !stderr_has_unread_output; }
     };
 
-    /// Whether a pipe holds bytes nobody has read: what a pooled process wrote after its last answer.
-    static bool pipeHasPendingOutput(int fd) noexcept { return (ShellCommand::pendingEvents(fd) & POLLIN) != 0; }
-
-    /// Whether the command's stderr holds bytes nobody has read, whatever the reaction.
-    [[nodiscard]] bool stderrHasPendingOutput() const noexcept { return pipeHasPendingOutput(stderr_fd); }
+    /// Whether the command's stderr holds bytes nobody has read or cannot be probed.
+    [[nodiscard]] bool stderrHasPendingOutput() const noexcept;
 
     /// Includes unread bytes of this reader when checking a shared-memory response frame.
     [[nodiscard]] ChannelState channelState() const noexcept;

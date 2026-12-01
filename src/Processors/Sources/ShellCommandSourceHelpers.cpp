@@ -8,8 +8,10 @@
 #include <Core/Field.h>
 #include <Core/SettingsEnums.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
+#include <IO/ReadHelpers.h>
 #include <base/errnoToString.h>
+
+#include <poll.h>
 
 namespace DB
 {
@@ -183,22 +185,31 @@ void waitForCommandExit(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Executable generates stderr: {}", output.getStderr());
 }
 
-std::function<void()> queryKilledCheck(const ContextPtr & context)
+TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(ShellCommand & worker, bool stderr_throws, bool autonomous)
 {
-    return [query_status = context->getProcessListElement()]
+    if (autonomous)
     {
-        if (query_status)
-            query_status->throwIfKilled();
-    };
-}
+        /// A counted text result can leave whitespace after its last row. It is not another result.
+        auto & out = worker.out;
+        while (out.hasPendingData() && isWhitespaceASCII(*out.position()))
+            ++out.position();
 
-TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(const ShellCommand & worker, bool stderr_throws, bool autonomous)
-{
+        if (!out.hasPendingData())
+        {
+            /// With all writers closed, reading any queued separators cannot wait for more output.
+            /// Keep the next count in the worker's buffer if there is another result.
+            constexpr Int16 readable_hangup = POLLIN | POLLHUP;
+            const Int16 events = ShellCommand::pendingEvents(out.getFD());
+            if ((events & (readable_hangup | POLLERR | POLLNVAL)) == readable_hangup)
+                skipWhitespaceIfAny(out);
+        }
+    }
+
     return TimeoutReadBufferFromFileDescriptor::probeChannel(
         worker.out.getFD(), worker.err.getFD(), stderr_throws, autonomous && worker.out.hasPendingData(), autonomous);
 }
 
-UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws, bool autonomous)
+UnfitReusedWorker inspectReusedWorker(ShellCommand & worker, bool stderr_throws, bool autonomous)
 {
     const auto state = pooledPipeState(worker, stderr_throws, autonomous);
     if (state.stdout_has_unread_output)

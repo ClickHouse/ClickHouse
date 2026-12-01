@@ -345,8 +345,12 @@ void MemoryTracker::traceLargeAllocation(Int64 size) noexcept
     });
 }
 
-AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, MemoryTracker * query_tracker, double _sample_probability)
+AllocationTrace MemoryTracker::allocImpl(
+    Int64 size, bool enforce_memory_limit, MemoryTracker * query_tracker, double _sample_probability, bool already_charged_to_server)
 {
+    if (unlikely(already_charged_to_server) && level == VariableContext::Global)
+        return AllocationTrace(0);
+
     if (size < 0)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Negative size ({}) is passed to MemoryTracker. It is a bug.", size);
 
@@ -379,7 +383,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         if (auto * loaded_next = parent.load(std::memory_order_acquire))
         {
             MemoryTracker * tracker = level == VariableContext::Process ? this : query_tracker;
-            return loaded_next->allocImpl(size, enforce_memory_limit, tracker, _sample_probability);
+            return loaded_next->allocImpl(size, enforce_memory_limit, tracker, _sample_probability, already_charged_to_server);
         }
 
         return AllocationTrace(_sample_probability);
@@ -581,7 +585,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         MemoryTracker * tracker = level == VariableContext::Process ? this : query_tracker;
         try
         {
-            allocation_trace = loaded_next->allocImpl(size, enforce_memory_limit, tracker, _sample_probability);
+            allocation_trace = loaded_next->allocImpl(size, enforce_memory_limit, tracker, _sample_probability, already_charged_to_server);
         }
         catch (...)
         {

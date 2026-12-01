@@ -1,8 +1,11 @@
 #include <Processors/Sources/ShellCommandHolder.h>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
+
+#include <algorithm>
 
 namespace CurrentMetrics
 {
@@ -102,24 +105,43 @@ void ShellCommandHolder::discardWorkerAndRegion() noexcept
     last_borrower.reset();
 }
 
-void ShellCommandHolder::releaseChargeToBorrower()
+size_t ShellCommandHolder::releaseChargeToBorrower(size_t bytes)
 {
+    const size_t transferred = std::min(bytes, persistent_memory_charge);
+    if (transferred)
+    {
+        CurrentMemoryTracker::takeOwnershipFromServer(static_cast<Int64>(transferred));
+        persistent_memory_charge -= transferred;
+        CurrentMetrics::sub(CurrentMetrics::ExecutableUDFSharedMemoryPooledBytes, static_cast<Int64>(transferred));
+    }
+
     if (persistent_memory_charge)
         unchargePersistentMemory(persistent_memory_charge);
+
+    return transferred;
 }
 
-void ShellCommandHolder::acquireChargeFromBorrower(size_t bytes) noexcept
+size_t ShellCommandHolder::acquireChargeFromBorrower(size_t bytes, size_t borrower_charge) noexcept
 {
-    /// A borrow that failed before it took the charge over (`releaseChargeToBorrower`) leaves
-    /// the holder still charging the region, so the charge is brought to the new figure rather
-    /// than added on top of what is there.
-    if (bytes == persistent_memory_charge)
-        return;
+    /// The holder can still own the original charge if the borrow failed before taking it over.
+    if (bytes <= persistent_memory_charge)
+    {
+        if (bytes < persistent_memory_charge)
+            unchargePersistentMemory(persistent_memory_charge - bytes);
+        return 0;
+    }
 
+    const size_t transferred = std::min(bytes - persistent_memory_charge, borrower_charge);
+    if (transferred)
+    {
+        CurrentMemoryTracker::returnOwnershipToServer(static_cast<Int64>(transferred));
+        persistent_memory_charge += transferred;
+        CurrentMetrics::add(CurrentMetrics::ExecutableUDFSharedMemoryPooledBytes, static_cast<Int64>(transferred));
+    }
     if (bytes > persistent_memory_charge)
         chargePersistentMemory(bytes - persistent_memory_charge);
-    else
-        unchargePersistentMemory(persistent_memory_charge - bytes);
+
+    return transferred;
 }
 
 void ShellCommandHolder::chargePersistentMemory(size_t bytes) noexcept
