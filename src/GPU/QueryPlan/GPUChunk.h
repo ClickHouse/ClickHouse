@@ -59,9 +59,14 @@ public:
     /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
     void holdMemory(std::shared_ptr<const void> memory);
 
+    using UploadChecks = std::vector<std::shared_ptr<const GPU::GPUUploadCheck>>;
+
     /// The check of the upload of the rows, or of those the rows were made of, which the device fills: see `checkUploads`.
+    /// A step that makes rows of others, such as a `GROUP BY`, passes their checks on to its own.
     void addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check);
-    void addUploadChecksOf(const GPUChunk & other);
+    void addUploadChecks(const UploadChecks & checks);
+    void addUploadChecksOf(const GPUChunk & other) { addUploadChecks(other.upload_checks); }
+    const UploadChecks & uploadChecks() const { return upload_checks; }
     /// Once the stream of the chunk is done, before the rows leave the device: throws unless the data they were read from
     /// is as it should be.
     void checkUploads() const;
@@ -78,7 +83,7 @@ private:
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask filter_mask;
     std::vector<std::shared_ptr<const void>> held;
-    std::vector<std::shared_ptr<const GPU::GPUUploadCheck>> upload_checks;
+    UploadChecks upload_checks;
 };
 
 using GPUChunkPtr = std::shared_ptr<GPUChunk>;
