@@ -64,46 +64,47 @@ def test_config_with_hosts(start_cluster):
 
 
 @pytest.mark.parametrize(
-    "query, secret, masked_url",
+    "query, secret",
     [
         (
             "SELECT * FROM url('http://leakuser:pw_userinfo_canary@host:123/', CSV, 'x UInt8')",
             "pw_userinfo_canary",
-            "http://[HIDDEN]@host:123/",
         ),
         (
             "SELECT * FROM url('http://host:123/f.csv?X-Amz-Signature=pw_presigned_canary', CSV, 'x UInt8')",
             "pw_presigned_canary",
-            "http://host:123/f.csv?X-Amz-Signature=[HIDDEN]",
         ),
         (
             "SELECT * FROM format(AvroConfluent, 'a UInt8', '\\x00\\x00\\x00\\x00\\x01') "
             "SETTINGS format_avro_schema_registry_url = 'http://leakuser:pw_registry_canary@host:123/'",
             "pw_registry_canary",
-            "http://[HIDDEN]@host:123/",
         ),
         (
             "SELECT * FROM s3('http://host:123/bucket/k.csv?X-Amz-Signature=pw_s3_folded_canary', NOSIGN, CSV, 'x UInt8') "
             "SETTINGS compatibility_s3_presigned_url_query_in_path = 1",
             "pw_s3_folded_canary",
-            "http://host:123/bucket/k.csv?X-Amz-Signature=[HIDDEN]",
         ),
         (
             "SELECT * FROM azureBlobStorage('BlobEndpoint=https://host:123/;"
             "SharedAccessSignature=sv=2022-11-02&sr=c&sp=r&sig=pw_azure_sas_canary', 'cont', 'data.csv', 'CSV', 'x UInt8')",
             "pw_azure_sas_canary",
-            "https://host:123",
         ),
         (
             "SELECT * FROM azureBlobStorage('https://host:123/?sv=2022-11-02&sr=c&sp=r&sig=pw_azure_url_sas_canary', "
             "'cont', 'data.csv', 'account', 'key', 'CSV', 'auto', 'x UInt8')",
             "pw_azure_url_sas_canary",
-            "https://host:123/",
         ),
         (
             "SELECT * FROM s3('http://host:123/bucket/k.csv?%73ig=pw_s3_encoded_name_canary', NOSIGN, CSV, 'x UInt8')",
             "pw_s3_encoded_name_canary",
-            "http://host:123/bucket/k.csv?%73ig=[HIDDEN]",
+        ),
+        (
+            "SELECT * FROM url('http://host:123/v1/chat?access_token=pw_access_token_canary', CSV, 'x UInt8')",
+            "pw_access_token_canary",
+        ),
+        (
+            "SELECT * FROM url('http://host:123/pw_path_canary/f.csv', CSV, 'x UInt8')",
+            "pw_path_canary",
         ),
     ],
     ids=[
@@ -114,9 +115,11 @@ def test_config_with_hosts(start_cluster):
         "azure_connection_string_sas",
         "azure_url_sas_with_account_key",
         "s3_encoded_name_in_path",
+        "access_token",
+        "secret_in_path",
     ],
 )
-def test_rejected_url_credentials_masked(start_cluster, query, secret, masked_url):
+def test_rejected_url_credentials_masked(start_cluster, query, secret):
     error = node1.query_and_get_error(query)
     # The client echoes the submitted query after the exception, so only the exception line is checked.
     rejections = [
@@ -125,7 +128,7 @@ def test_rejected_url_credentials_masked(start_cluster, query, secret, masked_ur
         if "is not allowed in configuration file" in line
     ]
     assert len(rejections) == 1, error
-    assert f'URL "{masked_url}"' in rejections[0], error
+    assert 'URL "host:123"' in rejections[0], error
     assert secret not in rejections[0], error
 
 
@@ -159,17 +162,17 @@ def test_azure_host_filter_before_client_creation(start_cluster, query):
         (
             "storage_account_url = 'https://onelake.blob.fabric.microsoft.com', "
             "account_name = 'account', account_key = 'YQ=='",
-            "https://onelake.dfs.fabric.microsoft.com",
+            "onelake.dfs.fabric.microsoft.com:443",
         ),
         (
             "connection_string = 'BlobEndpoint=https://onelake.blob.fabric.microsoft.com/;"
             "DfsEndpoint=http://127.0.0.1:1;SharedAccessSignature=sv=2022&sig=c2FzY2FuYXJ5'",
-            "http://127.0.0.1:1",
+            "127.0.0.1:1",
         ),
         (
             "endpoint = 'BlobEndpoint=http://host:80/account/container', "
             "connection_string = 'BlobEndpoint=http://127.0.0.1:1'",
-            "http://127.0.0.1:1",
+            "127.0.0.1:1",
         ),
     ],
 )
@@ -691,6 +694,38 @@ def test_ai_functions_host_filter(start_cluster):
     finally:
         drop_ai_collections(node4)
         drop_ai_collections(node5)
+
+
+def test_kafka_oidc_token_endpoint_host_filter(start_cluster):
+    # The server sends the OIDC token request to `sasl.oauthbearer.token.endpoint.url`, so a named
+    # collection created with SQL can set it only to a host that the filter allows.
+    # `node1` allows `host:80` (the broker) and the hosts of `allowed.example`. No broker is needed:
+    # `CREATE TABLE` does not connect.
+    def create_table(url):
+        node1.query("DROP TABLE IF EXISTS kafka_oidc")
+        node1.query("DROP NAMED COLLECTION IF EXISTS kafka_oidc")
+        node1.query(
+            "CREATE NAMED COLLECTION kafka_oidc AS kafka_broker_list = 'host:80', "
+            "kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow', "
+            f"`kafka.sasl_oauthbearer_token_endpoint_url` = '{url}'"
+        )
+        return node1.query_and_get_answer_with_error(
+            "CREATE TABLE kafka_oidc (x UInt64) ENGINE = Kafka(kafka_oidc)"
+        )[1]
+
+    try:
+        error = create_table("https://user:secret@mydomain.com/token")
+        assert "UNACCEPTABLE_URL" in error, error
+        assert "mydomain.com:443" in error, error
+        # Only the host and port are printed: the rest of the URL can carry credentials.
+        assert "secret" not in error, error
+
+        # Control: an allowed host passes the check, so the filter did not reject everything.
+        error = create_table("https://mydomain.allowed.example/token")
+        assert "Exception" not in error, error
+    finally:
+        node1.query("DROP TABLE IF EXISTS kafka_oidc")
+        node1.query("DROP NAMED COLLECTION IF EXISTS kafka_oidc")
 
 
 def test_hive_catalog_host_filter(start_cluster):
