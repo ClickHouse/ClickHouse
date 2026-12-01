@@ -147,6 +147,10 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
 endif()
 
 add_headers_and_sources(clickhouse_common_io Common)
+# Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
+# invalidate the ThinLTO cache entries of the modules that use them.
+clickhouse_add_no_lto_sources(clickhouse_common_io
+    Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
@@ -196,7 +200,7 @@ if (TARGET ch_contrib::rdkafka)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
 
-if (TARGET ch_contrib::nats_io)
+if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
 endif()
 
@@ -292,8 +296,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
-# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
-set_source_files_properties(${CONFIG_INCLUDE_PATH}/config_version.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
+# Changes with every commit.
+clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
@@ -394,6 +398,7 @@ add_object_library(clickhouse_core_mysql Core/MySQL)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
+add_object_library(clickhouse_datatypes_time_series DataTypes/TimeSeries)
 add_object_library(clickhouse_databases Databases)
 add_object_library(clickhouse_databases_mysql Databases/MySQL)
 add_object_library(clickhouse_disks Disks)
@@ -406,6 +411,8 @@ add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
 add_object_library(clickhouse_interpreters_hash_join Interpreters/HashJoin)
 add_object_library(clickhouse_interpreters_adaptive_aggregation Interpreters/AdaptiveAggregation)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_combining Interpreters/AdaptiveAggregation/Combining)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_top_k Interpreters/AdaptiveAggregation/TopK)
 add_object_library(clickhouse_interpreters_disk_set Interpreters/DiskSet)
 add_object_library(clickhouse_interpreters_access Interpreters/Access)
 add_object_library(clickhouse_interpreters_whatif Interpreters/WhatIf)
@@ -458,6 +465,9 @@ add_object_library(clickhouse_server_http Server/HTTP)
 add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCatalog)
 
 # Track dependencies for #embed directives so that changes to embedded files trigger recompilation.
+set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
+
 set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
 ${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
@@ -727,9 +737,6 @@ if (TARGET ch_contrib::rdkafka)
     target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
 endif()
 
-if (TARGET ch_contrib::nats_io)
-    target_link_libraries(dbms PRIVATE ch_contrib::nats_io ch_contrib::uv)
-endif()
 
 if (TARGET ch_contrib::sasl2)
     target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
@@ -946,11 +953,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (ENABLE_NLP)
-    target_link_libraries(dbms PUBLIC ch_contrib::wnb)
-    target_link_libraries(dbms PUBLIC ch_contrib::lemmagen)
 endif()
 
 if (TARGET ch_contrib::ulid)

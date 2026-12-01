@@ -26,6 +26,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/Exception.h>
@@ -603,29 +604,9 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
 
     LOG_TRACE(log, "ALTER DROP PARTITION writing new manifest list {}", storage_manifest_list_path);
 
-    auto buf = object_storage->writeObject(
-        StoredObject(storage_manifest_list_path),
-        WriteMode::Rewrite,
-        /*attributes=*/std::nullopt,
-        DBMS_DEFAULT_BUFFER_SIZE,
-        context->getWriteSettings());
-
-    generateManifestList(
-        components.path_resolver,
-        state.metadata_object,
-        object_storage,
-        context,
-        /*manifest_entry_names=*/{},
-        new_snapshot,
-        /*manifest_entry_sizes=*/{},
-        *buf,
-        FileContentType::DATA,
-        /*use_previous_snapshots=*/false,
-        /*per_entry_content_types=*/{},
-        /*entry_counts=*/{},
-        carry_forward_manifest_paths);
-
-    buf->finalize();
+    Snapshot snapshot(state.metadata_object, new_snapshot, manifest_list_path);
+    snapshot.carryOverParentManifests(std::move(carry_forward_manifest_paths));
+    snapshot.writeManifestListToObjectStorage(object_storage, components.path_resolver, context);
 
     return ManifestListWriteResult{.metadata_info = metadata_info, .new_snapshot = new_snapshot};
 }
@@ -693,7 +674,7 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     const auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
     FileNamesGenerator filename_generator(
         components.path_resolver.getTableLocation(), /* use_uuid_in_metadata */ catalog != nullptr, compression_method, write_format);
-    filename_generator.setBaseMetadataFile(state.table_state.metadata_version, state.table_state.metadata_file_path);
+    filename_generator.setVersion(state.table_state.metadata_version + 1);
     filename_generator.setCompressionMethod(compression_method);
 
     const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
