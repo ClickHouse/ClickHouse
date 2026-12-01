@@ -390,6 +390,14 @@ void ReadRangesRegistry::countAndFree()
     (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
 }
 
+UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
+{
+    SipHash hash;
+    hash.update(part);
+    hash.update(file_name);
+    return hash.get64();
+}
+
 void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * const> streams)
 {
     auto & shard = shards[part % shards.size()];
@@ -407,7 +415,6 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
             while (stream_index < streams.size() && ranges.capacity() == capacity_before)
             {
                 auto * stream = streams[stream_index];
-                chassert(stream->file);
                 while (range_index < stream->ranges.size() && ranges.capacity() == capacity_before)
                 {
                     const auto [begin, end] = stream->ranges[range_index++];
@@ -419,7 +426,7 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
                     if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
                     {
                         auto & last = ranges[stream->last_range];
-                        if (last.file == *stream->file && begin <= last.end && last.begin <= end)
+                        if (last.file == stream->file && begin <= last.end && last.begin <= end)
                         {
                             last.begin = std::min<UInt64>(last.begin, begin);
                             last.end = std::max<UInt64>(last.end, end);
@@ -427,7 +434,7 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
                         }
                     }
                     stream->last_range = ranges.size();
-                    ranges.emplace_back(*stream->file, begin, end);
+                    ranges.emplace_back(stream->file, begin, end);
                 }
                 if (range_index == stream->ranges.size())
                 {

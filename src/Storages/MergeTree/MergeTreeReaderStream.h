@@ -51,16 +51,21 @@ public:
     {
         /// The buffer of the stream appends to them, see `CompressedReadBufferBase::setRangesReadSink`.
         CompressedBlockRanges ranges;
-        /// A hash of the path of the file, see `IMergeTreeReader::getReadRangesFileKey`. The reader sets it before it
-        /// registers the ranges.
-        std::optional<UInt64> file;
-        /// Where the registry left the last range it took from here, to go on from it.
+        /// The file, see `getFileKey`. Set by the reader when it attaches the sink, before anything is read.
+        UInt64 file = 0;
+        /// The position in the ranges of the shard of the range this stream added or extended last. The next ranges of
+        /// a stream mostly continue that one, so they extend it in place instead of being appended. It is only a hint:
+        /// a merge or a sweep moves the ranges, so before using it the registry checks that the position is among the
+        /// ranges appended since the last merge, and that the range there is of this file and touches the new one.
         size_t last_range = std::numeric_limits<size_t>::max();
     };
 
     /// `duplicated` is that of the `RuntimeDataflowStatisticsCacheUpdater` of the read.
     ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_);
     ~ReadRangesRegistry();
+
+    /// The key of the file `file_name` of the part whose path has the hash `part`.
+    static UInt64 getFileKey(UInt64 part, std::string_view file_name);
 
     /// Adds what the streams of a reader loaded from the files of a part since its last call to the counted ranges,
     /// all at once, and clears it. `part` is a hash of the path of the part.
@@ -96,7 +101,7 @@ private:
     const std::shared_ptr<RuntimeDataflowStatisticsBlock> block;
     const bool duplicated;
 
-    std::array<Shard, 16> shards;
+    std::array<Shard, 128> shards;
 };
 
 using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;
