@@ -38,8 +38,8 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
     for (const auto & column : column_statistics)
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
             << " avg_bytes: " << column.second.avg_bytes << "\n";
-    for (const auto & [column_name, distinct_values] : distinct_values_from_metadata)
-        out << "`" << column_name << "` distinct values from metadata: " << distinct_values << "\n";
+    for (const auto & [column_name, _] : distinct_values_from_metadata.columns)
+        out << "`" << column_name << "` distinct values from metadata on request\n";
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
     for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
     {
@@ -336,7 +336,7 @@ void remapColumnStatsOfStep(
 }
 
 void remapDistinctValuesFromMetadataOfStep(
-    UnorderedMapWithMemoryTracking<String, UInt64> & mapped, const ActionsDAG & actions, const Block & output_header)
+    UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions, const Block & output_header)
 {
     if (mapped.empty())
         return;

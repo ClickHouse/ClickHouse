@@ -7,6 +7,37 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
+namespace DB
+{
+
+void DistinctValuesFromMetadata::set(const Names & column_names, Estimator estimator)
+{
+    columns.clear();
+    for (const auto & column_name : column_names)
+        columns.emplace(column_name, column_name);
+    source = std::make_shared<Source>(Source{.estimator = std::move(estimator), .estimates = {}});
+}
+
+std::optional<UInt64> DistinctValuesFromMetadata::get(const String & column_name) const
+{
+    const auto column = columns.find(column_name);
+    if (column == columns.end() || !source)
+        return std::nullopt;
+
+    const auto [estimate, inserted] = source->estimates.try_emplace(column->second);
+    if (inserted)
+        estimate->second = source->estimator(column->second);
+    return estimate->second;
+}
+
+void DistinctValuesFromMetadata::clear()
+{
+    columns.clear();
+    source.reset();
+}
+
+}
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -109,12 +140,12 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
     }
 }
 
-void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, UInt64> & mapped, const ActionsDAG & actions)
+void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions)
 {
     if (mapped.empty())
         return;
 
-    UnorderedMapWithMemoryTracking<String, UInt64> original;
+    UnorderedMapWithMemoryTracking<String, String> original;
     original.swap(mapped);
 
     const auto lineage = traceActionsDAGLineage(actions);

@@ -49,15 +49,13 @@ String dumpRelationStatsForLogs(const RelationStats & stats)
             return fmt::format("{}: {} {}", name, column_stats.num_distinct_values, provenance);
         return fmt::format("{}: {} [{}] {}", name, column_stats.num_distinct_values, fmt::join(fields, ", "), provenance);
     };
-    /// See `RelationStats::distinct_values_from_metadata`. They go last, as tests match the columns.
+    /// See `RelationStats::distinct_values_from_metadata`: the columns that can have a number, without the numbers,
+    /// which are estimated when a join asks for them. They go last, as tests match the columns.
     String distinct_values_from_metadata;
-    if (!stats.distinct_values_from_metadata.empty())
-    {
-        auto dump_distinct_values = [](const auto & column) { return fmt::format("{}: {}", column.first, column.second); };
+    if (!stats.distinct_values_from_metadata.columns.empty())
         distinct_values_from_metadata = fmt::format(
-            ", distinct values from metadata: [{}]",
-            fmt::join(stats.distinct_values_from_metadata | std::views::transform(dump_distinct_values), ", "));
-    }
+            ", distinct values from metadata on request: [{}]",
+            fmt::join(stats.distinct_values_from_metadata.columns | std::views::keys, ", "));
     return fmt::format(
         "{}: {} rows, columns: [{}]{}",
         stats.table_name.empty() ? "<unknown>" : stats.table_name,

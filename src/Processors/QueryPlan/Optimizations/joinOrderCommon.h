@@ -31,26 +31,57 @@ struct SelectivityEstimate
     bool has_equi = false;
 };
 
-using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
-
 struct ColumnDistinctValues
 {
     /// Number of distinct values from real statistics, or nullopt when there are none.
-    std::optional<UInt64> ndv;
+    std::optional<UInt64> ndv = {};
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
-    /// `ndv` is the effective number estimated from the metadata of the data, see
-    /// `RelationStats::distinct_values_from_metadata`.
-    bool from_metadata = false;
-    /// The row count of the column's relation when `ndv` is neither measured by statistics nor estimated from
-    /// metadata (there is none, or it is a guess of the estimator), otherwise 0. See `KeyDistinctValues`.
-    UInt64 rows_without_measured_ndv = 0;
+    /// `ndv` is measured by statistics, rather than guessed by the estimator in their absence.
+    bool is_measured = false;
+    /// The effective number estimated from the metadata of the data, see `DistinctValuesFromMetadata`. It describes
+    /// the rows of the column's relation, so it applies only where that relation is a whole input of a join, see
+    /// `addKeyDistinctValues`.
+    std::optional<UInt64> ndv_from_metadata = {};
 };
 
-inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
+/// Where a key column of an equality comes from in the join that is being estimated.
+struct KeyInput
 {
-    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata, values.rows_without_measured_ndv);
+    /// The relation of the column is itself one of the two inputs of the join, rather than a part of an input that
+    /// earlier joins have made, which have dropped and repeated its rows.
+    bool is_whole_input = false;
+    /// The estimated rows of the input that holds the column, 0 if unknown.
+    UInt64 rows = 0;
+};
+
+/// Adds a key column of an equality of the join that is being estimated. The number estimated from metadata counts
+/// only for a relation that is a whole input of that join: the join `(a JOIN b) JOIN c ON a.k = c.k` does not take the
+/// number of `a.k`, as the join with `b` may have left the rows of `a` with other keys than most. Otherwise the
+/// column has its distinct count, and a column without a measured one adds the rows of its input, see `KeyDistinctValues`.
+inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values, const KeyInput & input)
+{
+    if (input.is_whole_input && values.ndv_from_metadata)
+        key_distinct_values.add(values.ndv_from_metadata, *values.ndv_from_metadata, true, 0);
+    else
+        key_distinct_values.add(values.ndv, values.upper_bound, false, values.is_measured ? 0 : input.rows);
 }
+
+/// The selectivity of a join predicate, kept for all joins that it is estimated for.
+struct EdgeSelectivity
+{
+    /// The estimate by the distinct counts of the key columns, which is the same for every join.
+    SelectivityEstimate estimate;
+    /// For an equality with a number estimated from metadata for a key column: its key columns and their relations.
+    /// The estimate then depends on the inputs of the join, see `addKeyDistinctValues`.
+    bool has_ndv_from_metadata = false;
+    ColumnDistinctValues lhs;
+    ColumnDistinctValues rhs;
+    BitSet lhs_relations;
+    BitSet rhs_relations;
+};
+
+using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, EdgeSelectivity>;
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
@@ -67,12 +98,11 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
 /// The number of distinct values of a join-key column with `stats` (nullptr if it has none) in a relation with `rows`.
 inline ColumnDistinctValues getColumnDistinctValues(const ColumnStats * stats, std::optional<UInt64> rows)
 {
-    const UInt64 row_count = rows.value_or(0);
     if (!stats)
-        return {.ndv = {}, .upper_bound = row_count, .rows_without_measured_ndv = row_count};
+        return {.ndv = {}, .upper_bound = rows.value_or(0)};
 
     const UInt64 ndv = joinKeyDistinctValues(*stats, rows);
-    return {.ndv = ndv, .upper_bound = ndv, .rows_without_measured_ndv = hasMeasuredDistinctCount(*stats) ? 0 : row_count};
+    return {.ndv = ndv, .upper_bound = ndv, .is_measured = hasMeasuredDistinctCount(*stats)};
 }
 
 /// Number of distinct values of a join-key column.
@@ -98,12 +128,12 @@ inline ColumnDistinctValues getColumnStats(
     }
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
-    /// A column without a measured distinct count can have the effective number estimated from metadata instead.
-    if (auto it = relation_stat.distinct_values_from_metadata.find(column_name); it != relation_stat.distinct_values_from_metadata.end())
-        return {.ndv = it->second, .upper_bound = it->second, .from_metadata = true};
-
     auto it = relation_stat.column_stats.find(column_name);
-    return getColumnDistinctValues(it != relation_stat.column_stats.end() ? &it->second : nullptr, relation_stat.estimated_rows);
+    auto values = getColumnDistinctValues(it != relation_stat.column_stats.end() ? &it->second : nullptr, relation_stat.estimated_rows);
+    /// A column without a measured distinct count can have the effective number estimated from metadata as well.
+    /// It is estimated here, for a key column of a join.
+    values.ndv_from_metadata = relation_stat.distinct_values_from_metadata.get(column_name);
+    return values;
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)
@@ -125,39 +155,66 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, const Key
     applyEquiKeyDistinctValues(estimate, key_distinct_values.getNumberOfDistinctValues(), key_distinct_values.max_ndv_upper_bound);
 }
 
+/// The selectivity of the predicate `edge` in a join. `get_key_input` tells, for the relations of a key column, where
+/// the column comes from in that join (`KeyInput`); it is called only for an equality with a number of distinct values
+/// estimated from metadata.
+template <typename GetKeyInput>
 inline SelectivityEstimate computeSelectivity(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
     SelectivityCache & expression_selectivity,
-    const JoinActionRef & edge)
+    const JoinActionRef & edge,
+    const GetKeyInput & get_key_input)
 {
     auto [it, inserted] = expression_selectivity.try_emplace(edge);
-    auto & estimate = it->second;
-    if (!inserted)
-        return estimate;
+    auto & cached = it->second;
+    if (inserted)
+    {
+        auto [op, lhs, rhs] = edge.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+            return cached.estimate;
 
-    auto [op, lhs, rhs] = edge.asBinaryPredicate();
+        const auto lhs_values = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
+        const auto rhs_values = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
 
-    if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
-        return estimate;
+        KeyDistinctValues key_distinct_values;
+        key_distinct_values.add(lhs_values.ndv, lhs_values.upper_bound, false, 0);
+        key_distinct_values.add(rhs_values.ndv, rhs_values.upper_bound, false, 0);
+        applyEquiKeyDistinctValues(cached.estimate, key_distinct_values);
 
+        if (lhs_values.ndv_from_metadata || rhs_values.ndv_from_metadata)
+        {
+            cached.has_ndv_from_metadata = true;
+            cached.lhs = lhs_values;
+            cached.rhs = rhs_values;
+            cached.lhs_relations = lhs.getSourceRelations();
+            cached.rhs_relations = rhs.getSourceRelations();
+        }
+    }
+
+    if (!cached.has_ndv_from_metadata)
+        return cached.estimate;
+
+    SelectivityEstimate estimate;
     KeyDistinctValues key_distinct_values;
-    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName()));
-    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName()));
+    addKeyDistinctValues(key_distinct_values, cached.lhs, get_key_input(cached.lhs_relations));
+    addKeyDistinctValues(key_distinct_values, cached.rhs, get_key_input(cached.rhs_relations));
     applyEquiKeyDistinctValues(estimate, key_distinct_values);
     return estimate;
 }
 
+template <typename GetKeyInput>
 inline SelectivityEstimate computeSelectivity(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
     SelectivityCache & expression_selectivity,
-    const VectorWithMemoryTracking<JoinActionRef *> & edges)
+    const VectorWithMemoryTracking<JoinActionRef *> & edges,
+    const GetKeyInput & get_key_input)
 {
     SelectivityEstimate estimate;
     for (const auto & edge : edges)
     {
-        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge);
+        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge, get_key_input);
         estimate.value = std::min(estimate.value, edge_estimate.value);
         estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
         estimate.reliable |= edge_estimate.reliable;

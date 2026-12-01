@@ -1,11 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <unordered_map>
 
 #include <Core/Joins.h>
+#include <Core/Names.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <base/types.h>
@@ -15,23 +18,57 @@ namespace DB
 
 class ActionsDAG;
 
+/// The effective numbers of distinct values of the columns of a read, estimated from the metadata of its data: see
+/// the setting `estimate_distinct_values_from_metadata`. Such a number tells how often two rows hold equal values:
+/// it is the number of equally frequent values that would make them equal as often. It does not tell how many
+/// values there are: a column with one value in most of its rows has about one, whatever the number of its other
+/// values. So it is kept apart from the distinct counts of the column statistics, which size the output of an
+/// aggregation or of a `DISTINCT`, and only the selectivity of an equi-join reads it, see `KeyDistinctValues`.
+///
+/// It describes exactly the rows and the values that the read returns. A step that may drop, repeat or change rows
+/// forgets it (`clear`), an expression passes it on only for the columns that hold the values of its input
+/// (`remapDistinctValuesFromMetadata`), and a join takes it only for a relation that is one of its two inputs as a
+/// whole.
+///
+/// The estimate of a column can read from the disk (the beginning of each data file of the column), so it is made
+/// on request, for the columns that an equality between join keys asks for, and once for a column.
+struct DistinctValuesFromMetadata
+{
+    /// Estimates the number of a column of the read by its name there; nullopt if the column gets none.
+    using Estimator = std::function<std::optional<UInt64>(const String & column_name)>;
+
+    /// The columns of the relation that can have a number: the name of each one, and the name of the column of the
+    /// read whose values it holds.
+    UnorderedMapWithMemoryTracking<String, String> columns;
+
+    /// Sets the columns of the read `column_names` to be estimated by `estimator`.
+    void set(const Names & column_names, Estimator estimator);
+
+    /// The number of the column `column_name` of the relation, nullopt if it has none.
+    [[nodiscard]] std::optional<UInt64> get(const String & column_name) const;
+
+    void clear();
+
+private:
+    struct Source
+    {
+        Estimator estimator;
+        UnorderedMapWithMemoryTracking<String, std::optional<UInt64>> estimates;
+    };
+
+    /// Shared by the copies of the statistics, so that a column is estimated once.
+    std::shared_ptr<Source> source;
+};
+
 struct RelationStats
 {
     std::optional<UInt64> estimated_rows = {};
     std::optional<Float64> avg_row_bytes = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
 
-    /// The effective numbers of distinct values of columns, estimated from the metadata of the data: see the setting
-    /// `estimate_distinct_values_from_metadata`. Such a number tells how often two rows hold equal values: it is the
-    /// number of equally frequent values that would make them equal as often. It does not tell how many values
-    /// there are: a column with one value in most of its rows has about one, whatever the number of its other
-    /// values. So it is kept apart from the distinct counts of `column_stats`, which size the output of an
-    /// aggregation or of a `DISTINCT`, and only the selectivity of an equi-join reads it, see `KeyDistinctValues`.
-    ///
-    /// It describes exactly the rows and the values that a read returns. A step that may drop, repeat or change
-    /// rows forgets it (`addTransformation`), and an expression passes it on only for the columns that hold the
-    /// values of its input (`remapDistinctValuesFromMetadata`).
-    UnorderedMapWithMemoryTracking<String, UInt64> distinct_values_from_metadata = {};
+    /// See `DistinctValuesFromMetadata`: only a read that returns all rows of its parts with their stored values
+    /// has them, and `addTransformation` forgets them.
+    DistinctValuesFromMetadata distinct_values_from_metadata = {};
 
     String table_name;
     bool imprecise_estimate = false;
@@ -127,11 +164,11 @@ void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnS
 /// change values records `NDVBoundExpression` and loses the value range, see `keepOnlyEnclosingValueRange`.
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions);
 
-/// Propagate the numbers of distinct values estimated from metadata (`RelationStats::distinct_values_from_metadata`)
+/// Propagate the columns with numbers of distinct values estimated from metadata (`DistinctValuesFromMetadata::columns`)
 /// through `actions`, rekeying the map in place by output name. An output keeps the number of an input only when it
 /// holds the values of that input in every row: the input itself, an alias of it, or a function known to keep its
 /// values. Another function of the input can make more of its rows equal, so its output gets no number.
-void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, UInt64> & mapped, const ActionsDAG & actions);
+void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions);
 
 /// The statistics of a direct grouping key of GROUP BY over `input_relation`, which preserves its distinct
 /// set and value range. The distinct count is clamped to the input row count. The input NULL fraction is not

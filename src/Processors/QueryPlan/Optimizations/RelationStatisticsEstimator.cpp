@@ -35,6 +35,7 @@
 #include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeDistinctValuesFromMetadata.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
@@ -283,7 +284,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         {
             const auto & expression_step = static_cast<const ExpressionStep &>(step);
             remapColumnStats(input_stats.column_stats, expression_step.getExpression());
-            remapDistinctValuesFromMetadata(input_stats.distinct_values_from_metadata, expression_step.getExpression());
+            remapDistinctValuesFromMetadata(input_stats.distinct_values_from_metadata.columns, expression_step.getExpression());
             return input_stats;
         }
         case UnaryStepStatsKind::ArrayJoin: {
@@ -495,10 +496,11 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     };
 }
 
-/// Records the effective numbers of distinct values estimated from the metadata of the parts
+/// Lets the effective numbers of distinct values be estimated from the metadata of the parts
 /// (`RelationStats::distinct_values_from_metadata`) for the columns of the read that have no distinct count measured
 /// by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator takes a
-/// fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`.
+/// fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`. Nothing is estimated here:
+/// the estimate of a column reads the beginnings of its data files, so it is made when a join asks for the column.
 ///
 /// The metadata describes the values stored in all rows of the parts, so only a read that returns exactly those
 /// gets the numbers. A read that may drop rows gets none: a filter, also one that the primary key index or
@@ -530,9 +532,21 @@ void addDistinctValuesFromMetadata(
     if (column_names.empty())
         return;
 
-    for (const auto & [column_name, distinct_values] : reading.estimateDistinctValuesFromMetadata(column_names, analyzed_result))
-        stats.distinct_values_from_metadata.emplace(
-            column_name, std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1)));
+    /// The estimator keeps the parts of the read, not the read: the statistics can outlive the step.
+    const auto parts = analyzed_result
+        ? std::shared_ptr<const RangesInDataParts>(analyzed_result, &analyzed_result->parts_with_ranges)
+        : std::make_shared<const RangesInDataParts>(reading.getParts());
+    stats.distinct_values_from_metadata.set(
+        column_names,
+        [parts, metadata = reading.getStorageMetadata(), rows = std::max<UInt64>(*stats.estimated_rows, 1)](
+            const String & column_name) -> std::optional<UInt64>
+        {
+            const auto distinct_values = estimateDistinctValuesFromMetadata(*parts, metadata, {column_name});
+            const auto it = distinct_values.find(column_name);
+            if (it == distinct_values.end())
+                return std::nullopt;
+            return std::clamp<UInt64>(it->second, 1, rows);
+        });
 }
 
 /// Statistics of a node that is estimated without first estimating a child: a read step or an

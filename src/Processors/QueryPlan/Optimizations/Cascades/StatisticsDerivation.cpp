@@ -371,9 +371,8 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
         const auto add_key
             = [&](const String & column, auto column_statistics, const ExpressionStatistics & side_statistics, UInt64 row_count)
         {
-            if (auto from_metadata = side_statistics.distinct_values_from_metadata.find(column);
-                from_metadata != side_statistics.distinct_values_from_metadata.end())
-                key_distinct_values.add(from_metadata->second, from_metadata->second, true, 0);
+            if (const auto from_metadata = side_statistics.distinct_values_from_metadata.get(column))
+                key_distinct_values.add(from_metadata, *from_metadata, true, 0);
             else if (column_statistics != side_statistics.column_statistics.end() && column_statistics->second.num_distinct_values > 0)
                 key_distinct_values.add(
                     column_statistics->second.num_distinct_values,
@@ -750,7 +749,7 @@ ExpressionStatistics StatisticsDerivation::deriveExpressionStatistics(const Expr
     remapColumnStatsOfStep(
         result_statistics.column_statistics, expression_step.getExpression(), *expression_step.getOutputHeader());
     remapDistinctValuesFromMetadataOfStep(
-        result_statistics.distinct_values_from_metadata, expression_step.getExpression(), *expression_step.getOutputHeader());
+        result_statistics.distinct_values_from_metadata.columns, expression_step.getExpression(), *expression_step.getOutputHeader());
     result_statistics.equivalences = remapEquivalences(input_statistics.equivalences, expression_step.getExpression());
     /// The expression can drop and add columns, so the row width is that of its output columns. A column that
     /// passes through keeps the value size that the column statistics hold; a computed column gets the size of
