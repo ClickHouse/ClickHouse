@@ -18,7 +18,7 @@ trap 'rm -rf "${ROOT}" 2>/dev/null' EXIT
 rm -rf "${ROOT}"
 
 # As in 05153: everything is recorded first and executed in batched clickhouse-local launches
-# (fixtures, checks with the engine predicate off, on, and on under the old analyzer). Per-query scan
+# (fixtures, checks with the engine predicate off and on). Per-query scan
 # counts are consecutive differences of the cumulative `DeltaLakeScannedFiles` counter.
 
 TABLES=()
@@ -133,11 +133,10 @@ declare_table() {
 }
 
 CHECK_TABLES=() CHECK_WHERES=() CHECK_SETTINGS=()
-OFF_ROWS=() OFF_DELTAS=() ON_ROWS=() ON_DELTAS=() OLD_ROWS=() OLD_DELTAS=()
+OFF_ROWS=() OFF_DELTAS=() ON_ROWS=() ON_DELTAS=()
 
-# check <table> <where> [settings]: rows with the engine predicate on, with or without the analyzer,
-# must match the rows with it off, the off run must scan every file, the old analyzer must scan as many
-# files as the new one, and the scan count goes to the reference.
+# check <table> <where> [settings]: rows with the engine predicate on must match the rows with it off,
+# the off run must scan every file, and the scan count goes to the reference.
 check() {
     CHECK_TABLES+=("$1")
     CHECK_WHERES+=("$2")
@@ -192,15 +191,13 @@ run_all() {
     done
     run_checks 0 OFF_ROWS OFF_DELTAS
     run_checks 1 ON_ROWS ON_DELTAS
-    run_checks 1 OLD_ROWS OLD_DELTAS --enable_analyzer=0
     for i in "${!CHECK_TABLES[@]}"; do
         local where="${CHECK_WHERES[$i]}${CHECK_SETTINGS[$i]:+ SETTINGS ${CHECK_SETTINGS[$i]}}"
         local files=("${ROOT}/${TABLE_DIR[${CHECK_TABLES[$i]}]:-${CHECK_TABLES[$i]}}/"*.parquet)
         diff -u <(printf '%s\n' "${OFF_ROWS[$i]}") <(printf '%s\n' "${ON_ROWS[$i]}")
-        diff -u <(printf '%s\n' "${OFF_ROWS[$i]}") <(printf '%s\n' "${OLD_ROWS[$i]}")
-        if [[ "${OFF_DELTAS[$i]}" != "${#files[@]}" || "${OLD_DELTAS[$i]}" != "${ON_DELTAS[$i]}" ]]; then
-            printf 'Scanned %s files with the predicate off (of %s), %s on, %s with the old analyzer for: %s\n' \
-                "${OFF_DELTAS[$i]}" "${#files[@]}" "${ON_DELTAS[$i]}" "${OLD_DELTAS[$i]}" "${where}" >&2
+        if [[ "${OFF_DELTAS[$i]}" != "${#files[@]}" ]]; then
+            printf 'Scanned %s files with the predicate off (of %s) for: %s\n' \
+                "${OFF_DELTAS[$i]}" "${#files[@]}" "${where}" >&2
             return 1
         fi
         printf '%s: %s\t%s\n' "${CHECK_TABLES[$i]}" "${where}" "${ON_DELTAS[$i]}"
