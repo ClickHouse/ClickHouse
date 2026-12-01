@@ -529,6 +529,10 @@ public:
         if (!copy_evicted())
             return;
 
+        /// The calculation of the ranges can also take a long time. Without parts it must run, to return no layers instead of an empty one.
+        if (!parts.empty() && !checkTimeLimitBeforeIndex(context))
+            return;
+
         /// Indices might be reloaded during the process and the reload might produce a different value
         /// (change in `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`). Also, some suffix of index
         /// columns might not be loaded (same setting) so we keep a reference to the current indices, or a copy of their values, and

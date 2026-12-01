@@ -77,6 +77,20 @@ check "parallel with" "
     PARALLEL WITH $insert SELECT 'skip index, all parts', count(), sum(v) FROM t FINAL WHERE v < 350 $unlimited
     PARALLEL WITH $insert SELECT 'skip index, one part', count(), sum(v) FROM t FINAL WHERE v < 100 $unlimited"
 
+# The first index is also the last one, and its part keeps it. The ranges are not split into layers.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE one (k UInt64) ENGINE = ReplacingMergeTree ORDER BY k
+    SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', use_primary_key_cache = 0;
+    INSERT INTO one SELECT number FROM numbers(100) SETTINGS max_block_size = 100, min_insert_block_size_rows = 100, max_insert_threads = 1, max_threads = 1;
+"
+check "last index" "
+    SET max_threads = 4, max_execution_time = 0;
+    $insert SELECT 'last index', count() > 0, countIf(explain LIKE '%FilterSortedStreamByRange%') FROM (EXPLAIN PIPELINE SELECT k FROM one FINAL
+        $unlimited, enable_automatic_decision_for_merging_across_partitions_for_final = 0, split_parts_ranges_into_intersecting_and_non_intersecting_final = 0)
+        $unlimited
+    PARALLEL WITH $insert SELECT * FROM r WHERE 0"
+$CLICKHOUSE_CLIENT -q "DROP TABLE one"
+
 # The ranges selected by the primary key have enough marks for `max_concurrent_queries`, so they are narrowed down anyway.
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t MODIFY SETTING max_concurrent_queries = 1, min_marks_to_honor_max_concurrent_queries = 30"
 check "concurrent queries" "
