@@ -2154,7 +2154,8 @@ class JobConfigs:
     # One family per architecture: six selected-test shards, or eight full-suite shards.
     # pr-performance requests the full suite on ARM; ci-force-all does so on both architectures.
     performance_comparison_pr_job = performance_comparison_with_master_head_job.copy()
-    performance_comparison_pr_job.enable_gh_read_token = True
+    # The test selection reads the PR diff from the GitHub API with the token of `gh`.
+    performance_comparison_pr_job.enable_gh_auth = True
     performance_comparison_pr_jobs = performance_comparison_pr_job.parametrize(
         *[
             Job.ParamSet(
