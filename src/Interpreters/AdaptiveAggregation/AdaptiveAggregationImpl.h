@@ -109,8 +109,8 @@ constexpr size_t adaptive_parallel_merge_max_work = 1'000'000;
 /// share of the rows the frozen table saw (`adaptive_thaw_staged_share_inverse`): a table that absorbs nearly
 /// every row in place loses little to a sliver of repeated misses, and its thaw would give up the frozen
 /// table's merge; a lone producer has no such merge on its ordinary path. Once at least half of the frozen threads of
-/// an aggregation thawed, a frozen thread whose staged records repeat their keys more than twice thaws as well, from
-/// `adaptive_thaw_together_min_staged_records` on: its stream is cut from the same scan.
+/// an aggregation thawed on their own staged records, a frozen thread whose staged records repeat their keys more than
+/// twice thaws as well, from `adaptive_thaw_together_min_staged_records` on: its stream is cut from the same scan.
 ///
 /// The weighting separates the shapes by how much a repeat costs. With an accurate cardinality estimate,
 /// a near-unique stream has repeat ~ 1 and wasted bytes ~ 0 regardless of the records' size. A stream of
@@ -259,15 +259,14 @@ struct AdaptiveAggregationSession
     /// top-K then offers before the merge (see `AdaptiveTopKNullKey::offerBeforeMerge`).
     size_t finished_producers = 0;
 
-    /// The producers whose tables froze at least once, and those of them that thawed. Published under the
-    /// same mutex, they make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
-    size_t frozen_producers = 0;
+    /// The producers whose tables froze at least once, counted at their first freeze, and those of them that thawed,
+    /// published under the same mutex. They make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
+    std::atomic<size_t> frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The same two counts while the producers run, for a frozen producer that follows the session's thaws (see
+    /// The frozen producers that thawed on their own staged records so far, which a frozen producer may follow (see
     /// `Aggregator::advanceAdaptiveProducer`).
-    std::atomic<size_t> frozen_producers_live = 0;
-    std::atomic<size_t> thawed_producers_live = 0;
+    std::atomic<size_t> self_thawed_producers = 0;
 
     /// The cells of the producers' tables, published under the same mutex.
     size_t table_cells = 0;

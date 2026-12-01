@@ -220,15 +220,15 @@ bool Aggregator::advanceAdaptiveProducer(
     if (over_external_threshold && adaptiveStagingWorthSpilling(adaptive))
         spillAdaptiveStagedRecords(adaptive);
 
-    /// Once at least half of the producers that froze have thawed, the condition of the session's repeat-dominated
-    /// verdict (see `adaptiveStagingVerdict`), a frozen producer whose staged stream repeats its keys more than twice
-    /// thaws as well, instead of staging until its own evidence crosses the bound.
+    /// Once at least half of the producers that froze have thawed on their own staged records, the condition of the
+    /// session's repeat-dominated verdict (see `adaptiveStagingVerdict`), a frozen producer whose staged stream repeats
+    /// its keys more than twice thaws as well. Its thaw does not count toward the half.
     if (adaptive.isFrozen() && params.adaptiveMayThaw() && !params.adaptiveTopKPrunes() && !adaptive.session->hasLoneProducer())
     {
-        const size_t thawed = adaptive.session->thawed_producers_live.load(std::memory_order_relaxed);
-        const size_t frozen_count = adaptive.session->frozen_producers_live.load(std::memory_order_relaxed);
+        const size_t self_thawed = adaptive.session->self_thawed_producers.load(std::memory_order_relaxed);
+        const size_t frozen_count = adaptive.session->frozen_producers.load(std::memory_order_relaxed);
         const auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
-        if (thawed && 2 * thawed >= frozen_count && frozen.staged_records >= adaptive_thaw_together_min_staged_records
+        if (self_thawed && 2 * self_thawed >= frozen_count && frozen.staged_records >= adaptive_thaw_together_min_staged_records
             && frozen.staged_records > 2 * frozen.getEstimatedStagedKeyCount())
             thawAdaptive(result, adaptive);
     }
@@ -236,7 +236,10 @@ bool Aggregator::advanceAdaptiveProducer(
     /// A frozen producer whose staged stream repeats its misses thaws for good, and the baseline's checks
     /// apply, unless the top-K pruning is expected to free most of what it stages.
     if (adaptive.isFrozen() && adaptiveStagingRepeats(adaptive) && !adaptiveTopKPruningFreesStaging(result, adaptive))
+    {
         thawAdaptive(result, adaptive);
+        adaptive.session->self_thawed_producers.fetch_add(1, std::memory_order_relaxed);
+    }
     if (adaptive.isBaseline())
         return false;
 
@@ -312,7 +315,7 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
     /// A table that was written to disk freezes again with the records and the bins it already has.
     if (!adaptive.partitions)
     {
-        adaptive.session->frozen_producers_live.fetch_add(1, std::memory_order_relaxed);
+        adaptive.session->frozen_producers.fetch_add(1, std::memory_order_relaxed);
         const auto & layout = adaptive.session->layout;
         adaptive.partitions = std::make_unique<PartitionedRecordBuffer>(
             layout.numPartitions(),
@@ -343,7 +346,6 @@ void Aggregator::thawAdaptive(const AggregatedDataVariants & result, AdaptiveAgg
         static_cast<double>(frozen.staged_records)
             / static_cast<double>(frozen.getEstimatedStagedKeyCount()));
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationThaws);
-    adaptive.session->thawed_producers_live.fetch_add(1, std::memory_order_relaxed);
     adaptive.standDown();
 }
 
@@ -425,7 +427,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
         shared.top_k_null_key.addProducerRank(*null_key_rank);
     if (froze)
     {
-        ++shared.frozen_producers;
         /// Only a thaw puts a producer that froze back on the baseline path (see `thawAdaptive`).
         shared.thawed_producers += adaptive.isBaseline();
         shared.spillable_handed_over_bytes.fetch_add(adaptive.partitions->allocatedChunkBytes(), std::memory_order_relaxed);
