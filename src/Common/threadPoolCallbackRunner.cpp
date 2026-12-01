@@ -169,8 +169,7 @@ void ThreadPoolCallbackRunnerFast::threadFunction()
         bool timed_out = false;
 
 #ifdef OS_LINUX
-        /// Counted from when the queue was first seen empty, so wake-ups that leave it empty (signals, lost races)
-        /// do not extend the idle timeout.
+        /// One deadline per idle period: wake-ups that leave the queue empty (e.g. signals) do not extend it.
         UInt64 idle_deadline_ns = 0;
         UInt32 x = queue_size.load(std::memory_order_relaxed);
         while (true)
