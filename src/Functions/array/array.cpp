@@ -7,13 +7,17 @@
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <optional>
 
 
 namespace DB
@@ -108,6 +112,16 @@ public:
             *  then convert them to full columns.
             */
 
+        /// One prepared `CAST` per distinct argument type. Its wrappers read the `FunctionCast` that created them,
+        /// so both are kept until the end of the call.
+        struct PreparedCast
+        {
+            FunctionBasePtr function;
+            ExecutableFunctionPtr executable;
+        };
+        UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
+        std::optional<ColumnWithTypeAndName> elem_type_name;
+
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
         for (size_t i = 0; i < num_elements; ++i)
@@ -117,7 +131,20 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-                preprocessed_column = castColumn(arg, elem_type);
+            {
+                if (!elem_type_name)
+                    elem_type_name.emplace(
+                        DataTypeString().createColumnConst(input_rows_count, elem_type->getName()), std::make_shared<DataTypeString>(), "");
+
+                ColumnsWithTypeAndName cast_arguments{arg, *elem_type_name};
+                PreparedCast & cast = casts[arg.type->getName()];
+                if (!cast.executable)
+                {
+                    cast.function = createInternalCast(arg, elem_type, CastType::nonAccurate, {}, nullptr);
+                    cast.executable = cast.function->prepare(cast_arguments);
+                }
+                preprocessed_column = cast.executable->execute(cast_arguments, elem_type, input_rows_count, /* dry_run = */ false);
+            }
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 
