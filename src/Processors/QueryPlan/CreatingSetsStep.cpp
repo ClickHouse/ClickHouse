@@ -43,7 +43,6 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
@@ -92,8 +91,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     SetSpillSettings spill_settings;
     const auto & query_status = build_settings.process_list_element;
     const bool scheduler_spilling = set_settings.allow_spilling && query_status && build_settings.temp_data_on_disk
-        && (query_status->getMemoryReservation()
-            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
+        && query_status->getMemoryReservation();
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)
@@ -161,6 +159,13 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 void CreatingSetStep::updateOutputHeader()
 {
     output_header = std::make_shared<const Block>(Block{});
+}
+
+StepAnalyzer CreatingSetStep::makeAnalyzer() const
+{
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
+    analyzer.is_creating_set = true;
+    return analyzer;
 }
 
 void CreatingSetStep::describeActions(FormatSettings & settings) const
@@ -240,7 +245,7 @@ void addCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subque
     SharedHeaders input_headers;
     input_headers.emplace_back(query_plan.getCurrentHeader());
 
-    std::vector<std::unique_ptr<QueryPlan>> plans;
+    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(query_plan)));
     query_plan = QueryPlan();
 
@@ -303,11 +308,11 @@ QueryPipelineBuilderPtr addCreatingSetsTransform(QueryPipelineBuilderPtr pipelin
     return CreatingSetsStep(input_headers).updatePipeline(std::move(pipelines), pipeline_settings);
 }
 
-std::vector<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::makePlansForSets(
+VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::makePlansForSets(
     DelayedCreatingSetsStep && step,
     const QueryPlanOptimizationSettings & optimization_settings)
 {
-    std::vector<std::unique_ptr<QueryPlan>> plans;
+    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> plans;
 
     for (auto & future_set : step.subqueries)
     {
@@ -399,7 +404,7 @@ void forEachSubquerySet(const QueryPlan * root, const std::function<bool(FutureS
     if (!root || !root->getRootNode())
         return;
 
-    std::vector<QueryPlan::Node *> stack{root->getRootNode()};
+    VectorWithMemoryTracking<QueryPlan::Node *> stack{root->getRootNode()};
     while (!stack.empty())
     {
         auto * node = stack.back();

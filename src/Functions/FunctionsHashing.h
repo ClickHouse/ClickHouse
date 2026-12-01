@@ -42,6 +42,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <Common/TargetSpecific.h>
 #include <base/IPv4andIPv6.h>
 #include <base/range.h>
@@ -50,6 +51,11 @@
 
 #include <algorithm>
 #include <memory>
+
+/// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
+/// additions of the length and of the block words. Switch off the check for unsigned integer
+/// overflow for the whole file instead of annotating every single implementation.
+#pragma clang attribute push (__attribute__((__no_sanitize__("unsigned-integer-overflow"))), apply_to = function)
 
 namespace DB
 {
@@ -78,14 +84,14 @@ namespace impl
         ColumnPtr key1;
         bool is_const = false;
 
-        size_t size() const
+        [[nodiscard]] size_t size() const
         {
             chassert(key0 && key1);
             chassert(key0->size() == key1->size());
             return key0->size();
         }
 
-        SipHashKey getKey(size_t i) const
+        [[nodiscard]] SipHashKey getKey(size_t i) const
         {
             if (is_const)
                 i = 0;
@@ -96,7 +102,7 @@ namespace impl
         }
 
         /// Replicate key columns so that each array element gets the key of its parent row.
-        SipHashKeyColumns replicateForArray(const ColumnArray::Offsets & offsets) const
+        [[nodiscard]] SipHashKeyColumns replicateForArray(const ColumnArray::Offsets & offsets) const
         {
             if (is_const)
                 return *this;
@@ -664,6 +670,11 @@ struct ImplCityHash64
 
     static auto combineHashes(UInt64 h1, UInt64 h2) { return CityHash_v1_0_2::Hash128to64(uint128_t(h1, h2)); }
     static auto apply(const char * s, const size_t len) { return CityHash_v1_0_2::CityHash64(s, len); }
+    /// Values of `UUID`, `IPv6`, `(U)Int128` and `Decimal` of up to 16 bytes are hashed inline, see `CityHash64UpTo16`.
+    /// Integers of up to 8 bytes are hashed with `intHash64` (`use_int_hash_for_pods`).
+    template <size_t size>
+    requires (size <= 16)
+    static auto applyFixedSize(const char * s) { return CityHash_v1_0_2::CityHash64UpTo16<size>(s); }
     static constexpr bool use_int_hash_for_pods = true;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
@@ -954,7 +965,7 @@ public:
         impl = std::make_unique<TargetSpecific::Default::FunctionIntHash<Impl, Name>>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return impl->executeImpl(arguments, result_type, input_rows_count);
     }
@@ -1017,7 +1028,7 @@ private:
                     {
                         auto value = vec_from[i];
                         transformEndianness<std::endian::little>(value);
-                        hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+                        hash = applyValue(key, value);
                     }
                 }
 
@@ -1057,7 +1068,7 @@ private:
                 else
                 {
                     transformEndianness<std::endian::little>(value);
-                    hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+                    hash = applyValue(key, value);
                 }
             }
 
@@ -1109,13 +1120,13 @@ private:
                     if (!key_cols.is_const && i != 0)
                         key = Impl::getKey(key_cols, i);
                 if constexpr (std::endian::native == std::endian::little)
-                    hash = apply(key, reinterpret_cast<const char *>(&vec_from[i]), sizeof(vec_from[i]));
+                    hash = applyValue(key, vec_from[i]);
                 else
                 {
                     auto value = vec_from[i];
                     to_little_endian(value);
 
-                    hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+                    hash = applyValue(key, value);
                 }
                 if constexpr (first)
                     vec_to[i] = hash;
@@ -1136,7 +1147,7 @@ private:
             auto value = col_from_const->template getValue<FromType>();
             to_little_endian(value);
 
-            const auto hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+            const auto hash = applyValue(key, value);
             const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
@@ -1729,6 +1740,16 @@ public:
             return Impl::apply(begin, size);
     }
 
+    /// For a value of a fixed-size type.
+    template <typename T>
+    static ToType applyValue(const KeyType & key, const T & value)
+    {
+        if constexpr (!Keyed && requires { Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value)); })
+            return Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value));
+        else
+            return apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+    }
+
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
     static ToType applyPadded(const KeyType & key, const char * begin, size_t size)
     {
@@ -1798,7 +1819,7 @@ public:
         baseline_impl = makeBaselineImpl();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (avx512_impl && wantsAVX512(arguments))
             return avx512_impl->executeImpl(arguments, result_type, input_rows_count);
@@ -1919,29 +1940,29 @@ public:
     static constexpr auto name = "URLHash";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionURLHash>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Disable default Variant implementation for compatibility.
     /// Hash values must remain stable, so we don't want the Variant adaptor to change hash computation.
-    bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(String, [Integer]) -> UInt64";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeUInt64>();
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
         const auto arg_count = arguments.size();
 
@@ -1953,7 +1974,7 @@ public:
     }
 
 private:
-    ColumnPtr executeSingleArg(const ColumnsWithTypeAndName & arguments) const
+    [[nodiscard]] ColumnPtr executeSingleArg(const ColumnsWithTypeAndName & arguments) const
     {
         const auto * col_untyped = arguments.front().column.get();
 
@@ -1982,7 +2003,7 @@ private:
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", arguments[0].column->getName(), getName());
     }
 
-    ColumnPtr executeTwoArgs(const ColumnsWithTypeAndName & arguments) const
+    [[nodiscard]] ColumnPtr executeTwoArgs(const ColumnsWithTypeAndName & arguments) const
     {
         const auto * level_col = arguments.back().column.get();
         const auto * col_untyped = arguments.front().column.get();
@@ -2081,5 +2102,7 @@ using FunctionXXH3_128 = FunctionAnyHash<ImplXXH3_128>;
 
 using FunctionWyHash64 = FunctionAnyHash<ImplWyHash64>;
 }
+
+#pragma clang attribute pop
 
 #pragma clang diagnostic pop
