@@ -98,6 +98,8 @@ function configure
         --top_level_domains_path "$perf_wd/top_level_domains"
         --keeper_server.storage_path coordination0
         --tcp_port $LEFT_SERVER_PORT
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     left/clickhouse-server "${setup_left_server_opts[@]}" &> setup-server-log.log &
     left_pid=$!
@@ -352,6 +354,8 @@ function restart # [static TLS surplus in bytes, for both servers]
         --zookeeper.node.port $LEFT_SERVER_KEEPER_PORT
         --interserver_http_port $LEFT_SERVER_INTERSERVER_PORT
         --jemalloc_profiler_sampling_rate $JEMALLOC_PROFILER_SAMPLING_RATE
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     $pinning_prefix $no_aslr_prefix $tls_prefix left/clickhouse-server "${left_server_opts[@]}" &>> left-server-log.log &
     left_pid=$!
