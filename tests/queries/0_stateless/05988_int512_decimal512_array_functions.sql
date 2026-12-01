@@ -35,4 +35,8 @@ SELECT '-- aggregates over elements';
 SELECT id, arrayMin(i), arrayMax(u), arraySum(d), arrayProduct(arrayResize(u, 2, toUInt512(1))), arrayDifference(arraySlice(i, 2)), arrayCumSum(u), arraySort(d), arrayReverseSort(i)
 FROM t_wide_arrays WHERE id < 3 ORDER BY id;
 
+SELECT '-- Nullable elements';
+SELECT arrayCompact([toNullable(toInt512(1)), toInt512(1), NULL, NULL, toInt512(2), toInt512(2), toInt512(-1)]),
+    arrayCompact(materialize([toNullable(toUInt512(7)), toUInt512(7), NULL, toUInt512(8)])), arrayCompact([toNullable(toDecimal512('1.5', 3)), toDecimal512('1.50', 3), NULL]);
+
 DROP TABLE t_wide_arrays;
