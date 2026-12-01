@@ -361,7 +361,7 @@ void GeneratedRunner::runBenchmark()
 
     while (!shutdown)
     {
-        if (max_time > 0 && total_watch.elapsedSeconds() >= max_time)
+        if (warmup_complete && max_time > 0 && total_watch.elapsedSeconds() >= max_time)
         {
             std::cerr << "Stopping launch of queries. Requested time limit is exhausted.\n";
             shutdown = true;
