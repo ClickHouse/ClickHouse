@@ -145,6 +145,23 @@ echo "-- EXPLAIN PIPELINE does not fail on the corrupt file"
 "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --query "
     EXPLAIN PIPELINE SELECT k FROM file('${DIR}/bad/*.parquet', Parquet, 'k Int64') ORDER BY k LIMIT 3" > /dev/null && echo "OK"
 
+echo "-- a file that does not have the requested column fails only the queries that read it"
+for f in no_k array_k; do
+    mkdir -p "${DIR}/${f}"
+    for j in 0 1 2 3; do cp "${DIR}/t/f_${j}.parquet" "${DIR}/${f}/"; done
+done
+"${LOCAL[@]}" --query "
+    INSERT INTO FUNCTION file('${DIR}/no_k/x.parquet', Parquet) SELECT number AS v FROM numbers(5);
+    INSERT INTO FUNCTION file('${DIR}/array_k/x.parquet', Parquet) SELECT [number] AS k FROM numbers(5)"
+for f in no_k array_k; do
+    SCHEMA_GLOB="file('${DIR}/${f}/*.parquet', Parquet, 'k UInt64')"
+    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --input_format_parquet_allow_missing_columns=0 --query "
+        SELECT * FROM (SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3) LIMIT 0;
+        EXPLAIN PIPELINE SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3" > /dev/null && echo "${f} OK"
+    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --input_format_parquet_allow_missing_columns=0 --query "
+        SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3" 2>&1 | grep -o "Code: [0-9]*"
+done
+
 echo "-- no first pass with at most one file per stream or with more than 4 streams"
 mkdir -p "${DIR}/four" "${DIR}/many"
 for j in 0 1 2 3; do cp "${DIR}/t/f_${j}.parquet" "${DIR}/four/"; done

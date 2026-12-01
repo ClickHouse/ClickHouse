@@ -478,7 +478,7 @@ ParquetV3BlockInputFormat::TopKSortColumnBound ParquetV3BlockInputFormat::getTop
 
     return {
         .value = reader.getTopKSortColumnBound(),
-        .no_rows_to_read = reader.row_groups.empty(),
+        .no_rows_to_read = reader.row_group_candidates.empty(),
         .metadata_bytes = cell->memory_bytes};
 }
 

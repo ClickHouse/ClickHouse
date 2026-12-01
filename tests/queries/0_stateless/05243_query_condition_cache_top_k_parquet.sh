@@ -3,6 +3,8 @@
 # Tag no-fasttest: enables a fail point, which is server-global state.
 # Tag no-parallel: asserts `QueryConditionCacheHits` on the instance-wide query condition cache,
 # which a parallel sibling test can wipe at any moment (see 04498_query_condition_cache_local_files).
+# Random settings limits: input_format_parquet_preserve_order=(0, 0)
+# The footer pass that orders the files, whose footer reads are counted below, does not run when the order is preserved.
 
 # The query condition cache for `ORDER BY ... LIMIT n` (TopK) reads of Parquet files through the
 # `File` engine. The first run records the row groups that hold no row of the result, a rerun of

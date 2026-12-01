@@ -581,6 +581,18 @@ struct Reader
         std::atomic<bool> skipped_by_top_k {false};
     };
 
+    /// A row group left by the filters of `prefilterRowGroups`, not prepared for reading yet.
+    struct RowGroupCandidate
+    {
+        const parq::RowGroup * meta = nullptr;
+        size_t row_group_idx = 0;
+        size_t start_global_row_idx = 0;
+        std::pair<size_t, size_t> requested_rows_slice {0, 0};
+        Hyperrectangle hyperrectangle;
+        std::optional<Range> top_k_sort_column_range;
+        bool need_to_process = false;
+    };
+
     struct Step
     {
         ExpressionActions actions;
@@ -599,6 +611,8 @@ struct Reader
     const parq::FileMetaData & file_metadata() const { return file_footer ? file_footer->metadata : empty_file_metadata; }
     static const parq::FileMetaData empty_file_metadata;
     DequeWithMemoryTracking<RowGroup> row_groups;
+    /// Filled by `prefilterRowGroups`, moved to `row_groups` by `initRowGroups`.
+    VectorWithMemoryTracking<RowGroupCandidate> row_group_candidates;
 
     /// Don't get confused in different column numberings (sorry there are so many):
     ///  * In parquet metadata, columns are listed in array `schema`.
@@ -709,7 +723,7 @@ struct Reader
         SharedFileColumnChunksPtr shared_column_chunks_ = nullptr,
         KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr);
     void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection);
-    /// The part of `prefilterAndInitRowGroups` that fills `row_groups`, without preparing to read them.
+    /// The part of `prefilterAndInitRowGroups` that fills `row_group_candidates`, without preparing to read them.
     void prefilterRowGroups(const RowGroupSelection & row_group_selection);
     /// Takes or parses the column chunks of `primitive_columns`; called by prefilterAndInitRowGroups.
     void parseColumnChunks();
@@ -816,7 +830,7 @@ struct Reader
     /// only ever tightens, so a `false` result is safely revisited by the row filter later.
     bool topKShouldSkipRowGroup(const RowGroup & row_group) const;
     /// The smallest minimum (ascending order) or the largest maximum (descending order) of the sort column
-    /// over `row_groups`; nullopt if a row group has no usable statistics for it.
+    /// over `row_group_candidates`; nullopt if a row group has no usable statistics for it.
     std::optional<Field> getTopKSortColumnBound() const;
     bool topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const;
     void refineTopKRangeFromDictionary(RowGroup & row_group) const;

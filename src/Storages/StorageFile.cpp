@@ -189,6 +189,8 @@ namespace ErrorCodes
     extern const int TOO_MANY_ROWS;
     extern const int FILE_CHANGED_DURING_READ;
     extern const int INCORRECT_DATA;
+    extern const int THERE_IS_NO_COLUMN;
+    extern const int TYPE_MISMATCH;
 }
 
 namespace FailPoints
@@ -3943,6 +3945,9 @@ void ReadFromFile::orderFilesByTopKBound(
                     {
                         auto buf = createReadBuffer(
                             path, file_stat, /*use_table_fd=*/ false, -1, state->storage->compression_method, state->context);
+                        /// The footer is cached under `token`, so it must come from the version of the file that has it.
+                        if (!fileCacheVersionTokenStillHolds(path, token))
+                            continue;
                         auto bound = ParquetV3BlockInputFormat::getTopKSortColumnBound(
                             *buf, state->header, state->format_settings, state->format_filter_info,
                             state->format_settings.parquet.local_read_min_bytes_for_seek, *state->metadata_cache,
@@ -3960,9 +3965,10 @@ void ReadFromFile::orderFilesByTopKBound(
                     }
                     catch (Exception & e)
                     {
-                        /// Left to its reader, which fails the query only if the file is still bad when it opens it:
-                        /// the file may be in the middle of a rewrite, e.g. by an `INSERT` into the same path.
-                        if (e.code() == ErrorCodes::INCORRECT_DATA || e.code() == ErrorCodes::FILE_DOESNT_EXIST)
+                        /// Left to its reader, which fails the query only if it reads the file and the file is still bad then:
+                        /// it may lack the requested columns, or be in the middle of a rewrite, e.g. by an `INSERT` into the same path.
+                        if (e.code() == ErrorCodes::INCORRECT_DATA || e.code() == ErrorCodes::FILE_DOESNT_EXIST
+                            || e.code() == ErrorCodes::THERE_IS_NO_COLUMN || e.code() == ErrorCodes::TYPE_MISMATCH)
                         {
                             LOG_TRACE(getLogger("ReadFromFile"), "Cannot read the footer of {}: {}", path, e.message());
                             continue;

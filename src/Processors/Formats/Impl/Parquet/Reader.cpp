@@ -831,7 +831,7 @@ std::optional<Field> Reader::getTopKSortColumnBound() const
         return std::nullopt;
     const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
     std::optional<Field> bound;
-    for (const auto & row_group : row_groups)
+    for (const auto & row_group : row_group_candidates)
     {
         if (!row_group.top_k_sort_column_range.has_value())
             return std::nullopt;
@@ -1528,16 +1528,8 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
     }
 
     /// Populate row_groups. Skip row groups based on column chunk min/max statistics.
-    struct RowGroupCandidate
-    {
-        const parq::RowGroup * meta = nullptr;
-        size_t row_group_idx = 0;
-        size_t start_global_row_idx = 0;
-        std::pair<size_t, size_t> requested_rows_slice {0, 0};
-        Hyperrectangle hyperrectangle;
-        std::optional<Range> top_k_sort_column_range;
-    };
-    VectorWithMemoryTracking<RowGroupCandidate> candidates;
+    auto & candidates = row_group_candidates;
+    candidates.clear();
     bool some_top_k_range_to_read = false;
     size_t total_rows = 0;
     key_condition_column_ranges.clear();
@@ -1663,7 +1655,8 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             .start_global_row_idx = total_rows - size_t(meta->num_rows),
             .requested_rows_slice = requested_rows_slice,
             .hyperrectangle = std::move(hyperrectangle),
-            .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx)});
+            .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx),
+            .need_to_process = !row_groups_to_read.has_value() || row_groups_to_read->contains(row_group_idx)});
         if (candidates.back().top_k_sort_column_range.has_value()
             && (!row_groups_to_read.has_value() || row_groups_to_read->contains(row_group_idx)))
             some_top_k_range_to_read = true;
@@ -1713,12 +1706,19 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
         }
     }
 
-    for (RowGroupCandidate & candidate : candidates)
+    if (rows_to_read && !rows_to_read->empty() && rows_to_read->back() >= total_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
+}
+
+void Reader::initRowGroups()
+{
+    for (RowGroupCandidate & candidate : row_group_candidates)
     {
         const auto * meta = candidate.meta;
         RowGroup & row_group = row_groups.emplace_back();
         row_group.meta = meta;
-        row_group.need_to_process = !row_groups_to_read.has_value() || row_groups_to_read->contains(candidate.row_group_idx);
+        row_group.need_to_process = candidate.need_to_process;
         row_group.requested_rows_slice = candidate.requested_rows_slice;
         row_group.row_group_idx = candidate.row_group_idx;
         row_group.start_global_row_idx = candidate.start_global_row_idx;
@@ -1746,13 +1746,8 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
         }
     }
 
-    if (rows_to_read && !rows_to_read->empty() && rows_to_read->back() >= total_rows)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
-}
+    row_group_candidates.clear();
 
-void Reader::initRowGroups()
-{
     if (row_groups.empty())
         return; // all row groups were skipped
 
