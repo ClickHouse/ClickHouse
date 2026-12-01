@@ -45,8 +45,9 @@ constexpr size_t device_memory_share_of_batches = 8;
 constexpr size_t max_batch_rows = (1UL << 31) - 1;
 
 /// The batches of a task that a reader takes from the pool: it reads its streams on from one batch of a task to the next,
-/// while a task of one batch would start them, and their prefetches, anew at every batch.
-constexpr size_t batches_per_task = 16;
+/// while a task of one batch would start them, and their prefetches, anew at every batch. Over S3, tasks of 16 batches
+/// took cold queries of TPC-H 30-45% longer than of 4, too few to keep 32 readers busy to the end.
+constexpr size_t batches_per_task = 4;
 
 size_t partsReadInRanges(const std::vector<PartToRead> & parts)
 {
@@ -123,12 +124,14 @@ ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
     std::vector<PartToRead> parts_,
     StorageSnapshotPtr storage_snapshot_,
     ContextPtr context_,
+    std::shared_ptr<const StorageLimitsList> storage_limits_,
     size_t batch_bytes_,
     size_t num_readers_)
     : ISourceStep(std::move(output_header_))
     , parts(std::move(parts_))
     , storage_snapshot(std::move(storage_snapshot_))
     , context(std::move(context_))
+    , storage_limits(std::move(storage_limits_))
     , batch_bytes(batch_bytes_)
     , num_readers(num_readers_)
 {
@@ -159,7 +162,12 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     Pipes sources;
     sources.reserve(num_sources);
     for (size_t i = 0; i < num_sources; ++i)
-        sources.emplace_back(makeGPUReadSource(pool, read, settings.process_list_element));
+    {
+        auto source = makeGPUReadSource(pool, read, settings.process_list_element);
+        /// As `ReadFromMergeTree` does, so that the limits of rows and bytes read apply to what the sources read.
+        source->setStorageLimits(storage_limits);
+        sources.emplace_back(std::move(source));
+    }
     Pipe pipe = Pipe::unitePipes(std::move(sources));
 
     for (const auto & processor : pipe.getProcessors())

@@ -28,8 +28,7 @@ namespace ErrorCodes
 
 /// A stream of a column read by ranges of marks: of a range, from the block its first row is in, the rows before it left
 /// out. A stream of a fixed width takes the bytes of the rows of the range; that of the bytes of strings, whose rows are
-/// as long as their sizes say, the blocks up to the one the mark after the range is in whole, of which the caller takes
-/// what it needs.
+/// as long as their sizes say, the bytes up to where the mark after the range is.
 struct MergeTreeCompressedColumnsReader::ColumnStream
 {
     ColumnStream(
@@ -68,10 +67,10 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
     bool done = false;
-    /// Of the bytes of strings: where in the file the next block starts, and the blocks that start before `blocks_end`
-    /// are of the range, all of them up to the end of the file without it.
+    /// Of the bytes of strings: where in the file the next block starts, and where the rows of the range end, at the mark
+    /// after it; at the end of the file without it.
     size_t block_start = 0;
-    std::optional<size_t> blocks_end;
+    std::optional<MarkInCompressedFile> range_end;
 
     /// Of the bytes of strings, the rows they make were every row as long as the average one.
     size_t rowsRead() const
@@ -96,19 +95,18 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
             return;
 
         block_start = begin.offset_in_compressed_file;
-        blocks_end.reset();
+        range_end.reset();
         if (range.end < marks_count)
-        {
-            /// The rows of the range end where the mark after it starts, in the block it is in, or before it.
-            const MarkInCompressedFile end = stream->getMark(range.end);
-            blocks_end = end.offset_in_compressed_file + (end.offset_in_decompressed_block == 0 ? 0 : 1);
-        }
+            range_end = stream->getMark(range.end);
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
     std::optional<ColumnBlock> readBlock()
     {
-        if (blocks_end && block_start >= *blocks_end)
+        /// The rows of the range end before this block, or at its start.
+        if (range_end
+            && (block_start > range_end->offset_in_compressed_file
+                || (block_start == range_end->offset_in_compressed_file && range_end->offset_in_decompressed_block == 0)))
         {
             done = true;
             return {};
@@ -120,6 +118,8 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
             done = true;
             return {};
         }
+        /// The rows of the range end in this block.
+        const bool ends_in_block = range_end && block_start == range_end->offset_in_compressed_file;
         block_start += sizeof(CityHash_v1_0_2::uint128) + ICompressionCodec::getHeaderSize() + block->payload.size();
 
         /// Only the first block of a range skips bytes, those before the mark it starts at, which is in the block, as
@@ -137,6 +137,21 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         size_t kept = block->decompressed_bytes - skipped;
         if (element_size)
             kept = std::min(kept, range_bytes - bytes_read);
+        if (ends_in_block)
+        {
+            const size_t end = range_end->offset_in_decompressed_block;
+            if (end > block->decompressed_bytes || end < skipped)
+                throw Exception(
+                    ErrorCodes::SEEK_POSITION_OUT_OF_BOUND,
+                    "The mark after a range of column {} of part {} is at byte {} of a block of {} bytes, from byte {}",
+                    name,
+                    part_name,
+                    end,
+                    block->decompressed_bytes,
+                    skipped);
+            kept = end - skipped;
+            done = true;
+        }
 
         std::optional<ColumnBlock> result;
         if (kept != 0)
@@ -170,6 +185,17 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
         const NameAndTypePair & column = columns[i];
         /// Its `.bin` file holds every value of the part only under the default serialization: a sparse one leaves the
         /// default values out, and keeps their positions in a stream of its own.
+        /// Its file holds the values as the part's type has them, which an `ALTER` of the type does not change.
+        const auto part_column = part.tryGetColumn(column.name);
+        if (!part_column || !part_column->type->equals(*column.type))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Column {} of type {} is read as compressed blocks from part {}, which has it {}",
+                column.name,
+                column.type->getName(),
+                part.name,
+                part_column ? "of type " + part_column->type->getName() : "not");
+
         const auto kinds = part.getSerialization(column.name)->getKindStack();
         if (kinds != ISerialization::KindStack{ISerialization::Kind::DEFAULT})
             throw Exception(

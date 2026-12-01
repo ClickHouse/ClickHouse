@@ -949,6 +949,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
             std::move(*parts),
             reading->getStorageSnapshot(),
             context,
+            reading->getQueryInfo().storage_limits,
             context->getSettingsRef()[Setting::gpu_aggregation_batch_bytes],
             readersOf(*reading, *context)),
         nullptr,
@@ -1248,6 +1249,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
         std::move(*parts),
         reading->getStorageSnapshot(),
         context,
+        reading->getQueryInfo().storage_limits,
         context->getSettingsRef()[Setting::gpu_aggregation_batch_bytes],
         readersOf(*reading, *context));
     read_node.step->setStepDescription("Compressed columns decompressed on the device", settings.max_step_description_length);

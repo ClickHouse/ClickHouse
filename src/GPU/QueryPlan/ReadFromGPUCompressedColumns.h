@@ -34,6 +34,7 @@ public:
         std::vector<PartToRead> parts_,
         StorageSnapshotPtr storage_snapshot_,
         ContextPtr context_,
+        std::shared_ptr<const StorageLimitsList> storage_limits_,
         size_t batch_bytes_,
         size_t num_readers_);
 
@@ -48,6 +49,8 @@ private:
     std::vector<PartToRead> parts;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
+    /// The limits of the rows and bytes read, of the read on the CPU this one replaces.
+    std::shared_ptr<const StorageLimitsList> storage_limits;
     /// The bytes of a batch at most, which the device expands at once.
     size_t batch_bytes;
     /// Threads that read the parts, each a part at a time; with 0, as many as suit the disks of the parts.

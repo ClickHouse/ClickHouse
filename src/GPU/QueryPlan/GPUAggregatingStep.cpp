@@ -4,6 +4,7 @@
 
 #include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUColumns.h>
+#include <GPU/GPUDevice.h>
 #include <GPU/GPUMemory.h>
 #include <GPU/GPUTypeMapping.h>
 #include <GPU/QueryPlan/GPUChunk.h>
@@ -178,34 +179,37 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
 {
     auto device_batch = std::make_shared<GPUChunk>(stream, 1);
     const cuda::stream_ref own{stream->get()};
-    for (size_t i = 0; i < row.size(); ++i)
+    /// The copies read the host memory of the row, so they are waited for: a row, once a query.
+    GPU::waitOnFailure(own, [&]
     {
-        if (GPU::columnKindOf(types[i]) == GPU::GPUColumnKind::Fixed)
+        for (size_t i = 0; i < row.size(); ++i)
         {
-            auto values = std::make_shared<GPU::DeviceBuffer>(own);
-            values->append(GPU::rawValuesOf(*row[i], 1, GPU::sizeOf(types[i])));
-            device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = types[i], .data = values->data(), .rows = 1});
-            device_batch->holdMemory(std::move(values));
-            continue;
-        }
+            if (GPU::columnKindOf(types[i]) == GPU::GPUColumnKind::Fixed)
+            {
+                auto values = std::make_shared<GPU::DeviceBuffer>(own);
+                values->append(GPU::rawValuesOf(*row[i], 1, GPU::sizeOf(types[i])));
+                device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = types[i], .data = values->data(), .rows = 1});
+                device_batch->holdMemory(std::move(values));
+                continue;
+            }
 
-        const std::string_view value = row[i]->getDataAt(0);
-        /// Held by the chunk, as the copy may read them after it returns.
-        auto offsets = std::make_shared<const std::array<UInt64, 2>>(std::array<UInt64, 2>{0, value.size()});
-        auto offsets_memory = std::make_shared<GPU::DeviceBuffer>(own);
-        offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets->data()), sizeof(*offsets)));
-        device_batch->holdMemory(std::move(offsets));
-        auto chars = std::make_shared<GPU::DeviceBuffer>(own);
-        chars->append(value);
-        device_batch->addColumn(GPU::DeviceVariableColumn{
-            .offsets = reinterpret_cast<const uint64_t *>(offsets_memory->data()),
-            .chars = chars->data(),
-            .rows = 1,
-            .chars_bytes = value.size(),
-        });
-        device_batch->holdMemory(std::move(offsets_memory));
-        device_batch->holdMemory(std::move(chars));
-    }
+            const std::string_view value = row[i]->getDataAt(0);
+            const std::array<UInt64, 2> offsets{0, value.size()};
+            auto offsets_memory = std::make_shared<GPU::DeviceBuffer>(own);
+            offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets.data()), sizeof(offsets)));
+            auto chars = std::make_shared<GPU::DeviceBuffer>(own);
+            chars->append(value);
+            device_batch->addColumn(GPU::DeviceVariableColumn{
+                .offsets = reinterpret_cast<const uint64_t *>(offsets_memory->data()),
+                .chars = chars->data(),
+                .rows = 1,
+                .chars_bytes = value.size(),
+            });
+            device_batch->holdMemory(std::move(offsets_memory));
+            device_batch->holdMemory(std::move(chars));
+        }
+        GPU::synchronizeStream(own);
+    });
     return device_batch;
 }
 
@@ -292,17 +296,22 @@ GPUAggregatingStep::GPUAggregatingStep(
         if (!key || !key->type->equals(*output_header->getByPosition(i).type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} of a GROUP BY on the GPU is not of the type it emits", keys[i]);
     }
-    /// `CudfGroupBy` groups at least a column of values, and sums a `Float32` into a `Float32` also without keys, where
-    /// ClickHouse sums it into a `Float64`.
+    /// `CudfGroupBy` groups at least a column of values, and also without keys as it does with them.
     if (std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys and aggregates of no column", keys.size());
-    for (const Aggregate & aggregate : aggregates)
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        if (aggregate.aggregation != GPU::GPUAggregationKind::Sum || !aggregate.argument)
-            continue;
-        const auto * argument = input.findByName(*aggregate.argument);
-        if (argument && GPU::elementTypeOf(*argument->type) == GPU::GPUElementType::Float32)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of a sum of a Float32: {}", aggregate.description);
+        const Aggregate & aggregate = aggregates[i];
+        const ColumnWithTypeAndName * argument = aggregate.argument ? input.findByName(*aggregate.argument) : nullptr;
+        if (aggregate.argument && !argument)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {}, whose column is not in its input", aggregate.description);
+        const IDataType & result_type = *output_header->getByPosition(keys.size() + i).type;
+        if (!GPU::canGroupOnDevice(argument ? argument->type.get() : nullptr, result_type, aggregate.aggregation))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "A GROUP BY on the GPU of {}, which cuDF does not aggregate as ClickHouse does",
+                aggregate.description);
     }
     if (result_over_no_rows && (!keys.empty() || result_over_no_rows->size() != aggregates.size()))
         throw Exception(
