@@ -33,6 +33,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -591,11 +592,14 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         {
             IdentifierNameSet identifiers;
             expression.collectIdentifierNames(identifiers);
+            UnorderedSetWithMemoryTracking<String> parts;
             for (const auto & identifier : identifiers)
                 for (const auto & part : Identifier(identifier).getParts())
-                    if (auto it = physical_columns_by_first_part.find(part); it != physical_columns_by_first_part.end())
-                        for (const auto * physical_column : it->second)
-                            add(*physical_column);
+                    parts.insert(part);
+            for (const auto & part : parts)
+                if (auto it = physical_columns_by_first_part.find(part); it != physical_columns_by_first_part.end())
+                    for (const auto * physical_column : it->second)
+                        add(*physical_column);
         }
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
