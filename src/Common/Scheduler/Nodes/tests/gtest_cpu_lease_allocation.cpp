@@ -166,8 +166,8 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     scheduler.stop();
 }
 
-/// Master and worker threads share one resource, which is the mode with parking. A parked thread uses no CPU, so
-/// parking gives its slot back to the scheduler at once. No thread consumes CPU here, so nothing else frees the slot.
+/// A parked thread uses no CPU, so parking gives its slot back to the scheduler at once.
+/// No thread consumes CPU here, so nothing else frees the slot.
 TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
 {
     TimeSharedScheduler scheduler;
