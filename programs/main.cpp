@@ -613,9 +613,16 @@ static UINT original_console_output_code_page = 0;
 static UINT original_console_input_code_page = 0;
 static std::pair<HANDLE, DWORD> original_console_output_modes[2];
 static size_t original_console_output_modes_size = 0;
+/// The input mode as it was at startup. Raw input (no line input, no echo) is set temporarily by the
+/// line editor, the keystroke interceptor of the progress table and the passphrase prompt, each of
+/// which restores it on its own way out - but not on `safeExit`, which skips their cleanup.
+static HANDLE original_console_input_handle = nullptr;
+static DWORD original_console_input_mode = 0;
 
 static void restoreConsoleState()
 {
+    if (original_console_input_handle)
+        SetConsoleMode(original_console_input_handle, original_console_input_mode);
     for (size_t i = original_console_output_modes_size; i > 0; --i)
         SetConsoleMode(original_console_output_modes[i - 1].first, original_console_output_modes[i - 1].second);
     if (original_console_input_code_page != 0)
@@ -682,6 +689,16 @@ int main(int argc_, char ** argv_)
             continue;
         if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
             original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
+    }
+
+    if (HANDLE input = GetStdHandle(STD_INPUT_HANDLE); input != nullptr && input != INVALID_HANDLE_VALUE)
+    {
+        DWORD mode = 0;
+        if (GetConsoleMode(input, &mode))
+        {
+            original_console_input_mode = mode;
+            original_console_input_handle = input;
+        }
     }
 
     /// The console is shared with the parent process and keeps what was set after this process is gone,

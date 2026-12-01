@@ -19,6 +19,7 @@
 #include "Poco/Net/Utility.h"
 #include "Poco/File.h"
 #include "Poco/Path.h"
+#include "Poco/Environment.h"
 #include "Poco/String.h"
 #include "Poco/DirectoryIterator.h"
 #include "Poco/RegularExpression.h"
@@ -374,17 +375,18 @@ void Context::init(const Params& params)
 
 		if (params.loadDefaultCAs)
 		{
-			const char * dir = getenv(X509_get_default_cert_dir_env());
-			if (!dir)
-				dir = X509_get_default_cert_dir();
-
-			const char * file = getenv(X509_get_default_cert_file_env());
-			if (!file)
-				file = X509_get_default_cert_file();
+			/// Through `Environment` rather than `getenv`: on Windows the CRT's `getenv` returns the value in
+			/// the active code page, while the checks below take UTF-8, and a directory named outside the
+			/// code page would not be found. `Environment::get` reads the wide environment there.
+			/// OpenSSL gets each path through `Path::transcode`, the same as `caLocation` above.
+			const std::string dir = Environment::has(X509_get_default_cert_dir_env())
+				? Environment::get(X509_get_default_cert_dir_env()) : std::string(X509_get_default_cert_dir());
+			const std::string file = Environment::has(X509_get_default_cert_file_env())
+				? Environment::get(X509_get_default_cert_file_env()) : std::string(X509_get_default_cert_file());
 
 			errCode = 0;
 
-			if (poco_file_cert(file) && SSL_CTX_load_verify_locations(_pSSLContext, file, 0))
+			if (poco_file_cert(file) && SSL_CTX_load_verify_locations(_pSSLContext, Poco::Path::transcode(file).c_str(), 0))
 			{
 				/// `SSL_CTX_load_verify_locations` (unlike `SSL_CTX_set_default_verify_paths`) fails when
 				/// the file exists but yields no certificates, so an empty or malformed default CA file
@@ -405,7 +407,8 @@ void Context::init(const Params& params)
 			std::string loadedDirs;
 			for (const std::string & entry : poco_split_dir_list(dir))
 			{
-				if (poco_dir_cert(entry) && poco_dir_contains_certs(entry) && SSL_CTX_load_verify_locations(_pSSLContext, 0, entry.c_str()))
+				if (poco_dir_cert(entry) && poco_dir_contains_certs(entry)
+					&& SSL_CTX_load_verify_locations(_pSSLContext, 0, Poco::Path::transcode(entry).c_str()))
 				{
 					if (!loadedDirs.empty())
 						loadedDirs += Path::pathSeparator();

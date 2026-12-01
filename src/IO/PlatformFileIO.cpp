@@ -1,6 +1,7 @@
 #include <IO/PlatformFileIO.h>
 
 #include <base/pathToString.h>
+#include <Common/SipHash.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -89,20 +90,31 @@ Int64 readConsoleAsUTF8(HANDLE handle, char * to, size_t bytes)
 {
     static std::mutex mutex;
     static std::string pending;
+    /// A high surrogate that ended the previous read: the console hands over a long line in pieces,
+    /// and a piece can end in the middle of a surrogate pair. Converted alone, either half would
+    /// become U+FFFD, so it waits for the low surrogate that starts the next piece.
+    static wchar_t pending_high_surrogate = 0;
     std::lock_guard lock(mutex);
 
     while (pending.empty())
     {
-        wchar_t wide[4096];
+        wchar_t wide[4096 + 1];
+        DWORD carried = 0;
+        if (pending_high_surrogate)
+        {
+            wide[0] = pending_high_surrogate;
+            carried = 1;
+        }
+
         DWORD chars_read = 0;
-        if (!ReadConsoleW(handle, wide, static_cast<DWORD>(std::size(wide)), &chars_read, nullptr))
+        if (!ReadConsoleW(handle, wide + carried, static_cast<DWORD>(std::size(wide) - carried), &chars_read, nullptr))
         {
             errno = EIO;
             return -1;
         }
 
         /// Ctrl+Z at the start of the input is the end of the stream, as `ReadFile` reports it.
-        if (chars_read > 0 && wide[0] == 0x1A)
+        if (chars_read > 0 && wide[carried] == 0x1A)
             return 0;
 
         /// Nothing was read but the console is still open (e.g. the read was interrupted by
@@ -110,14 +122,24 @@ Int64 readConsoleAsUTF8(HANDLE handle, char * to, size_t bytes)
         if (chars_read == 0)
             continue;
 
-        const int size = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars_read), nullptr, 0, nullptr, nullptr);
+        DWORD chars = carried + chars_read;
+        pending_high_surrogate = 0;
+        if (IS_HIGH_SURROGATE(wide[chars - 1]))
+        {
+            pending_high_surrogate = wide[chars - 1];
+            --chars;
+            if (chars == 0)
+                continue;
+        }
+
+        const int size = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars), nullptr, 0, nullptr, nullptr);
         if (size <= 0)
         {
             errno = EIO;
             return -1;
         }
         pending.resize(size);
-        WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars_read), pending.data(), size, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars), pending.data(), size, nullptr, nullptr);
     }
 
     const size_t copied = std::min(bytes, pending.size());
@@ -428,6 +450,22 @@ int fileVersionFromHandle(HANDLE handle, PlatformFileVersion & out)
     out.mtime_nsec = static_cast<Int64>(ticks % ticks_per_second) * 100;
     out.device_id = info.dwVolumeSerialNumber;
     out.file_id = (static_cast<UInt64>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+
+    /// The 64-bit index above is a legacy view of a 128-bit file ID, and on ReFS two files can
+    /// share it. `FileIdInfo` reports the full ID with a 64-bit volume serial. On NTFS its upper
+    /// half is zero and the lower half is the index above, so the identity stays exact there; for a
+    /// full 128-bit ID keep a hash of it, whose chance of a collision is negligible, rather than a
+    /// truncation that is documented to collide.
+    if (FILE_ID_INFO id_info{}; GetFileInformationByHandleEx(handle, FileIdInfo, &id_info, sizeof(id_info)))
+    {
+        UInt64 id_low = 0;
+        UInt64 id_high = 0;
+        static_assert(sizeof(id_info.FileId.Identifier) == sizeof(id_low) + sizeof(id_high));
+        std::memcpy(&id_low, id_info.FileId.Identifier, sizeof(id_low));
+        std::memcpy(&id_high, id_info.FileId.Identifier + sizeof(id_low), sizeof(id_high));
+        out.device_id = id_info.VolumeSerialNumber;
+        out.file_id = id_high == 0 ? id_low : sipHash64(reinterpret_cast<const char *>(id_info.FileId.Identifier), sizeof(id_info.FileId.Identifier));
+    }
     out.size = (static_cast<UInt64>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     out.is_regular_file = !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
     return 0;
