@@ -101,6 +101,14 @@ void MergeSortingTransform::consume(Chunk chunk)
       * - at the end, merge all sorted streams from temporary files and also from rest of blocks in memory.
       */
 
+    /// The row count of the partial sort is taken here even when there is nothing to sort: the chunk
+    /// is passed on as is, and a nested sort must not find this info on it.
+    if (auto input = chunk.getChunkInfos().extract<ChunkInfoSortInputRows>())
+    {
+        sort_input_rows += input->input_rows;
+        rows_after_partial_sort += chunk.getNumRows();
+    }
+
     /// If there were only const columns in sort description, then there is no need to sort.
     /// Return the chunk as is.
     if (description.empty())
@@ -111,12 +119,6 @@ void MergeSortingTransform::consume(Chunk chunk)
 
     removeConstColumns(chunk);
     compactReplicatedColumns(chunk);
-
-    if (auto input = chunk.getChunkInfos().extract<ChunkInfoSortInputRows>())
-    {
-        sort_input_rows += input->input_rows;
-        rows_after_partial_sort += chunk.getNumRows();
-    }
 
     sum_rows_in_blocks += chunk.getNumRows();
     sum_bytes_in_blocks += chunk.allocatedBytes();
