@@ -32,6 +32,8 @@
 #include <Common/assert_cast.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -563,7 +565,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
 
     /// The analyzer binds an identifier only to a column whose first name part is one of the identifier's parts.
     const auto physical_columns = columns_description.getAllPhysical();
-    std::unordered_map<String, std::vector<const NameAndTypePair *>> physical_columns_by_first_part;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const NameAndTypePair *>> physical_columns_by_first_part;
     for (const auto & physical_column : physical_columns)
         physical_columns_by_first_part[Identifier(physical_column.name).at(0)].push_back(&physical_column);
 
