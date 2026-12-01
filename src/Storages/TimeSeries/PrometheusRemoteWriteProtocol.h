@@ -25,6 +25,7 @@ public:
     {
         size_t samples = 0;
         size_t histograms = 0;
+        size_t dropped_histograms = 0;
     };
 
     PrometheusRemoteWriteProtocol(StoragePtr time_series_storage_, const ContextMutablePtr & context_);

@@ -509,7 +509,7 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
     )
     events_after = get_events()
 
-    assert response.status_code == requests.codes.no_content, response.text
+    assert response.status_code == requests.codes.bad_request, response.text
     assert_remote_write_v2_written_headers(response, 2, histograms_written=0)
     assert count_samples() == 2
     assert (
@@ -536,3 +536,43 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
         == events_before["PrometheusRemoteWriteDroppedHistograms"] + 2
     )
 
+    histogram_only_response = get_response_to_remote_write(
+        node.ip_address,
+        9093,
+        "/write",
+        make_write_v2_request(
+            (
+                {"__name__": "histograms_only_batch"},
+                [histogram],
+                {},
+                ("METRIC_TYPE_HISTOGRAM", "Dropped histogram help", "seconds"),
+            ),
+        ),
+        content_type=WRITE_V2_CONTENT_TYPE,
+        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
+    )
+    events_after_histogram_only = get_events()
+
+    assert (
+        histogram_only_response.status_code == requests.codes.bad_request
+    ), histogram_only_response.text
+    assert_remote_write_v2_written_headers(
+        histogram_only_response, 0, histograms_written=0
+    )
+    assert count_samples() == 2
+    assert (
+        node.query("SELECT metric_name FROM timeSeriesTags(prometheus) ORDER BY metric_name")
+        == "both\nsamples_only\n"
+    )
+    assert (
+        node.query("SELECT count() FROM timeSeriesMetricFamilies(prometheus)")
+        == "0\n"
+    )
+    assert (
+        events_after_histogram_only["PrometheusRemoteWriteHistograms"]
+        == events_after["PrometheusRemoteWriteHistograms"] + 1
+    )
+    assert (
+        events_after_histogram_only["PrometheusRemoteWriteDroppedHistograms"]
+        == events_after["PrometheusRemoteWriteDroppedHistograms"] + 1
+    )

@@ -480,6 +480,8 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 histogram start timestamps are not supported");
             if (store_histograms)
                 ++written.histograms;
+            else
+                ++written.dropped_histograms;
         }
 
         const bool is_selected = element.samples_size() || (store_histograms && element.histograms_size());

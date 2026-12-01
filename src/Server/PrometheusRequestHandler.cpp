@@ -48,6 +48,7 @@
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 #if USE_PROMETHEUS_PROTOBUFS
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <prompb/io/prometheus/write/v2/types.pb.h>
 #endif
 
@@ -444,7 +445,14 @@ public:
                 }
                 try
                 {
-                    set_v2_written_headers(protocol.write(v2_request));
+                    const auto written = protocol.write(v2_request);
+                    set_v2_written_headers(written);
+                    if (written.dropped_histograms > 0)
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
+                            written.dropped_histograms,
+                            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
                 }
                 catch (const Exception & e)
                 {
