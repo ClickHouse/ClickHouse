@@ -9,4 +9,7 @@
     <query>with cast([1,2,3,4] as Array(Decimal64(0))) as elem select arrayWithConstant(rand() % 10 + 5, materialize(elem)) from numbers(1000000) format Null</query>
     <query>with cast([1,2,3,4] as Array(Decimal128(0))) as elem select arrayWithConstant(rand() % 10 + 5, materialize(elem)) from numbers(1000000) format Null</query>
     <query>with cast([1,2,3,4] as Array(Decimal256(0))) as elem select arrayWithConstant(rand() % 10 + 5, materialize(elem)) from numbers(1000000) format Null</query>
+
+    <query>SELECT materialize(arrayMap(x -> [toUInt8(x)], range(16))) FROM numbers(1000000) SETTINGS max_block_size = 1000000 FORMAT Null</query>
+    <query>SELECT materialize(arrayMap(x -> [toString(x)], range(16))) FROM numbers(1000000) SETTINGS max_block_size = 1000000 FORMAT Null</query>
 </test>

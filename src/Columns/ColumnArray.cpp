@@ -66,7 +66,7 @@ namespace
   */
 static constexpr size_t max_array_size_as_field = 1000000;
 
-static constexpr size_t max_average_array_size_to_gather = 16;
+static constexpr size_t max_average_array_size_to_gather = 2;
 static constexpr size_t max_elements_to_gather_at_once = 65536;
 /// From about this many elements per range, one `insertRangeFrom` per range of consecutive rows is cheaper than gathering the elements.
 static constexpr size_t RANGE_COPY_MIN_ELEMENTS_PER_RANGE = 8;
@@ -76,7 +76,6 @@ namespace
 
 /// Gathers `limit` rows of an array column, the row `i` of the result is the row `source_row(i)` of the column.
 /// `source_row` is called with non-decreasing `i` in each of the passes over the rows, and every pass starts from 0.
-/// With `for_replication`, long rows and `LowCardinality` elements are copied row by row instead of gathered.
 template <typename SourceRow>
 ColumnPtr gatherArrayRows(
     const IColumn & data, const ColumnArray::Offsets & offsets, size_t limit, bool for_replication, SourceRow && source_row)
@@ -147,12 +146,8 @@ ColumnPtr gatherArrayRows(
         }
     }
 
-    /// `index` of `LowCardinality` shares its dictionary, which appending chunks would copy whole. Replication copies the
-    /// rows, inserting only their values, and `index` gathers all elements at once.
-    const bool low_cardinality = data.lowCardinality();
-
-    /// Long rows are copied row by row in replication: their virtual calls are cheap compared with the copy.
-    if (for_replication && (low_cardinality || current_offset > limit * max_average_array_size_to_gather))
+    /// Copying a row as one range beats gathering its elements unless rows are tiny.
+    if (for_replication && current_offset > limit * max_average_array_size_to_gather)
     {
         auto res_data = data.cloneEmpty();
         for (size_t i = 0; i < limit; ++i)
@@ -163,9 +158,8 @@ ColumnPtr gatherArrayRows(
         return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
     }
 
-    /// An element that takes more memory than its index makes the index smaller than the result, and one `index`
-    /// sizes the nested result exactly, while appending rows or chunks grows it.
-    if (low_cardinality || data.byteSize() > data.size() * sizeof(UInt64))
+    /// One `index` sizes the result exactly. Not in replication, where the index can be as large as the result.
+    if (!for_replication && (data.lowCardinality() || data.byteSize() > data.size() * sizeof(UInt64)))
     {
         if (current_offset == 0)
             return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
@@ -175,15 +169,27 @@ ColumnPtr gatherArrayRows(
         return ColumnArray::create(data.index(*nested_indexes_column, current_offset), std::move(res_offsets_column));
     }
 
-    /// Build the nested result first: an empty clone of `data` copies its whole nested structure, which for
-    /// `Dynamic` is as deep as the data, and every level of this recursion would hold one.
+    /// Do not `mutate` a chunk: it shares parts of `data`, like a `LowCardinality` dictionary, which would be copied whole.
+    /// Clone the first chunk, not `data`: for `Dynamic` an empty clone of `data` is as deep as the data.
+    ColumnPtr first_part;
     MutableColumnPtr res_data;
+    auto get_res_data = [&]() -> IColumn &
+    {
+        if (!res_data)
+        {
+            res_data = first_part ? first_part->cloneEmpty() : data.cloneEmpty();
+            if (first_part)
+                res_data->insertRangeFrom(*first_part, 0, first_part->size());
+            first_part = nullptr;
+        }
+        return *res_data;
+    };
     auto append = [&](ColumnPtr part)
     {
-        if (res_data)
-            res_data->insertRangeFrom(*part, 0, part->size());
+        if (!res_data && !first_part)
+            first_part = std::move(part);
         else
-            res_data = IColumn::mutate(std::move(part));
+            get_res_data().insertRangeFrom(*part, 0, part->size());
     };
 
     auto nested_indexes_column = ColumnUInt64::create(std::min(current_offset, max_elements_to_gather_at_once));
@@ -198,10 +204,8 @@ ColumnPtr gatherArrayRows(
 
         if (end == begin)
         {
-            if (!res_data)
-                res_data = data.cloneEmpty();
             const size_t row = source_row(begin);
-            res_data->insertRangeFrom(data, offset_at(row), size_at(row));
+            get_res_data().insertRangeFrom(data, offset_at(row), size_at(row));
             ++begin;
             continue;
         }
@@ -215,8 +219,9 @@ ColumnPtr gatherArrayRows(
         begin = end;
     }
 
-    if (!res_data)
-        res_data = data.cloneEmpty();
+    if (first_part)
+        return ColumnArray::create(std::move(first_part), std::move(res_offsets_column));
+    get_res_data();
     return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
 }
 
