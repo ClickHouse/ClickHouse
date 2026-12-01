@@ -257,8 +257,13 @@ bool Client::isSingleServerTopology() const
 
 void Client::connect()
 {
-    if (connection)
+    if (connection && connection->isUsable())
         return;
+
+    /// The previous connection has failed, if there was any. What belonged to it is gone with it.
+    connection.reset();
+    read_preference.reset();
+    session.reset();
 
     if (uri->is_srv)
         throw Exception(
@@ -303,13 +308,17 @@ void Client::connect()
             if (selected->getDescription().has_sessions)
                 session = makeSessionId();
             connection = std::move(selected);
+            ++connection_number;
             return;
         }
 
-        if (uri->server_selection_try_once || watch.elapsedMilliseconds() >= static_cast<UInt64>(uri->server_selection_timeout_ms))
+        if (uri->server_selection_try_once)
             break;
 
-        /// The deployment can be in the middle of an election, which takes seconds.
+        /// The deployment can be in the middle of an election, which takes seconds, so the search is repeated
+        /// after a pause. A search does not begin when the time for the selection has passed.
+        if (watch.elapsedMilliseconds() + min_heartbeat_frequency_ms >= static_cast<UInt64>(uri->server_selection_timeout_ms))
+            break;
         sleepForMilliseconds(min_heartbeat_frequency_ms);
     }
 
@@ -518,6 +527,24 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
     if (mode == ReadMode::Primary)
         return nullptr;
 
+    /// The primary knows the configuration of the replica set. A member that it does not list was removed
+    /// from the replica set, and what it has can be arbitrarily old, even if it still says that it is a secondary
+    /// of this replica set. Such a member is not read from.
+    if (primary && !primary->getDescription().hosts.empty())
+    {
+        const auto & members = primary->getDescription().hosts;
+        std::erase_if(secondaries, [&](const std::unique_ptr<Connection> & secondary)
+        {
+            const auto & description = secondary->getDescription();
+            const HostAndPort & name = description.me ? *description.me : description.address;
+            if (std::find(members.begin(), members.end(), name) != members.end())
+                return false;
+
+            add_error(description.address, "the server is not in the configuration of the replica set that the primary has");
+            return true;
+        });
+    }
+
     std::vector<Connection *> suitable;
     for (const auto & secondary : secondaries)
         suitable.push_back(secondary.get());
@@ -722,15 +749,20 @@ void Client::insertMany(const String & database, const String & collection, cons
 
 
 Cursor::Cursor(Client & client_, const String & database_, const String & collection_, BSON::Document && reply)
-    : client(client_), database(database_), collection(collection_)
+    : client(client_), connection_number(client_.connection_number), database(database_), collection(collection_)
 {
     setBatch(std::move(reply), "firstBatch");
+}
+
+bool Cursor::isConnectionUsable() const
+{
+    return client.connection && client.connection->isUsable() && client.connection_number == connection_number;
 }
 
 Cursor::~Cursor()
 {
     /// Release the cursor on the server, if the connection is still good for it.
-    if (cursor_id == 0 || !client.connection || !client.connection->isUsable())
+    if (cursor_id == 0 || !isConnectionUsable())
         return;
 
     try
@@ -842,6 +874,16 @@ std::optional<BSON::DocumentView> Cursor::next()
         /// would get something later, and this client does not create them.
         if (cursor_id == 0 || fetched)
             return {};
+
+        /// The cursor lives on the server that it was opened on, in the session of that connection.
+        if (!isConnectionUsable())
+            throw Exception(ErrorCodes::MONGODB_ERROR, "The connection to MongoDB that the cursor was opened on is lost");
+
+        /// The documents of the previous batch are not needed anymore: a document is valid until the next call.
+        /// The batch is released before the next one is received, so that the two are not in memory together.
+        batch_iterator = {};
+        batch_end = {};
+        batch_owner = BSON::Document();
 
         BSON::Document reply = client.runCommand(
             database, BSON::DocumentBuilder().addInt64("getMore", cursor_id).addString("collection", collection).build());

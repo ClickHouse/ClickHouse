@@ -91,6 +91,8 @@ VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
 {"server": "standalone", "command": {"getMore": {"$numberLong": "1002"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
 {"server": "standalone", "command": {"getMore": {"$numberLong": "1003"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
 0
+--- A batch is released before the next one is received: 8 MB each, 14 MB allowed
+24	276
 --- A cursor that is not read to the end is closed
 0
 1
@@ -144,6 +146,8 @@ value 1
 {"server": "standalone", "command": {"authenticated": "ldap_user", "mechanism": "PLAIN", "database": "$external"}}
 {"server": "standalone", "command": {"authenticated": "ldap_user", "mechanism": "PLAIN", "database": "$external"}}
 MONGODB_CANNOT_AUTHENTICATE
+--- A message of the authentication conversation is not allowed to be long
+the server sent 10079 bytes in the authentication conversation, which is more than 4096
 --- Authentication failures
 MONGODB_CANNOT_AUTHENTICATE
 MONGODB_CANNOT_AUTHENTICATE
@@ -186,6 +190,9 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 --- A replica set with a former primary that still says that it is the primary: the one of the later election is used
 15 "server": "primary"
+--- A server that was removed from the replica set still says that it is a secondary: it is not read from
+9 "server": "primary"
+ALL_CONNECTION_TRIES_FAILED
 --- A sharded cluster: the router gets the read preference
 10
 {"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
@@ -200,6 +207,9 @@ BAD_ARGUMENTS
 ALL_CONNECTION_TRIES_FAILED
 ALL_CONNECTION_TRIES_FAILED
 the search is stopped after 100 servers
+--- With serverSelectionTryOnce=false the search is repeated, but it does not begin after serverSelectionTimeoutMS
+ALL_CONNECTION_TRIES_FAILED
+10
 --- The handshake is not allowed to have long lists and names
 The handshake has a host name of 2006 bytes
 The handshake lists more than 100 tags

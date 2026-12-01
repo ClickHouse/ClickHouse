@@ -69,19 +69,29 @@ void checkDocument(std::string_view data)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: no terminating zero byte");
 }
 
+/// The name of an element for the text of an exception.
+/// The names are sent by the other side, so they can be of any length.
+String nameForMessage(std::string_view name)
+{
+    static constexpr size_t max_size = 64;
+    if (name.size() <= max_size)
+        return String(name);
+    return fmt::format("{}... ({} bytes in total)", name.substr(0, max_size), name.size());
+}
+
 /// The size of a string value: the length prefix, the characters and the terminator.
 /// `data` is what is left of the document from the beginning of the value.
 size_t stringValueSize(std::string_view data, std::string_view name)
 {
     if (data.size() < 4)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", name);
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", nameForMessage(name));
 
     const Int32 length = load<Int32>(data);
     if (length < 1 || static_cast<size_t>(length) > data.size() - 4)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the string '{}' has invalid length {}", name, length);
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the string '{}' has invalid length {}", nameForMessage(name), length);
 
     if (data[4 + length - 1] != 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the string '{}' is not terminated with a zero byte", name);
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the string '{}' is not terminated with a zero byte", nameForMessage(name));
 
     return 4 + static_cast<size_t>(length);
 }
@@ -91,7 +101,7 @@ size_t cstringSize(std::string_view data, std::string_view name)
 {
     const size_t terminator = data.find('\0');
     if (terminator == std::string_view::npos)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", name);
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", nameForMessage(name));
     return terminator + 1;
 }
 
@@ -102,7 +112,7 @@ size_t valueSize(UInt8 type, std::string_view data, std::string_view name)
     auto fixed = [&](size_t size)
     {
         if (available < size)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", name);
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", nameForMessage(name));
         return size;
     };
 
@@ -136,9 +146,9 @@ size_t valueSize(UInt8 type, std::string_view data, std::string_view name)
             fixed(4);
             const Int32 size = load<Int32>(data);
             if (size < static_cast<Int32>(min_document_size) || static_cast<size_t>(size) > available)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the embedded document '{}' has invalid size {}", name, size);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the embedded document '{}' has invalid size {}", nameForMessage(name), size);
             if (data[size - 1] != BSON_DOCUMENT_END)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the embedded document '{}' has no terminating zero byte", name);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the embedded document '{}' has no terminating zero byte", nameForMessage(name));
             return static_cast<size_t>(size);
         }
         case static_cast<UInt8>(BSONType::BINARY):
@@ -146,11 +156,11 @@ size_t valueSize(UInt8 type, std::string_view data, std::string_view name)
             fixed(5);
             const Int32 size = load<Int32>(data);
             if (size < 0 || static_cast<size_t>(size) > available - 5)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the binary '{}' has invalid size {}", name, size);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the binary '{}' has invalid size {}", nameForMessage(name), size);
             /// The obsolete subtype repeats the size inside the data.
             if (static_cast<UInt8>(data[4]) == static_cast<UInt8>(BSONBinarySubtype::BINARY_OLD)
                 && (size < 4 || load<Int32>(data, 5) != size - 4))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the binary '{}' of the old subtype has invalid inner size", name);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the binary '{}' of the old subtype has invalid inner size", nameForMessage(name));
             return 5 + static_cast<size_t>(size);
         }
         case static_cast<UInt8>(BSONType::REGEXP):
@@ -163,7 +173,7 @@ size_t valueSize(UInt8 type, std::string_view data, std::string_view name)
         {
             const size_t collection_size = stringValueSize(data, name);
             if (available - collection_size < BSON_DB_POINTER_SIZE)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", name);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the value of the element '{}' is truncated", nameForMessage(name));
             return collection_size + BSON_DB_POINTER_SIZE;
         }
         case static_cast<UInt8>(BSONType::JAVA_SCRIPT_CODE_W_SCOPE):
@@ -172,11 +182,11 @@ size_t valueSize(UInt8 type, std::string_view data, std::string_view name)
             const Int32 size = load<Int32>(data);
             /// The total size, an empty string and an empty document.
             if (size < 4 + 5 + 5 || static_cast<size_t>(size) > available)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the code with scope '{}' has invalid size {}", name, size);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the code with scope '{}' has invalid size {}", nameForMessage(name), size);
             return static_cast<size_t>(size);
         }
         default:
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the element '{}' has unknown type 0x{}", name, getHexUIntUppercase(type));
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: the element '{}' has unknown type 0x{}", nameForMessage(name), getHexUIntUppercase(type));
     }
 }
 
@@ -509,7 +519,7 @@ void Element::checkType(BSONType expected) const
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "BSON element '{}' has type {}, expected {}",
-            element_name, getBSONTypeName(element_type), getBSONTypeName(expected));
+            nameForMessage(element_name), getBSONTypeName(element_type), getBSONTypeName(expected));
 }
 
 Float64 Element::getDouble() const
@@ -660,12 +670,12 @@ Int64 Element::getNumberAsInt64() const
             const Float64 number = load<Float64>(value);
             /// The bounds are exactly representable, unlike the maximum of `Int64`.
             if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BSON element '{}' has value {}, which is not an integer", element_name, number);
+                throw Exception(ErrorCodes::INCORRECT_DATA, "BSON element '{}' has value {}, which is not an integer", nameForMessage(element_name), number);
             return static_cast<Int64>(number);
         }
         default:
             throw Exception(
-                ErrorCodes::INCORRECT_DATA, "BSON element '{}' has type {}, expected a number", element_name, getBSONTypeName(element_type));
+                ErrorCodes::INCORRECT_DATA, "BSON element '{}' has type {}, expected a number", nameForMessage(element_name), getBSONTypeName(element_type));
     }
 }
 

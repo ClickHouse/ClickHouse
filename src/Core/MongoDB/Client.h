@@ -43,7 +43,8 @@ struct FindOptions
   * See https://github.com/mongodb/specifications/tree/master/source/server-selection
   *
   * Everything is done synchronously in the calling thread: there are no monitoring threads and no connection pool.
-  * A client is a single conversation with a single server: when it fails, a new client has to be created.
+  * A client is a conversation with one server at a time. When the connection fails, the command fails, and
+  * the next command finds a server and authenticates anew; the cursors of the failed connection cannot be continued.
   * It is not thread-safe.
   */
 class Client
@@ -95,6 +96,8 @@ private:
 
     std::shared_ptr<TLSContext> tls_context;
     std::unique_ptr<Connection> connection;
+    /// How many times the client has connected: tells the cursors of a previous connection from the ones of the current.
+    UInt64 connection_number = 0;
     /// The element `$readPreference` for the commands, if it is needed for the chosen server.
     std::optional<BSON::Document> read_preference;
     /// The identifier of the logical session of this client, `{id: <UUID>}`, if the chosen server has sessions.
@@ -127,7 +130,12 @@ private:
 
     void setBatch(BSON::Document && reply, std::string_view batch_name);
 
+    /// Whether the connection that the cursor was opened on is still the one of the client, and it works.
+    [[nodiscard]] bool isConnectionUsable() const;
+
     Client & client;
+    /// The connection of the client that the cursor belongs to, see `Client::connection_number`.
+    UInt64 connection_number;
     String database;
     String collection;
 

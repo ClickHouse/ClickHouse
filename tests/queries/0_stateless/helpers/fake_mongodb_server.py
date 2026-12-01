@@ -17,12 +17,13 @@ The application name of the connection string (`appName`) selects a handshake th
 see `hello`.
 
 Usage: fake_mongodb_server.py --port-file FILE --log FILE
-           [--topology standalone|replica_set|two_primaries|sharded] [--auth] [--host ADDRESS]
+           [--topology standalone|replica_set|two_primaries|removed_member|sharded] [--auth] [--host ADDRESS]
 
 The servers listen on free ports that the kernel selects, and the ports are written to the port file, one per line:
 - standalone: the server;
 - replica_set: the primary, the secondary;
 - two_primaries: a former primary that still says that it is the primary, and the primary that was elected after it;
+- removed_member: the primary, and a server that was removed from the replica set and still says that it is a secondary;
 - sharded: the router.
 """
 
@@ -48,6 +49,8 @@ USERS = {
     "three_steps": ("password", ["SCRAM-SHA-256"], False),
     "unicode_user": ("pässwörd пароль", ["SCRAM-SHA-256"], True),
     "a=b,c": ("password", ["SCRAM-SHA-256"], True),
+    # The server answers this user with a message that is too long for an authentication conversation.
+    "long_payload": ("password", ["SCRAM-SHA-256"], True),
 }
 # The users that are kept outside of the server, for the PLAIN mechanism: name -> password.
 EXTERNAL_USERS = {"ldap_user": "ldap password"}
@@ -289,6 +292,7 @@ def scram_keys(mechanism, user, password):
 
 
 OID = ObjectId(bytes.fromhex("67bf6cc44ebc466d33d42fb2"))
+PADDING = "p" * 1000000
 
 # The elections that the primary and the former primary have won.
 ELECTION_ID = ObjectId(bytes.fromhex("7fffffff0000000000000002"))
@@ -331,6 +335,8 @@ COLLECTIONS = {
     "empty": ([], 100),
     # A number that no integer type can hold.
     "out_of_range": ([{"x": 1e300}], 100),
+    # Three batches of 8 MB each. The documents share the string, so that the fixture takes no memory.
+    "large_batches": ([{"x": i, "padding": PADDING} for i in range(24)], 8),
     # Numbers that only the wide integer types can hold.
     "large_double": ([{"x": 1e30, "y": -1e30, "a": [1e30, 2.5]}], 100),
     "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
@@ -345,6 +351,7 @@ class Deployment:
         self.last_cursor_id = 1000
         self.servers = []
         self.handshakes = 0
+        self.handshakes_of_applications = {}
 
     def log(self, role, command):
         with self.lock:
@@ -424,18 +431,21 @@ class Handler(socketserver.StreamRequestHandler):
             "maxWireVersion": 21,
             "logicalSessionTimeoutMinutes": 30,
         }
-        is_primary = self.role != "secondary"
+        is_primary = self.role not in ("secondary", "removed")
         reply["ismaster"] = is_primary
         reply["isWritablePrimary"] = is_primary
-        if topology in ("replica_set", "two_primaries"):
+        if topology in ("replica_set", "two_primaries", "removed_member"):
             hosts = [f"127.0.0.1:{server.server_address[1]}" for server in self.deployment.servers]
             own_address = hosts[self.deployment.servers.index(self.server)]
+            if topology == "removed_member" and is_primary:
+                # The other server is not in the configuration anymore, although it has not noticed it.
+                hosts = [own_address]
             reply["setName"] = "rs"
             reply["setVersion"] = 1
             reply["secondary"] = not is_primary
             reply["hosts"] = hosts
             # Each of the two primaries knows only about itself.
-            reply["primary"] = hosts[0] if topology == "replica_set" else own_address
+            reply["primary"] = own_address if topology == "two_primaries" else hosts[0]
             reply["me"] = own_address
             if is_primary:
                 reply["electionId"] = FORMER_ELECTION_ID if self.role == "former_primary" else ELECTION_ID
@@ -447,7 +457,18 @@ class Handler(socketserver.StreamRequestHandler):
 
         application = command.get("client", {}).get("application", {}).get("name", "")
         port = self.server.server_address[1]
-        if application == "no_sessions":
+        if application.startswith("election"):
+            # A replica set that has no primary when it is asked for the first time by this application, and has it later.
+            with self.deployment.lock:
+                count = self.deployment.handshakes_of_applications.get(application, 0) + 1
+                self.deployment.handshakes_of_applications[application] = count
+            address = f"127.0.0.1:{port}"
+            reply.update({"setName": "rs", "hosts": [address], "me": address})
+            if count == 1:
+                reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True})
+            else:
+                reply.update({"secondary": False, "primary": address})
+        elif application == "no_sessions":
             # A server without logical sessions.
             del reply["logicalSessionTimeoutMinutes"]
         elif application == "old_wire":
@@ -503,6 +524,8 @@ class Handler(socketserver.StreamRequestHandler):
             return {"ok": 0.0, "errmsg": "Authentication failed.", "code": 18, "codeName": "AuthenticationFailed"}
 
         nonce = attributes["r"] + "ServerNonce"
+        if user == "long_payload":
+            nonce += "x" * 10000
         server_first = f"r={nonce},s={base64.b64encode(SCRAM_SALT).decode()},i={SCRAM_ITERATIONS}"
         skip_empty_exchange = USERS[user][2] and command.get("options", {}).get("skipEmptyExchange", False)
         self.conversation = (mechanism, user, client_first_bare, server_first, nonce, skip_empty_exchange)
@@ -692,7 +715,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--topology", default="standalone", choices=["standalone", "replica_set", "two_primaries", "sharded"])
+    parser.add_argument(
+        "--topology", default="standalone", choices=["standalone", "replica_set", "two_primaries", "removed_member", "sharded"]
+    )
     parser.add_argument("--auth", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     arguments = parser.parse_args()
@@ -705,6 +730,7 @@ def main():
         "standalone": ["standalone"],
         "replica_set": ["primary", "secondary"],
         "two_primaries": ["former_primary", "primary"],
+        "removed_member": ["primary", "removed"],
         "sharded": ["mongos"],
     }[arguments.topology]
     for role in roles:

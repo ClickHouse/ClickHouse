@@ -144,12 +144,21 @@ String generateNonce()
 
 #endif
 
+/// The messages of the authentication conversation are short. The official driver has the same limit.
+constexpr size_t max_sasl_payload_size = 4096;
+
 std::string_view getPayload(const BSON::Document & reply)
 {
     const auto payload = reply.find("payload");
     if (!payload || payload->type() != BSONType::BINARY)
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server did not send the payload of the authentication conversation");
-    return payload->getBinary().data;
+
+    const std::string_view data = payload->getBinary().data;
+    if (data.size() > max_sasl_payload_size)
+        throw Exception(
+            ErrorCodes::MONGODB_ERROR, "the server sent {} bytes in the authentication conversation, which is more than {}",
+            data.size(), max_sasl_payload_size);
+    return data;
 }
 
 bool isDone(const BSON::Document & reply)

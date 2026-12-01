@@ -103,6 +103,10 @@ show_log standalone
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db', 'empty', 'x Int32')"
 : > "$WORK_DIR/standalone.log"
 
+echo '--- A batch is released before the next one is received: 8 MB each, 14 MB allowed'
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(x) FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_batches', '', '', 'x Int32') SETTINGS max_memory_usage = 14000000, max_untracked_memory = 1, max_threads = 1"
+: > "$WORK_DIR/standalone.log"
+
 echo '--- A cursor that is not read to the end is closed'
 $CLICKHOUSE_CLIENT -q "SELECT x FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32') LIMIT 2 SETTINGS max_block_size = 2, max_threads = 1"
 show_log standalone killCursors | sed -E 's/[0-9]{4,}/<cursor>/'
@@ -156,6 +160,9 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://ldap_user:ldap%20p
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://ldap_user:ldap%20password@127.0.0.1:${PORT}/db?authMechanism=PLAIN&authSource=admin', 'numbers', 'x Int32')"
 show_log auth authenticated
 error_of "SELECT count() FROM mongodb('mongodb://ldap_user:wrong@127.0.0.1:${PORT}/db?authMechanism=PLAIN', 'numbers', 'x Int32')"
+echo '--- A message of the authentication conversation is not allowed to be long'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'long_payload', 'password', 'x Int32')" 2>&1 \
+    | grep -o -m1 -E 'the server sent [0-9]+ bytes in the authentication conversation, which is more than 4096'
 
 echo '--- Authentication failures'
 error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'user', 'wrong password', 'x Int32')"
@@ -221,6 +228,22 @@ do
 done | sort | uniq -c | sed -E 's/^ +//'
 
 
+start_deployment removed_member --topology removed_member
+PRIMARY=${PORTS[0]}
+REMOVED=${PORTS[1]}
+
+echo '--- A server that was removed from the replica set still says that it is a secondary: it is not read from'
+for seeds in "127.0.0.1:${PRIMARY},127.0.0.1:${REMOVED}" "127.0.0.1:${REMOVED},127.0.0.1:${PRIMARY}" "127.0.0.1:${REMOVED}"
+do
+    for mode in secondaryPreferred nearest primaryPreferred
+    do
+        $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://${seeds}/db?replicaSet=rs&readPreference=${mode}', 'numbers', 'x Int32')" > /dev/null
+        show_log removed_member '"find"' | grep -o '"server": "[a-z_]*"'
+    done
+done | sort | uniq -c | sed -E 's/^ +//'
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PRIMARY},127.0.0.1:${REMOVED}/db?replicaSet=rs&readPreference=secondary', 'numbers', 'x Int32')"
+
+
 start_deployment sharded --topology sharded
 PORT=${PORTS[0]}
 
@@ -246,6 +269,10 @@ echo '--- The search for a server is bounded'
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=many_members', 'numbers', 'x Int32')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=endless_discovery', 'numbers', 'x Int32')" 2>&1 \
     | grep -o -m1 -E 'ALL_CONNECTION_TRIES_FAILED|the search is stopped after 100 servers' | sort -u
+
+echo '--- With serverSelectionTryOnce=false the search is repeated, but it does not begin after serverSelectionTimeoutMS'
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&serverSelectionTryOnce=false&serverSelectionTimeoutMS=100&appName=election_1', 'numbers', 'x Int32')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&serverSelectionTryOnce=false&serverSelectionTimeoutMS=30000&appName=election_2', 'numbers', 'x Int32')"
 
 echo '--- The handshake is not allowed to have long lists and names'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=long_host_name', 'numbers', 'x Int32')" 2>&1 \
