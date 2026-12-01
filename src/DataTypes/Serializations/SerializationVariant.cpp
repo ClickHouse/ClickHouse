@@ -1140,7 +1140,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
 
         /// Array, Tuple or Map with a Float32 or BFloat16 inside: the text has no explicit infinity but the value has one.
         String type_name = type->getName();
-        if (type_name.find("Float32") == String::npos && type_name.find("BFloat16") == String::npos)
+        if (!type_name.contains("Float32") && !type_name.contains("BFloat16"))
             return false;
 
         std::function<bool(const Field &)> has_infinity = [&](const Field & value)
@@ -1160,7 +1160,25 @@ bool SerializationVariant::tryDeserializeVariantFromField(
             }
         };
 
-        return has_infinity(variant_column[variant_column.size() - 1]) && Poco::toLower(field).find("inf") == String::npos;
+        /// Quoted strings are skipped, so a word like 'info' is not taken for an explicit infinity.
+        String unquoted;
+        char quote = 0;
+        for (size_t i = 0; i < field.size(); ++i)
+        {
+            if (quote)
+            {
+                if (field[i] == '\\')
+                    ++i;
+                else if (field[i] == quote)
+                    quote = 0;
+            }
+            else if (field[i] == '\'' || field[i] == '"')
+                quote = field[i];
+            else
+                unquoted += field[i];
+        }
+
+        return has_infinity(variant_column[variant_column.size() - 1]) && !Poco::toLower(unquoted).contains("inf");
     };
 
     for (size_t global_discr : deserialize_text_order)
