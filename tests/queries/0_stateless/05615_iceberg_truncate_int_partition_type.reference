@@ -60,6 +60,9 @@ NOT_IMPLEMENTED
 --- DROP PARTITION of the key of -2147483648
 [2]
 [5]
+--- DROP PARTITION of the key of -2147483648 after promoting the int column to long
+[2]
+[1]
 --- legacy tables after promoting the int column to long
 legacy_promoted	[1,2]
 legacy_v3_del	[2,3]

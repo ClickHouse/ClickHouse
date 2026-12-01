@@ -99,13 +99,19 @@ bool partitionEquals(const Row & lhs, const Row & rhs)
     return true;
 }
 
-/// A `truncate` key of an `int` column compares by its low 32 bits: older ClickHouse versions recorded, and
-/// `icebergTruncate` gives, the `long` value (-2147483650) whose 32-bit wrap (2147483646) Iceberg records.
-Row canonicalPartitionKey(Row key, const std::vector<bool> & int_truncate_fields)
+/// An integer `truncate[W]` key in `int` range that is not a multiple of W is the 32-bit wrap Iceberg records for an `int`
+/// column (2147483646) of the `long` key that `icebergTruncate` and older ClickHouse versions give (-2147483650).
+Row canonicalPartitionKey(Row key, const std::vector<UInt64> & truncate_widths)
 {
-    for (size_t i = 0; i < std::min(key.size(), int_truncate_fields.size()); ++i)
-        if (int_truncate_fields[i] && key[i].getType() == Field::Types::Int64)
-            key[i] = static_cast<Int64>(static_cast<Int32>(key[i].safeGet<Int64>()));
+    for (size_t i = 0; i < std::min(key.size(), truncate_widths.size()); ++i)
+    {
+        if (truncate_widths[i] == 0 || key[i].getType() != Field::Types::Int64)
+            continue;
+        Int64 value = key[i].safeGet<Int64>();
+        if (value >= std::numeric_limits<Int32>::min() && value <= std::numeric_limits<Int32>::max()
+            && value % static_cast<Int64>(truncate_widths[i]) != 0)
+            key[i] = value - (Int64{1} << 32);
+    }
     return key;
 }
 
@@ -193,7 +199,7 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
     return out;
 }
 
-std::pair<DataTypes, std::vector<bool>> resolvePartitionTypes(
+std::tuple<DataTypes, std::vector<UInt64>, std::vector<UInt64>> resolvePartitionTypes(
     const Poco::JSON::Object & partition_spec,
     const Poco::JSON::Object & current_schema,
     const IcebergSchemaProcessor & schema_processor,
@@ -203,11 +209,14 @@ std::pair<DataTypes, std::vector<bool>> resolvePartitionTypes(
     auto partition_fields = partition_spec.getArray(f_fields);
 
     std::vector<Int32> source_ids;
+    std::vector<UInt64> truncate_widths;
     for (size_t i = 0; i < partition_fields->size(); ++i)
     {
         auto field_object = partition_fields->getObject(static_cast<UInt32>(i));
         auto field_source_id = field_object->getValue<Int32>(f_source_id);
         source_ids.emplace_back(field_source_id);
+        auto transform = parseTransformAndArgument(field_object->getValue<String>("transform"));
+        truncate_widths.push_back(transform && transform->transform_name == "icebergTruncate" ? transform->argument.value_or(0) : 0);
     }
 
     auto names_and_types = schema_processor.tryGetFieldsCharacteristics(schema_id, source_ids);
@@ -231,10 +240,12 @@ std::pair<DataTypes, std::vector<bool>> resolvePartitionTypes(
 
     ChunkPartitioner partitioner(partition_fields, schema_fields, context, sample_block);
     const auto & types = partitioner.getTransformResultTypes();
-    std::vector<bool> int_truncate_fields;
+    /// The target is a key of the snapshot schema's type: only an `int` field also takes the 32-bit form.
+    std::vector<UInt64> target_truncate_widths = truncate_widths;
     for (size_t i = 0; i < types.size(); ++i)
-        int_truncate_fields.push_back(!types[i]->equals(*partitioner.getResultTypes()[i]));
-    return {types, std::move(int_truncate_fields)};
+        if (types[i]->equals(*partitioner.getResultTypes()[i]))
+            target_truncate_widths[i] = 0;
+    return {types, std::move(truncate_widths), std::move(target_truncate_widths)};
 }
 
 }
@@ -388,7 +399,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
             state.schema_id,
             state.table_state.metadata_file_path);
 
-    std::tie(state.partition_types, state.int_truncate_fields)
+    std::tie(state.partition_types, state.truncate_widths, state.target_truncate_widths)
         = resolvePartitionTypes(*state.partition_spec, *current_schema, *components.schema_processor, state.schema_id, context);
 
     if (state.partition_types.size() != state.partition_columns.size())
@@ -410,7 +421,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!parsed)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields), target_partition))
+            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths), target_partition))
                 targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
         }
     };
@@ -427,7 +438,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!entry->parsed_entry)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields), target_partition))
+            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths), target_partition))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED, "DROP PARTITION is not supported when the selected partition has equality deletes");
         }
@@ -487,7 +498,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 continue;
             }
 
-            assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields));
+            assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths));
 
             ++entries_to_remove;
             unprocessed_target_file_paths.erase(storage_path);
@@ -783,7 +794,7 @@ void AlterDropPartitionExecutor::run()
         SnapshotState & state = *state_opt;
 
         const auto target_partition
-            = canonicalPartitionKey(parsePartitionTuple(*partition_ast.value, state.partition_types, context), state.int_truncate_fields);
+            = canonicalPartitionKey(parsePartitionTuple(*partition_ast.value, state.partition_types, context), state.target_truncate_widths);
 
         if (attempt == 0)
         {
