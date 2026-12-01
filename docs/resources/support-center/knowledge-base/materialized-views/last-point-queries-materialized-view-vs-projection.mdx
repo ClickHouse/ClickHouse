@@ -50,7 +50,7 @@ LIMIT 1 BY device_id;
    └───────────┴─────────────────────┴─────────┴─────────┘
 ```
 
-The same result as an aggregation, where `argMax(status, updated_at)` returns the `status` of the row with the largest `updated_at`:
+For columns that are not `Nullable`, an aggregation gives the same result: `argMax(status, updated_at)` returns the `status` of the row with the largest `updated_at`:
 
 ```sql
 SELECT
@@ -70,8 +70,9 @@ ORDER BY device_id;
    └───────────┴─────────────────────┴─────────────┴──────────────┘
 ```
 
-Two things to know about this query:
+Three things to know about this query:
 
+- `argMax` skips the rows in which its first argument is `NULL`, so with `Nullable` columns the values of one result row can come from different source rows. If `status` were `Nullable(String)` and the latest row of a device had `NULL` in it, `argMax(status, updated_at)` would return the `status` of an older row, next to the `battery` of the latest one. To take all values from the same row, pass them as one tuple, for example `argMax((status, battery), updated_at)`: the tuple itself is not `NULL`, so the row is not skipped and the `NULL` inside it is returned. The states that the materialized view and the projection below store behave in the same way.
 - If several rows of a group share the largest `updated_at`, the row that `argMax` picks is not deterministic. To break ties, pass a tuple as the second argument, for example `argMax(status, (updated_at, battery))`.
 - Give the results names that differ from the source columns. With `max(updated_at) AS updated_at` in the same query, `updated_at` inside `argMax` refers to the alias, and the query fails with `Aggregate function max(updated_at) AS updated_at is found inside another aggregate function in query. (ILLEGAL_AGGREGATION)`. The setting [`prefer_column_name_to_alias`](/reference/settings/session-settings/prefer#prefer_column_name_to_alias) changes this rule.
 

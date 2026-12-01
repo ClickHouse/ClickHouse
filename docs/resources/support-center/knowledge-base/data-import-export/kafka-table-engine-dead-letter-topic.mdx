@@ -33,7 +33,15 @@ SETTINGS
     kafka_handle_error_mode = 'stream';
 ```
 
-2. Create the destination table and a materialized view that keeps only the rows that parsed:
+2. Stop the table before you attach a view to it:
+
+```sql
+SYSTEM STOP events_queue;
+```
+
+A `Kafka` table starts consuming as soon as its first materialized view exists. Without this step, the view of step 3 alone would consume the messages that wait in the topic or arrive during the setup: its filter drops a malformed message, the offset is committed, and the dead-letter view of step 5 never receives that message.
+
+3. Create the destination table and a materialized view that keeps only the rows that parsed:
 
 ```sql
 CREATE TABLE events
@@ -54,7 +62,7 @@ FROM events_queue
 WHERE length(_error) = 0;
 ```
 
-3. Create a second `Kafka` table on the dead-letter topic. It is used only for writing: every row inserted into it is produced as one message in the format of the table.
+4. Create a second `Kafka` table on the dead-letter topic. It is used only for writing: every row inserted into it is produced as one message in the format of the table.
 
 ```sql
 CREATE TABLE events_dead_letter_out
@@ -73,7 +81,7 @@ SETTINGS
     kafka_format = 'JSONEachRow';
 ```
 
-4. Create the materialized view that sends the failed messages to it, together with their position in the source topic:
+5. Create the materialized view that sends the failed messages to it, together with their position in the source topic:
 
 ```sql
 CREATE MATERIALIZED VIEW events_dead_letter_mv TO events_dead_letter_out AS
@@ -86,6 +94,16 @@ SELECT
 FROM events_queue
 WHERE length(_error) > 0;
 ```
+
+6. Start consumption, now that both views exist:
+
+```sql
+SYSTEM START events_queue;
+```
+
+<Note>
+`SYSTEM STOP` and `SYSTEM START` work for `Kafka` tables from ClickHouse 26.7. See [Managing background activity](/reference/statements/system#managing-background-activity). The stopped state is not kept across a server restart. On an earlier version, leave out steps 2 and 6. Consumption then starts with the view of step 3, and a malformed message that is consumed before the view of step 5 exists does not reach the dead-letter topic. By default, a consumer group without committed offsets reads the topic from the beginning, so this includes malformed messages that were produced long before the setup.
+</Note>
 
 ## Result {#result}
 
@@ -105,10 +123,7 @@ The first one is inserted into `events`. The `event_time` value of the second on
 - `_raw_message` and `_error` exist only when the table is created with `kafka_handle_error_mode = 'stream'`. Otherwise the views fail to be created with `Unknown expression identifier`.
 - Only parsing errors are reported this way. A JSON message with a missing or an unknown key is not an error: the missing columns get default values.
 - The `Kafka` table engine has at-least-once delivery, so a failed message can occasionally be written to the dead-letter topic more than once. The `topic`, `partition` and `offset` fields identify the original message.
-
-<Note>
-The `Kafka` table starts consuming when the first materialized view is attached to it, and a view receives only the messages consumed after it was created. Create both views before the messages you care about arrive. On ClickHouse 26.7 and later you can run `SYSTEM STOP events_queue` right after creating the `Kafka` table, create the views, and then run `SYSTEM START events_queue`. See [Managing background activity](/reference/statements/system#managing-background-activity).
-</Note>
+- A view receives only the messages that are consumed after it was created. This is why the setup stops the `Kafka` table until both views exist.
 
 ## Alternatives {#alternatives}
 
