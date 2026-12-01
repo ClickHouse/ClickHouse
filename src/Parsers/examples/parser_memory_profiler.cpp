@@ -82,6 +82,7 @@
 
 #include <jemalloc/jemalloc.h>
 #include <Examples/clickhouse_examples.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace
@@ -240,7 +241,7 @@ try
         ("help,h", "Show help")
         ("profile", po::value<std::string>(), "Dump jemalloc heap profiles with this prefix")
         ("symbolize", "Symbolize heap profiles (requires --profile)")
-        ("symbolize-batch", po::value<std::vector<std::string>>()->multitoken(),
+        ("symbolize-batch", po::value<VectorWithMemoryTracking<std::string>>()->multitoken(),
          "Batch-symbolize .heap files (shared cache via global LRU)")
     ;
 
@@ -257,7 +258,7 @@ try
     /// Handle batch symbolization mode: global LRU cache is shared across calls
     if (vm.contains("symbolize-batch"))
     {
-        auto batch_files = vm["symbolize-batch"].as<std::vector<std::string>>();
+        auto batch_files = vm["symbolize-batch"].as<VectorWithMemoryTracking<std::string>>();
         if (batch_files.empty())
         {
             std::cerr << "Error: --symbolize-batch requires at least one .heap file\n";

@@ -12,6 +12,8 @@
 #include <Poco/String.h>
 
 #include <unordered_set>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -20,12 +22,12 @@ namespace DB
 namespace
 {
 
-bool parseMethods(IParser::Pos & pos, Expected & expected, std::vector<String> & methods)
+bool parseMethods(IParser::Pos & pos, Expected & expected, Strings & methods)
 {
     if (!ParserToken(TokenType::OpeningRoundBracket).ignore(pos, expected))
         return false;
 
-    static const std::unordered_set<String> allowed_methods = {"GET", "POST", "PUT", "DELETE"};
+    static const UnorderedSetWithMemoryTracking<String> allowed_methods = {"GET", "POST", "PUT", "DELETE"};
 
     while (true)
     {
@@ -134,7 +136,7 @@ bool ParserCreateHandlerQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
 
     if (s_methods.ignore(pos, expected))
     {
-        std::vector<String> methods;
+        Strings methods;
         if (!parseMethods(pos, expected, methods))
             return false;
         query->methods = std::move(methods);
@@ -185,9 +187,9 @@ bool ParserCreateHandlerQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     return true;
 }
 
-std::map<String, Documentation> ParserCreateHandlerQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateHandlerQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE HANDLER"] =
     {

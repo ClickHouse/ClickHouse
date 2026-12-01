@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -59,12 +60,12 @@ struct KQLSource
     String table;
 
     /// Print
-    std::vector<KQLNamedExpression> projections;
+    VectorWithMemoryTracking<KQLNamedExpression> projections;
 
     /// DataTable: `column_names[i]` has type `column_types[i]`; `values` is row-major.
-    std::vector<String> column_names;
-    std::vector<String> column_types;
-    std::vector<ASTPtr> values;
+    VectorWithMemoryTracking<String> column_names;
+    VectorWithMemoryTracking<String> column_types;
+    VectorWithMemoryTracking<ASTPtr> values;
 
     /// Range
     String range_column;
@@ -73,7 +74,7 @@ struct KQLSource
     ASTPtr range_step;
 
     /// Subquery / Union
-    std::vector<KQLTabularExpressionPtr> inputs;
+    VectorWithMemoryTracking<KQLTabularExpressionPtr> inputs;
 };
 using KQLSourcePtr = std::shared_ptr<KQLSource>;
 
@@ -122,19 +123,19 @@ struct KQLOperator
     ASTPtr predicate;
 
     /// Extend / Project / Summarize aggregations / Distinct / MvExpand
-    std::vector<KQLNamedExpression> expressions;
+    VectorWithMemoryTracking<KQLNamedExpression> expressions;
 
     /// Summarize
-    std::vector<KQLNamedExpression> by_expressions;
+    VectorWithMemoryTracking<KQLNamedExpression> by_expressions;
 
     /// ProjectAway / ProjectKeep: column names, possibly with `*` wildcards.
-    std::vector<String> column_patterns;
+    VectorWithMemoryTracking<String> column_patterns;
 
     /// ProjectRename: `new_name = old_name`.
-    std::vector<std::pair<String, String>> renames;
+    VectorWithMemoryTracking<std::pair<String, String>> renames;
 
     /// Sort / Top
-    std::vector<KQLSortItem> sort_items;
+    VectorWithMemoryTracking<KQLSortItem> sort_items;
 
     /// Take / Top
     ASTPtr limit;
@@ -144,9 +145,9 @@ struct KQLOperator
 
     /// Join / Union
     KQLJoinKind join_kind = KQLJoinKind::InnerUnique;
-    std::vector<KQLTabularExpressionPtr> inputs;
+    VectorWithMemoryTracking<KQLTabularExpressionPtr> inputs;
     /// Equi-join keys. `on x` means both sides use `x`; `on $left.a == $right.b` names them.
-    std::vector<std::pair<String, String>> join_keys;
+    VectorWithMemoryTracking<std::pair<String, String>> join_keys;
     /// `union` may be given `kind=outer`, which we accept only in its default form.
     bool union_kind_outer = false;
 };
@@ -156,7 +157,7 @@ using KQLOperatorPtr = std::shared_ptr<KQLOperator>;
 struct KQLTabularExpression
 {
     KQLSourcePtr source;
-    std::vector<KQLOperatorPtr> operators;
+    VectorWithMemoryTracking<KQLOperatorPtr> operators;
 };
 
 }

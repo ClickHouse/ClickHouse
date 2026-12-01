@@ -92,6 +92,8 @@
 
 #include <unordered_map>
 #include <functional>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -118,9 +120,9 @@ using ASTCreator = std::function<ASTPtr()>;
 
 /// Registry: maps JSON type name -> factory function that creates an empty AST node.
 /// After creation, readJSON is called on the node to populate it.
-const std::unordered_map<String, ASTCreator> & getASTFactory()
+const UnorderedMapWithMemoryTracking<String, ASTCreator> & getASTFactory()
 {
-    static const std::unordered_map<String, ASTCreator> factory =
+    static const UnorderedMapWithMemoryTracking<String, ASTCreator> factory =
     {
         /// Expression types
         {"ExpressionList", [] { return make_intrusive<ASTExpressionList>(); }},
@@ -337,7 +339,7 @@ public:
 /// instead, so that each of them is destroyed with no children left.
 void dismantleJSON(const Poco::Dynamic::Var & root)
 {
-    std::vector<Poco::Dynamic::Var> pending{root};
+    VectorWithMemoryTracking<Poco::Dynamic::Var> pending{root};
     while (!pending.empty())
     {
         /// `Poco::Dynamic::Var` has no move constructor; the copy only bumps the refcount of the holder.

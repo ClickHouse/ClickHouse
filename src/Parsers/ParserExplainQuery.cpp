@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserSystemQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -189,9 +190,9 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     return true;
 }
 
-std::map<String, Documentation> ParserExplainQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExplainQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["EXPLAIN"] =
     {

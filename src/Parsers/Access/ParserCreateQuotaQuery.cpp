@@ -19,6 +19,8 @@
 #include <optional>
 #include <Common/ProfileEvents.h>
 #include <Common/quoteString.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -211,9 +213,9 @@ namespace
         return true;
     }
 
-    bool parseLimits(IParserBase::Pos & pos, Expected & expected, bool attach_mode, std::vector<std::pair<LimitTarget, QuotaValue>> & limits)
+    bool parseLimits(IParserBase::Pos & pos, Expected & expected, bool attach_mode, VectorWithMemoryTracking<std::pair<LimitTarget, QuotaValue>> & limits)
     {
-        std::vector<std::pair<LimitTarget, QuotaValue>> res_limits;
+        VectorWithMemoryTracking<std::pair<LimitTarget, QuotaValue>> res_limits;
         bool max_prefix_encountered = false;
 
         auto parse_limit = [&]
@@ -249,9 +251,9 @@ namespace
         return true;
     }
 
-    bool parseIntervalsWithLimits(IParserBase::Pos & pos, Expected & expected, bool attach_mode, std::vector<ASTCreateQuotaQuery::Limits> & all_limits)
+    bool parseIntervalsWithLimits(IParserBase::Pos & pos, Expected & expected, bool attach_mode, VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> & all_limits)
     {
-        std::vector<ASTCreateQuotaQuery::Limits> res_all_limits;
+        VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> res_all_limits;
 
         auto parse_interval_with_limits = [&]
         {
@@ -280,7 +282,7 @@ namespace
             if (!std::isfinite(total_seconds) || total_seconds >= int64_max_as_double || total_seconds < -int64_max_as_double)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Quota interval duration is out of range");
             limits.duration = std::chrono::seconds(static_cast<Int64>(total_seconds));
-            std::vector<std::pair<LimitTarget, QuotaValue>> new_limits;
+            VectorWithMemoryTracking<std::pair<LimitTarget, QuotaValue>> new_limits;
 
             if (ParserKeyword{Keyword::NO_LIMITS}.ignore(pos, expected))
             {
@@ -378,7 +380,7 @@ bool ParserCreateQuotaQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     std::optional<QuotaKeyType> key_type;
     std::optional<MaskBits> ipv4_prefix_bits;
     std::optional<MaskBits> ipv6_prefix_bits;
-    std::vector<ASTCreateQuotaQuery::Limits> all_limits;
+    VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> all_limits;
     String cluster;
     String storage_name;
 
@@ -452,9 +454,9 @@ bool ParserCreateQuotaQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     return true;
 }
 
-std::map<String, Documentation> ParserCreateQuotaQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQuotaQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     /// `parseQuotaType` accepts every `QuotaType`, and the documentation below has to list all of them:
     /// it feeds `system.statements`, `system.documentation` and the generated reference pages, so a
