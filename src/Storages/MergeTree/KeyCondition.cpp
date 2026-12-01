@@ -2763,6 +2763,43 @@ static bool typeHoldsDateTime(const IDataType & type)
     return anyInTypeTree(type, [](const IDataType & node) { return isDateTimeOrDateTime64(node); });
 }
 
+/// Whether `left` and `right` hold, at the same position, two named tuples with different element names.
+static bool tupleElementNamesDiffer(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const auto lhs = removeLowCardinalityAndNullable(left);
+    const auto rhs = removeLowCardinalityAndNullable(right);
+
+    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs.get()))
+    {
+        const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs.get());
+        if (!rhs_tuple || lhs_tuple->getElements().size() != rhs_tuple->getElements().size())
+            return false;
+        if (lhs_tuple->hasExplicitNames() && rhs_tuple->hasExplicitNames()
+            && lhs_tuple->getElementNames() != rhs_tuple->getElementNames())
+            return true;
+        for (size_t i = 0; i < lhs_tuple->getElements().size(); ++i)
+            if (tupleElementNamesDiffer(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i]))
+                return true;
+        return false;
+    }
+
+    if (const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get()))
+    {
+        const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
+        return rhs_array && tupleElementNamesDiffer(lhs_array->getNestedType(), rhs_array->getNestedType());
+    }
+
+    if (const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get()))
+    {
+        const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
+        return rhs_map
+            && (tupleElementNamesDiffer(lhs_map->getKeyType(), rhs_map->getKeyType())
+                || tupleElementNamesDiffer(lhs_map->getValueType(), rhs_map->getValueType()));
+    }
+
+    return false;
+}
+
 /// Converts text compared with an operand holding a `DateTime` or `DateTime64` into the operand's type as the
 /// comparison does (its format settings; a `Tuple` element-wise by position). `column` holds the single row.
 /// False means no atom: the text does not convert, or a cast of named tuples would reorder the elements.
@@ -2810,8 +2847,7 @@ static bool tryConvertDateTimeTextLikeComparison(
         return true;
 
     /// A cast between named tuples pairs elements by name, while the comparison pairs them by position.
-    if (constant_tuple->hasExplicitNames() && operand_tuple->hasExplicitNames()
-        && constant_tuple->getElementNames() != operand_tuple->getElementNames())
+    if (tupleElementNamesDiffer(constant_type, operand))
         return false;
 
     column = ColumnTuple::create(element_columns);
