@@ -325,6 +325,14 @@ GraceHashJoin::GraceHashJoin(
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
 
+    /// A right row goes to the hash table unless a key part is NULL or the `ON` filter of the right side rejects it.
+    all_right_rows_have_keys = table_join->getOnlyClause().condColumnNames().second.empty()
+        && std::ranges::all_of(right_key_names, [&](const String & name)
+        {
+            const auto * column = right_sample_block->findByName(name);
+            return column && !isNullableOrLowCardinalityNullable(column->type);
+        });
+
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
     if (external_join_threshold == 0 && !table_join->legacyJoinSizeLimitsTriggerSpilling())
         throw Exception(
@@ -1001,9 +1009,14 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context)
         /// the actual hash-table cost (cell overhead, load-factor padding, resize peaks),
         /// so a tiny block could leave a near-full bucket bypassing the pre-check and OOM
         /// during the resize. Mirrors `SpillingHashJoin::addBlockToJoin`.
+        ///
+        /// Skip it for a bucket of one key, as `hasMemoryOverflow` does: one key can't be split, every split would move
+        /// the whole bucket and double the bucket count again. Only when every right row the bucket keeps is in the hash
+        /// table, though: rows with a NULL key part or rejected by the `ON` filter are kept too (by `ALL` joins and outer
+        /// joins) without a key of their own, and they can still be split.
+        const bool one_key_bucket = prev_keys_num == 1 && all_right_rows_have_keys;
         const bool pre_threshold_overflow
-            = (prev_keys_num != 1 || isRightOrFull(table_join->kind())) && external_join_threshold > 0
-            && pre_total_bytes * 2 >= external_join_threshold;
+            = !one_key_bucket && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
 
         bool block_added = false;
         if (!pre_threshold_overflow)

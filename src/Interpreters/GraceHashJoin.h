@@ -181,6 +181,8 @@ private:
 
     Names left_key_names;
     Names right_key_names;
+    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
+    bool all_right_rows_have_keys = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 

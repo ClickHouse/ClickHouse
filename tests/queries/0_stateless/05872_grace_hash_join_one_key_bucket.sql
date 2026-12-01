@@ -34,3 +34,14 @@ SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0
 SELECT count() FROM numbers(10) AS l
 RIGHT JOIN (SELECT number AS id FROM numbers(32000000)) AS r ON l.number = r.id AND r.id = 0
 SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+
+-- `ALL` joins keep the rows with a NULL key part as well, so a bucket of one key can still be split for them.
+SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
+LEFT ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(32000000)) AS r
+ON l.nk = r.nk AND l.id = r.id
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+
+SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
+INNER ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(32000000)) AS r
+ON l.nk = r.nk AND l.id = r.id
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
