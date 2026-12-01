@@ -4,6 +4,8 @@
 -- `CAST` removes `LowCardinality`.
 
 SET serialize_query_plan = 0, max_rows_to_group_by = 0, query_plan_max_limit_for_top_k_optimization = 1000;
+-- CI may disable the `GROUP BY` top-K heap, whose skipped rows are counted below.
+SET enable_group_by_top_k_optimization = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 -- The `ORDER BY ... LIMIT` threshold filter runs for a limit of at least 1500 without a dynamic filter.
 SET use_top_k_dynamic_filtering = 0;
