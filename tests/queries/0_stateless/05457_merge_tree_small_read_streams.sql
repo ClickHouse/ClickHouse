@@ -49,6 +49,17 @@ SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT a.k FROM t_small_read AS 
     SETTINGS join_algorithm = 'parallel_hash', enable_join_runtime_filters = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
     hash_join_layout = 'parallel') WHERE explain ILIKE '%MergeTreeSelect%';
 SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT k, v FROM t_small_read ANY LEFT JOIN t_small_read_join USING (k) ORDER BY k % 7) WHERE explain ILIKE '%MergeTreeSelect%';
+-- A serial join below the threshold keeps a multi-stream probe too.
+DROP TABLE IF EXISTS t_small_read_dim;
+CREATE TABLE t_small_read_dim (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_small_read_dim SELECT number FROM numbers(10);
+SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT a.k FROM t_small_read AS a INNER JOIN t_small_read_dim AS b ON a.k % 1000 = b.k ORDER BY a.k % 7
+    SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
+    parallel_hash_join_threshold = 100000, hash_join_layout = 'serial') WHERE explain ILIKE '%MergeTreeSelect%';
+SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT a.k FROM t_small_read AS a INNER JOIN t_small_read_dim AS b ON a.k % 1000 = b.k ORDER BY a.k % 7
+    SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
+    parallel_hash_join_threshold = 100000, hash_join_layout = 'auto') WHERE explain ILIKE '%MergeTreeSelect%';
 
 DROP TABLE t_small_read;
 DROP TABLE t_small_read_join;
+DROP TABLE t_small_read_dim;

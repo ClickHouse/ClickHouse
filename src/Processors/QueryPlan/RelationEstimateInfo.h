@@ -71,6 +71,8 @@ struct RelationEstimateInfo
     std::optional<UInt64> estimated_rows = {};
     RowEstimateSource source = RowEstimateSource::NoSource;
     bool imprecise_estimate = false;
+    /// Whether `estimated_rows` is the exact number of rows of the relation, see `RelationStats::exactRows`.
+    bool rows_exact = false;
     /// A relation composed of sub-joins is rendered as the chain only, without its own estimate.
     bool composite = false;
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};

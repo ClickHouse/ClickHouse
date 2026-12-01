@@ -666,6 +666,8 @@ static size_t addChildQueryGraph(
         /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
+        /// A previous run's count, not necessarily this one's.
+        stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
     }
 
@@ -1248,6 +1250,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .estimated_rows = rel.estimated_rows,
             .source = rel.source,
             .imprecise_estimate = rel.imprecise_estimate,
+            .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 

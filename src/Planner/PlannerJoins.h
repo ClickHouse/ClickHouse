@@ -270,6 +270,8 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    /// The probe gets no work for more streams: it has at most `max_block_size` rows, or the right side is known empty and empties the join.
+    bool keep_probe_width = false;
     std::optional<UInt64> result_rows_estimation;
 
     /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when
