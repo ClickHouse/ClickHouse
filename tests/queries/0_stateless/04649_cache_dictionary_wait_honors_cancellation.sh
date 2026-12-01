@@ -128,6 +128,56 @@ else
     if [ "$KILL_MS" -lt "$KILL_LIMIT_MS" ]; then echo "stopped early"; else echo "waited out the timeout: ${KILL_MS} ms"; fi
 fi
 
+# The lookup that finds the update queue full blocks in
+# CacheDictionaryUpdateQueue::tryPushToUpdateQueueOrThrow for up to
+# UPDATE_QUEUE_PUSH_TIMEOUT_MILLISECONDS, and that wait must observe cancellation too. With one
+# update thread and a one-slot queue, the first lookup occupies the thread and the second fills
+# the queue, so the third blocks in the push.
+echo "--- update queue full: max_execution_time ---"
+${CLICKHOUSE_CLIENT} --query "
+    DROP DICTIONARY IF EXISTS dict_04649_push;
+    CREATE DICTIONARY dict_04649_push (key UInt64, value String)
+    PRIMARY KEY key
+    SOURCE(HTTP(URL 'http://127.0.0.1:$PORT/' FORMAT 'TabSeparated'))
+    LIFETIME(MIN 0 MAX 1)
+    LAYOUT(CACHE(SIZE_IN_CELLS 10 QUERY_WAIT_TIMEOUT_MILLISECONDS $WAIT_MS
+        MAX_THREADS_FOR_UPDATES 1 MAX_UPDATE_QUEUE_SIZE 1 UPDATE_QUEUE_PUSH_TIMEOUT_MILLISECONDS $WAIT_MS))
+    SETTINGS(http_receive_timeout = 120, http_max_tries = 1);
+"
+
+PUSH_PIDS=()
+PUSH_QUERY_IDS=
+for KEY in 1 2; do
+    PUSH_QUERY_ID="04649_push_${KEY}_${CLICKHOUSE_DATABASE}"
+    PUSH_QUERY_IDS="${PUSH_QUERY_IDS:+$PUSH_QUERY_IDS, }'$PUSH_QUERY_ID'"
+    ${CLICKHOUSE_CLIENT} --query_id "$PUSH_QUERY_ID" --query "
+        SELECT dictGetString('dict_04649_push', 'value', toUInt64($KEY)) SETTINGS max_execution_time = 0
+    " > /dev/null 2>&1 &
+    PUSH_PIDS+=($!)
+    # Parked in its wait (see the KILL arm), so its update is running or queued.
+    PARKED=
+    for _ in $(seq 1 600); do
+        PARKED=$(${CLICKHOUSE_CLIENT} --query "
+            SELECT max(elapsed) FROM system.processes WHERE query_id = '$PUSH_QUERY_ID'")
+        if [ -n "$PARKED" ] && awk "BEGIN{exit !($PARKED > 1)}"; then break; fi
+        sleep 0.1
+    done
+    if [ -z "$PARKED" ] || ! awk "BEGIN{exit !($PARKED > 1)}" 2>/dev/null; then
+        echo "lookup $KEY did not reach the dictionary wait"
+    fi
+done
+
+START=$(date +%s%N)
+${CLICKHOUSE_CLIENT} --query "
+    SELECT dictGetString('dict_04649_push', 'value', toUInt64(3)) SETTINGS max_execution_time = 3
+" 2>&1 | grep -o -m1 -e "Timeout exceeded" -e "Cannot push to internal update queue"
+ELAPSED_MS=$(( ($(date +%s%N) - START) / 1000000 ))
+if [ "$ELAPSED_MS" -lt "$LIMIT_MS" ]; then echo "stopped early"; else echo "waited out the timeout: ${ELAPSED_MS} ms"; fi
+
+# Without the fix the first two lookups have already timed out here, so nothing may be left to kill.
+${CLICKHOUSE_CLIENT} --query "KILL QUERY WHERE query_id IN ($PUSH_QUERY_IDS) SYNC" > /dev/null 2>&1
+wait "${PUSH_PIDS[@]}" 2>/dev/null ||:
+
 # Not cancelled: the configured wait budget must still be honoured, i.e. the slice loop
 # must not extend (or shorten) the total deadline.
 echo "--- not cancelled: timeout still fires at the configured budget ---"
@@ -149,3 +199,4 @@ rm -f "${CLICKHOUSE_TMP}/04649_kill_err.txt"
 kill $LISTENER_PID 2>/dev/null ||:
 wait $LISTENER_PID 2>/dev/null ||:
 ${CLICKHOUSE_CLIENT} --query "DROP DICTIONARY dict_04649"
+${CLICKHOUSE_CLIENT} --query "DROP DICTIONARY dict_04649_push"
