@@ -70,8 +70,6 @@ using ThrowIfQueryCanceledPredicate = std::function<void()>;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
-class MemorySpillScheduler;
-using MemorySpillSchedulerPtr = std::shared_ptr<MemorySpillScheduler>;
 
 class ThreadGroup
 {
@@ -106,7 +104,6 @@ public:
 
     const Int32 os_threads_nice_value;
 
-    MemorySpillSchedulerPtr memory_spill_scheduler;
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 

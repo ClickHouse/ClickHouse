@@ -34,6 +34,7 @@
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -47,6 +48,7 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
@@ -328,7 +330,7 @@ std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQuer
     /// These reads have no `clone` support, and the Cascades plan builder clones every step of
     /// the winning plan; reject them up front instead of failing in the middle of optimization.
     /// (`ReadFromStorageStep`, e.g. a `viewExplain` read, derives from `ReadFromPreparedSource`.)
-    if (dynamic_cast<const ReadFromPreparedSource *>(&step))
+    if (dynamic_cast<const ReadFromPreparedSource *>(&step) || typeid_cast<const ReadFromDictionaryStep *>(&step))
         return PreformattedMessage::create(
             "make_distributed_plan with enable_cascades_optimizer does not support the '{}' step", step.getName());
 
@@ -618,14 +620,8 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         Broadcast
     } strategy = Shuffle;
 
-    /// In a broadcast join, the right side is replicated to all workers and the
-    /// left side is scattered.  For RIGHT and FULL joins the right side can
-    /// produce unmatched output rows.  When the right side is replicated, every
-    /// worker independently decides which right rows are unmatched based only on
-    /// its local slice of the left side, producing duplicate unmatched rows.
-    const bool broadcast_unsafe
-        = join_info.kind == JoinKind::Right
-        || join_info.kind == JoinKind::Full;
+    /// In a broadcast join, the right side is replicated to all workers and the left side is scattered.
+    const bool broadcast_unsafe = !JoinCommon::canSplitLeftInput(join_info.kind, join_info.strictness);
 
     /// Check if right table is small enough for broadcast
     if (!broadcast_unsafe && row_count_b && row_count_b <= optimization_settings.distributed_plan_max_rows_to_broadcast)
@@ -1280,7 +1276,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
     /// parallelism comes from the buckets themselves.
     auto bucket_window = std::make_unique<WindowStep>(
         sorting_node->step->getOutputHeader(), window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
-        window_step->getSortSettings());
+        window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
 
     /// Move the gather above the window; the children links already form the target chain.

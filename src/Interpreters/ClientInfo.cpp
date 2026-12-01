@@ -6,6 +6,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <base/EnumReflection.h>
 #include <base/getFQDNOrHostName.h>
+#include <base/sanitizer_defs.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -165,6 +166,7 @@ ClientInfo::ClientInfo()
     initial_address = Poco::Net::SocketAddress();
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 std::optional<Poco::Net::SocketAddress> ClientInfo::getLastForwardedFor() const
 {
     if (forwarded_for.empty())
@@ -542,15 +544,6 @@ void ClientInfo::setInitiatorVersionIfUnset()
     setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
 }
 
-bool ClientInfo::clientVersionEquals(const ClientInfo & other, bool compare_patch) const
-{
-    bool patch_equals = compare_patch ? client_version_patch == other.client_version_patch : true;
-    return client_version_major == other.client_version_major &&
-           client_version_minor == other.client_version_minor &&
-           patch_equals &&
-           client_tcp_protocol_version == other.client_tcp_protocol_version;
-}
-
 const String & ClientInfo::getClientHostName() const
 {
     if (resolve_client_hostname_on_demand)
@@ -629,10 +622,17 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
 
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
-    forwarded_for = request.get("X-Forwarded-For", "");
+    forwarded_for.clear();
 
     for (const auto & header : request)
     {
+        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
+        {
+            if (!forwarded_for.empty())
+                forwarded_for += ", ";
+            forwarded_for += header.second;
+        }
+
         /// These headers can contain authentication info and shouldn't be accessible by the user.
         String key_lowercase = Poco::toLower(header.first);
         if (key_lowercase.starts_with("x-clickhouse") || key_lowercase == "authentication" || key_lowercase == "authorization")
