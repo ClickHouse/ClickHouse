@@ -13,6 +13,11 @@ Status RawDecoder::init(const FilterChain & chain)
         return Status::OptionsError;
 
     const Filter & last = chain.filters[chain.size - 1];
+
+    /// Free the dictionary of the previous block before allocating the new one,
+    /// so that the memory of two dictionaries is not used at the same time.
+    lz.reset();
+
     switch (last.id)
     {
         case FilterID::LZMA2:
