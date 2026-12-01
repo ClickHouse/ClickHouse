@@ -5229,7 +5229,8 @@ void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, Ident
     };
 
     /// The values of `multiIf(condition, value, ..., else)`.
-    std::ranges::for_each(arguments | std::views::drop(1) | std::views::stride(2), register_branch);
+    for (size_t i = 1; i + 1 < arguments.size(); i += 2)
+        register_branch(arguments[i]);
     register_branch(arguments.back());
 }
 
