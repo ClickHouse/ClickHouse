@@ -47,7 +47,12 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `CLICKHOUSE_USER` | The user name |
 | `CLICKHOUSE_PASSWORD` | The password |
 
-To use them locally, run `npx vercel env pull .env.local`.
+To use them locally, link the directory to your Vercel project, then pull the variables:
+
+```bash
+npx vercel link
+npx vercel env pull .env.local
+```
 
 </Step>
 <Step title="Query from Next.js" id="clickhouse-nextjs">
@@ -60,7 +65,7 @@ npm install @clickhouse/client
 
 Use it in a Server Component or a route handler:
 
-```ts
+```tsx
 import { createClient } from '@clickhouse/client';
 
 const client = createClient({
@@ -68,6 +73,8 @@ const client = createClient({
   username: process.env.CLICKHOUSE_USER,
   password: process.env.CLICKHOUSE_PASSWORD,
 });
+
+export const dynamic = 'force-dynamic';
 
 export default async function Page() {
   const result = await client.query({
@@ -116,20 +123,26 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
 
-Install [`pg`](https://node-postgres.com):
+Install [`pg`](https://node-postgres.com) and its types:
 
 ```bash
 npm install pg
+npm install -D @types/pg
 ```
 
-Use it in a Server Component or a route handler:
+Use it in a Server Component or a route handler. The injected `DATABASE_URL` has `sslmode=require`, which `pg` treats as `verify-full`, and that fails against the private certificate authority of the database. Setting `uselibpqcompat=true` makes `pg` follow the `libpq` meaning of `sslmode=require`:
 
-```ts
+```tsx
 import { Pool } from 'pg';
 
+const url = new URL(process.env.DATABASE_URL!);
+url.searchParams.set('uselibpqcompat', 'true');
+
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: url.toString(),
 });
+
+export const dynamic = 'force-dynamic';
 
 export default async function Page() {
   const { rows } = await pool.query('SELECT version()');
