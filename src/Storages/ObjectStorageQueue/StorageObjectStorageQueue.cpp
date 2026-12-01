@@ -739,7 +739,8 @@ bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & conte
 
 /// The committing SELECT locks of one initial query, shared by all its reading steps and pipelines and by its secondary
 /// queries on this server. The query takes the locks of all queues it reads at once and never waits while it holds one,
-/// so queries cannot wait for each other in a cycle.
+/// so queries cannot wait for each other in a cycle; a queue joining after the first lock (a secondary query discovering
+/// its table at execution time) is rejected, since taking it would wait while a lock is held.
 class StorageObjectStorageQueue::CommittingSelectLocks
 {
 public:
@@ -807,6 +808,9 @@ private:
     /// (not annotated: the analysis does not see `std::unique_lock` needed for waiting).
     std::vector<Queue> queues;
     size_t num_locked = 0;
+    /// Queues that joined this query only after it had locked its first queue (a secondary query discovering its table at
+    /// execution time): taking them would wait while a lock is held, so their readers fail with a clear error instead.
+    std::vector<Queue> rejected;
 };
 
 class ReadFromObjectStorageQueue : public SourceStepWithFilter
@@ -1502,7 +1506,21 @@ void StorageObjectStorageQueue::commit(
     /// A committing SELECT may still hold the queue's locks; wait for its release, then commit normally: files its
     /// commit overtook are marked processed by the strict commit without moving the pointer.
     if (CommittingSelectLocks::isLocked(&metadata))
-        CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called);
+    {
+        try
+        {
+            CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called);
+        }
+        catch (...)
+        {
+            if (!(insert_succeeded && inserted_rows > 0))
+                throw;
+            /// The batch's rows are already in its views (the durable boundary was crossed), so finish the commit:
+            /// abandoning it would leave the files available for reprocessing and their rows inserted again.
+            LOG_WARNING(log, "Shutting down while waiting for a committing SELECT to release the queue; finishing "
+                        "the commit anyway because {} rows of this batch are already persisted", inserted_rows);
+        }
+    }
 
     Coordination::Requests requests;
     StoredObjects successful_objects;
@@ -2318,8 +2336,18 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
         locks = std::make_shared<CommittingSelectLocks>(key);
         queries[key] = locks;
     }
-    if (std::ranges::find(locks->queues, metadata, &Queue::metadata) == locks->queues.end())
-        locks->queues.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
+    if (std::ranges::find(locks->queues, metadata, &Queue::metadata) == locks->queues.end()
+        && std::ranges::find(locks->rejected, metadata, &Queue::metadata) == locks->rejected.end())
+    {
+        if (locks->num_locked != 0)
+        {
+            /// A secondary query (e.g. a loopback `remote`) discovers its table at execution time, after the query already
+            /// locked another queue; taking it would wait while a lock is held and opposite-order queries could deadlock.
+            locks->rejected.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
+        }
+        else
+            locks->queues.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
+    }
     return locks;
 }
 
@@ -2397,7 +2425,17 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
         /// The table can be restarted between planning and pipeline construction, so this metadata may not be one of
         /// the queues of this lock set; then there is nothing to register or lock for this reader.
         if (queue_it == locks->queues.end())
+        {
+            /// A queue that joined after the first lock is in `rejected` (not in `queues`): taking it would wait while
+            /// a lock is held, which opposite-order loopback queries could turn into a deadlock, so fail clearly.
+            if (std::ranges::find_if(locks->rejected, [&](const Queue & queue) { return queue.metadata.get() == &metadata; }) != locks->rejected.end())
+                throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                    "Cannot read {} (keeper path {}) with commit_on_select=1 in a loopback `remote` of a query that "
+                    "already locked another queue: the table was discovered only at execution time, and taking its "
+                    "lock then risks a deadlock; split the read into a separate query",
+                    storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
             return reading;
+        }
         auto & queue = *queue_it;
         reading->queue_index = queue_it - locks->queues.begin();
         if (!queue.readers.empty())
