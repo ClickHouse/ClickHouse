@@ -2,7 +2,6 @@
 
 #include <Compression/ICompressionCodec.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -28,9 +27,15 @@ namespace
 
 /// The compressed size tells the number of distinct values only for the values themselves: not for `Array`, `Map` or
 /// `Tuple`, whose sizes add up their elements, and not for JSON or `Dynamic` with their own streams.
+///
+/// Not for a `Nullable` column either. Its size takes the NULLs for one more value that repeats, while an equality
+/// between join keys does not match a NULL with a NULL, and the size does not tell how many NULLs there are: a
+/// column of NULLs would be a constant, and its self-join a cross product instead of no rows.
 bool hasScalarValues(const DataTypePtr & type)
 {
-    const auto nested = removeNullable(removeLowCardinality(type));
+    const auto nested = removeLowCardinality(type);
+    if (nested->isNullable())
+        return false;
     return nested->isValueRepresentedByNumber() || isStringOrFixedString(nested) || isUUID(nested) || isIPv6(nested);
 }
 
