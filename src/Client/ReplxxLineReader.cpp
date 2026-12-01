@@ -1,5 +1,7 @@
+#include <Client/AI/AIAgentDisplay.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
+#include <Client/HistoryPicker.h>
 #include <Client/ReplxxLineReader.h>
 #include <Parsers/Lexer.h>
 #include <base/errnoToString.h>
@@ -11,27 +13,29 @@
 #include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_set>
 #include <chrono>
 #include <cerrno>
 #include <cstring>
 #include <unistd.h>
+
+#if defined(OS_DARWIN)
+#    include <dlfcn.h>
+#endif
 #include <functional>
+#include <limits>
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <csignal>
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <fstream>
 #include <filesystem>
 #include <fmt/format.h>
+#include <Common/Exception.h>
 #include <Common/quoteString.h>
-#include "config.h" // USE_SKIM
-
-#if USE_SKIM
-#include <skim.h>
-#endif
+#include "config.h" // USE_CLIENT_AI
 
 namespace
 {
@@ -71,6 +75,37 @@ std::vector<std::string> extractIdentifiers(const char * text)
     return result;
 }
 
+/// Whether `LINE_PREVIOUS` / `LINE_NEXT` moves the cursor to another line of the multiline text being
+/// edited rather than recalling a history entry: the same condition as in `line_previous` and
+/// `line_next` of replxx - a newline before the cursor for Up, at or after it for Down. The cursor
+/// position of replxx is in code points; a newline is a single byte, which is never a part of a
+/// multi-byte UTF-8 sequence, so only the leading bytes need counting.
+bool lineMoveStaysInText(const replxx::Replxx::State & state, replxx::Replxx::ACTION action)
+{
+    if (action != replxx::Replxx::ACTION::LINE_PREVIOUS && action != replxx::Replxx::ACTION::LINE_NEXT)
+        return false;
+
+    const std::string_view text = state.text() ? state.text() : "";
+    const int cursor = state.cursor_position();
+    int code_point = 0;
+    for (const char c : text)
+    {
+        if ((static_cast<unsigned char>(c) & 0xC0) == 0x80)
+            continue;
+        if (c == '\n' && (action == replxx::Replxx::ACTION::LINE_PREVIOUS ? code_point < cursor : code_point >= cursor))
+            return true;
+        ++code_point;
+    }
+    return false;
+}
+
+/// The cursor position for a text that gained (`delta > 0`) or lost (`delta < 0`) a prefix of
+/// `|delta|` code points, so that it stays at the same place of the text after the prefix.
+int shiftedCursor(int cursor, int delta)
+{
+    return std::max(cursor + delta, 0);
+}
+
 /// Trim ending whitespace inplace
 void rightTrim(String & s)
 {
@@ -88,28 +123,24 @@ std::string getEditor()
 }
 
 /// See comments in ShellCommand::executeImpl()
-/// (for the vfork via dlsym())
 int executeCommand(char * const argv[])
 {
-#if !defined(USE_MUSL)
-    /** Here it is written that with a normal call `vfork`, there is a chance of deadlock in multithreaded programs,
-      *  because of the resolving of symbols in the shared library
-      * http://www.oracle.com/technetwork/server-storage/solaris10/subprocess-136439.html
-      * Therefore, separate the resolving of the symbol from the call.
-      */
+#if defined(OS_DARWIN)
+    /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
+    /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
     static void * real_vfork = dlsym(RTLD_DEFAULT, "vfork");
-#else
-    /// If we use Musl with static linking, there is no dlsym and no issue with vfork.
-    static void * real_vfork = reinterpret_cast<void *>(&vfork); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c)
-#endif
     if (!real_vfork)
         throw std::runtime_error("Cannot find vfork symbol");
-
     pid_t pid = reinterpret_cast<pid_t (*)()>(real_vfork)();
+#else
+    pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
+#endif
 
     if (-1 == pid)
         throw std::runtime_error(fmt::format("Cannot vfork {}: {}", argv[0], errnoToString()));
 
+    /// The child only calls async-signal-safe functions before `exec`.
+    // NOLINTBEGIN(clang-analyzer-unix.Vfork)
     /// Child
     if (0 == pid)
     {
@@ -121,6 +152,7 @@ int executeCommand(char * const argv[])
         execvp(argv[0], argv);
         _exit(-1);
     }
+    // NOLINTEND(clang-analyzer-unix.Vfork)
 
     int status = 0;
     do
@@ -328,12 +360,6 @@ void convertHistoryFile(const std::string & path, replxx::Replxx & rx)
 namespace DB
 {
 
-static bool replxx_last_is_delimiter = false;
-void ReplxxLineReader::setLastIsDelimiter(bool flag)
-{
-    replxx_last_is_delimiter = flag;
-}
-
 ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     : LineReader
     (
@@ -350,6 +376,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     , suggest(options.suggest)
     , word_break_characters(options.word_break_characters.data())
     , enable_slash_commands(options.enable_slash_commands)
+    , enable_ai_chat(options.enable_ai_chat)
     , enable_suggestion_hints(options.enable_suggestion_hints)
     , editor(getEditor())
 {
@@ -359,7 +386,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
 
     if (!history_file_path.empty())
     {
-        history_file_fd = open(history_file_path.c_str(), O_RDWR);
+        history_file_fd = open(history_file_path.c_str(), O_RDWR | O_CREAT, 0666);
         if (history_file_fd < 0)
         {
             rx.print("Open of history file failed: %s\n", errnoToString().c_str());
@@ -387,17 +414,21 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         }
     }
 
-    rx.install_window_change_handler();
+    /// Signals are process-wide: an embedded client must not take over `SIGWINCH` of the server.
+    /// Its terminal size is updated by the server, and replxx queries it on every refresh.
+    if (!options.embedded_mode)
+        rx.install_window_change_handler();
 
     /// `context` is the input up to the cursor, and `context_size` how much of its end the
     /// completion replaces - by default the last word, which the callback may extend (see the
     /// `/`-commands below).
     auto callback = [this] (const String & context, int & context_size)
     {
-        /// The `/`-commands of the client are completed at the beginning of the input. This is the
-        /// only way to complete them when the as-you-type hints are disabled. The whole typed prefix
-        /// is replaced, including the leading `/` - replxx counts it as a word break character and
-        /// would otherwise complete only the part after it.
+        /// The `/`-commands of the client are completed at the beginning of the input, in both the
+        /// SQL and the AI-chat mode (they run as commands in both). This is the only completion that
+        /// works in the AI-chat mode, and the only way to complete them when the as-you-type hints
+        /// are disabled. The whole typed prefix is replaced, including the leading `/` - replxx
+        /// counts it as a word break character and would otherwise complete only the part after it.
         if (enable_slash_commands)
         {
             if (auto slash_commands = matchClientSlashCommandPrefix(context); !slash_commands.commands.empty())
@@ -414,6 +445,10 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 return replxx::Replxx::completions_t(slash_commands.commands.begin(), slash_commands.commands.end());
             }
         }
+
+        /// No SQL completions while composing an AI-chat question (the `?` mode or an inline `?`).
+        if (ai_mode || isAIChatLine(rx.get_state().text()))
+            return replxx::Replxx::completions_t{};
 
         /// When this completion corresponds to the hints currently displayed, reuse the exact
         /// snapshot taken when they were shown. replxx accepts a hint by indexing this completion
@@ -440,7 +475,16 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     rx.set_indent_multiline(false);
 
     if (highlighter)
-        rx.set_highlighter_callback(highlighter);
+    {
+        rx.set_highlighter_callback([this](const String & query, std::vector<Replxx::Color> & colors, int cursor_position)
+        {
+            /// In AI-chat mode the input is a natural-language question, not SQL - leave it
+            /// uncolored instead of running it through the SQL highlighter.
+            if (ai_mode)
+                return;
+            highlighter(query, colors, cursor_position, last_is_delimiter);
+        });
+    }
 
     /// As-you-type autocompletion: show the matching suggestions as inline "ghost" hints, with
     /// the same priority ordering as Tab completion. replxx renders a single hint inline after
@@ -465,6 +509,19 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
             hint_completions_context.clear();
             hint_completions_context_size = 0;
 
+            /// A line that was just displayed programmatically (recalled from history, found by a
+            /// history search, pasted, brought back from the editor) must not pop hints by itself:
+            /// with hints visible, the next Up/Down press would navigate the hints instead of the
+            /// history. The display armed the one-shot and pinned the displayed text (the same
+            /// display can regenerate the hints once more when replxx replays a throttled
+            /// refresh); the first run for an edited text unpins and shows the hints again.
+            if (suppress_hints_once || (!suppress_hints_for_text.empty() && suppress_hints_for_text == rx.get_state().text()))
+            {
+                suppress_hints_once = false;
+                return replxx::Replxx::hints_t{};
+            }
+            suppress_hints_for_text.clear();
+
             /// Remember how many hints are shown and whether any of them adds something to what is
             /// already typed, so that the navigation and acceptance keys know that there is a
             /// "popup". A fully-typed word matches itself with an empty suffix; that must not count,
@@ -483,18 +540,25 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 return hints_to_show;
             };
 
-            /// The `/`-commands of the client are hinted at the beginning of the input, as soon as
-            /// the `/` is typed. The hints replace the whole typed prefix including the `/`, so
-            /// `context_size` is widened to it (see the completion callback).
+            /// The `/`-commands of the client are hinted at the beginning of the input, in both the
+            /// SQL and the AI-chat mode (they run as commands in both), as soon as the `/` is typed.
+            /// The hints replace the whole typed prefix including the `/`, so `context_size` is
+            /// widened to it (see the completion callback).
             if (enable_slash_commands && isCursorAtEndOfInput())
             {
                 if (auto slash_commands = matchClientSlashCommandPrefix(context); !slash_commands.commands.empty())
                 {
                     context_size = static_cast<int>(slash_commands.prefix_length);
-                    slash_commands.commands.resize(std::min(slash_commands.commands.size(), HINTS_MAX_ROWS));
+                    /// Deliberately not truncated to `HINTS_MAX_ROWS`: the list is static and small,
+                    /// and a bare `/` promises to show all the commands.
                     return show(replxx::Replxx::hints_t(slash_commands.commands.begin(), slash_commands.commands.end()), context_size);
                 }
             }
+
+            /// No SQL hints while composing an AI-chat question (the `?` mode or an inline `?`):
+            /// it is natural-language text, so identifier suggestions are only noise.
+            if (ai_mode || isAIChatLine(rx.get_state().text()))
+                return replxx::Replxx::hints_t{};
 
             if (!enable_suggestion_hints)
                 return replxx::Replxx::hints_t{};
@@ -527,7 +591,9 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         };
         rx.set_hint_callback(hint_callback);
         rx.set_hint_delay(0); /// Show hints immediately, without a delay.
-        rx.set_max_hint_rows(static_cast<int>(HINTS_MAX_ROWS));
+        /// The suggestion hints are already truncated to `HINTS_MAX_ROWS` above; the row cap only
+        /// needs to be wide enough for the untruncated `/`-command list.
+        rx.set_max_hint_rows(static_cast<int>(std::max(HINTS_MAX_ROWS, clientSlashCommands().size())));
 
         /// replxx drops its internal hint selection on every action that regenerates the line — any
         /// cursor movement, edit, etc. (see `handle_hints` on `HINT_ACTION::REGENERATE`) — but it
@@ -537,15 +603,76 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         /// The modify callback runs on every dispatched action, so reset the mirror here to track
         /// replxx; the hint-navigation keys re-set it *after* invoking, so a real navigation stays.
         rx.set_modify_callback([this] (std::string &, int &) { hint_selection = -1; });
+
+        /// A pasted query is also a whole new line displayed at once, so it does not pop hints
+        /// either (replxx's default binding for the paste marker just invokes the same action;
+        /// the action reads the whole paste, so the buffer holds the pasted text afterwards).
+        rx.bind_key(Replxx::KEY::PASTE_START, [this](char32_t code)
+        {
+            suppress_hints_once = true;
+            auto result = rx.invoke(Replxx::ACTION::BRACKETED_PASTE, code);
+            /// The paste action fills the buffer directly, without invalidating replxx's hint
+            /// cache, which is keyed by the buffer text and lives across prompts. Pasting the
+            /// exact text that carried a visible hint on an earlier prompt would therefore
+            /// redisplay the cached hints without ever asking our hint callback, and the
+            /// suppression below would have nothing to suppress. Re-setting the state is what
+            /// invalidates that cache (see openEditor).
+            rx.set_state(rx.get_state());
+            suppressHintsForDisplayedLine();
+            return result;
+        });
     }
 
     /// By default C-p/C-n bound to COMPLETE_NEXT/COMPLETE_PREV,
     /// bind C-p/C-n to history-previous/history-next like readline.
-    rx.bind_key(Replxx::KEY::control('N'), [this](char32_t code) { return rx.invoke(Replxx::ACTION::HISTORY_NEXT, code); });
-    rx.bind_key(Replxx::KEY::control('P'), [this](char32_t code) { return rx.invoke(Replxx::ACTION::HISTORY_PREVIOUS, code); });
+    rx.bind_key(Replxx::KEY::control('N'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_NEXT, code); });
+    rx.bind_key(Replxx::KEY::control('P'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_PREVIOUS, code); });
+    /// The rest of replxx's default history recalls are routed through historyNavigate as well,
+    /// so that a recalled AI question (stored with a `? ` prefix) switches into AI-chat mode and
+    /// the displayed line does not pop the as-you-type hints. The uppercase M-P/M-N are re-bound
+    /// to completion below, so only the lowercase pair keeps the common-prefix search.
+    rx.bind_key(Replxx::KEY::meta(Replxx::KEY::UP), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_PREVIOUS, code); });
+    rx.bind_key(Replxx::KEY::meta(Replxx::KEY::DOWN), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_NEXT, code); });
+    rx.bind_key(Replxx::KEY::meta('p'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_COMMON_PREFIX_SEARCH, code); });
+    rx.bind_key(Replxx::KEY::meta('n'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_COMMON_PREFIX_SEARCH, code); });
+    rx.bind_key(Replxx::KEY::meta('<'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_FIRST, code); });
+    rx.bind_key(Replxx::KEY::PAGE_UP, [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_FIRST, code); });
+    rx.bind_key(Replxx::KEY::meta('>'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_LAST, code); });
+    rx.bind_key(Replxx::KEY::PAGE_DOWN, [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_LAST, code); });
+    rx.bind_key(Replxx::KEY::control('G'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_RESTORE_CURRENT, code); });
+    rx.bind_key(Replxx::KEY::meta('g'), [this](char32_t code) { return historyNavigate(Replxx::ACTION::HISTORY_RESTORE, code); });
+
+    /// Bind a shortcut that does not edit the text. With `--vim`, `replxx` dispatches only through
+    /// the keymap of the current mode, so the shortcut is bound in the vim normal mode as well.
+    auto bind_non_editing_key = [this, vim_mode = options.vim](char32_t key, Replxx::key_press_handler_t handler)
+    {
+        rx.bind_key(key, handler);
+        if (!vim_mode)
+            return;
+        rx.bind_key(
+            key,
+            [this, handler](char32_t code)
+            {
+                resetVim();
+                Replxx::ACTION_RESULT ret = handler(code);
+                /// Stay in normal mode with the cursor on a character of the (possibly recalled) line.
+                if (ret == Replxx::ACTION_RESULT::CONTINUE)
+                {
+                    rx.set_editing_mode(MODE_NORMAL);
+                    withVimState([this](int & pos, std::u32string & text) { resetVim(&pos, &text); });
+                }
+                return ret;
+            },
+            MODE_NORMAL);
+    };
+
+    bind_non_editing_key(Replxx::KEY::control('R'), [this](char32_t code) { return historySearch(Replxx::ACTION::HISTORY_INCREMENTAL_SEARCH, code); });
+    bind_non_editing_key(Replxx::KEY::control('S'), [this](char32_t code) { return historySearch(Replxx::ACTION::HISTORY_INCREMENTAL_SEARCH, code); });
+    bind_non_editing_key(Replxx::KEY::meta('r'), [this](char32_t code) { return historySearch(Replxx::ACTION::HISTORY_SEEDED_INCREMENTAL_SEARCH, code); });
 
     /// We don't want the default, "suspend" behavior, it confuses people.
-    if (options.ignore_shell_suspend)
+    /// In the embedded mode, it would stop the whole server process with `SIGSTOP`.
+    if (options.ignore_shell_suspend || options.embedded_mode)
         rx.bind_key_internal(replxx::Replxx::KEY::control('Z'), "insert_character");
 
     auto commit_action = [this](char32_t code)
@@ -556,6 +683,11 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         /// the normal "type a command and press Enter" flow.
         if (hintPopupActive() && hint_selection >= 0)
             return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
+        /// AI chat is natural-language input, not SQL. In particular, it has no meaningful SQL
+        /// delimiter, so multiline mode must not turn Enter into a literal newline. A paste in
+        /// progress (see below) is still folded, so a pasted multi-line question is sent whole.
+        if (ai_mode || isAIChatLine(rx.get_state().text()))
+            return rx.invoke(hasInputData() ? Replxx::ACTION::NEW_LINE : Replxx::ACTION::COMMIT_LINE, code);
         /// If we allow multiline and there is already something in the input, start a newline.
         /// Also, when bytes are still queued in the TTY (paste in progress without bracketed
         /// paste support), fold the embedded newline into the same edit buffer instead of
@@ -565,9 +697,9 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         /// a newline into the edit buffer and does not use the lexer, so the paste stays under a
         /// single prompt even with `--highlight 0`. The explicit `--multiline` continuation still
         /// requires the highlighter, preserving the previous behavior.
-        if (!replxx_last_is_delimiter && ((highlighter && multiline) || hasInputData()))
+        if (!last_is_delimiter && ((highlighter && multiline) || hasInputData()))
             return rx.invoke(Replxx::ACTION::NEW_LINE, code);
-        replxx_last_is_delimiter = false;
+        last_is_delimiter = false;
         return rx.invoke(Replxx::ACTION::COMMIT_LINE, code);
     };
     /// bind C-j to ENTER action.
@@ -611,7 +743,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 hint_selection = next;
                 return result;
             }
-            return rx.invoke(Replxx::ACTION::LINE_NEXT, code);
+            return historyNavigate(Replxx::ACTION::LINE_NEXT, code);
         };
         /// Up navigates the hints only once a hint is selected; before that it keeps recalling
         /// command history, so the hints do not shadow it.
@@ -624,7 +756,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 hint_selection = next;
                 return result;
             }
-            return rx.invoke(Replxx::ACTION::LINE_PREVIOUS, code);
+            return historyNavigate(Replxx::ACTION::LINE_PREVIOUS, code);
         };
         rx.bind_key(Replxx::KEY::DOWN, hint_next);
         rx.bind_key(Replxx::KEY::UP, hint_previous);
@@ -639,7 +771,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 hint_selection = next;
                 return result;
             }
-            return rx.invoke(Replxx::ACTION::LINE_PREVIOUS, code);
+            return historyNavigate(Replxx::ACTION::LINE_PREVIOUS, code);
         });
 
         /// Right accepts the chosen hint (the single one shown, or the one selected by navigating);
@@ -650,6 +782,13 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
             return rx.invoke(Replxx::ACTION::MOVE_CURSOR_RIGHT, code);
         });
+    }
+    else
+    {
+        /// Without the hint machinery, Up/Down keep their default history navigation, but still
+        /// switch AI-chat mode to match the recalled entry.
+        rx.bind_key(Replxx::KEY::UP, [this](char32_t code) { return historyNavigate(Replxx::ACTION::LINE_PREVIOUS, code); });
+        rx.bind_key(Replxx::KEY::DOWN, [this](char32_t code) { return historyNavigate(Replxx::ACTION::LINE_NEXT, code); });
     }
 
     /// We don't want to allow opening EDITOR in the embedded mode.
@@ -686,17 +825,51 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
 
         return rx.invoke(Replxx::ACTION::COMMIT_LINE, code);
     };
-    rx.bind_key(Replxx::KEY::meta('#'), insert_comment_action);
+    bind_non_editing_key(Replxx::KEY::meta('#'), insert_comment_action);
+
+    /// A leading `?` on an empty line is a mode switch into AI chat rather than a character:
+    /// the prompt becomes the magenta `:?` and the line stays empty. Any other `?` (mid-line,
+    /// or already in AI mode) is inserted normally.
+    ///
+    /// Only a client built with the AI chat has the mode: the line of the mode reaches the caller
+    /// without its `?`, and a client without the AI chat would run it as SQL - a question like
+    /// `? DROP TABLE t` would drop the table. There the `?` stays a character, so the line fails
+    /// to parse as SQL instead. The same holds for a caller that does not enable the AI chat (see
+    /// `Options::enable_ai_chat`).
+#if USE_CLIENT_AI
+    rx.bind_key('?', [this](char32_t code)
+    {
+        if (enable_ai_chat && !ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
+        {
+            ai_mode = true;
+            rx.set_prompt(aiModePrompt());
+            return Replxx::ACTION_RESULT::CONTINUE;
+        }
+        return rx.invoke(Replxx::ACTION::INSERT_CHARACTER, code);
+    });
+#endif
+
+    /// Backspace on the empty `:?` line leaves AI chat mode and restores the SQL prompt; a
+    /// backspace with text present deletes a character as usual.
+    rx.bind_key(Replxx::KEY::BACKSPACE, [this](char32_t code)
+    {
+        if (ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
+        {
+            ai_mode = false;
+            rx.set_prompt(sql_prompt);
+            return Replxx::ACTION_RESULT::CONTINUE;
+        }
+        return rx.invoke(Replxx::ACTION::DELETE_CHARACTER_LEFT_OF_CURSOR, code);
+    });
 
     char key_fuzzy = 'R';
     char key_regular = 'T';
     if (options.interactive_history_legacy_keymap)
         std::swap(key_fuzzy, key_regular);
 
-#if USE_SKIM
     if (!options.embedded_mode)
     {
-        auto interactive_history_search = [this, key_regular](char32_t code)
+        auto interactive_history_search = [this, key_regular, in_fd = options.in_fd, out_fd = options.out_fd](char32_t code)
         {
             std::vector<std::string> words;
             {
@@ -706,42 +879,63 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
             }
 
             std::string current_query(rx.get_state().text());
+            const int cursor_position = rx.get_state().cursor_position();
             std::string new_query;
+            /// Keep the input visible and open the picker below its end.
+            rx.set_state(replxx::Replxx::State(current_query.c_str(), std::numeric_limits<int>::max()));
+            suppress_hints_once = true;
+            rx.invoke(Replxx::ACTION::CLEAR_SELF, code);
+            rx.invoke(Replxx::ACTION::REPAINT, code);
             try
             {
-                new_query = std::string(skim(current_query, words));
+                new_query = DB::pickFromHistory(in_fd, out_fd, current_query, words);
             }
             catch (const std::exception & e)
             {
-                rx.print("skim failed: %s (consider using Ctrl-%c for a regular non-fuzzy reverse search)\n", e.what(), key_regular);
+                rx.print("\nHistory search failed: %s (consider using Ctrl-%c for a regular non-fuzzy reverse search)\n", e.what(), key_regular);
+                /// Draw the prompt below the message.
+                rx.invoke(Replxx::ACTION::REPAINT, code);
             }
 
-            /// REPAINT before to avoid prompt overlap by the query
-            rx.invoke(Replxx::ACTION::REPAINT, code);
-
-            if (!new_query.empty())
+            const bool selected_query = !new_query.empty();
+            if (selected_query)
+            {
+                /// The picked query is a whole new line displayed at once - do not pop hints on it
+                /// (see historyNavigate).
+                suppress_hints_once = true;
                 rx.set_state(replxx::Replxx::State(new_query.c_str(), static_cast<int>(new_query.size())));
+                /// The picked entry may be an AI question stored with a `? ` prefix - switch the
+                /// mode to match it (and strip the prefix), like the history navigation does.
+                syncModeFromHistory();
+            }
+            else
+            {
+                /// Nothing picked: the cursor goes back to where it was.
+                rx.set_state(replxx::Replxx::State(current_query.c_str(), cursor_position));
+            }
 
             if (bracketed_paste_enabled)
                 enableBracketedPaste();
 
             rx.invoke(Replxx::ACTION::CLEAR_SELF, code);
-            return rx.invoke(Replxx::ACTION::REPAINT, code);
+            auto result = rx.invoke(Replxx::ACTION::REPAINT, code);
+            if (selected_query)
+                suppressHintsForDisplayedLine();
+            return result;
         };
 
-        rx.bind_key(Replxx::KEY::control(key_fuzzy), interactive_history_search);
+        bind_non_editing_key(Replxx::KEY::control(key_fuzzy), interactive_history_search);
     }
-#endif
 
     /// Rebind regular incremental search.
     ///
     /// NOTE: C-T by default this is a binding to swap adjustent chars
     /// (TRANSPOSE_CHARACTERS), but for SQL it sounds pretty useless.
-    rx.bind_key(Replxx::KEY::control(key_regular), [this](char32_t)
+    bind_non_editing_key(Replxx::KEY::control(key_regular), [this](char32_t)
     {
         /// Reverse search is detected by C-R.
         uint32_t reverse_search = Replxx::KEY::control('R');
-        return rx.invoke(Replxx::ACTION::HISTORY_INCREMENTAL_SEARCH, reverse_search);
+        return historySearch(Replxx::ACTION::HISTORY_INCREMENTAL_SEARCH, reverse_search);
     });
 
     /// Change cursor style for overwrite mode to blinking (see console_codes(5))
@@ -754,6 +948,14 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
             rx.print("%s", "\033[0 q");
         return rx.invoke(Replxx::ACTION::TOGGLE_OVERWRITE_MODE, 0);
     });
+
+    if (options.vim)
+    {
+        vim = true;
+        rx.set_escdelay(10);
+        /// We don't want to allow opening EDITOR in the embedded mode.
+        setupVimKeybindings(/* allow_editor= */ !options.embedded_mode);
+    }
 }
 
 bool ReplxxLineReader::isCursorAtEndOfInput()
@@ -787,19 +989,162 @@ bool ReplxxLineReader::hintChosen()
 
 ReplxxLineReader::~ReplxxLineReader()
 {
-    if (history_file_fd >= 0 && close(history_file_fd))
-        rx.print("Close of history file failed: %s\n", errnoToString().c_str());
+    /// `Replxx::print` may fail with `std::runtime_error("write failed")` when e.g. the pty of the embedded
+    /// SSH client is gone already. A destructor is implicitly `noexcept`, so letting anything escape from
+    /// here would `std::terminate` the whole process.
+    try
+    {
+        if (history_file_fd >= 0 && close(history_file_fd))
+            rx.print("Close of history file failed: %s\n", errnoToString().c_str());
 
-    /// Reset cursor blinking
-    if (overwrite_mode)
-        rx.print("%s", "\033[0 q");
+        /// Reset cursor blinking
+        if (overwrite_mode)
+            rx.print("%s", "\033[0 q");
+    }
+    catch (...)
+    {
+        /// The reporting path must not be able to escape either: the `const char *` overload of
+        /// `tryLogCurrentException` builds a `String` for the logger name and calls `getLogger`
+        /// before it reaches its own `try`, so under memory pressure it can throw as well.
+        try
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: reporting failed, nothing more to do
+        {
+        }
+    }
+}
+
+std::string ReplxxLineReader::aiModePrompt() const
+{
+    /// Colors are enabled together with highlighting; without them, show a plain `:?`.
+    const std::string question = highlighter ? "\033[1;35m:?\033[0m " : ":? ";
+
+    /// Keep the display-name part of the SQL prompt in its normal color, and swap only its
+    /// trailing `:) ` smiley for the magenta `:?`. `sql_prompt` is the SQL prompt captured in
+    /// readOneLine (e.g. "myhost :) "); custom prompts without the smiley just get `:?` appended.
+    static constexpr std::string_view smiley = ":) ";
+    if (sql_prompt.ends_with(smiley))
+        return sql_prompt.substr(0, sql_prompt.size() - smiley.size()) + question;
+    return sql_prompt + question;
+}
+
+void ReplxxLineReader::restoreHistoryPrefix()
+{
+    /// Before a history move, put the current AI-mode line back into its stored `? `-prefixed
+    /// form, so replxx saves the scratch of the current entry with the prefix and a later revisit
+    /// still recognizes it as an AI entry (replxx saves the edit buffer as the entry's scratch on
+    /// move). No-op in SQL mode or when the prefix is already present, and on a continuation line,
+    /// where `syncModeFromHistory` does not take it off again.
+    if (!ai_mode || reading_continuation_line)
+        return;
+    const replxx::Replxx::State state = rx.get_state();
+    const std::string text = state.text();
+    if (text.starts_with("? "))
+        return;
+    const std::string prefixed = "? " + text;
+    rx.set_state(replxx::Replxx::State(prefixed.c_str(), shiftedCursor(state.cursor_position(), 2)));
+}
+
+void ReplxxLineReader::syncModeFromHistory()
+{
+    /// A client without the AI chat has no mode to recall the questions into, so it recalls them as
+    /// they are stored, with the prefix: stripped of it, a question would be run as SQL (see the
+    /// binding of `?`). The same holds for a caller that does not enable the AI chat.
+#if USE_CLIENT_AI
+    if (!enable_ai_chat)
+        return;
+
+    /// A continuation line belongs to an input whose mode its first line has decided (see
+    /// `reading_continuation_line`), so a recalled entry is inserted as it is stored there.
+    if (reading_continuation_line)
+        return;
+
+    const replxx::Replxx::State state = rx.get_state();
+    const std::string text = state.text();
+    /// AI questions are stored in history with a `? ` prefix (see addToHistory).
+    const bool is_ai_entry = text.starts_with("? ");
+
+    if (is_ai_entry)
+    {
+        if (!ai_mode)
+        {
+            ai_mode = true;
+            rx.set_prompt(aiModePrompt());
+        }
+        /// Show the question itself (without the storage prefix) as the editable line.
+        const std::string stripped = text.substr(2);
+        rx.set_state(replxx::Replxx::State(stripped.c_str(), shiftedCursor(state.cursor_position(), -2)));
+    }
+    else if (ai_mode)
+    {
+        ai_mode = false;
+        rx.set_prompt(sql_prompt);
+    }
+#endif
+}
+
+replxx::Replxx::ACTION_RESULT ReplxxLineReader::historyNavigate(replxx::Replxx::ACTION action, char32_t code)
+{
+    /// Up and Down inside a multiline text only move the cursor: no entry is recalled, so the stored
+    /// `? ` prefix has nothing to do. Adding it around the move would also shift the first line by
+    /// two columns, which replxx takes into account when it maps the column between the lines.
+    if (lineMoveStaysInText(rx.get_state(), action))
+        return rx.invoke(action, code);
+
+    restoreHistoryPrefix();
+    /// The recalled entry is displayed (and its hints regenerated) inside the action, so the
+    /// suppression must be armed before it; the pin below keeps later regenerations of the
+    /// recalled text hintless (the refresh inside the action may be throttled and replayed after
+    /// this returns) and is cleared by the first edit.
+    suppress_hints_once = true;
+    auto result = rx.invoke(action, code);
+    /// Read before the mode sync below, which sets the state and says nothing about the move.
+    const bool recalled = rx.history_recalled();
+    /// The stored `? ` prefix has to come back off whether or not the move recalled anything:
+    /// `restoreHistoryPrefix` put it on the line that is on screen now, so a move that stayed
+    /// put would leave it there for the user to see.
+    syncModeFromHistory();
+    /// Only a line the action actually replaced is a line displayed programmatically. A move
+    /// that recalled nothing left the line the user was typing, and its hints belong to it.
+    if (recalled)
+        suppressHintsForDisplayedLine();
+    else
+        suppress_hints_once = false;
+    return result;
+}
+
+replxx::Replxx::ACTION_RESULT ReplxxLineReader::historySearch(replxx::Replxx::ACTION action, char32_t code)
+{
+    /// A history search displays the entry it selects exactly like a history move does, and the
+    /// entry can be an AI question stored with a `? ` prefix, so it gets the same treatment.
+    return historyNavigate(action, code);
+}
+
+void ReplxxLineReader::suppressHintsForDisplayedLine()
+{
+    suppress_hints_once = false;
+    suppress_hints_for_text = rx.get_state().text();
 }
 
 LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
 {
     input.clear();
 
-    const char* cinput = rx.input(prompt);
+    /// Every input starts in insert mode without a pending vim command, however the previous one ended.
+    if (vim)
+        resetVimForNewInput();
+
+    /// Remember the SQL prompt so it can be restored when leaving AI-chat mode (the key handler
+    /// that leaves the mode has no access to it otherwise). In AI mode the passed SQL prompt is
+    /// replaced by the `:?` prompt, which is built from it. It is refreshed in AI mode as well:
+    /// `/dialect` works from the `:?` prompt and changes the SQL prompt. In AI mode the prompt of
+    /// the first line is taken rather than the one passed, because a continuation line of a
+    /// question also gets the `:?` prompt.
+    sql_prompt = ai_mode ? first_line_prompt : prompt;
+
+    const char* cinput = rx.input(ai_mode ? aiModePrompt() : prompt);
     if (cinput == nullptr)
         return (errno != EAGAIN) ? ABORT : RESET_LINE;
     input = cinput;
@@ -809,6 +1154,20 @@ LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
 }
 
 void ReplxxLineReader::addToHistory(const String & line)
+{
+    /// In AI-chat mode, store the entry with a `? ` prefix so it is distinguishable in the
+    /// history file and recalled back into AI mode by syncModeFromHistory.
+    appendHistoryEntry(ai_mode ? ("? " + line) : line, /*is_sql=*/ !ai_mode);
+}
+
+void ReplxxLineReader::addQueryToHistory(const String & query)
+{
+    /// A query of the AI agent is SQL, so it is stored like a typed query - without the `? `
+    /// prefix of the AI questions, even though the reader is in AI mode while the agent works.
+    appendHistoryEntry(AIAgentDisplay::sanitizeForTerminal(query), /*is_sql=*/ true);
+}
+
+void ReplxxLineReader::appendHistoryEntry(const String & entry, bool is_sql)
 {
     // locking history file to prevent from inconsistent concurrent changes
     //
@@ -821,11 +1180,13 @@ void ReplxxLineReader::addToHistory(const String & line)
     else
         locked = true;
 
-    rx.history_add(line);
+    rx.history_add(entry);
 
     /// Remember identifiers from the committed query so they are prioritized in later
-    /// completions/hints this session (the "previously used" tier).
-    suggest.addUsedWords(extractIdentifiers(line.c_str()));
+    /// completions/hints this session (the "previously used" tier). AI questions are natural
+    /// language, not SQL, so they are not added.
+    if (is_sql)
+        suggest.addUsedWords(extractIdentifiers(entry.c_str()));
 
     // flush changes to the disk
     if (history_file_fd >= 0 && !rx.history_save(history_file_path))
@@ -857,6 +1218,9 @@ void ReplxxLineReader::openEditor(bool format_query)
         if (editor_exit_code == EXIT_SUCCESS)
         {
             const std::string & new_query = readFile(editor_file.getPath());
+            /// The edited query is a whole new line displayed at once - do not pop hints on it
+            /// (see historyNavigate).
+            suppress_hints_once = true;
             rx.set_state(replxx::Replxx::State(new_query.c_str(), static_cast<int>(new_query.size())));
         }
         else
@@ -871,8 +1235,19 @@ void ReplxxLineReader::openEditor(bool format_query)
         rx.print("\n");
     }
 
+    /// The repaint below displays the whole buffer at once on every return path - the edited
+    /// query, or the original one brought back when the editor exited unsuccessfully or the
+    /// round trip threw. All of them are programmatic displays, so none of them may pop hints
+    /// (see historyNavigate); otherwise the hints left over from before the editor was opened
+    /// would stay live and the next Down would navigate them instead of the history.
+    /// replxx caches the hints by the buffer text, which is unchanged unless the edited query was
+    /// accepted, so re-setting the state is what makes it ask the hint callback again (and get an
+    /// empty list) instead of redisplaying the stale cached ones.
+    rx.set_state(rx.get_state());
+    suppress_hints_once = true;
     rx.invoke(replxx::Replxx::ACTION::CLEAR_SELF, 0);
     rx.invoke(replxx::Replxx::ACTION::REPAINT, 0);
+    suppressHintsForDisplayedLine();
 
     if (bracketed_paste_enabled)
         enableBracketedPaste();
@@ -888,15 +1263,6 @@ void ReplxxLineReader::disableBracketedPaste()
 {
     bracketed_paste_enabled = false;
     rx.disable_bracketed_paste();
-}
-
-void ReplxxLineReader::setInitialText(const String & text)
-{
-    // Preload the buffer with the initial text
-    if (!text.empty())
-    {
-        rx.set_preload_buffer(text);
-    }
 }
 
 }

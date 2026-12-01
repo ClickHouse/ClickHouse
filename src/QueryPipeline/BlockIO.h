@@ -17,7 +17,6 @@ struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
-    String pipeline_dump;
 };
 
 struct BlockIO
@@ -44,7 +43,11 @@ struct BlockIO
     std::function<QueryPipelineFinalizedInfo(QueryPipeline &&)> finalize_query_pipeline;
     VectorWithMemoryTracking<std::function<void(const QueryPipelineFinalizedInfo &, std::chrono::system_clock::time_point)>> finish_callbacks;
 
-    VectorWithMemoryTracking<std::function<void(bool)>> exception_callbacks;
+    /// Called with `log_as_error` and the pipeline, which is not reset yet, so the callback can log its processors.
+    VectorWithMemoryTracking<std::function<void(bool, const QueryPipeline &)>> exception_callbacks;
+
+    /// Called by `onCancelOrConnectionLoss` after the pipeline has been stopped.
+    VectorWithMemoryTracking<std::function<void()>> cancel_callbacks;
 
     /// When it is true, don't bother sending any non-empty blocks to the out stream
     bool null_format = false;

@@ -6,7 +6,6 @@
 #include <Columns/ColumnTuple.h>
 #include <Common/logger_useful.h>
 #include <Core/Block.h>
-#include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -23,6 +22,9 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
+#include <Storages/TimeSeries/TimeSeriesSettings.h>
+#include <Storages/TimeSeries/addPrometheusHistogramsToTimeSeries.h>
 #include <optional>
 
 
@@ -71,15 +73,31 @@ namespace
             res_matchers.emplace_back(std::move(res_matcher));
         }
 
+        /// RemoteRead matchers are not PromQL text, and the protocol permits matcher sets
+        /// such as job=~".*" that match an empty label value. TimeSeries rows always have
+        /// a non-empty metric name, so preserve that invariant when the matchers are later
+        /// serialized to PromQL and reparsed by timeSeriesSelector.
+        res_matchers.emplace_back(PrometheusQueryTree::Matcher{
+            .label_name = "__name__",
+            .label_value = "",
+            .matcher_type = PrometheusQueryTree::MatcherType::NE});
+
         return PrometheusQueryTree{std::move(instant_selector)};
     }
 
     /// The function builds a SELECT query for reading time series:
-    /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(timestamp, value) AS samples
-    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time)
+    /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
+    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, 'samples')
     /// GROUP BY timeSeriesIdToGroup(id) AS group
+    /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
+    /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
+    /// For a table storing histogram samples (`table_has_histograms`, see `TimeSeriesSettings::hasHistogramsInSamples`) the table
+    /// function is called with 'samples_and_histograms' and returns the column `histograms` too, merged with
+    /// timeSeriesGroupArray(histograms).
     ASTPtr buildSelectQueryForReadingTimeSeries(
         const StorageID & time_series_storage_id,
+        bool table_has_bucketed_samples,
+        bool table_has_histograms,
         const google::protobuf::RepeatedPtrField<prometheus::LabelMatcher> & label_matchers,
         Int64 min_time_ms,
         Int64 max_time_ms)
@@ -87,7 +105,7 @@ namespace
         auto select_query = make_intrusive<ASTSelectQuery>();
 
         {
-            /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(timestamp, value) AS samples
+            /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples
             auto select_list_exp = make_intrusive<ASTExpressionList>();
 
             select_list_exp->children.push_back(
@@ -95,18 +113,32 @@ namespace
 
             select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Tags);
 
-            select_list_exp->children.push_back(makeASTFunction(
-                "timeSeriesGroupArray",
-                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp),
-                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
+            if (table_has_bucketed_samples)
+            {
+                select_list_exp->children.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)));
+            }
+            else
+            {
+                select_list_exp->children.push_back(makeASTFunction(
+                    "timeSeriesGroupArray",
+                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp),
+                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
+            }
 
             select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Samples);
+
+            if (table_has_histograms)
+            {
+                select_list_exp->children.push_back(
+                    makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms)));
+                select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Histograms);
+            }
 
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list_exp));
         }
 
         {
-            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time)
+            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, return_columns)
             auto table_exp = make_intrusive<ASTTableExpression>();
             table_exp->table_function = makeASTFunction(
                 "timeSeriesSelector",
@@ -114,7 +146,9 @@ namespace
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
                 make_intrusive<ASTLiteral>(labelMatchersToPromQL(label_matchers).toString()),
                 make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3}),
-                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3}));
+                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3}),
+                make_intrusive<ASTLiteral>(String{table_has_histograms
+                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")}));
 
             table_exp->children.emplace_back(table_exp->table_function);
 
@@ -163,7 +197,7 @@ namespace
 
         /// The second column contains tuples (timestamp, value).
         /// These tuples are already sorted by timestamp.
-        /// The type of the second column is Array(Tuple(timestamp_data_type, scalar_data_type)).
+        /// The type of the second column is Array(Tuple(timestamp_data_type, value_data_type)).
         const auto & time_series_column = checkAndGetColumn<ColumnArray>(*block.getByName(TimeSeriesColumnNames::Samples).column);
         const auto & time_series_offsets = time_series_column.getOffsets();
         const auto & timestamp_value_tuples = checkAndGetColumn<ColumnTuple>(time_series_column.getData());
@@ -177,11 +211,14 @@ namespace
 
         UInt32 timestamp_scale = tryGetDecimalScale(*timestamp_data_type).value_or(0);
 
+        /// The column with the histogram samples is present for a TimeSeries table storing them (see buildSelectQueryForReadingTimeSeries).
+        const auto * histograms_column = block.findByName(TimeSeriesColumnNames::Histograms);
+
         for (size_t i = 0; i != num_rows; ++i)
         {
             auto & new_time_series = *out_time_series.Add();
 
-            size_t tags_start_offset = tags_offsets[i - 1];
+            size_t tags_start_offset = tags_offsets[static_cast<ssize_t>(i) - 1];
             size_t tags_end_offset = tags_offsets[i];
 
             for (size_t j = tags_start_offset; j != tags_end_offset; ++j)
@@ -191,18 +228,22 @@ namespace
                 new_label.set_value(tags_values.getDataAt(j));
             }
 
-            size_t time_series_start_offset = time_series_offsets[i - 1];
+            size_t time_series_start_offset = time_series_offsets[static_cast<ssize_t>(i) - 1];
             size_t time_series_end_offset = time_series_offsets[i];
 
             for (size_t j = time_series_start_offset; j != time_series_end_offset; ++j)
             {
                 Int64 timestamp = timestamps.getInt(j);
                 Float64 value = values.getFloat64(j);
-                Int64 timestamp_ms = DecimalUtils::convertTo<Decimal64>(3, Decimal64{timestamp}, timestamp_scale).value;
+                const Int64 timestamp_ms = timeSeriesTimestampToMilliseconds(timestamp, timestamp_scale);
                 auto & new_sample = *new_time_series.add_samples();
                 new_sample.set_timestamp(timestamp_ms);
                 new_sample.set_value(value);
             }
+
+            /// The histogram samples are added after the float samples of the row: a float sample beats a histogram sample at the same timestamp.
+            if (histograms_column)
+                addPrometheusHistogramsToTimeSeries(*histograms_column->column, i, timestamp_scale, new_time_series);
         }
     }
 }
@@ -228,7 +269,12 @@ void PrometheusRemoteReadProtocol::readTimeSeries(google::protobuf::RepeatedPtrF
     auto time_series_storage_id = time_series_storage->getStorageID();
 
     ASTPtr select_query = buildSelectQueryForReadingTimeSeries(
-        time_series_storage_id, label_matcher, start_timestamp_ms, end_timestamp_ms);
+        time_series_storage_id,
+        time_series_storage->getStorageSettings()->hasBucketedSamples(),
+        time_series_storage->getStorageSettings()->hasHistogramsInSamples(),
+        label_matcher,
+        start_timestamp_ms,
+        end_timestamp_ms);
 
     LOG_TRACE(log, "{}: Executing query {}",
               time_series_storage_id.getNameForLogs(), select_query->formatForLogging());

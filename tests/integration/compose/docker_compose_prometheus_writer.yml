@@ -2,7 +2,7 @@ services:
   # Service "prometheus_writer" runs a prometheus server which scrapes some metrics and sends them via the RemoteWrite
   # protocol to ClickHouse by url ${PROMETHEUS_REMOTE_WRITE_HANDLERS}.
   prometheus_writer:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.7.3
     hostname: ${PROMETHEUS_WRITER_HOSTNAME:-prometheus_writer}
     restart: always
     entrypoint: |
@@ -19,7 +19,7 @@ services:
           tsdb:
             out_of_order_time_window: 100y
       EOF
-      exec /bin/prometheus --config.file="/etc/prometheus/prometheus.yml" --storage.tsdb.path="/prometheus" --web.listen-address="0.0.0.0:${PROMETHEUS_WRITER_PORT}" --enable-feature=promql-experimental-functions &> /var/log/prometheus/prometheus.log
+      exec /bin/prometheus --config.file="/etc/prometheus/prometheus.yml" --storage.tsdb.path="/prometheus" --web.listen-address="0.0.0.0:${PROMETHEUS_WRITER_PORT}" --enable-feature=promql-experimental-functions ${PROMETHEUS_WRITER_EXTRA_FLAGS:-} &> /var/log/prometheus/prometheus.log
       '
     expose:
       - ${PROMETHEUS_WRITER_PORT}

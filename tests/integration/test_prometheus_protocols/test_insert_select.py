@@ -41,15 +41,10 @@ def test_insert_basic():
         " ('cpu_usage', {'job': 'test', 'instance': 'localhost:9090'}, [(toDateTime64(1000, 3), 0.5), (toDateTime64(2000, 3), 0.7)])"
     )
 
-    # Check inner tables.
+    # Check inner tables: a row of the samples table contains the samples of one series within one time bucket.
     assert node.query(
-        "SELECT d.timestamp, d.value"
-        " FROM timeSeriesData(prometheus) AS d"
-        " ORDER BY d.timestamp"
-    ) == TSV([
-        ["1970-01-01 00:16:40.000", "0.5"],
-        ["1970-01-01 00:33:20.000", "0.7"],
-    ])
+        "SELECT samples FROM timeSeriesData(prometheus)"
+    ) == TSV([["[('1970-01-01 00:16:40.000',0.5),('1970-01-01 00:33:20.000',0.7)]"]])
 
     assert node.query(
         "SELECT t.metric_name, t.tags"
@@ -70,13 +65,13 @@ def test_insert_with_metrics_metadata():
 
     # Check inner tables.
     assert node.query(
-        "SELECT metric_family_name, type, unit, help"
+        "SELECT metric_family, type, unit, help"
         " FROM timeSeriesMetricFamilies(prometheus)"
     ) == TSV([["http_requests", "counter", "requests", "Total HTTP requests"]])
 
     assert node.query(
-        "SELECT d.value FROM timeSeriesData(prometheus) AS d"
-    ) == TSV([["100"]])
+        "SELECT samples FROM timeSeriesData(prometheus)"
+    ) == TSV([["[('1970-01-01 00:16:40.000',100)]"]])
 
 
 def insert_time_series():
@@ -114,7 +109,7 @@ ALL_COLUMNS_EXPECTED = TSV([
 
 
 def test_select_all_columns():
-    """Reads all three target tables using `INNER ANY JOIN` for samples/tags and `FULL JOIN` for metadata:
+    """Reads all three target tables using `INNER JOIN` for samples/tags and `FULL JOIN` for metadata:
     a series with metadata, a series whose family has no metadata
     (kept, with empty metadata columns), and a metadata-only family (kept, with empty series columns)."""
     insert_time_series()
@@ -236,13 +231,14 @@ def test_select_metric_name_and_tags_and_metric_family():
         ["queue_count",                  "{'__name__':'queue_count','q':'jobs'}",                   "queue_count",           "gauge"],
     ])
 
-    # Unmatched rows keep an empty metric_name: the orphan family, the histogram's absent
-    # '_count'/'_sum' members, and the counters' absent members ('errors_total_total' and
+    # Unmatched rows keep an empty `metric_name`: the orphan family, the histogram's absent
+    # native family member and `_count`/`_sum` members, and the counters' absent members ('errors_total_total' and
     # the bare 'http_requests').
     assert node.query(
         "SELECT metric_family, type FROM prometheus WHERE metric_name = '' ORDER BY metric_family"
     ) == TSV([
         ["errors_total",          "counter"],
+        ["http_request_duration", "histogram"],
         ["http_request_duration", "histogram"],
         ["http_request_duration", "histogram"],
         ["http_requests",         "counter"],
@@ -401,7 +397,7 @@ def test_select_with_row_policy():
 
 
 def test_select_final():
-    """The tags inner table is AggregatingMergeTree; until its parts merge, repeated inserts of one series
+    """The tags inner table is ReplacingMergeTree; until its parts merge, repeated inserts of one series
     leave duplicate rows. Without FINAL the read returns them as is (cheaper); with FINAL the series is
     returned exactly once. After the parts are merged both reads agree."""
     node.query("SYSTEM STOP MERGES")
@@ -411,6 +407,9 @@ def test_select_final():
             "INSERT INTO prometheus (metric_name, tags, samples) VALUES"
             " ('http_requests', {'job': 'api'}, [(toDateTime64(1000, 3), 1.0)])"
         )
+        # We clear the caches because otherwise the deduplication cache of the tags table
+        # makes the second insert skip the tags of the series.
+        node.query("SYSTEM CLEAR TIME SERIES CACHES prometheus")
         node.query(
             "INSERT INTO prometheus (metric_name, tags, samples) VALUES"
             " ('http_requests', {'job': 'api'}, [(toDateTime64(2000, 3), 2.0)])"
