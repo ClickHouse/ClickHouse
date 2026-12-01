@@ -190,9 +190,9 @@ One bill period can therefore have more than one invoice. All invoices appear in
 
 ## Troubleshooting {#troubleshooting}
 
-### The Postgres connection fails right after creation {#postgres-dns}
+### The connection fails right after creation {#connection-after-creation}
 
-For a few minutes after you create a Postgres resource, connections can fail because the DNS record of the database doesn't exist yet. A deployment that connects during this time can return errors. Wait a few minutes and retry.
+Vercel shows a new resource as ready at once, while the ClickHouse service or the Postgres database is still starting. For a few minutes, the first connections can fail, and a deployment that connects during this time can return errors. Wait a few minutes and retry.
 
 ### I can't install the integration again {#reinstall-blocked}
 
