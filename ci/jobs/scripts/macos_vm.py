@@ -174,7 +174,7 @@ class VM:
 
 
 def golden_name():
-    digest = hashlib.sha256((BASE_IMAGE + PROVISION).encode()).hexdigest()[:8]
+    digest = hashlib.sha256(f"{BASE_IMAGE}{PROVISION}{VM_CPU}{VM_MEMORY_MIB}".encode()).hexdigest()[:8]
     return f"ch-golden-{digest}"
 
 
@@ -186,16 +186,20 @@ def ensure_golden():
     names = vm_names()
     if name in names:
         return name
-    for old in (n for n in names if n.startswith("ch-golden-")):
-        tart("delete", old)
-    log(f"building {name} from {BASE_IMAGE}")
-    tart("clone", BASE_IMAGE, name)
-    tart("set", name, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
-    vm = VM(name).start()
+    building = f"{name}-building"
+    if building in names:
+        tart("delete", building)
+    log(f"building {building} from {BASE_IMAGE}")
+    tart("clone", BASE_IMAGE, building)
+    tart("set", building, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
+    vm = VM(building).start()
     vm.authorize_key()
     vm.ssh(PROVISION)
     vm.ssh("sudo shutdown -h now", check=False)
     vm.proc.wait()
+    tart("rename", building, name)
+    for old in (n for n in vm_names() if n.startswith("ch-golden-") and n != name):
+        tart("delete", old)
     log(f"{name} ready")
     return name
 
