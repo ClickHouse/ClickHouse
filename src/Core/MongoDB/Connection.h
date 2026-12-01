@@ -4,6 +4,7 @@
 #include <Core/MongoDB/URI.h>
 
 #include <Common/Logger.h>
+#include <Common/Stopwatch.h>
 
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Timespan.h>
@@ -138,6 +139,8 @@ private:
     void sendMessage(std::string_view database, const BSON::DocumentView & command, Int32 request_id, bool compress);
     void sendLegacyQuery(const BSON::DocumentView & command, Int32 request_id);
     BSON::Document receiveReply(Int32 request_id);
+    /// Reads from the server until `watch` shows that the timeout has passed.
+    void readWithDeadline(char * to, size_t size, const Stopwatch & watch);
 
     HostAndPort address;
     const URI & uri;
@@ -148,6 +151,8 @@ private:
     String compressor;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
+    /// The timeout of the socket: of connecting during the handshake, of the commands after it.
+    Int32 timeout_ms = 0;
     std::unique_ptr<ReadBuffer> in;
     std::unique_ptr<WriteBuffer> out;
 

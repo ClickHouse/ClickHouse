@@ -125,6 +125,13 @@ value 1
 {"server": "standalone", "command": {"getMore": {"$numberLong": "1006"}, "collection": "numbers", "$db": "db"}}
 {"server": "standalone", "command": {"find": "empty", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 {"server": "standalone", "command": {"endSessions": [{"id": "<session>"}], "$db": "admin"}}
+--- A load balancer does not tell that it has sessions, and it has them
+10
+{"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1007"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1008"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"getMore": {"$numberLong": "1009"}, "collection": "numbers", "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"endSessions": [{"id": "<session>"}], "$db": "admin"}}
 --- Authentication
 10
 10
@@ -241,6 +248,9 @@ unknown_operation: MONGODB_ERROR
 no_body: MONGODB_ERROR
 unknown_collection: MONGODB_ERROR
 empty_batches: 0
+--- The timeout is for the whole reply: one that comes in pieces during 1.8 seconds
+SOCKET_TIMEOUT
+1
 --- The memory for a reply is under the memory limit of the query: 40 MB are refused before they are read
 MEMORY_LIMIT_EXCEEDED
 CANNOT_READ_ALL_DATA

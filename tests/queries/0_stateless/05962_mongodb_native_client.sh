@@ -61,7 +61,7 @@ show_log_with_sessions()
 error_of()
 {
     $CLICKHOUSE_CLIENT -q "$1" 2>&1 \
-        | grep -o -m1 -E 'MEMORY_LIMIT_EXCEEDED|MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
+        | grep -o -m1 -E 'MEMORY_LIMIT_EXCEEDED|SOCKET_TIMEOUT|MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
         || echo 'no error'
 }
 
@@ -141,6 +141,9 @@ show_log_with_sessions sessions 1
 echo '--- A server without sessions'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?appName=no_sessions', 'numbers', 'x Int32')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'empty', '', '', 'x Int32')"
+show_log_with_sessions sessions 1
+echo '--- A load balancer does not tell that it has sessions, and it has them'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?loadBalanced=true', 'numbers', 'x Int32')"
 show_log_with_sessions sessions 1
 
 
@@ -301,6 +304,10 @@ do
     echo "$collection: $(error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', '${collection}', '', '', 'x String')")"
 done
 echo "empty_batches: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'empty_batches', '', '', 'x String')")"
+
+echo '--- The timeout is for the whole reply: one that comes in pieces during 1.8 seconds'
+error_of "SELECT x FROM mongodb('mongodb://127.0.0.1:${PORT}/db?socketTimeoutMS=1000', 'slow_reply', 'x Int32')"
+$CLICKHOUSE_CLIENT -q "SELECT x FROM mongodb('mongodb://127.0.0.1:${PORT}/db?socketTimeoutMS=30000', 'slow_reply', 'x Int32')"
 
 echo '--- The memory for a reply is under the memory limit of the query: 40 MB are refused before they are read'
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_announced_message', '', '', 'x String') SETTINGS max_memory_usage = 10000000"

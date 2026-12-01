@@ -231,6 +231,24 @@ void checkMaxStaleness(const URI & uri)
             uri.max_staleness_seconds, uri.heartbeat_frequency_ms, idle_write_period_ms);
 }
 
+/// A write can be applied and still fail: the server tells separately that it was not acknowledged
+/// as the write concern requires, for example, that it was not replicated in time.
+void checkWriteConcern(const BSON::Document & reply, std::string_view command_name)
+{
+    const auto error = reply.find("writeConcernError");
+    if (!error)
+        return;
+
+    String message = "no details";
+    if (error->type() == BSONType::DOCUMENT)
+        if (const auto errmsg = error->getDocument().find("errmsg"); errmsg && errmsg->type() == BSONType::STRING)
+            message = Connection::shortenMessage(errmsg->getString());
+
+    throw Exception(
+        ErrorCodes::MONGODB_ERROR, "MongoDB server has not acknowledged the command '{}' as the write concern requires: {}",
+        command_name, message);
+}
+
 template <typename... Args>
 [[noreturn]] void throwInvalidReply(fmt::format_string<std::type_identity_t<Args>...> format, Args &&... args)
 {
@@ -311,7 +329,8 @@ void Client::connect()
         {
             selected->authenticate();
             read_preference = makeReadPreference(selected->getDescription());
-            if (selected->getDescription().has_sessions)
+            /// A load balancer does not tell that it has sessions, and it always has them.
+            if (selected->getDescription().has_sessions || selected->getDescription().type == ServerType::LoadBalancer)
                 session = makeSessionId();
             connection = std::move(selected);
             ++connection_number;
@@ -701,7 +720,8 @@ Strings Client::listDatabaseNames()
 
 void Client::dropDatabase(const String & database)
 {
-    runCommand(database, BSON::DocumentBuilder().addInt32("dropDatabase", 1).build());
+    const BSON::Document reply = runCommand(database, BSON::DocumentBuilder().addInt32("dropDatabase", 1).build());
+    checkWriteConcern(reply, "dropDatabase");
 }
 
 void Client::dropCollection(const String & database, const String & collection)
@@ -713,6 +733,7 @@ void Client::dropCollection(const String & database, const String & collection)
         return;
 
     connection->checkReply(reply, "drop");
+    checkWriteConcern(reply, "drop");
 }
 
 void Client::insertMany(const String & database, const String & collection, const std::vector<BSON::Document> & documents)
@@ -754,6 +775,8 @@ void Client::insertMany(const String & database, const String & collection, cons
                 throw Exception(ErrorCodes::MONGODB_ERROR, "MongoDB server failed to insert into the collection '{}': {}", collection, message);
             }
         }
+
+        checkWriteConcern(reply, "insert");
     }
 }
 

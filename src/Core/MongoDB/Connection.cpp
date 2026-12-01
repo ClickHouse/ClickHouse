@@ -23,6 +23,7 @@
 #    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/IPAddress.h>
 #    include <Poco/Net/SecureStreamSocket.h>
+#    include <Poco/Net/SecureStreamSocketImpl.h>
 #    include <base/scope_guard.h>
 #    include <openssl/ocsp.h>
 #    include <openssl/ssl.h>
@@ -37,6 +38,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int MONGODB_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -92,6 +94,11 @@ constexpr size_t max_replica_set_members = 100;
 /// The bound for the time of the last write of a replica set member, in milliseconds since the epoch in both
 /// directions. It is far beyond any real date, and lets the dates be subtracted without an overflow.
 constexpr Int64 max_last_write_date = 1LL << 60;
+
+/// The size of the buffers of a connection. Replies are read into their own memory, so the buffers do not
+/// have to be large, and the search for a server keeps a connection to every member of a replica set
+/// until it has chosen one.
+constexpr size_t socket_buffer_size = 64 * 1024;
 
 /// The flags of `OP_MSG`. The lower 16 bits are required: a message with an unknown one must be refused.
 constexpr UInt32 msg_flag_checksum_present = 1 << 0;
@@ -206,6 +213,10 @@ Strings getShortStrings(const BSON::Element & element, std::string_view what)
 }
 
 #if USE_SSL
+/// Why the last verification of a certificate in this thread has failed, for the message of the exception:
+/// OpenSSL only lets a callback say that the handshake has to fail.
+thread_local String certificate_failure;
+
 /// OpenSSL calls it for every certificate of the chain, with `ok` set if it has found no errors.
 int verifyCertificate(int ok, X509_STORE_CTX * store)
 {
@@ -215,15 +226,33 @@ int verifyCertificate(int ok, X509_STORE_CTX * store)
         if (distrusted != X509_V_OK)
         {
             X509_STORE_CTX_set_error(store, distrusted);
-            return 0;
+            ok = 0;
         }
     }
+
+    if (!ok && certificate_failure.empty())
+        certificate_failure = X509_verify_cert_error_string(X509_STORE_CTX_get_error(store));
     return ok;
 }
 
-/// Why the last check of the revocation status in this thread has failed, for the message of the exception:
-/// OpenSSL only lets the callback say that the handshake has to fail.
-thread_local String certificate_status_failure;
+/// For `tlsAllowInvalidCertificates` without `tlsAllowInvalidHostnames`: whatever is wrong with the chain
+/// of certificates is let through, except that the certificate is issued for another host.
+int verifyOnlyHost(int ok, X509_STORE_CTX * store)
+{
+    if (ok)
+        return 1;
+
+    const int error = X509_STORE_CTX_get_error(store);
+    if (error == X509_V_ERR_HOSTNAME_MISMATCH || error == X509_V_ERR_IP_ADDRESS_MISMATCH)
+    {
+        if (certificate_failure.empty())
+            certificate_failure = X509_verify_cert_error_string(error);
+        return 0;
+    }
+
+    X509_STORE_CTX_set_error(store, X509_V_OK);
+    return 1;
+}
 
 /// The accessors of the typed stacks of OpenSSL are macros over helpers that are marked as unused.
 #pragma clang diagnostic push
@@ -263,10 +292,9 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
     /// this is how long the statuses of the public certificate authorities are valid.
     static constexpr Int64 max_age_without_next_update_seconds = 7 * 24 * 3600;
 
-    certificate_status_failure.clear();
     auto fail = [](std::string_view reason)
     {
-        certificate_status_failure = reason;
+        certificate_failure = reason;
         return 0;
     };
 
@@ -369,6 +397,19 @@ bool isCertificateForHost(X509 * certificate, const String & host)
 
     return X509_check_host(certificate, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
 }
+
+/// Makes OpenSSL check, with the same rules, that the certificate is issued for the host, as a part of
+/// the verification of the certificate. A server with a certificate for another host is then refused
+/// in the middle of the handshake, before the certificate of the client is sent to it.
+bool expectCertificateForHost(SSL * ssl, const String & host)
+{
+    Poco::Net::IPAddress address;
+    if (Poco::Net::IPAddress::tryParse(host, address))
+        return X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host.c_str()) == 1;
+
+    SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    return SSL_set1_host(ssl, host.c_str()) == 1;
+}
 #endif
 
 void writeHeader(WriteBuffer & out, size_t message_size, Int32 request_id, Int32 operation)
@@ -421,9 +462,9 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
 
     auto res = std::make_shared<TLSContext>();
     res->context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, params);
-    /// The host name is checked by the connection itself after the handshake (see `Connection::connect`):
-    /// the context would skip this check when it does not verify the chain of certificates, while
-    /// `tlsAllowInvalidCertificates` and `tlsAllowInvalidHostnames` are independent.
+    /// The host name is checked by the connection itself (see `Connection::connect`): the context would
+    /// skip this check when it does not verify the chain of certificates, while `tlsAllowInvalidCertificates`
+    /// and `tlsAllowInvalidHostnames` are independent.
     res->context->enableExtendedCertificateVerification(false);
 
     /// The context asks the certificate handler of the server configuration (`openSSL.client.invalidCertificateHandler`)
@@ -446,6 +487,12 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
             SSL_CTX_set_tlsext_status_cb(ssl_context, verifyCertificateStatus);
 #pragma clang diagnostic pop
         }
+    }
+    else if (!uri.tls_allow_invalid_hostnames)
+    {
+        /// The verification is on, so that a certificate for another host fails the handshake,
+        /// and its callback accepts every chain of certificates.
+        SSL_CTX_set_verify(res->context->sslContext(), SSL_VERIFY_PEER, verifyOnlyHost);
     }
 
     if (!uri.tls_certificate_key_file.empty())
@@ -565,17 +612,26 @@ void Connection::connect()
         throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot connect to MongoDB server {}: {}", address.toString(), errors);
 
     /// The handshake belongs to connecting, so it has the same timeout.
-    socket->setReceiveTimeout(connect_timeout);
-    socket->setSendTimeout(connect_timeout);
+    setSocketTimeout(uri.connect_timeout_ms);
     socket->setNoDelay(true);
 
 #if USE_SSL
     if (tls_context)
     {
         auto & secure_socket = static_cast<Poco::Net::SecureStreamSocket &>(*socket);
+
+        if (!uri.tls_allow_invalid_hostnames)
+        {
+            SSL * ssl = static_cast<Poco::Net::SecureStreamSocketImpl *>(secure_socket.impl())->ssl();
+            if (!ssl || !expectCertificateForHost(ssl, address.host))
+                throw Exception(
+                    ErrorCodes::OPENSSL_ERROR, "Cannot set the host that the certificate of MongoDB server {} has to be issued for: {}",
+                    address.toString(), getOpenSSLErrors());
+        }
+
         try
         {
-            certificate_status_failure.clear();
+            certificate_failure.clear();
             secure_socket.completeHandshake();
         }
         catch (const Poco::TimeoutException &)
@@ -586,11 +642,11 @@ void Connection::connect()
         {
             throw NetException(
                 ErrorCodes::NETWORK_ERROR, "The TLS handshake with MongoDB server {} has failed: {}{}", address.toString(), e.displayText(),
-                certificate_status_failure.empty() ? "" : " (" + certificate_status_failure + ")");
+                certificate_failure.empty() ? "" : " (" + certificate_failure + ")");
         }
 
-        /// Nothing is sent to a server whose certificate is issued for another host,
-        /// whether the chain of certificates is verified or not.
+        /// The same check once more, on the certificate that the handshake has ended up with: nothing is
+        /// sent to a server whose certificate is issued for another host, whether the chain is verified or not.
         if (!uri.tls_allow_invalid_hostnames)
         {
             X509 * certificate = secure_socket.peerCertificate();
@@ -603,8 +659,8 @@ void Connection::connect()
     }
 #endif
 
-    in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
-    out = std::make_unique<WriteBufferFromPocoSocket>(*socket);
+    in = std::make_unique<ReadBufferFromPocoSocket>(*socket, socket_buffer_size);
+    out = std::make_unique<WriteBufferFromPocoSocket>(*socket, socket_buffer_size);
 }
 
 BSON::DocumentBuilder Connection::makeHelloCommand(bool legacy) const
@@ -917,11 +973,49 @@ String Connection::shortenMessage(std::string_view text)
     return fmt::format("{}... ({} bytes in total)", text.substr(0, size), text.size());
 }
 
-void Connection::setSocketTimeout(Int32 timeout_ms)
+void Connection::setSocketTimeout(Int32 timeout_ms_)
 {
+    timeout_ms = timeout_ms_;
     const Poco::Timespan timeout(static_cast<Poco::Timespan::TimeDiff>(timeout_ms) * 1000);
     socket->setReceiveTimeout(timeout);
     socket->setSendTimeout(timeout);
+}
+
+void Connection::readWithDeadline(char * to, size_t size, const Stopwatch & watch)
+{
+    /// The timeout of the socket bounds every read, so a server that sends a little at a time could keep
+    /// the client waiting forever. The timeout is for the whole of what is being read, as in the official
+    /// driver: a read from the socket waits only for the time that is left.
+    bool is_timeout_changed = false;
+
+    size_t pos = 0;
+    while (pos < size)
+    {
+        if (!in->hasPendingData())
+        {
+            const Int64 remaining_ms = timeout_ms - static_cast<Int64>(watch.elapsedMilliseconds());
+            if (remaining_ms <= 0)
+                throw NetException(
+                    ErrorCodes::SOCKET_TIMEOUT, "Timeout: MongoDB server {} has not sent its reply in {} ms", address.toString(), timeout_ms);
+
+            if (remaining_ms < timeout_ms)
+            {
+                socket->setReceiveTimeout(Poco::Timespan(remaining_ms * 1000));
+                is_timeout_changed = true;
+            }
+
+            if (in->eof())
+                throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read all data. Bytes read: {}. Bytes expected: {}.", pos, size);
+        }
+
+        const size_t bytes = std::min(in->available(), size - pos);
+        memcpy(to + pos, in->position(), bytes);
+        in->position() += bytes;
+        pos += bytes;
+    }
+
+    if (is_timeout_changed)
+        socket->setReceiveTimeout(Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(timeout_ms) * 1000));
 }
 
 void Connection::checkCommand(std::string_view database, const BSON::DocumentView & command) const
@@ -1020,8 +1114,11 @@ BSON::Document Connection::receiveReply(Int32 request_id)
         throw Exception(ErrorCodes::MONGODB_ERROR, "Invalid reply of MongoDB server {}: {}", address.toString(), reason);
     };
 
+    /// The timeout is for the beginning of the reply, which the server can take long to prepare,
+    /// and then once more for the rest of it.
+    Stopwatch watch;
     char header[message_header_size];
-    in->readStrict(header, sizeof(header));
+    readWithDeadline(header, sizeof(header), watch);
 
     const Int32 message_size = unalignedLoadLittleEndian<Int32>(header);
     const Int32 response_to = unalignedLoadLittleEndian<Int32>(header + 8);
@@ -1035,7 +1132,8 @@ BSON::Document Connection::receiveReply(Int32 request_id)
     /// The size is what the server has announced, up to the limit that it has advertised itself.
     /// The buffer is allocated with the allocator that refuses to exceed the memory limit of the query.
     StringWithMemoryTracking payload(static_cast<size_t>(message_size) - message_header_size, '\0');
-    in->readStrict(payload.data(), payload.size());
+    watch.restart();
+    readWithDeadline(payload.data(), payload.size(), watch);
 
     if (operation == op_compressed)
     {

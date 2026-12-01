@@ -18,8 +18,10 @@ see `hello`.
 
 Usage: fake_mongodb_server.py --port-file FILE --log FILE
            [--topology standalone|replica_set|two_primaries|removed_member|sharded] [--auth] [--host ADDRESS]
+           [--ports PORT,...] [--log-connections]
 
-The servers listen on free ports that the kernel selects, and the ports are written to the port file, one per line:
+The servers listen on free ports that the kernel selects, or on the given ones, and the ports are written
+to the port file, one per line:
 - standalone: the server;
 - replica_set: the primary, the secondary;
 - two_primaries: a former primary that still says that it is the primary, and the primary that was elected after it;
@@ -37,10 +39,14 @@ import socketserver
 import struct
 import sys
 import threading
+import time
 
 OP_REPLY = 1
 OP_QUERY = 2004
 OP_MSG = 2013
+
+# What `find` returns when it has sent the reply itself and the connection goes on.
+SENT = object()
 
 # The users of the server: name -> (password, mechanisms, whether the server honours `skipEmptyExchange`).
 USERS = {
@@ -375,6 +381,8 @@ class Handler(socketserver.StreamRequestHandler):
         # The first session of this connection, and the session of the command that is being run.
         self.first_session = None
         self.session = None
+        if self.deployment.arguments.log_connections:
+            self.deployment.log(self.role, {"connected": True})
 
     def read_exactly(self, size):
         data = self.rfile.read(size)
@@ -402,7 +410,8 @@ class Handler(socketserver.StreamRequestHandler):
                 reply = self.run(command_bytes, request_id, operation)
                 if reply is None:
                     return
-                self.send(reply, request_id, operation)
+                if reply is not SENT:
+                    self.send(reply, request_id, operation)
         except ConnectionError:
             pass
 
@@ -454,6 +463,11 @@ class Handler(socketserver.StreamRequestHandler):
             reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000 - (0 if is_primary else 100000))}
         elif topology == "sharded":
             reply["msg"] = "isdbgrid"
+
+        if command.get("loadBalanced"):
+            # A load balancer: it tells which service is behind it, and does not tell that it has sessions.
+            reply["serviceId"] = OID
+            del reply["logicalSessionTimeoutMinutes"]
 
         application = command.get("client", {}).get("application", {}).get("name", "")
         port = self.server.server_address[1]
@@ -584,6 +598,17 @@ class Handler(socketserver.StreamRequestHandler):
         def cursor(batch, cursor_id=0):
             return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", "firstBatch": batch}, "ok": 1.0}
 
+        if collection == "slow_reply":
+            # A reply that comes in pieces: every piece comes soon after the previous one,
+            # and the whole reply takes 1.8 seconds.
+            payload = struct.pack("<I", 0) + b"\0" + encode_document(cursor([{"x": 1}]))
+            message = struct.pack("<iiii", 16 + len(payload), request_id + 1, request_id, OP_MSG) + payload
+            for begin, end in ((0, 20), (20, 30), (30, 40), (40, len(message))):
+                if begin:
+                    time.sleep(0.6)
+                self.wfile.write(message[begin:end])
+                self.wfile.flush()
+            return SENT
         if collection == "ok_is_a_string":
             # A reply that looks like a success to someone who takes any value for a flag.
             return {"cursor": {"id": Int64(0), "ns": f"db.{collection}", "firstBatch": []}, "ok": "yes", "errmsg": "access denied"}
@@ -730,6 +755,8 @@ def main():
     )
     parser.add_argument("--auth", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--ports", default="", help="the ports of the servers instead of free ones, separated by commas")
+    parser.add_argument("--log-connections", action="store_true", help="write every accepted connection to the log")
     arguments = parser.parse_args()
 
     # For the encoding of a deeply nested document.
@@ -743,8 +770,10 @@ def main():
         "removed_member": ["primary", "removed"],
         "sharded": ["mongos"],
     }[arguments.topology]
-    for role in roles:
-        server = Server((arguments.host, 0), Handler)
+    ports = [int(port) for port in arguments.ports.split(",")] if arguments.ports else [0] * len(roles)
+    assert len(ports) == len(roles), "the number of ports differs from the number of servers"
+    for role, port in zip(roles, ports):
+        server = Server((arguments.host, port), Handler)
         server.deployment = deployment
         server.role = role
         deployment.servers.append(server)
