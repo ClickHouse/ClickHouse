@@ -26,7 +26,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -85,8 +84,14 @@ bool isEmptyArray(const DataTypeArray & array)
     return typeid_cast<const DataTypeNothing *>(nested) != nullptr;
 }
 
+bool isGeometryType(const IDataType & type)
+{
+    static const DataTypePtr geometry = DataTypeFactory::instance().get("Geometry");
+    return type.hasCustomName() && typeid_cast<const DataTypeVariant &>(*geometry).tryGetVariantDiscriminator(type.getName()).has_value();
+}
+
 /// `[]` converts to any array and `[[]]` to an array with as many dimensions, so they do not change the common type.
-/// Skipping them keeps the custom name of the other type, such as `LineString`.
+/// Skipping them keeps a geometry type such as `LineString`, which geometry functions tell from a `Ring` by its name.
 DataTypes removeEmptyArrays(const DataTypes & arrays)
 {
     size_t max_dimensions = 0;
@@ -107,14 +112,10 @@ DataTypes removeEmptyArrays(const DataTypes & arrays)
     if (result.size() == arrays.size())
         return result;
 
+    /// Only geometry names: a column inferred from `Nested` is flattened, one from `SimpleAggregateFunction` merges with it.
     /// Different names, such as `LineString` and `Ring`, have no common one to keep.
-    /// A custom serialization may reject the empty values: the `Quantized` codec requires its declared dimensions.
     const String name = result.front()->getName();
-    if (std::ranges::any_of(result, [&](const DataTypePtr & type)
-        {
-            return type->getName() != name
-                || anyInTypeTree(*type, [](const IDataType & node) { return node.getCustomSerialization() != nullptr; });
-        }))
+    if (!isGeometryType(*result.front()) || std::ranges::any_of(result, [&](const DataTypePtr & type) { return type->getName() != name; }))
         return arrays;
 
     return result;
