@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/BlockNameMap.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
@@ -27,7 +28,7 @@ private:
     String table_name;
     DataTypes types;
     BlockNameMap column_indexes_by_names;
-    std::vector<bool> is_bit_column;
+    VectorWithMemoryTracking<bool> is_bit_column;
     const FormatSettings format_settings;
 };
 
