@@ -7,8 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A pushed-down timestamp literal that Vortex cannot represent used to panic in the Rust library
-# and abort the process. It is not pushed down now, and the query gives the same answer as without
-# pushdown.
+# and abort the process. The panic is an exception now. Without pushdown the query gives the answer.
 DATA_FILE=$CUR_DIR/test_$CLICKHOUSE_TEST_UNIQUE_NAME.vortex
 
 $CLICKHOUSE_LOCAL -q "
@@ -18,12 +17,23 @@ $CLICKHOUSE_LOCAL -q "
     FROM numbers(10)
     FORMAT Vortex" > "$DATA_FILE"
 
+for condition in \
+    "ts < fromUnixTimestamp64Second(700000000000)" \
+    "ts > fromUnixTimestamp64Second(-700000000000)" \
+    "ts_ms < fromUnixTimestamp64Milli(700000000000000, 'Europe/Berlin')"
+do
+    $CLICKHOUSE_LOCAL -q "
+        SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $condition
+        SETTINGS input_format_vortex_filter_push_down = 1" 2>&1 | grep -o -m1 'INCORRECT_DATA'
+    $CLICKHOUSE_LOCAL -q "
+        SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $condition
+        SETTINGS input_format_vortex_filter_push_down = 0"
+done
+
+# Literals in range are pushed down, in a zone other than `UTC` too.
 for push_down in 1 0; do
     $CLICKHOUSE_LOCAL -q "
         SELECT
-            (SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE ts < fromUnixTimestamp64Second(700000000000)),
-            (SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE ts > fromUnixTimestamp64Second(-700000000000)),
-            (SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE ts_ms < fromUnixTimestamp64Milli(700000000000000, 'Europe/Berlin')),
             (SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE ts >= '2026-01-01 00:00:05'),
             (SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE ts_ms >= toDateTime64('2026-01-01 00:00:05', 3, 'Europe/Berlin'))
         SETTINGS input_format_vortex_filter_push_down = $push_down"
