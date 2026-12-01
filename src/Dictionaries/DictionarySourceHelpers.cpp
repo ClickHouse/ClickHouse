@@ -5,6 +5,7 @@
 #include <IO/WriteHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/Defines.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
@@ -15,7 +16,6 @@
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
-#include <Common/quoteString.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -23,26 +23,58 @@
 namespace DB
 {
 
+namespace ServerSetting
+{
+    extern const ServerSettingsBool dictionaries_external_source_queries_select_only;
+}
+
 namespace ErrorCodes
 {
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
     extern const int INCORRECT_QUERY;
+    extern const int SYNTAX_ERROR;
 }
 
 namespace
 {
 
+/// The errors of the checks below do not contain the text of the query: the query can come from a named collection, whose values
+/// are hidden from a user without `SHOW NAMED COLLECTIONS SECRETS`, and the error reaches the caller of `dictGet` and
+/// `system.dictionaries`.
+size_t positionInQuery(const String & query, const char * pos)
+{
+    return pos - query.data() + 1;
+}
+
 ASTPtr parseDictionaryQueryAsSelect(const String & query, const String & description, const char * error_message)
 {
-    const char * query_begin = query.data();
+    const char * pos = query.data();
     const char * query_end = query.data() + query.size();
     ParserQuery parser(query_end);
-    ASTPtr ast = parseQuery(parser, query_begin, query_end, description, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    String parser_error_message; /// Contains the text of the query from the error, so it is not shown.
+    ASTPtr ast = tryParseQuery(
+        parser, pos, query_end, parser_error_message, /* hilite = */ false, description, /* allow_multi_statements = */ false,
+        /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /* skip_insignificant = */ true);
+    if (!ast)
+        throw Exception(
+            ErrorCodes::SYNTAX_ERROR,
+            "Syntax error ({}): the query is not a SELECT that the ClickHouse parser reads. "
+            "The query is not shown, because it can come from a named collection",
+            description);
 
     if (!ast || ast->getQueryKind() != IAST::QueryKind::Select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
 
     return ast;
+}
+
+/// The number of times each name is an alias in the query.
+void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases)
+{
+    if (const String alias = ast.tryGetAlias(); !alias.empty())
+        ++aliases[alias];
+    for (const auto & child : ast.children)
+        countAliases(*child, aliases);
 }
 
 bool hasSettings(const IAST & ast)
@@ -55,16 +87,6 @@ bool hasSettings(const IAST & ast)
     return false;
 }
 
-
-/// The number of aliases of each name in the query.
-void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases)
-{
-    if (const String alias = ast.tryGetAlias(); !alias.empty())
-        ++aliases[alias];
-    for (const auto & child : ast.children)
-        countAliases(*child, aliases);
-}
-
 }
 
 void checkDictionaryQueryIsSelect(const String & query, const String & description, const char * error_message)
@@ -72,11 +94,11 @@ void checkDictionaryQueryIsSelect(const String & query, const String & descripti
     parseDictionaryQueryAsSelect(query, description, error_message);
 }
 
-void checkExternalDictionaryQueryIsSelect(const String & query, const String & description, const char * error_message, bool is_odbc)
+void checkExternalDictionaryQueryIsSelect(const String & query, const String & source_description, const char * error_message)
 {
-    /// For ODBC, how many times each name is written after `AS`, see below.
-    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
-    std::string_view previous_bare_word;
+    /// A query valid for the database can be rejected by the ClickHouse parser, so the errors say which check rejected it.
+    const String description = source_description
+        + " (checked as a ClickHouse SELECT query, see the server setting `dictionaries_external_source_queries_select_only`)";
 
     Lexer lexer(query.data(), query.data() + query.size());
     for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
@@ -84,63 +106,38 @@ void checkExternalDictionaryQueryIsSelect(const String & query, const String & d
         const std::string_view text(token.begin, token.size());
         const bool is_quoted = token.type == TokenType::StringLiteral || token.type == TokenType::QuotedIdentifier;
         const bool is_ascii_quoted = is_quoted && (text.starts_with('\'') || text.starts_with('"') || text.starts_with('`'));
-        if (token.type == TokenType::Comment || token.type == TokenType::HereDoc || (is_quoted && (!is_ascii_quoted || text.contains('\\'))))
+        const char * kind = nullptr;
+        if (token.type == TokenType::Comment)
+            kind = "a comment";
+        else if (token.type == TokenType::HereDoc)
+            kind = "a heredoc";
+        else if (is_quoted && !is_ascii_quoted)
+            kind = "a typographic quote";
+        else if (is_quoted && text.contains('\\'))
+            kind = "a backslash in a quoted token";
+
+        if (kind)
             throw Exception(
                 ErrorCodes::INCORRECT_QUERY,
-                "{} cannot contain comments, heredocs, typographic quotes or backslashes, because the database may read them differently: {}",
+                "{} cannot contain comments, heredocs, typographic quotes or backslashes, because the database may read them differently: "
+                "{} at position {}",
                 description,
-                text);
-
-        if (!is_odbc)
-            continue;
-
-        /// The dialect of an ODBC database is unknown. SQL Server reads `[']` as an identifier in brackets, while ClickHouse
-        /// reads an array of a string, so `SELECT ['] = 1; DROP TABLE t; SELECT ['] = 1` is one statement for ClickHouse only.
-        if (token.type == TokenType::OpeningSquareBracket || token.type == TokenType::ClosingSquareBracket)
-            throw Exception(
-                ErrorCodes::INCORRECT_QUERY,
-                "{} cannot contain square brackets, because the database may read them as quoted identifiers",
-                description);
-
-        if (token.isSignificant())
-        {
-            if (boost::iequals(previous_bare_word, "AS"))
-            {
-                if (token.type == TokenType::BareWord)
-                    ++names_written_after_as[String(text)];
-                else if (token.type == TokenType::QuotedIdentifier && text.size() >= 2)
-                    ++names_written_after_as[String(text.substr(1, text.size() - 2))];
-            }
-            previous_bare_word = token.type == TokenType::BareWord ? text : std::string_view{};
-        }
+                kind,
+                positionInQuery(query, token.begin));
     }
 
     ASTPtr ast = parseDictionaryQueryAsSelect(query, description, error_message);
     const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
     if (hasSettings(*ast) || (query_with_output && (query_with_output->out_file || query_with_output->format_ast)))
         throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
-
-    /// ClickHouse reads a word after an expression as its alias, SQL Server can read it as another statement:
-    /// `SELECT 1 SHUTDOWN` is `SELECT 1` and `SHUTDOWN`. So for ODBC every alias must be written with `AS`.
-    /// It is a best effort, counted on the tokens: `AS` in `CAST(x AS T)` counts too.
-    if (is_odbc)
-    {
-        UnorderedMapWithMemoryTracking<String, size_t> aliases;
-        countAliases(*ast, aliases);
-        for (const auto & [alias, count] : aliases)
-        {
-            const auto it = names_written_after_as.find(alias);
-            if (it == names_written_after_as.end() || it->second < count)
-                throw Exception(
-                    ErrorCodes::INCORRECT_QUERY,
-                    "{} must write the alias {} with AS, because the database may read it as another statement",
-                    description,
-                    backQuote(alias));
-        }
-    }
 }
 
-void checkExternalDictionaryLoadQueryIsSelect(const String & query, const String & load_all_query, const String & source_name)
+bool shouldCheckExternalDictionaryQueries(const ContextPtr & context, bool created_from_ddl)
+{
+    return created_from_ddl && context->getServerSettings()[ServerSetting::dictionaries_external_source_queries_select_only];
+}
+
+void checkExternalDictionaryQueryConditionPlaceholder(const String & query, const String & source_name)
 {
     const String description = "Query for " + source_name + " dictionary";
 
@@ -155,8 +152,61 @@ void checkExternalDictionaryLoadQueryIsSelect(const String & query, const String
                 description,
                 CONDITION_PLACEHOLDER_TO_REPLACE_VALUE);
     }
+}
 
-    checkExternalDictionaryQueryIsSelect(load_all_query, description, "Only SELECT query can be used as a dictionary source", source_name == "ODBC");
+void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, const String & source_name)
+{
+    checkExternalDictionaryQueryIsSelect(
+        load_all_query, "Query for " + source_name + " dictionary", "Only SELECT query can be used as a dictionary source");
+}
+
+void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description)
+{
+    const String description = source_description
+        + " (checked as a ClickHouse SELECT query, see the server setting `dictionaries_external_source_queries_select_only`)";
+
+    /// How many times each name is written after `AS`.
+    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
+    std::string_view previous_bare_word;
+
+    Lexer lexer(query.data(), query.data() + query.size());
+    for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
+    {
+        if (token.type == TokenType::OpeningSquareBracket || token.type == TokenType::ClosingSquareBracket)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain square brackets, because the database may read them as quoted identifiers: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        if (!token.isSignificant())
+            continue;
+
+        const std::string_view text(token.begin, token.size());
+        if (boost::iequals(previous_bare_word, "AS"))
+        {
+            if (token.type == TokenType::BareWord)
+                ++names_written_after_as[String(text)];
+            else if (token.type == TokenType::QuotedIdentifier && text.size() >= 2)
+                ++names_written_after_as[String(text.substr(1, text.size() - 2))];
+        }
+        previous_bare_word = token.type == TokenType::BareWord ? text : std::string_view{};
+    }
+
+    /// ClickHouse reads a word after an expression as its alias. It is a best effort, counted on the tokens: `AS` in
+    /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
+    const ASTPtr ast = parseDictionaryQueryAsSelect(query, description, "Only SELECT query can be used as a dictionary source");
+    UnorderedMapWithMemoryTracking<String, size_t> aliases;
+    countAliases(*ast, aliases);
+    for (const auto & [alias, count] : aliases)
+    {
+        const auto it = names_written_after_as.find(alias);
+        if (it == names_written_after_as.end() || it->second < count)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} must write every alias with AS, because the database may read an alias without AS as another statement",
+                description);
+    }
 }
 
 /// For simple key

@@ -43,7 +43,8 @@ public:
     /// `SHOW NAMED COLLECTIONS SECRETS` on the named collection of the source of a dictionary, if the source replaces
     /// any of its keys. Required for a definition that is created on other hosts: `checkNamedCollectionOverride`
     /// runs there with full access, and the collection there can store other keys than here.
-    static AccessRightsElements getAccessToOverrideNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
+    /// Nothing is required if the server setting `dictionaries_named_collection_overrides_on_other_hosts_require_secrets` is disabled.
+    static AccessRightsElements getAccessToOverrideNamedCollectionOfDictionarySource(const ASTCreateQuery & create, const ContextPtr & query_context);
 
     /// List of columns and their types in AST.
     static ASTPtr formatColumns(const NamesAndTypesList & columns);
@@ -141,6 +142,8 @@ private:
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
+    /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
+    [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;

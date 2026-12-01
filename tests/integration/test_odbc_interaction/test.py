@@ -1106,7 +1106,7 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
 
     try:
         for query, message in [
-            ("SELECT x AS id, y SHUTDOWN FROM t1", "must write the alias `SHUTDOWN` with AS"),
+            ("SELECT x AS id, y SHUTDOWN FROM t1", "must write every alias with AS"),
             ("SELECT [''''] = 1 AS id, y AS value FROM t1", "cannot contain square brackets"),
         ]:
             create(query)

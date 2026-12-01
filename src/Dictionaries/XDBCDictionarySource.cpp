@@ -90,7 +90,11 @@ XDBCDictionarySource::XDBCDictionarySource(
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
 {
     if (configuration.check_queries_are_select)
-        checkExternalDictionaryLoadQueryIsSelect(configuration.query, load_all_query, "ODBC");
+    {
+        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "ODBC");
+        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "ODBC");
+        checkExternalDictionaryODBCQueryIsUnambiguous(load_all_query, "Query for ODBC dictionary");
+    }
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -139,7 +143,10 @@ BlockIO XDBCDictionarySource::loadUpdatedAll()
 {
     std::string load_query_update = getUpdateFieldAndDate();
     if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source", true);
+    {
+        checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source");
+        checkExternalDictionaryODBCQueryIsUnambiguous(load_query_update, "Update query for ODBC dictionary");
+    }
 
     LOG_TRACE(log, fmt::runtime(load_query_update));
     BlockIO io;
@@ -205,7 +212,10 @@ bool XDBCDictionarySource::isModified() const
 std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request) const
 {
     if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query", true);
+    {
+        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+        checkExternalDictionaryODBCQueryIsUnambiguous(request, "Invalidate query for ODBC dictionary");
+    }
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
@@ -281,7 +291,7 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
             .invalidate_query = config.getString(settings_config_prefix + ".invalidate_query", ""),
             .update_field = config.getString(settings_config_prefix + ".update_field", ""),
             .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
-            .check_queries_are_select = created_from_ddl,
+            .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
         };
 
         return std::make_unique<XDBCDictionarySource>(dict_struct, configuration, sample_block, global_context, bridge);

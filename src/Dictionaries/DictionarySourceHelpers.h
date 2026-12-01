@@ -33,19 +33,34 @@ ContextMutablePtr copyContextAndApplySettingsFromDictionaryConfig(const ContextP
 /// (possibly taken from a named collection). So only a `SELECT` is allowed.
 void checkDictionaryQueryIsSelect(const String & query, const String & description, const char * error_message);
 
-/// The same for a query sent to an external database (MySQL, PostgreSQL, ODBC, JDBC). It is parsed by ClickHouse,
+/// The same for a query sent to an external database (MySQL, PostgreSQL, ODBC). It is parsed by ClickHouse,
 /// so what the database can read differently is rejected too: comments (MySQL executes `/*! ... */`), heredocs,
 /// typographic quotes, backslashes in quoted tokens (PostgreSQL and SQL Server read them literally), and `INTO OUTFILE`,
 /// `FORMAT` and `SETTINGS`, which are a part of a `SELECT` only for ClickHouse.
-/// For ODBC, whose dialect is unknown, square brackets and aliases without `AS` are rejected too (`is_odbc`), see the definition.
-void checkExternalDictionaryQueryIsSelect(const String & query, const String & description, const char * error_message, bool is_odbc);
+void checkExternalDictionaryQueryIsSelect(const String & query, const String & source_description, const char * error_message);
+
+/// Whether a source of an external database checks its queries with `checkExternalDictionaryQueryIsSelect` and
+/// `checkExternalDictionaryLoadQueryIsSelect`: for a dictionary created by `CREATE DICTIONARY`, unless the server setting
+/// `dictionaries_external_source_queries_select_only` is disabled. A dictionary from the server configuration is written
+/// by the administrator, so it is not checked.
+bool shouldCheckExternalDictionaryQueries(const ContextPtr & context, bool created_from_ddl);
 
 /// Checks the load query of a source of an external database, see `checkExternalDictionaryQueryIsSelect`. It is checked once,
 /// when the source is created. The lookups of `direct` and `cache` layouts add to it a condition on the requested keys, which
 /// comes from the caller of `dictGet`, not from the definition, so it is not checked here: the escaping of the keys is unchanged.
-/// The condition replaces `{condition}` in `query`, so `{condition}` cannot be in a string literal or a quoted identifier:
-/// there, the quotes of the condition would end the quoted token of the definition.
-void checkExternalDictionaryLoadQueryIsSelect(const String & query, const String & load_all_query, const String & source_name);
+void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, const String & source_name);
+
+/// The condition on the requested keys replaces `{condition}` in `query`, so `{condition}` cannot be in a string literal or
+/// a quoted identifier: there, the quotes of the condition would end the quoted token of the definition, and the keys, which
+/// come from the caller of `dictGet`, would become a part of the query. It is checked together with
+/// `checkExternalDictionaryLoadQueryIsSelect`, which rejects comments and heredocs, where `{condition}` would be quoted too.
+void checkExternalDictionaryQueryConditionPlaceholder(const String & query, const String & source_name);
+
+/// For an ODBC source, whose database and its dialect are unknown, rejects what SQL Server can read as several statements while
+/// ClickHouse reads one `SELECT`: square brackets (`[']` is an identifier in brackets for SQL Server, an array of a string for
+/// ClickHouse) and an alias written without `AS` (`SELECT 1 SHUTDOWN` is `SELECT 1` and `SHUTDOWN` for SQL Server). It is called
+/// together with `checkExternalDictionaryQueryIsSelect` or `checkExternalDictionaryLoadQueryIsSelect`, after them.
+void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description);
 
 /** A stream, adds additional columns to each block that it will read from inner stream.
      *

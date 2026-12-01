@@ -1,8 +1,12 @@
 #include <Access/AccessBackup.h>
+#include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/Role.h>
+#include <Access/SettingsProfile.h>
+#include <Access/SettingsProfileElement.h>
+#include <Access/resolveEffectiveSettings.h>
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupMetadataFinder.h>
 #include <Backups/BackupSettings.h>
@@ -125,18 +129,6 @@ namespace
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "resources");
     }
 
-    /// Whether the tables restored to the database are also created on its other replicas: the database is `Replicated`,
-    /// whether it exists or the restore creates it from the backup.
-    bool isReplicatedRestoreTarget(const String & database_name, const ASTPtr & create_database_query)
-    {
-        if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
-            return database->getEngineName() == "Replicated";
-        if (!create_database_query)
-            return false;
-        const auto & create = create_database_query->as<const ASTCreateQuery &>();
-        return create.storage && create.storage->engine && create.storage->engine->name == "Replicated";
-    }
-
     /// Engine name if the database is skipped by the restore, so neither it nor any table under it
     /// is created; empty otherwise.
     String getSkippedDatabaseEngine(const ASTPtr & create_database_query, const ContextPtr & context)
@@ -220,6 +212,7 @@ void RestorerFromBackup::run(Mode mode_)
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
     checkAccessForObjectsFoundInBackup();
+    checkSettingsOfAccessEntitiesToRestore();
 
     if (mode == Mode::CHECK_ACCESS_ONLY)
         return;
@@ -415,7 +408,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 {
                     /// CREATE_FUNCTION privilege is required to restore the "system.functions" table.
                     if (table_info.has_data && restore_settings.shouldRestoreFunctions())
+                    {
                         required_access.emplace_back(AccessType::CREATE_FUNCTION);
+                        if (restore_settings.create_function == RestoreUDFCreationMode::kReplace)
+                            required_access.emplace_back(AccessType::DROP_FUNCTION);
+                    }
                 }
                 else if (isSystemNamedCollectionsTableName(table_name))
                 {
@@ -519,10 +516,19 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
                         /// On other hosts (`ON CLUSTER`, a `Replicated` database) the dictionary is created with full access,
                         /// and their named collection can store other keys, so the overrides of its keys are authorized here.
-                        const auto & create_database_query
-                            = database_it != database_infos.end() ? database_it->second.create_database_query : ASTPtr{};
-                        if (mode == Mode::CHECK_ACCESS_ONLY || isReplicatedRestoreTarget(table_name.database, create_database_query))
-                            required_access.append_range(InterpreterCreateQuery::getAccessToOverrideNamedCollectionOfDictionarySource(create));
+                        /// Whether the database is `Replicated`, whether it exists or the restore creates it from the backup.
+                        bool is_replicated_restore_target = false;
+                        if (auto database = DatabaseCatalog::instance().tryGetDatabase(table_name.database))
+                            is_replicated_restore_target = database->getEngineName() == "Replicated";
+                        else if (auto info_it = database_infos.find(table_name.database);
+                                 info_it != database_infos.end() && info_it->second.create_database_query)
+                        {
+                            const auto & create_database = info_it->second.create_database_query->as<const ASTCreateQuery &>();
+                            is_replicated_restore_target = create_database.storage && create_database.storage->engine
+                                && create_database.storage->engine->name == "Replicated";
+                        }
+                        if (mode == Mode::CHECK_ACCESS_ONLY || is_replicated_restore_target)
+                            required_access.append_range(InterpreterCreateQuery::getAccessToOverrideNamedCollectionOfDictionarySource(create, context));
                     }
                 }
                 else if (create.is_ordinary_view || create.is_materialized_view)
@@ -630,6 +636,71 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     }
 
     return entities;
+}
+
+void RestorerFromBackup::checkSettingsOfAccessEntitiesToRestore() const
+{
+    std::lock_guard lock{mutex};
+    if (!access_restorer)
+        return;
+
+    auto & access_control = context->getAccessControl();
+
+    /// References must be resolved by name first: the backup's UUIDs are unknown here, and a profile the check cannot read is skipped.
+    auto restorer_copy = access_restorer->makeCopyForChecking();
+    restorer_copy.generateRandomIDsAndResolveDependencies(access_control);
+
+    /// An entity existing here may not exist on another host of `RESTORE ON CLUSTER`, so it is checked too.
+    auto entities = restorer_copy.getEntitiesFromBackup();
+    for (const auto & [id, entity] : entities)
+    {
+        if (const auto * user = typeid_cast<const User *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{user->settings}, SettingSource::USER);
+        else if (const auto * role = typeid_cast<const Role *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{role->settings}, SettingSource::ROLE);
+        else if (const auto * profile = typeid_cast<const SettingsProfile *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{profile->elements}, SettingSource::PROFILE);
+    }
+
+    if (restore_settings.create_access != RestoreAccessCreationMode::kReplace)
+        return;
+
+    /// Profiles restored by this `RESTORE` are not readable yet, so they are substituted by their elements.
+    std::unordered_map<UUID, SettingsProfilePtr> restored_profiles;
+    for (const auto & [id, entity] : entities)
+    {
+        if (auto profile = typeid_cast<SettingsProfilePtr>(entity))
+            restored_profiles.emplace(id, profile);
+    }
+    auto get_profile = [&](const UUID & profile_id) -> SettingsProfilePtr
+    {
+        auto it = restored_profiles.find(profile_id);
+        return (it != restored_profiles.end()) ? it->second : access_control.tryRead<SettingsProfile>(profile_id);
+    };
+    auto substitute = [&](SettingsProfileElements & elements)
+    {
+        std::vector<UUID> profiles;
+        std::vector<UUID> substituted_profiles;
+        std::unordered_map<UUID, String> names_of_substituted_profiles;
+        substituteProfiles(elements, get_profile, profiles, substituted_profiles, names_of_substituted_profiles);
+    };
+
+    std::vector<AccessEntityPtr> new_entities;
+    for (const auto & [id, entity] : entities)
+    {
+        auto new_entity = entity->clone();
+        if (auto * user = typeid_cast<User *>(new_entity.get()))
+            substitute(user->settings);
+        else if (auto * role = typeid_cast<Role *>(new_entity.get()))
+            substitute(role->settings);
+        else if (auto * profile = typeid_cast<SettingsProfile *>(new_entity.get()))
+            substitute(profile->elements);
+        else
+            continue;
+        new_entities.push_back(new_entity);
+    }
+
+    context->checkSettingsConstraintsForOverwrite(new_entities, access_control.getStorageForRestore()->getStorageName());
 }
 
 void RestorerFromBackup::createAndCheckDatabases()
