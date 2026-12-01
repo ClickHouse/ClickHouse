@@ -199,7 +199,6 @@ private:
         static constexpr int direction = kind == LeastGreatest::Least ? 1 : -1;
 
         std::optional<size_t> non_const_arg;
-        std::optional<size_t> best_const_arg;
         for (size_t arg = 0; arg < columns.size(); ++arg)
         {
             if (!columns[arg].is_const)
@@ -208,11 +207,14 @@ private:
                     return nullptr;
                 non_const_arg = arg;
             }
-            else if (!best_const_arg
-                || columns[arg].column->compareAt(0, 0, *columns[*best_const_arg].column, direction) * direction < 0)
-            {
+        }
+
+        std::optional<size_t> best_const_arg;
+        for (size_t arg = 0; arg < columns.size(); ++arg)
+        {
+            if (columns[arg].is_const
+                && (!best_const_arg || columns[arg].column->compareAt(0, 0, *columns[*best_const_arg].column, direction) * direction < 0))
                 best_const_arg = arg;
-            }
         }
 
         if (!non_const_arg || !best_const_arg)
