@@ -2202,7 +2202,7 @@ TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtWithPrefetch)
 
     ReadSettings read_settings;
     read_settings.enable_filesystem_cache = true;
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
 
     const std::string data = makeSourceData(300);
     std::string file_path = fs::current_path() / "test_concurrent_read_big_at";
@@ -2303,7 +2303,7 @@ TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtUnknownFileSize)
 
     ReadSettings read_settings;
     read_settings.enable_filesystem_cache = true;
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
 
     const std::string data = makeSourceData(300);
     std::string file_path = fs::current_path() / "test_concurrent_read_big_at_unknown_size";
