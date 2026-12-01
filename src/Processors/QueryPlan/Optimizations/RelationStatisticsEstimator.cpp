@@ -107,7 +107,12 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
     if (is_grouping_sets || aggregator_params.overflow_row)
+    {
         aggregation_stats.addTransformation(Unmodeled);
+        /// The added rows are not bounded by the primary index's count of the input.
+        if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
+            aggregation_stats.source = RowEstimateSource::NoStatistics;
+    }
 
     /// `max_rows_to_group_by` with overflow mode ANY keeps the first keys seen and BREAK stops reading:
     /// either way the output keys are a subset of the input's.
@@ -295,6 +300,9 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
+            /// The array sizes are a guess, so the count is no longer the primary index's bound.
+            if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
+                input_stats.source = RowEstimateSource::NoStatistics;
 
             /// Array-joined columns lose their statistics.
             if (array_join_step)

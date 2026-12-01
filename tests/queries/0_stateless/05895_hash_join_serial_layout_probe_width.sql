@@ -24,6 +24,7 @@ DROP TABLE IF EXISTS t_probe_width_no_stats;
 DROP TABLE IF EXISTS t_probe_width_stats;
 DROP TABLE IF EXISTS t_probe_width_memory;
 DROP TABLE IF EXISTS t_probe_width_memory_one;
+DROP TABLE IF EXISTS t_probe_width_arrays;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
 CREATE TABLE t_probe_width_dim (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
@@ -40,6 +41,8 @@ INSERT INTO t_probe_width_memory SELECT number FROM numbers(1000) SETTINGS max_i
 INSERT INTO t_probe_width_memory SELECT number + 1000 FROM numbers(1000) SETTINGS max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
 CREATE TABLE t_probe_width_memory_one (k UInt64) ENGINE = Memory;
 INSERT INTO t_probe_width_memory_one SELECT number FROM numbers(5000) SETTINGS max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+CREATE TABLE t_probe_width_arrays (k UInt64, a Array(UInt64)) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+INSERT INTO t_probe_width_arrays SELECT 1, range(100000);
 
 -- Each query prints the number of `JoiningTransform` and `FillingRightJoinSide` processors (a `× N` group counts N):
 -- the first is the probe width, the second tells the serial layout (1) from the parallel one (`max_threads`).
@@ -84,6 +87,12 @@ SELECT 'statistics estimate',
     sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
     sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE SELECT count() FROM t_probe_width_stats AS l JOIN t_probe_width_dim AS r ON l.k = r.k WHERE l.v = 7);
+
+-- An array join can expand an index-derived count.
+SELECT 'array join of a one-row probe',
+    sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
+    sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE SELECT count() FROM t_probe_width_arrays AS l ARRAY JOIN l.a AS x JOIN t_probe_width_dim AS r ON x = r.k);
 
 -- An exact row count bounds the probe, up to `max_block_size`.
 SELECT 'exact count',
@@ -150,3 +159,4 @@ DROP TABLE t_probe_width_no_stats;
 DROP TABLE t_probe_width_stats;
 DROP TABLE t_probe_width_memory;
 DROP TABLE t_probe_width_memory_one;
+DROP TABLE t_probe_width_arrays;
