@@ -3,7 +3,9 @@
 # Tag no-fasttest: Iceberg is not in fast test
 
 # Every scalar Iceberg type in a format version 3 table written by the Apache Iceberg 1.11.0 Java API, partitioned by
-# identity(ts), with two partition-scoped equality delete files (keyed on the uuid of id 2 and on the decimal of id 7).
+# identity(ts), with two equality delete files, each in one partition (keyed on the uuid of id 2 and on the decimal of id 7).
+# Both keys are unique in the whole table, so this checks equality deletes with `uuid` and `decimal` keys, but not that
+# a delete file is applied only to its own partition.
 # Every value is a function of the row id: see the table in `data_iceberg/tileverse/README.md`.
 # The tables come from the parquetry test kit, see `data_iceberg/tileverse/README.md`.
 # The metadata is rooted at `file:///iceberg-<corpus>/<table>`, which is resolved relative to the table directory;

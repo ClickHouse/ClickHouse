@@ -58,4 +58,9 @@ Notes:
   Apache Iceberg (`DeleteFileIndex`) and PyIceberg use these bounds and do not apply the delete file to the data file,
   so the reference has 1000 rows, as these readers return. The test also reads a scratch copy of the table with
   these bounds rewritten to the vendored path, where the delete file is applied and 890 rows are left.
+- The sizes recorded in the metadata were not updated either when the paths were rewritten: for 16 of the 23 manifests
+  the `manifest_length` in the manifest list differs from the size of the file (for example, 6856 and 7136 bytes for
+  the data manifest of `iceberg-deletes/positional`), and so does `file_size_in_bytes` for 7 of the 26 data and delete
+  files that the Avro manifests list (for example, 4277 and 2814 bytes for the delete file of that table).
+  It does not matter for readers that read the files to the end, as ClickHouse and parquetry do.
 - Not included: the generator scripts (`*.py`), the corpus `README.md` and `LICENSE` files (see the links above).
