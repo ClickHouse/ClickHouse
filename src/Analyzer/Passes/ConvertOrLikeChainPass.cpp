@@ -10,6 +10,7 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Field.h>
 
@@ -298,7 +299,7 @@ public:
             QueryTreeNodePtr key;
             PatternInfo info;
             QueryTreeNodes originals;  /// Original LIKE/ILIKE/match argument nodes for this key
-            std::vector<size_t> slot_indices;  /// Slots of `originals`, in order
+            VectorWithMemoryTracking<size_t> slot_indices;  /// Slots of `originals`, in order
             bool keep_originals = false;  /// Force keeping originals (e.g. a pattern failed to convert)
         };
         std::vector<PerKeyData> per_key_data;
