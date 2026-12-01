@@ -61,7 +61,7 @@ StorageObjectStorageSink::StorageObjectStorageSink(
     ObjectStoragePtr object_storage,
     const std::optional<FormatSettings> & format_settings_,
     SharedHeader sample_block_,
-    ContextPtr context,
+    ContextPtr context_,
     const String & format,
     const String & compression_method,
     FormatFilterInfoPtr format_filter_info,
@@ -69,6 +69,7 @@ StorageObjectStorageSink::StorageObjectStorageSink(
     : SinkToStorage(sample_block_)
     , path(path_)
     , sample_block(sample_block_)
+    , context(std::move(context_))
 {
     const auto & settings = context->getSettingsRef();
     const auto chosen_compression_method = chooseCompressionMethod(path, compression_method);

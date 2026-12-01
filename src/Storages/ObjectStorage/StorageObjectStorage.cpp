@@ -1030,20 +1030,19 @@ SinkToStoragePtr StorageObjectStorage::write(
         configuration->update(object_storage, local_context);
     }
 
-    /// The settings of the insert itself, e.g. of its session, take precedence over the ones of the table definition.
-    SettingsChanges insert_settings;
-    for (const auto & change : insert_settings_from_definition)
-    {
-        if (!local_context->getSettingsRef().isChanged(change.name))
-            insert_settings.push_back(change);
-    }
-
+    /// If the insert, its session or its profile sets `<type>_truncate_on_insert` or `<type>_create_new_file_on_insert`,
+    /// its values take precedence over both of the table's.
     ContextPtr insert_context = local_context;
-    if (!insert_settings.empty())
+    if (!insert_settings_from_definition.empty())
     {
-        auto context_with_insert_settings = Context::createCopy(local_context);
-        context_with_insert_settings->applySettingsChanges(insert_settings);
-        insert_context = std::move(context_with_insert_settings);
+        const auto & settings = local_context->getSettingsRef();
+        const String type_name = configuration->getTypeName();
+        if (!settings.isChanged(type_name + "_truncate_on_insert") && !settings.isChanged(type_name + "_create_new_file_on_insert"))
+        {
+            auto context_with_insert_settings = Context::createCopy(local_context);
+            context_with_insert_settings->applySettingsChanges(insert_settings_from_definition);
+            insert_context = std::move(context_with_insert_settings);
+        }
     }
 
     return createSink(

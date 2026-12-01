@@ -313,7 +313,7 @@ protected:
     bool supports_tuple_elements = false;
     bool is_table_function = false;
     bool has_cluster_variant = false;
-    /// Apply to an insert that does not set them itself.
+    /// Apply to an insert that sets neither of them.
     SettingsChanges insert_settings_from_definition;
 
     /// `PARTITION BY` and `ORDER BY` of a data lake table as in its stored definition. The partitioning and the sorting

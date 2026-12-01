@@ -25,6 +25,7 @@
 #include <Disks/DiskType.h>
 
 #include <algorithm>
+#include <utility>
 
 #include "config.h"
 #if CLICKHOUSE_CLOUD
@@ -97,6 +98,20 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     const auto context = args.getLocalContext();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, context, false, &args.table_id);
+
+    SettingsChanges insert_settings;
+    if (args.storage_def->settings && !configuration->isDataLakeConfiguration())
+    {
+        for (const auto & change : args.storage_def->settings->changes)
+        {
+            if (isInsertSettingOfDefinition(change.name, configuration->getTypeName()))
+                insert_settings.push_back(change);
+        }
+    }
+
+    /// A new definition is checked against the creator's settings constraints, a stored or replayed one is not, so it always loads.
+    if (!insert_settings.empty() && !isReplayedTableDefinition(args.mode, args.query, context))
+        context->checkSettingsConstraints(std::as_const(insert_settings), SettingSource::QUERY);
 
     // Format settings come from the server's settings, as for `File` and `URL`, plus the SETTINGS clause. Not from the
     // session: the definition does not keep them, so the table would read differently once it is attached again, e.g.
@@ -180,16 +195,8 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     if (hasClusterVariant(args.engine_name))
         storage->setHasClusterVariant();
 
-    if (args.storage_def->settings && !configuration->isDataLakeConfiguration())
-    {
-        SettingsChanges insert_settings;
-        for (const auto & change : args.storage_def->settings->changes)
-        {
-            if (isInsertSettingOfDefinition(change.name, configuration->getTypeName()))
-                insert_settings.push_back(change);
-        }
+    if (!insert_settings.empty())
         storage->setInsertSettingsFromDefinition(std::move(insert_settings));
-    }
 
     return storage;
 }
@@ -253,6 +260,8 @@ CREATE TABLE azure_blob_storage_table (name String, value UInt32)
 - `partition_strategy` – Options: `wildcard` or `hive`. `wildcard` requires a `{_partition_id}` in the path, which is replaced with the partition key. `hive` does not allow wildcards, assumes the path is the table root, and generates Hive-style partitioned directories with Snowflake IDs as filenames and the file format as the extension. Without an explicit strategy, a path with `{_partition_id}` uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
 - `partition_columns_in_data_file` - Only used with `hive` partition strategy. Tells ClickHouse whether to expect partition columns to be written in the data file. Defaults `false`.
 - `extra_credentials` - Use `client_id` and `tenant_id` for Azure workload identity authentication. Mutually exclusive with `account_name` / `account_key`, and requires `storage_account_url` (not `connection_string`).
+
+`azure_truncate_on_insert` and `azure_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table, including the inserts of materialized views, unless the insert, its session or its profile sets either of them.
 
 **Example**
 
@@ -703,7 +712,7 @@ CREATE TABLE aapl_stock (Date Date, Open Float32, High Float32, Low Float32, Clo
 - [s3_skip_empty_files](/reference/settings/session-settings/s3#s3_skip_empty_files) - allows to skip empty files while reading. Enabled by default.
 - [s3_base](/reference/settings/session-settings/s3#s3_base) - base URL for resolving relative URLs passed to the engine. Empty (disabled) by default.
 
-`s3_truncate_on_insert` and `s3_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table that does not set them itself, including the inserts of materialized views.
+`s3_truncate_on_insert` and `s3_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table, including the inserts of materialized views, unless the insert, its session or its profile sets either of them.
 
 ## S3-related settings {#settings}
 
@@ -1150,7 +1159,7 @@ libhdfs3 support HDFS namenode HA.
 - [hdfs_create_new_file_on_insert](/reference/settings/session-settings/hdfs#hdfs_create_new_file_on_insert) - allows to create a new file on each insert if format has suffix. Disabled by default.
 - [hdfs_skip_empty_files](/reference/settings/session-settings/hdfs#hdfs_skip_empty_files) - allows to skip empty files while reading. Disabled by default.
 
-`hdfs_truncate_on_insert` and `hdfs_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table that does not set them itself, including the inserts of materialized views.
+`hdfs_truncate_on_insert` and `hdfs_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table, including the inserts of materialized views, unless the insert, its session or its profile sets either of them.
 
 **See Also**
 
