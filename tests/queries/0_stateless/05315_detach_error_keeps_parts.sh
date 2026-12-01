@@ -57,3 +57,8 @@ read -r lost checked <<< "$(query "SELECT
 echo "lost $lost"
 echo "checked parts $checked"
 echo "some DETACH failed $some_failed"
+
+# Nor may it leave the objects of its empty parts behind. A removed empty part leaves zero-length objects, so only the
+# other objects are counted, once every table is dropped.
+query "DROP TABLE $(seq -s ', ' -f 't_detach_failure_%g' 0 19) SYNC"
+echo "objects left $(find "${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/" -type f -size +0 | wc -l)"

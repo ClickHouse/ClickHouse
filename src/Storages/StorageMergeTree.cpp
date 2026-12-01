@@ -3783,7 +3783,6 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
     DataPartsVector removed_parts;
     size_t next_part_index = 0;
     bool batch_precommitted = false;
-    bool empty_parts_renaming = false;
 
     auto timeout_ms = getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     QueryStatusPtr query_status;
@@ -3830,7 +3829,6 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
                 clonePartsToDetached(parts_to_remove, query_context);
             }
 
-            empty_parts_renaming = true;
             transaction.renameParts();
 
             /// The parts are already renamed on disk, so the rollback has to deal with them, as when committing their metadata fails.
@@ -3844,12 +3842,12 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
         }
         catch (const Exception & e)
         {
-            /// The empty parts are renamed on disk, so they have to be removed right away, see
-            /// `removeRolledBackEmptyPartsAndRethrow`. It locks the parts, which are already unlocked here.
-            if (empty_parts_renaming)
+            /// The precommitted empty parts have storage transactions the rollback does not undo, and once renamed they are on disk,
+            /// so remove them right away, see `removeRolledBackEmptyPartsAndRethrow`. It locks the parts, which are unlocked here.
+            if (batch_precommitted)
                 removeRolledBackEmptyPartsAndRethrow(new_parts, transaction);
 
-            if (batch_precommitted || e.code() != ErrorCodes::PART_IS_TEMPORARILY_LOCKED)
+            if (e.code() != ErrorCodes::PART_IS_TEMPORARILY_LOCKED)
                 throw;
 
             if (Int64(watch.elapsedMilliseconds()) >= timeout_ms)
@@ -3860,7 +3858,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
         }
         catch (...)
         {
-            if (empty_parts_renaming)
+            if (batch_precommitted)
                 removeRolledBackEmptyPartsAndRethrow(new_parts, transaction);
             throw;
         }
