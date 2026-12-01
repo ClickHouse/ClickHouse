@@ -195,15 +195,12 @@ add_contrib (simdjson-cmake simdjson)
 add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
-add_contrib (libuv-cmake libuv)
 add_contrib (liburing-cmake liburing)
-add_contrib (amqpcpp-cmake AMQP-CPP) # requires: libuv
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
 add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
 add_contrib (librdkafka-cmake librdkafka)
-add_contrib (nats-io-cmake nats-io)
 # The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
 # besides `krb5` for Kerberos.
 option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
@@ -241,7 +238,6 @@ add_contrib (libstemmer-c-cmake libstemmer_c)
 option(ENABLE_NLP "Enable NLP functions support" ${ENABLE_LIBRARIES})
 if (ENABLE_NLP)
     add_contrib (wordnet-blast-cmake wordnet-blast)
-    add_contrib (lemmagen-c-cmake lemmagen-c)
     add_contrib (cld2-cmake cld2)
 endif()
 
