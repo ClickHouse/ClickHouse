@@ -192,9 +192,11 @@ private:
     [[nodiscard]] static UInt64 getColumnsSize(const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns);
 
     [[nodiscard]] double approximateBytesPerRow(
-        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns) const;
+        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const;
+    [[nodiscard]] double approximateBytesPerRowOfMissingDefaults(
+        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const;
     [[nodiscard]] double approximateBytesPerRowAndColumn(
-        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const String & column) const;
+        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const String & column) const;
 
     [[nodiscard]] bool columnsSupportPrewhere(const NameSet & columns) const;
 

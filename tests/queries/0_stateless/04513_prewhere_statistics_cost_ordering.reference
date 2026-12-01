@@ -52,3 +52,10 @@ Compact	9999
 1
 -- a subcolumn rewritten by a patch part is not moved before a cheaper condition
 1
+Compact	15	14985
+Wide	1	1000
+-- without move_all_conditions_to_prewhere, compressed sizes are per all rows of the read
+1
+-- the condition on the column that no part stores is charged for reading payload
+1
+0

@@ -871,9 +871,10 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             /// Combine the cost per row - decoded bytes read plus bytes the functions produce - with selectivity using the classic
             /// conjunctive filter ordering rule: sort by cost / (1 - selectivity), i.e. cost per rejected row.
             /// Without `move_all_conditions_to_prewhere`, conditions are moved while their compressed sizes stay under a share of
-            /// the queried columns, so the cost is the compressed bytes read.
+            /// the queried columns, so the cost is the compressed bytes read, spread over all rows of the read.
             const bool decoded_cost = where_optimizer_context.move_all_conditions_to_prewhere;
             const auto & cost_sizes = decoded_cost ? column_decoded_sizes : column_sizes;
+            const UInt64 cost_rows = decoded_cost && column_sizes_rows ? column_sizes_rows : total_rows;
             const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(cond.estimated_row_count);
             if (total_rows == 0)
                 /// No statistics: fall back to the size of the columns.
@@ -887,9 +888,10 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
             else
             {
-                double bytes_per_row = approximateBytesPerRow(cost_sizes, cond.table_columns);
+                double bytes_per_row = approximateBytesPerRow(cost_sizes, cost_rows, cond.table_columns);
                 if (decoded_cost)
-                    bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes);
+                    bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes)
+                        + approximateBytesPerRowOfMissingDefaults(cost_sizes, cost_rows, cond.table_columns);
                 cond.bytes_per_rejected_row = bytes_per_row * static_cast<double>(total_rows) / rejected_rows;
             }
 
@@ -1078,23 +1080,51 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const UnorderedMapWithMemoryTrack
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRow(
-    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns) const
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const
 {
     double bytes_per_row = 0;
 
     for (const auto & column : columns)
-        bytes_per_row += approximateBytesPerRowAndColumn(sizes, column);
+        bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, column);
+
+    return bytes_per_row;
+}
+
+double MergeTreeWhereOptimizer::approximateBytesPerRowOfMissingDefaults(
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const
+{
+    /// A column that no part stores is computed from its default expression, which reads the columns it uses.
+    const auto & columns_description = storage_metadata->getColumns();
+    NameSet charged = columns;
+    double bytes_per_row = 0;
+
+    for (const auto & column : columns)
+    {
+        if (auto it = sizes.find(column); it != sizes.end() && it->second != 0)
+            continue;
+
+        const auto column_in_storage = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+        const auto column_default = column_in_storage ? columns_description.getDefault(column_in_storage->getNameInStorage()) : std::nullopt;
+        if (!column_default || !column_default->expression)
+            continue;
+
+        IdentifierNameSet identifiers;
+        column_default->expression->collectIdentifierNames(identifiers);
+        for (const auto & identifier : identifiers)
+            if (columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier) && charged.insert(identifier).second)
+                bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, identifier);
+    }
 
     return bytes_per_row;
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(
-    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const String & column) const
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const String & column) const
 {
-    chassert(total_rows > 0);
+    chassert(rows > 0);
 
     if (auto it = sizes.find(column); it != sizes.end() && it->second != 0)
-        return static_cast<double>(it->second) / static_cast<double>(column_sizes_rows ? column_sizes_rows : total_rows);
+        return static_cast<double>(it->second) / static_cast<double>(rows);
 
     const auto * virtual_column
         = storage_metadata->virtuals.tryGetDescription(column, VirtualsKind::All, VirtualsMaterializationPlace::All);
