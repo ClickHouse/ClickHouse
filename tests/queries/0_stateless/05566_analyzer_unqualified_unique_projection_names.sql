@@ -112,5 +112,16 @@ SELECT '-- case 17: a COLUMNS item with the table name of an aliased table';
 SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id FORMAT TSVWithNames;
 SELECT s.id FROM (SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id) AS s;
 
+SELECT '-- case 18: a name related to another result column name as a subcolumn keeps its qualifier';
+SELECT b.tup.x, a.tup FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b FORMAT TSVWithNames;
+SELECT s.tup.x FROM (SELECT b.tup.x, a.tup FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b) AS s;
+SELECT a.tup.*, b.tup.x FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b FORMAT TSVWithNames;
+SELECT `tup.x` FROM (SELECT a.tup.*, b.tup.x FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b) AS s CROSS JOIN (SELECT 7 AS `tup.x`) AS d;
+CREATE TABLE t_n2 (id Int32, n Nested(x Int32, y Int32)) ENGINE = Memory;
+INSERT INTO t_n2 VALUES (1, [7], [8]);
+SELECT a.n.x, a.n.y, b.n FROM t_n AS a JOIN t_n2 AS b ON a.id = b.id FORMAT TSVWithNames;
+SELECT s.n FROM (SELECT a.n.x, a.n.y, b.n FROM t_n AS a JOIN t_n2 AS b ON a.id = b.id) AS s;
+SELECT a.tup.x, b.tup.y FROM (SELECT CAST((5, 6), 'Tuple(x Int32, y Int32)') AS tup) AS a CROSS JOIN (SELECT CAST((7, 8), 'Tuple(x Int32, y Int32)') AS tup) AS b CROSS JOIN (SELECT 1 AS tup) AS c FORMAT TSVWithNames;
+
 DROP TABLE rmv;
 DROP TABLE mv;

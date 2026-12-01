@@ -44,7 +44,6 @@
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Core/Settings.h>
 
@@ -256,6 +255,55 @@ bool isSameColumn(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
     const auto * rhs_column = rhs->as<ColumnNode>();
     return lhs_column && rhs_column && lhs_column->getColumnName() == rhs_column->getColumnName()
         && lhs_column->getColumnSourceOrNull() == rhs_column->getColumnSourceOrNull();
+}
+
+/// The column that the node reads and its name: a column, a subcolumn `tup.x` of a source that cannot read it directly
+/// (`getSubcolumn(tup, 'x')`), or a `Nested` prefix `n` of flattened arrays `n.x` and `n.y` (`nested(['x', 'y'], n.x, n.y)`).
+const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_name)
+{
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        column_name = column_node->getColumnName();
+        return column_node;
+    }
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return nullptr;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (function_node->getFunctionName() == "getSubcolumn")
+    {
+        const auto * subcolumn_name_node = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
+        const auto * column_node = subcolumn_name_node ? arguments[0]->as<ColumnNode>() : nullptr;
+        if (!column_node || subcolumn_name_node->getValue().getType() != Field::Types::String)
+            return nullptr;
+
+        column_name = column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>();
+        return column_node;
+    }
+
+    if (function_node->getFunctionName() == "nested")
+    {
+        const auto * field_names_node = arguments.size() >= 2 ? arguments[0]->as<ConstantNode>() : nullptr;
+        const auto * column_node = field_names_node ? arguments[1]->as<ColumnNode>() : nullptr;
+        if (!column_node || field_names_node->getValue().getType() != Field::Types::Array)
+            return nullptr;
+
+        const auto & field_names = field_names_node->getValue().safeGet<Array>();
+        if (field_names.empty() || field_names[0].getType() != Field::Types::String)
+            return nullptr;
+
+        String field_suffix = "." + field_names[0].safeGet<String>();
+        column_name = column_node->getColumnName();
+        if (!column_name.ends_with(field_suffix))
+            return nullptr;
+
+        column_name.resize(column_name.size() - field_suffix.size());
+        return column_node;
+    }
+
+    return nullptr;
 }
 
 /// True for a `WITH` element declared `AS MATERIALIZED`, before or after its replacement by a `TableNode`.
@@ -4936,39 +4984,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
             for (size_t i = 0; i < expected_projection_names_size; ++i)
             {
                 auto & bare_column_name = bare_column_names->emplace_back();
+                if (!(is_identifier_reference || is_matcher_reference))
+                    continue;
 
-                const auto & result_node = result_nodes[first_result_index + i];
-                const auto * column_node = result_node->as<ColumnNode>();
-                String column_name = column_node ? column_node->getColumnName() : String{};
-
-                /// A subcolumn of a source that cannot read it directly, as `tup.x` of a subquery, is `getSubcolumn(tup, 'x')`.
-                const auto * function_node = result_node->as<FunctionNode>();
-                if (is_identifier_reference && function_node && function_node->getFunctionName() == "getSubcolumn")
-                {
-                    const auto & arguments = function_node->getArguments().getNodes();
-                    const auto * subcolumn_name_node = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
-                    column_node = subcolumn_name_node ? arguments[0]->as<ColumnNode>() : nullptr;
-                    if (column_node)
-                        column_name = column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>();
-                }
-                /// A `Nested` prefix `n` of flattened arrays `n.x` and `n.y` is `nested(['x', 'y'], n.x, n.y)`.
-                else if (is_identifier_reference && function_node && function_node->getFunctionName() == "nested")
-                {
-                    const auto & arguments = function_node->getArguments().getNodes();
-                    const auto * field_names_node = arguments.size() >= 2 ? arguments[0]->as<ConstantNode>() : nullptr;
-                    column_node = field_names_node ? arguments[1]->as<ColumnNode>() : nullptr;
-                    if (column_node)
-                    {
-                        String field_suffix = "." + field_names_node->getValue().safeGet<Array>().at(0).safeGet<String>();
-                        column_name = column_node->getColumnName();
-                        if (column_name.ends_with(field_suffix))
-                            column_name.resize(column_name.size() - field_suffix.size());
-                        else
-                            column_node = nullptr;
-                    }
-                }
-
-                if (!(is_identifier_reference || is_matcher_reference) || !column_node)
+                String column_name;
+                const auto * column_node = getReadColumn(result_nodes[first_result_index + i], column_name);
+                if (!column_node)
                     continue;
 
                 if (is_matcher_reference && !(i < is_unchanged_matched_column.size() && is_unchanged_matched_column[i]))
@@ -5457,33 +5478,66 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
         resolveWindow(node, scope);
 }
 
-/// Column references whose bare column name no other result column has or would get (`SELECT a.id, a.id` is one claimant).
+/// Column references whose bare column name no other result column has, reads or would get (`SELECT a.id, a.id` is one
+/// claimant), also as a subcolumn prefix: an outer `s.tup.x` reads a column `tup.x` before a subcolumn of `tup`.
 VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
-    const NamesAndTypes & projection_columns, const Names & bare_column_names)
+    const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names)
 {
-    chassert(projection_columns.size() == bare_column_names.size());
+    chassert(projection_nodes.size() == bare_column_names.size() && projection_columns.size() == bare_column_names.size());
 
-    UnorderedMapWithMemoryTracking<std::string_view, std::string_view> name_to_claimant;
-    UnorderedSetWithMemoryTracking<std::string_view> contested_names;
-    auto claim = [&](std::string_view name, std::string_view claimant)
+    struct Claim
     {
-        auto [it, inserted] = name_to_claimant.emplace(name, claimant);
-        if (!inserted && it->second != claimant)
-            contested_names.insert(name);
+        std::string_view claimant;
+        bool contested = false;
+    };
+    UnorderedMapWithMemoryTracking<std::string_view, Claim> names;
+    UnorderedMapWithMemoryTracking<std::string_view, Claim> name_prefixes;
+    auto claim = [](auto & claims, std::string_view name, std::string_view claimant)
+    {
+        auto [it, inserted] = claims.emplace(name, Claim{claimant});
+        if (!inserted && it->second.claimant != claimant)
+            it->second.contested = true;
+    };
+    auto is_claimed_by_other = [](const auto & claims, std::string_view name, std::string_view claimant)
+    {
+        auto it = claims.find(name);
+        return it != claims.end() && (it->second.contested || it->second.claimant != claimant);
     };
 
-    for (size_t i = 0; i < projection_columns.size(); ++i)
+    VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
-        claim(projection_columns[i].name, projection_columns[i].name);
-        if (!bare_column_names[i].empty())
-            claim(bare_column_names[i], projection_columns[i].name);
+        std::string_view claimant = projection_columns[i].name;
+        std::string_view read_column_name = bare_column_names[i];
+        auto & column_name = read_column_names[i];
+        if (read_column_name.empty() && getReadColumn(projection_nodes[i], column_name)
+            && (claimant == column_name || claimant.ends_with("." + column_name)))
+            read_column_name = column_name;
+
+        for (std::string_view name : {claimant, read_column_name})
+        {
+            if (name.empty())
+                continue;
+
+            claim(names, name, claimant);
+            for (size_t pos = name.find('.'); pos != std::string_view::npos; pos = name.find('.', pos + 1))
+                claim(name_prefixes, name.substr(0, pos), claimant);
+        }
     }
 
     VectorWithMemoryTracking<size_t> result;
-    for (size_t i = 0; i < projection_columns.size(); ++i)
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
-        const auto & bare_column_name = bare_column_names[i];
-        if (!bare_column_name.empty() && !contested_names.contains(bare_column_name))
+        std::string_view bare_column_name = bare_column_names[i];
+        if (bare_column_name.empty())
+            continue;
+
+        std::string_view claimant = projection_columns[i].name;
+        bool contested = is_claimed_by_other(names, bare_column_name, claimant) || is_claimed_by_other(name_prefixes, bare_column_name, claimant);
+        for (size_t pos = bare_column_name.find('.'); !contested && pos != std::string_view::npos; pos = bare_column_name.find('.', pos + 1))
+            contested = is_claimed_by_other(names, bare_column_name.substr(0, pos), claimant);
+
+        if (!contested)
             result.push_back(i);
     }
 
@@ -5522,7 +5576,7 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
     if (!use_bare_column_names)
         return projection_columns;
 
-    for (size_t i : findUniqueBareProjectionNames(projection_columns, bare_column_names))
+    for (size_t i : findUniqueBareProjectionNames(projection_nodes, projection_columns, bare_column_names))
     {
         projection_columns[i].name = bare_column_names[i];
 

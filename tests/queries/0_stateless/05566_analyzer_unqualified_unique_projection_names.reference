@@ -116,3 +116,15 @@ d
 id
 1
 1
+-- case 18: a name related to another result column name as a subcolumn keeps its qualifier
+b.tup.x	tup
+6	(5)
+5
+a.tup.x	b.tup.x
+5	6
+7
+n.x	n.y	b.n
+[5]	[6]	[(7,8)]
+[(5,6)]
+tup.x	tup.y
+5	8

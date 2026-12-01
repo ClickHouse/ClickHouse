@@ -297,7 +297,7 @@ private:
         VectorWithMemoryTracking<bool> * is_unchanged_matched_column = nullptr);
 
     /// `bare_column_names` has, per result column of a `SELECT` list, the bare column name a column reference can be named with (empty if not one).
-    static VectorWithMemoryTracking<size_t> findUniqueBareProjectionNames(const NamesAndTypes & projection_columns, const Names & bare_column_names);
+    static VectorWithMemoryTracking<size_t> findUniqueBareProjectionNames(const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names);
 
     ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, Names * bare_column_names = nullptr);
 
