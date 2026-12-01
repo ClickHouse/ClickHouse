@@ -438,6 +438,7 @@ static struct InitFiu
     ONCE(mt_throw_after_mutation_commit) \
     ONCE(mt_alter_throw_in_durable_rollback) \
     ONCE(alter_settings_throw_before_metadata_write) \
+    ONCE(merge_tree_change_settings_throw_after_publish) \
     PAUSEABLE_ONCE(alter_settings_pause_before_metadata_write) \
     PAUSEABLE(mt_alter_pause_after_metadata_publish) \
     PAUSEABLE(insert_pause_before_reading_serialization_hints) \

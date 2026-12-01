@@ -457,6 +457,7 @@ namespace FailPoints
     /// already queued in the thread pool and check that none of them runs.
     extern const char mt_pause_before_loading_queued_outdated_part[];
     extern const char slowdown_system_parts_enumeration[];
+    extern const char merge_tree_change_settings_throw_after_publish[];
 }
 
 namespace ErrorCodes
@@ -8302,6 +8303,13 @@ void MergeTreeData::changeSettings(
             = (*storage_settings.get())[MergeTreeSetting::escape_index_filenames] != (*copy)[MergeTreeSetting::escape_index_filenames];
 
         storage_settings.set(std::move(copy));
+
+        /// The new settings are already published: a failure from here on must be rolled back by the caller.
+        fiu_do_on(FailPoints::merge_tree_change_settings_throw_after_publish,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in changeSettings after publishing the new settings");
+        });
+
         setFilenameRegexpForCachePrewarming(getSettings());
 
         /// Route the new `StorageInMemoryMetadata` clone (and the deeper clone produced by

@@ -7293,10 +7293,13 @@ void StorageReplicatedMergeTree::alter(
         /// Also we don't upgrade alter lock to table structure lock.
         merge_strategy_picker.refreshState();
         auto old_metadata = getInMemoryMetadataPtr(query_context, true);
-        changeSettings(future_metadata.getSettingsChanges(), table_lock_holder);
 
         try
         {
+            /// `changeSettings` is inside the protected operation: it publishes the new settings before
+            /// its tail (the metadata clone, starting background moves) has finished, and that tail can throw.
+            changeSettings(future_metadata.getSettingsChanges(), table_lock_holder);
+
             if (statistics_changed)
             {
                 /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
@@ -7363,18 +7366,20 @@ void StorageReplicatedMergeTree::alter(
     {
         merge_strategy_picker.refreshState();
         auto old_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/true);
-        changeSettings(future_metadata.getSettingsChanges(), table_lock_holder);
-
-        /// changeSettings is the sole writer of the setting-derived escape fields and has
-        /// already committed them; carry them into future_metadata so the comment commit
-        /// below does not revert the index filename policy (commands.apply never sets them).
-        auto committed_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/true);
-        future_metadata.escape_index_filenames = committed_metadata->escape_index_filenames;
-        for (auto & index : future_metadata.secondary_indices)
-            index.escape_filenames = committed_metadata->escape_index_filenames;
 
         try
         {
+            /// Inside the protected operation for the same reason as in the pure settings branch above.
+            changeSettings(future_metadata.getSettingsChanges(), table_lock_holder);
+
+            /// changeSettings is the sole writer of the setting-derived escape fields and has
+            /// already committed them; carry them into future_metadata so the comment commit
+            /// below does not revert the index filename policy (commands.apply never sets them).
+            auto committed_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/true);
+            future_metadata.escape_index_filenames = committed_metadata->escape_index_filenames;
+            for (auto & index : future_metadata.secondary_indices)
+                index.escape_filenames = committed_metadata->escape_index_filenames;
+
             {
                 /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
                 ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
@@ -7569,27 +7574,27 @@ void StorageReplicatedMergeTree::alter(
             /// future_metadata while metadata_copy grows). Check its size before mutating any in-memory state.
             checkMetadataDoesNotExceedMaxQuerySize(table_id, metadata_copy, query_context);
 
-            /// Just change settings
-            if (settings_are_changed)
-                changeSettings(metadata_copy.getSettingsChanges(), table_lock_holder);
-
-            /// The comment is not replicated as of today, but we can implement it later.
-            if (comment_is_changed)
-            {
-                /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
-                ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-                setInMemoryMetadata(metadata_copy);
-            }
-
             try
             {
+                /// Just change settings. Inside the `try`: `changeSettings` can throw after publishing them.
+                if (settings_are_changed)
+                    changeSettings(metadata_copy.getSettingsChanges(), table_lock_holder);
+
+                /// The comment is not replicated as of today, but we can implement it later.
+                if (comment_is_changed)
+                {
+                    /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
+                    ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+                    setInMemoryMetadata(metadata_copy);
+                }
+
                 DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(query_context, table_id, metadata_copy, /*validate_new_create_query=*/true);
             }
             catch (...)
             {
                 /// Revert in-memory so system.* doesn't diverge from SHOW CREATE TABLE.
                 if (settings_are_changed)
-                    changeSettings(current_metadata->getSettingsChanges(), table_lock_holder);
+                    changeSettings(current_metadata->getSettingsChanges(), table_lock_holder, /*run_sanity_checks=*/false);
                 if (comment_is_changed)
                     setInMemoryMetadata(*current_metadata);
                 throw;
