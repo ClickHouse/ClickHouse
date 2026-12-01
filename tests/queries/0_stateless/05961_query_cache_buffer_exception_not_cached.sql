@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-fasttest
 -- Tag no-parallel: Uses a global failpoint and clears the query result cache
+-- Tag no-fasttest: Uses a global failpoint, so it must run alone, and tests that run alone are kept out of the fast test
 
 -- An exception thrown by the query result cache transform itself (e.g. `MEMORY_LIMIT_EXCEEDED` while buffering a chunk)
 -- must not leave a partial result in the cache, neither for a top-level query nor for a subquery.
