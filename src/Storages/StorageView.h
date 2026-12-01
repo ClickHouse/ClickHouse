@@ -5,9 +5,19 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
+#include <optional>
+
 
 namespace DB
 {
+
+/// Returns `true` if there is a `Nullable` column in `src_block` whose namesake in `dst_block` is not `Nullable`.
+bool changedNullabilityOneWay(const Block & src_block, const Block & dst_block);
+
+/// Returns `true` if the query contains, at any level of nesting, a `LEFT ARRAY JOIN` executed with `array_join_use_nulls`
+/// enabled. `context` is the context outside the query; the `SETTINGS` clauses of the query and of its subqueries are
+/// applied to it in their own scopes, clamped by the settings constraints, as the query tree builder applies them.
+bool hasLeftArrayJoinWithUseNulls(const IAST & ast, const ContextPtr & context);
 
 class StorageView final : public StorageWithCommonVirtualColumns
 {
