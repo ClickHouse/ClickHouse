@@ -435,7 +435,9 @@ public:
     bool requestOutputEachPartitionThroughSeparatePortForAggregation();
     bool requestOutputEachPartitionThroughSeparatePortForLimitBy();
     /// After per-partition reading was requested: give each partition its own port.
-    bool requestOnePartitionPerPort();
+    void requestOnePartitionPerPort();
+    /// Whether `requestOnePartitionPerPort` would apply, without applying it.
+    bool canOutputOnePartitionPerPort() const;
     void requestOutputEachPartitionThroughSeparatePortForDistinct();
     void requestOutputEachPartitionThroughSeparatePortForWindow();
     /// Whether `requestOutputEachPartitionThroughSeparatePortForWindow` would apply, without applying it.

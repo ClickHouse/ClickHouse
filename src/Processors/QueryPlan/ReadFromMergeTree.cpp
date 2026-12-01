@@ -5159,16 +5159,19 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     return output_each_partition_through_separate_port = true;
 }
 
-bool ReadFromMergeTree::requestOnePartitionPerPort()
+bool ReadFromMergeTree::canOutputOnePartitionPerPort() const
 {
     /// A STREAM read is not grouped by partition. The bound keeps fewer ports than twice the streams,
     /// counted as a read in order lowers them.
     const size_t num_streams = output_streams_limit ? output_streams_limit : requested_num_streams;
-    if (!output_each_partition_through_separate_port || query_info.isStream()
-        || countPartitions(getParts()) >= 2 * num_streams)
-        return false;
+    return output_each_partition_through_separate_port && !query_info.isStream()
+        && countPartitions(getParts()) < 2 * num_streams;
+}
 
-    return one_partition_per_port = true;
+void ReadFromMergeTree::requestOnePartitionPerPort()
+{
+    if (canOutputOnePartitionPerPort())
+        one_partition_per_port = true;
 }
 
 /// Like LIMIT BY, set building for `IN (subquery)` is lenient: the ordinary set fill merges all incoming

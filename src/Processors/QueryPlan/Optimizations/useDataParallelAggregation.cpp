@@ -283,8 +283,11 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
         {
             limit_by_step->skipStreamMerging();
-            if (partitionsHoldOneGroup(*dag, limit_by_step->getColumns(), *reading) && reading->requestOnePartitionPerPort())
+            if (reading->canOutputOnePartitionPerPort() && partitionsHoldOneGroup(*dag, limit_by_step->getColumns(), *reading))
+            {
+                reading->requestOnePartitionPerPort();
                 limit_by_step->oneGroupPerStream();
+            }
         }
     }
 }
