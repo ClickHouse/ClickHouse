@@ -305,13 +305,6 @@ void addDistinctValuesFromMetadata(
     }
 }
 
-void markDistinctValuesFromMetadata(const DataLakeReadEstimate & estimate, RelationStats & stats)
-{
-    for (const auto & column_name : estimate.distinct_values_from_metadata)
-        if (auto it = stats.column_stats.find(column_name); it != stats.column_stats.end())
-            it->second.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
-}
-
 }
 
 std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step, RelationStats input_stats)
@@ -731,7 +724,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 if (rows != 0)
                     floorReadWithRows(profile);
                 stats.column_stats = std::move(profile.column_stats);
-                markDistinctValuesFromMetadata(*estimate, stats);
                 coverage.recordIn(stats, rows);
             }
             /// Without conditions, the rows of the remaining files, imprecise with delete files, also when they leave 0 rows.
@@ -746,7 +738,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             floorReadWithRows(filtered);
             stats.estimated_rows = filtered.rows;
             stats.column_stats = std::move(filtered.column_stats);
-            markDistinctValuesFromMetadata(*estimate, stats);
             coverage.recordIn(stats, rows);
             return stats;
         }
