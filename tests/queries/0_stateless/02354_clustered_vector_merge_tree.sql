@@ -20,7 +20,7 @@ SET allow_experimental_clustered_vector_merge_tree = 1;
 
 SELECT 'Engine syntax';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ReplicatedClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_STORAGE }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ReplicatedClusteredVectorMergeTree('/clickhouse/tables/{database}/tab', 'r1', vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_STORAGE }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id UNIQUE KEY id SETTINGS enable_unique_key = 1; -- { serverError NOT_IMPLEMENTED }
 
 SELECT 'Invalid positional arguments';

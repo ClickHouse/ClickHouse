@@ -51,5 +51,5 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples (vec Array(Float32)) ENG
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.samples VALUES ([0, 0]), ([100, 100]);
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError TOO_MANY_TABLES }
-SELECT name FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String} ORDER BY name;
+SHOW TABLES FROM {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
