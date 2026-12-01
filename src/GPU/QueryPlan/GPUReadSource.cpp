@@ -6,7 +6,6 @@
 #include <GPU/GPUHostBatch.h>
 #include <GPU/GPUTypeMapping.h>
 #include <GPU/QueryPlan/GPUChunk.h>
-#include <GPU/QueryPlan/GPUReadPlan.h>
 #include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 
 #include <Interpreters/ProcessList.h>
@@ -181,7 +180,7 @@ private:
         std::unique_ptr<Reader> reader;
     };
 
-    /// The next block or end of a range of the parts, which the reader of the part reads, and the next part is opened while
+    /// The next block or end of a batch of the tasks, which the reader of a task reads, and the next task is opened while
     /// one is read, so that its first blocks are read in the background.
     std::optional<Reader::Piece> nextPiece()
     {
@@ -205,13 +204,11 @@ private:
 
     std::optional<OpenPart> openNextPart()
     {
-        const auto * piece = pool->take();
-        if (!piece)
+        const auto * task = pool->take();
+        if (!task)
             return {};
-        const IMergeTreeDataPart & part = *piece->part;
-        auto reader = std::make_unique<Reader>(
-            part, settings->columns, settings->reader_settings, batchRangesOf(part, piece->ranges, settings->batch_rows));
-        return OpenPart{.part = piece->part, .reader = std::move(reader)};
+        auto reader = std::make_unique<Reader>(*task->part, settings->columns, settings->reader_settings, task->ranges);
+        return OpenPart{.part = task->part, .reader = std::move(reader)};
     }
 
     void checkCancelled() const

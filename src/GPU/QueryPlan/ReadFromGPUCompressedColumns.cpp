@@ -3,7 +3,6 @@
 #if USE_GPU
 
 #include <GPU/GPUColumns.h>
-#include <GPU/QueryPlan/GPUReadPlan.h>
 #include <GPU/QueryPlan/GPUReadSource.h>
 
 #include <Core/Block.h>
@@ -13,7 +12,10 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/JSONBuilder.h>
+
+#include <cuda_runtime_api.h>
 
 #include <algorithm>
 
@@ -32,9 +34,86 @@ namespace
 /// column, and larger reads take fewer requests for the same bytes.
 constexpr size_t remote_read_buffer_bytes = 4UL << 20;
 
-size_t partsReadInRanges(const std::vector<ReadFromGPUCompressedColumns::PartToRead> & parts)
+using PartToRead = ReadFromGPUCompressedColumns::PartToRead;
+
+/// The batches of all readers take at most this share of the memory of the device. A reader holds about three batches
+/// there: one expanding, one waiting for a lane, one being grouped. 32 readers of 256 MiB of `GROUP BY l_shipmode` over S3
+/// ran out of the 24 GB of an A10G; of 128 MiB took 1.4 s, as long as of 64 MiB.
+constexpr size_t device_memory_share_of_batches = 8;
+
+/// cuDF takes at most this many rows in a column.
+constexpr size_t max_batch_rows = (1UL << 31) - 1;
+
+/// The batches of a task that a reader takes from the pool: it reads its streams on from one batch of a task to the next,
+/// while a task of one batch would start them, and their prefetches, anew at every batch.
+constexpr size_t batches_per_task = 4;
+
+size_t partsReadInRanges(const std::vector<PartToRead> & parts)
 {
     return std::ranges::count_if(parts, [](const auto & part) { return !part.ranges.empty(); });
+}
+
+/// The rows of a batch of at most `batch_bytes`, and fewer if the batches of all `readers` would take more than their share
+/// of the device. A `String` row takes its bytes and its size there, its bytes as many as an average row of the parts.
+size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings & read, size_t batch_bytes, size_t readers)
+{
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    GPU::checkCuda(cudaMemGetInfo(&free_bytes, &total_bytes), "Cannot get the memory of the device");
+    batch_bytes = std::min(batch_bytes, total_bytes / device_memory_share_of_batches / readers);
+
+    size_t rows = 0;
+    for (const auto & part : parts)
+        rows += part.part->rows_count;
+
+    double row_bytes = 0;
+    for (size_t i = 0; i < read.columns.size(); ++i)
+    {
+        if (read.column_types[i] != GPU::GPUElementType::String)
+        {
+            row_bytes += static_cast<double>(GPU::sizeOf(read.column_types[i]));
+            continue;
+        }
+        size_t bytes = 0;
+        for (const auto & part : parts)
+            bytes += part.part->getColumnSize(read.columns[i].name).data_uncompressed;
+        const double average = rows == 0 ? 0 : static_cast<double>(bytes) / static_cast<double>(rows);
+        row_bytes += std::max(average, 1.0 + sizeof(UInt64));
+    }
+
+    const double batch_rows = static_cast<double>(batch_bytes) / std::max(row_bytes, 1.0);
+    return std::clamp<size_t>(static_cast<size_t>(batch_rows), 1, max_batch_rows);
+}
+
+/// The ranges of the parts, or all their marks, cut into batches of at most `batch_rows` rows and at least a granule, so
+/// that every column of a batch starts and ends at a mark, and the batches into tasks of `batches_per_task`.
+std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t batch_rows)
+{
+    std::vector<PartToRead> tasks;
+    for (const auto & part : parts)
+    {
+        const auto & granularity = *part.part->index_granularity;
+        const MarkRanges whole = part.ranges.empty() ? MarkRanges{MarkRange(0, granularity.getMarksCountWithoutFinal())} : part.ranges;
+        MarkRanges batches;
+        for (const MarkRange & range : whole)
+        {
+            for (size_t begin = range.begin; begin < range.end;)
+            {
+                size_t end = begin + 1;
+                size_t rows = granularity.getMarkRows(begin);
+                while (end < range.end && rows + granularity.getMarkRows(end) <= batch_rows)
+                    rows += granularity.getMarkRows(end++);
+                batches.push_back(MarkRange(begin, end));
+                begin = end;
+            }
+        }
+        for (size_t i = 0; i < batches.size(); i += batches_per_task)
+        {
+            const auto end = batches.begin() + std::min(i + batches_per_task, batches.size());
+            tasks.push_back({.part = part.part, .ranges = MarkRanges(batches.begin() + i, end)});
+        }
+    }
+    return tasks;
 }
 
 }
@@ -55,6 +134,8 @@ ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
 {
     if (output_header->columns() == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no columns");
+    if (num_readers == 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no readers");
 }
 
 void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -72,11 +153,9 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
         read->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
-    GPUReadPlan plan = planGPURead(parts, read->columns, read->column_types, batch_bytes, num_readers);
-    read->batch_rows = plan.batch_rows;
-
-    const size_t num_sources = std::max<size_t>(1, std::min(plan.readers, plan.pieces.size()));
-    auto pool = std::make_shared<GPUReadPool>(std::move(plan.pieces));
+    std::vector<PartToRead> tasks = tasksOf(parts, batchRowsOf(parts, *read, batch_bytes, num_readers));
+    const size_t num_sources = std::max<size_t>(1, std::min(num_readers, tasks.size()));
+    auto pool = std::make_shared<GPUReadPool>(std::move(tasks));
     Pipes sources;
     sources.reserve(num_sources);
     for (size_t i = 0; i < num_sources; ++i)
