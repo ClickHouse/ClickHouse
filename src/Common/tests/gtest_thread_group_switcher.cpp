@@ -206,7 +206,7 @@ TEST(ThreadGroupSwitcher, RestoresFromCachedNameWhenCommUnavailable)
     {
         ThreadStatus ts;
         setThreadName(ThreadName::S3_COPY_POOL);
-        restoreThreadName(ThreadNamePair{.comm = "", .cached = ThreadName::TCP_HANDLER});
+        restoreThreadName(ThreadNamePair{.comm = std::nullopt, .cached = ThreadName::TCP_HANDLER});
         EXPECT_EQ(getThreadName(), ThreadName::TCP_HANDLER);
     });
     t.join();

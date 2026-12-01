@@ -4,7 +4,9 @@
 
 #include <pthread.h>
 
-#if defined(OS_DARWIN) || defined(OS_SUNOS) || defined(OS_WASM)
+#if defined(OS_DARWIN)
+#include <sys/proc_info.h>
+#elif defined(OS_SUNOS) || defined(OS_WASM)
 #elif defined(OS_FREEBSD)
 #include <pthread_np.h>
 #else
@@ -191,45 +193,51 @@ void setThreadName(ThreadName name)
     setThreadNameImpl(name, std::string(thread_name_view));
 }
 
-/// The OS-level name; empty where it cannot be read.
-static std::string getThreadComm()
+/// The OS-level name; nullopt where it cannot be read.
+static std::optional<std::string> getThreadComm()
 {
-    char comm[THREAD_NAME_SIZE] = {};
-
 #if defined(OS_DARWIN)
-    if (pthread_getname_np(pthread_self(), comm, THREAD_NAME_SIZE))
+    char comm[MAXTHREADNAMESIZE] = {};
+    if (pthread_getname_np(pthread_self(), comm, sizeof(comm)))
         throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_getname_np()");
+    return comm;
 #elif defined(OS_SUNOS)
     // Skip os-level thread name lookup on illumos, since we skip thread renames in setThreadName.
+    return std::nullopt;
 #elif defined(OS_WASM)
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
+    return std::nullopt;
 #elif defined(OS_FREEBSD)
 // TODO: make test. freebsd will have this function soon https://freshbsd.org/commit/freebsd/r337983
 //    if (pthread_get_name_np(pthread_self(), comm, THREAD_NAME_SIZE))
 //        throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_get_name_np()");
+    return std::nullopt;
 #else
+    char comm[THREAD_NAME_SIZE] = {};
     if (0 != prctl(PR_GET_NAME, comm, 0, 0, 0))
+    {
         if (errno != ENOSYS && errno != EPERM)    /// It's ok if the syscall is unsupported or not allowed in some environments.
             throw DB::ErrnoException(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with prctl(PR_GET_NAME)");
-#endif
-
+        return std::nullopt;
+    }
     return comm;
+#endif
 }
 
 std::optional<ThreadNamePair> saveThreadName()
 {
     ThreadNamePair snapshot{.comm = getThreadComm(), .cached = thread_name};
-    if (snapshot.comm.empty() && snapshot.cached == ThreadName::UNKNOWN)
+    if (!snapshot.comm && snapshot.cached == ThreadName::UNKNOWN)
         return std::nullopt;
     return snapshot;
 }
 
 void restoreThreadName(const ThreadNamePair & snapshot)
 {
-    if (snapshot.comm.empty())
-        setThreadName(snapshot.cached);
+    if (snapshot.comm)
+        setThreadNameImpl(snapshot.cached, *snapshot.comm);
     else
-        setThreadNameImpl(snapshot.cached, snapshot.comm);
+        setThreadName(snapshot.cached);
 }
 
 const ThreadName & getThreadNameRef()
@@ -243,7 +251,9 @@ ThreadName getThreadName()
     if (thread_name != ThreadName::UNKNOWN)
         return thread_name;
 
-    return parseThreadName(getThreadComm());
+    if (auto comm = getThreadComm())
+        return parseThreadName(*comm);
+    return ThreadName::UNKNOWN;
 }
 
 bool isThreadStackVMANamingUnsupported() noexcept

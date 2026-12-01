@@ -223,9 +223,9 @@ const ThreadName & getThreadNameRef();
 
 struct ThreadNamePair
 {
-    /// If cached == UNKNOWN, restore comm
-    std::string comm;
-    /// Otherwise ThreadName
+    /// The OS-level name, restored verbatim; nullopt where it cannot be read
+    std::optional<std::string> comm;
+    /// Restored otherwise
     ThreadName cached = ThreadName::UNKNOWN;
 };
 
