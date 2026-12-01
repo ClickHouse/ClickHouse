@@ -24,6 +24,8 @@
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
 
+#include <cuda_runtime_api.h>
+
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -83,13 +85,47 @@ GPU::GPUCodec codecOrThrow(UInt8 method, const String & column_name, const IMerg
 /// What cuDF takes as the rows of a column.
 constexpr size_t max_batch_rows = (1UL << 31) - 1;
 
-/// The rows of a batch of `batch_bytes`, a `String` counting as one byte per row.
-size_t batchRowsOf(const std::vector<GPU::GPUElementType> & column_types, size_t batch_bytes)
+/// The rows of a batch of `batch_bytes` on the device. A row of a `String` takes its bytes and its size there, as many as
+/// a row of the column takes in the parts on average, and those of the parts of no rows a byte and a size: counting it as
+/// one byte, a batch of `l_shipmode` of TPC-H took twelve times its share, and 32 readers ran out of the 24 GB of an A10G.
+size_t batchRowsOf(const SharedState & state, size_t batch_bytes)
 {
-    size_t row_bytes = 0;
-    for (const GPU::GPUElementType type : column_types)
-        row_bytes += type == GPU::GPUElementType::String ? 1 : GPU::sizeOf(type);
-    return std::clamp<size_t>(batch_bytes / std::max<size_t>(row_bytes, 1), 1, max_batch_rows);
+    size_t rows = 0;
+    for (const auto & part : state.parts)
+        rows += part.part->rows_count;
+
+    double row_bytes = 0;
+    for (size_t i = 0; i < state.read_columns.size(); ++i)
+    {
+        const GPU::GPUElementType type = state.column_types[i];
+        if (type != GPU::GPUElementType::String)
+        {
+            row_bytes += static_cast<double>(GPU::sizeOf(type));
+            continue;
+        }
+
+        size_t bytes = 0;
+        for (const auto & part : state.parts)
+            bytes += part.part->getColumnSize(state.read_columns[i].name).data_uncompressed;
+        row_bytes += rows == 0 ? 1.0 + sizeof(UInt64) : std::max(static_cast<double>(bytes) / static_cast<double>(rows), 1.0 + sizeof(UInt64));
+    }
+    return std::clamp<size_t>(static_cast<size_t>(static_cast<double>(batch_bytes) / std::max(row_bytes, 1.0)), 1, max_batch_rows);
+}
+
+/// Of the memory of the device, the share that the batches of all readers take at once at most. Each reader holds about a
+/// batch being expanded, one waiting for a lane and one being grouped, with their compressed bytes and the temporary
+/// memory of nvcomp: over cold TPC-H SF100 on S3 on an A10G, 32 readers of batches of 256 MiB of `GROUP BY l_shipmode`
+/// ran out of its 24 GB, and of 128 MiB took 1.4 s, as long as of 64 MiB.
+constexpr size_t device_memory_share_of_batches = 8;
+
+/// The bytes of a batch: `batch_bytes`, unless the batches of `num_readers` readers take more than their share of the
+/// memory of the device.
+size_t batchBytesFor(size_t batch_bytes, size_t num_readers)
+{
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    GPU::checkCuda(cudaMemGetInfo(&free_bytes, &total_bytes), "Cannot get the memory of the device");
+    return std::min(batch_bytes, total_bytes / device_memory_share_of_batches / std::max<size_t>(num_readers, 1));
 }
 
 /// The `ranges` of `part`, or all of its marks, cut into ranges of at most `batch_rows` rows, a granule at least: a batch
@@ -428,9 +464,9 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
         state->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
-    /// A large part is read in pieces, a reader each.
+    /// Of the parts whole, before a large one is read in pieces, a reader each.
+    state->batch_rows = batchRowsOf(*state, batchBytesFor(batch_bytes, state->num_readers));
     splitPartsAmongReaders(state->parts, 2 * state->num_readers);
-    state->batch_rows = batchRowsOf(state->column_types, batch_bytes);
 
     const size_t num_sources = std::max<size_t>(1, std::min(state->num_readers, state->parts.size()));
     Pipes sources;
