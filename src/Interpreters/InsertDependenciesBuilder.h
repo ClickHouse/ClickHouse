@@ -6,15 +6,17 @@
 #include <Interpreters/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <QueryPipeline/Chain.h>
+#include <Storages/IStorageWriteSession.h>
 #include <Storages/StorageSnapshot.h>
 
 #include <Common/Logger.h>
 
-#include <algorithm>
 #include <exception>
 #include <memory>
 #include <unordered_map>
 #include <vector>
+
+class InsertDependenciesSnapshot_TargetSharedByTwoViewsKeepsFirstSnapshot_Test;
 
 namespace DB
 {
@@ -37,6 +39,8 @@ class InsertDependenciesBuilder : public std::enable_shared_from_this<InsertDepe
 {
 private:
     friend class ViewErrorsRegistry;
+    /// White-box unit test: a node observed on several paths must keep its first metadata snapshot.
+    friend class ::InsertDependenciesSnapshot_TargetSharedByTwoViewsKeepsFirstSnapshot_Test;
 
     /// We cannot use std::set, because operator< is inconsistent with operator==
     /// for StorageId and StorageIDPrivate.
@@ -54,11 +58,11 @@ private:
         void pushBack(StorageIDMaybeEmpty id);
         void popBack();
 
-        [[maybe_unused]] bool empty() const { return path.empty(); }
-        const StorageIDMaybeEmpty & back() const { return path.back(); }
-        const StorageIDMaybeEmpty & current() const { return back(); }
-        StorageIDMaybeEmpty parent(size_t inheritance) const;
-        String debugInfo() const;
+        [[nodiscard]] [[maybe_unused]] bool empty() const { return path.empty(); }
+        [[nodiscard]] const StorageIDMaybeEmpty & back() const { return path.back(); }
+        [[nodiscard]] const StorageIDMaybeEmpty & current() const { return back(); }
+        [[nodiscard]] StorageIDMaybeEmpty parent(size_t inheritance) const;
+        [[nodiscard]] String debugInfo() const;
     };
 
     using MapIdManyId = std::unordered_map<
@@ -83,6 +87,11 @@ private:
         = std::unordered_map<StorageIDMaybeEmpty, SharedHeader, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
     using MapIdThreadGroup = std::
         unordered_map<StorageIDMaybeEmpty, ThreadGroupPtr, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+    using MapIdWriteSession = std::unordered_map<
+        StorageIDMaybeEmpty,
+        StorageWriteSessionPtr,
+        StorageID::DatabaseAndTableNameHash,
+        StorageID::DatabaseAndTableNameEqual>;
     using MapIdViewType = std::unordered_map<
         StorageIDMaybeEmpty,
         QueryViewsLogElement::ViewType,
@@ -125,29 +134,9 @@ public:
         return sink_stream_size;
     }
 
-    /// The squashing stages of this insert that hold blocks at the same time share the memory budget of
-    /// `capInsertBlockSizeBytesToMemoryLimit`. The budget is split in two halves when there are dependent
-    /// materialized views (otherwise the root takes all of it):
-    ///   - the head squash of the root (the target table or the inner table of the target view) takes
-    ///     one half. It is the squash that decides how large the source blocks are, and every dependent
-    ///     view processes every such block, so it is not split further by the number of views: that
-    ///     would multiply the per-block work of the views;
-    ///   - the squashes of the dependent views share the other half: for every view, the squash of the
-    ///     view query result inside `ExecutingInnerQueryFromViewTransform`, one per sink stream, since
-    ///     every sink chain runs its own copy of the view query, and the sink squash shared between the
-    ///     sink streams when `materialized_views_squash_parallel_inserts` is in effect.
-    /// Both are multiplied by `num_concurrent_copies`, the number of copies of this whole insert that
-    /// run at the same time (the nested `INSERT` of every branch of a forwarding storage like `Alias`).
-    size_t getNumSquashesSharingRootBudget() const
-    {
-        return (getNumDependentViews() ? 2 : 1) * num_concurrent_copies;
-    }
-
-    size_t getNumSquashesSharingViewsBudget() const
-    {
-        const size_t squashes_per_view = sink_stream_size + (squash_parallel_inserts ? 1 : 0);
-        return 2 * std::max<size_t>(1, getNumDependentViews() * squashes_per_view) * num_concurrent_copies;
-    }
+    /// The sink for the output of all the chains: commits the insert when they have finished, a table before its dependent views.
+    /// Call it after all the chains are created: it commits the sessions of their sinks.
+    ProcessorPtr createCommitSink(SharedHeader header) const;
 
     /// Whether a synchronous insert into `storage` would actually deduplicate blocks, i.e. some sink
     /// consults the deduplication block ids. For MergeTree-family engines this mirrors how
@@ -235,6 +224,22 @@ public:
     static bool dependentViewForwardsInsertToSeparateContext(
         const StoragePtr & storage, ContextPtr context, size_t depth = 0);
 
+    /// Whether inserting into `storage` can reach - through a dependent-view graph *hidden* behind an
+    /// `Alias` hop - a destination that requires a single stream for this input. Each `AliasSink` of a write
+    /// fan-out runs its own nested `INSERT` into the target, and keeping every nested `INSERT`
+    /// single-stream does not order the concurrent nested inserts against one another, so the outer
+    /// insert must stay single-stream itself. It fails closed (returns true) when a hop of the chain,
+    /// a dependent view or its target cannot be resolved, or the chain is too deep.
+    static bool forwardedInsertHidesSerialDestination(
+        const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
+
+    /// Whether a nested `INSERT` into `storage` can reach a destination that requires serial writes,
+    /// or ordered writes when `preserve_input_order` is true: `storage` itself, its dependent views, and the
+    /// tables reached through `Alias`, `MaterializedView` and proxy hops. Helper for
+    /// `forwardedInsertHidesSerialDestination`; fails closed like it.
+    static bool insertReachesSerialDestination(
+        const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
+
     size_t getViewProcessingNumThreads() const;
 
 
@@ -247,13 +252,10 @@ protected:
         bool skip_destination_table_,
         size_t max_insert_threads,
         ContextPtr context,
-        size_t num_concurrent_copies_ = 1);
+        bool preserve_input_order = true);
 
 private:
     bool isView(StorageIDMaybeEmpty id) const;
-
-    /// `dependent_views` has an entry for the root and one for every materialized view.
-    size_t getNumDependentViews() const { return dependent_views.empty() ? 0 : dependent_views.size() - 1; }
 
     std::pair<ContextPtr, ContextPtr> createSelectInsertContext(const DependencyPath & path);
     bool observePath(const DependencyPath & path);
@@ -266,6 +268,9 @@ private:
     Chain createSink(StorageIDMaybeEmpty view_id) const;
     Chain createSinkImpl(StorageIDMaybeEmpty view_id) const;
     Chain createPostSink(StorageIDMaybeEmpty view_id) const;
+
+    /// The session of the destination table (by `root_view`) or of the target of a view, begun on the first call.
+    StorageWriteSessionPtr getWriteSession(const StorageIDMaybeEmpty & view_id) const;
 
     Chain createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition) const;
 
@@ -282,8 +287,8 @@ private:
     bool async_insert = false;
     bool skip_destination_table = false;
     size_t sink_stream_size = 1;
-    /// See `getNumSquashesSharingRootBudget`.
-    size_t num_concurrent_copies = 1;
+    /// The sessions of the tables this insert has sinks for, see `getWriteSession`.
+    mutable MapIdWriteSession write_sessions;
 
     /// When the insertion is made into a materialized view, the root_view is the view itself and dependent_views contains its inner table.
     /// When the insertion is made into a regular table (it is init_table_id), the root_view is {} / StorageID::createEmpty() and dependent_views contains init_table_id.
@@ -305,7 +310,7 @@ private:
 
     using SquashingProcessorsMap = std::unordered_map<
         StorageIDMaybeEmpty,
-        std::vector<std::list<ProcessorPtr>::const_iterator>,
+        std::vector<Processors::const_iterator>,
         StorageID::DatabaseAndTableNameHash,
         StorageID::DatabaseAndTableNameEqual>;
 

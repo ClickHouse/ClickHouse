@@ -30,6 +30,29 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
+}
+
+namespace
+{
+
+/// PostgreSQL itself does not allow more than 6 dimensions (MAXDIM). The number comes from the remote server,
+/// and each dimension is one more level of `Array`, so refuse absurd values instead of building a type
+/// so deep that working with it exhausts the stack.
+constexpr Int64 MAX_POSTGRESQL_ARRAY_DIMENSIONS = 100;
+
+DataTypePtr wrapInArrays(DataTypePtr type, Int64 dimensions)
+{
+    if (dimensions < 1 || dimensions > MAX_POSTGRESQL_ARRAY_DIMENSIONS)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "PostgreSQL array has unsupported number of dimensions: {} (must be from 1 to {})",
+            dimensions, MAX_POSTGRESQL_ARRAY_DIMENSIONS);
+
+    for (Int64 i = 0; i < dimensions; ++i)
+        type = std::make_shared<DataTypeArray>(type);
+    return type;
+}
+
 }
 
 
@@ -213,8 +236,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         }
         else
         {
-            while (dimensions--)
-                res = std::make_shared<DataTypeArray>(res);
+            res = wrapInArrays(res, dimensions);
         }
     }
 
@@ -332,9 +354,7 @@ PostgreSQLTableStructure::ColumnsInfoPtr readNamesAndTypesList(
             int dimensions = result[0][1].as<int>();
 
             /// It is always 1d array if it is in recheck.
-            DataTypePtr type = assert_cast<const DataTypeArray *>(name_and_type.type.get())->getNestedType();
-            while (dimensions--)
-                type = std::make_shared<DataTypeArray>(type);
+            DataTypePtr type = wrapInArrays(assert_cast<const DataTypeArray *>(name_and_type.type.get())->getNestedType(), dimensions);
 
             columns[i] = NameAndTypePair(name_and_type.name, type);
         }
@@ -380,12 +400,13 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
     /// PostgreSQL). For PostgreSQL with the default search path the explicit part is `public`, and a
     /// ClickHouse server (which exposes its databases as schemas) lists just the connected database,
     /// so schema discovery and the data path always agree on the same relation.
+    /// `ns.nspname` must stay `name`, the element type of `current_schemas`: PostgreSQL < 14 `array_position` needs an exact match.
     const String relnamespace_expr = postgres_schema.empty()
         ? fmt::format(
             "(SELECT ns.oid FROM pg_namespace AS ns JOIN pg_class AS tbl ON tbl.relnamespace = ns.oid"
             " WHERE tbl.relname = {0} AND (ns.nspname = 'pg_catalog'"
-            " OR array_position(current_schemas(false), ns.nspname::text) > 0)"
-            " ORDER BY coalesce(array_position(current_schemas(false), ns.nspname::text), 0) LIMIT 1)",
+            " OR array_position(current_schemas(false), ns.nspname) > 0)"
+            " ORDER BY coalesce(array_position(current_schemas(false), ns.nspname), 0) LIMIT 1)",
             quoteStringPostgreSQL(postgres_table))
         : fmt::format("(SELECT oid FROM pg_namespace WHERE nspname = {})", quoteStringPostgreSQL(postgres_schema));
 
@@ -506,8 +527,9 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
                 "format_type(a.atttypid, a.atttypmod) AS data_type " /// data type
                 "FROM pg_index i "
                 "JOIN pg_attribute a ON a.attrelid = i.indrelid "
-                "AND a.attnum = ANY(i.indkey) "
-                "WHERE attrelid = (SELECT oid FROM pg_class WHERE {}) AND i.indisprimary", where);
+                "AND a.attnum = ANY(i.indkey[0:i.indnkeyatts - 1]) " /// key columns only, indkey also lists the INCLUDE columns
+                "WHERE attrelid = (SELECT oid FROM pg_class WHERE {}) AND i.indisprimary "
+                "ORDER BY array_position(i.indkey::int2[], a.attnum)", where); /// in the order of the index columns
 
         table.primary_key_columns
             = readNamesAndTypesList(tx, postgres_table_with_schema, postgres_table_for_messages, query, use_nulls, true);
@@ -528,12 +550,12 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
             "t.oid = ix.indrelid "
             "and i.oid = ix.indexrelid "
             "and a.attrelid = t.oid "
-            "and a.attnum = ANY(ix.indkey) "
+            "and a.attnum = ANY(ix.indkey[0:ix.indnkeyatts - 1]) " /// key columns only, as above
             "and t.relkind in ('r', 'p') " /// simple tables
             "and t.relname = {} " /// Connection is already done to a needed database, only table name is needed.
             "and t.relnamespace = {} "
             "and ix.indisreplident = 't' " /// index is is replica identity index
-            "ORDER BY a.attname", /// column name
+            "ORDER BY array_position(ix.indkey::int2[], a.attnum)", /// in the order of the index columns
             quoteStringPostgreSQL(postgres_table),
             /// The same schema the columns above were taken from - see the comment on `where`. Resolving the
             /// replica identity in a different schema than the physical columns would describe two relations.

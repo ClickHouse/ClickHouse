@@ -6,6 +6,7 @@
 #include <string_view>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
+#include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -46,6 +47,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/saturatedDuration.h>
@@ -134,7 +136,6 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
-    extern const ServerSettingsBool validate_tcp_client_information;
     extern const ServerSettingsBool interserver_tables_status_require_auth;
     extern const ServerSettingsBool process_query_plan_packet;
     extern const ServerSettingsUInt64 tcp_close_connection_after_queries_num;
@@ -148,6 +149,7 @@ namespace FailPoints
 extern const char parallel_replicas_delay_announcement[];
 extern const char parallel_replicas_reading_response_timeout[];
 extern const char tcp_handler_fail_connection_setup[];
+extern const char tcp_handler_pause_before_query_plan_deserialization[];
 }
 }
 
@@ -178,7 +180,6 @@ namespace DB::ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int CLIENT_HAS_CONNECTED_TO_WRONG_PORT;
-    extern const int CLIENT_INFO_DOES_NOT_MATCH;
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -193,6 +194,7 @@ namespace DB::ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int TCP_CONNECTION_LIMIT_REACHED;
     extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int QUERY_WAS_CANCELLED;
 
     // We have to distinguish the case when query is killed by `KILL QUERY` statement
     // and when it is killed by `Protocol::Client::Cancel` packet.
@@ -207,67 +209,6 @@ namespace DB::ErrorCodes
 
 namespace
 {
-// This function corrects the wrong client_name from the old client.
-// Old clients 28.7 and some intermediate versions of 28.7 were sending different ClientInfo.client_name
-// "ClickHouse client" was sent with the hello message.
-// "ClickHouse" or "ClickHouse " was sent with the query message.
-void correctQueryClientInfo(const ClientInfo & session_client_info, ClientInfo & client_info)
-{
-    if (VersionNumber(client_info.client_version_major, client_info.client_version_minor, client_info.client_version_patch)
-            <= VersionNumber(23, 8, 1)
-        && session_client_info.client_name == "ClickHouse client"
-        && (client_info.client_name == "ClickHouse" || client_info.client_name == "ClickHouse "))
-    {
-        client_info.client_name = "ClickHouse client";
-    }
-}
-
-void validateClientInfo(const ClientInfo & session_client_info, const ClientInfo & client_info)
-{
-    // Secondary query may contain different client_info.
-    // In the case of select from distributed table or 'select * from remote' from non-tcp handler. Server sends the initial client_info data.
-    //
-    // Example 1: curl -q -s --max-time 60 -sS "http://127.0.0.1:8123/?" -d "SELECT 1 FROM remote('127.0.0.1', system.one)"
-    // HTTP handler initiates TCP connection with remote 127.0.0.1 (session on remote 127.0.0.1 use TCP interface)
-    // HTTP handler sends client_info with HTTP interface and HTTP data by TCP protocol in Protocol::Client::Query message.
-    //
-    // Example 2: select * from <distributed_table>  --host shard_1 // distributed table has 2 shards: shard_1, shard_2
-    // shard_1 receives a message with 'ClickHouse client' client_name
-    // shard_1 initiates TCP connection with shard_2 with 'ClickHouse server' client_name.
-    // shard_1 sends 'ClickHouse client' client_name in Protocol::Client::Query message to shard_2.
-    if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
-        return;
-
-    if (session_client_info.interface != client_info.interface)
-    {
-        throw Exception(
-            DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-            "Client info's interface does not match: {} not equal to {}",
-            toString(session_client_info.interface),
-            toString(client_info.interface));
-    }
-
-    if (session_client_info.interface == ClientInfo::Interface::TCP)
-    {
-        if (session_client_info.client_name != client_info.client_name)
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's client_name does not match: {} not equal to {}",
-                session_client_info.client_name,
-                client_info.client_name);
-
-        // TCP handler got patch version 0 always for backward compatibility.
-        if (!session_client_info.clientVersionEquals(client_info, false))
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's version does not match: {} not equal to {}",
-                session_client_info.getVersionStr(),
-                client_info.getVersionStr());
-
-        // os_user, quota_key, client_trace_context can be different.
-    }
-}
-
 /// Reject a packet that cannot appear at this point of the protocol without reading its payload.
 /// `UNEXPECTED_PACKET_FROM_CLIENT` closes the connection, so the payload is never needed - and
 /// deserializing it would expose a large amount of code (data types, serializations and aggregate
@@ -331,6 +272,23 @@ Block convertColumnsToBLOBs(
         res.insert(std::move(column));
     }
     return res;
+}
+
+/// For a query that fails with the exception being handled, `cancel` rethrows the exception of the cancelled execution.
+/// `QUERY_WAS_CANCELLED` can be caused by this cancellation itself, so it must not replace the one being handled.
+template <typename Executor>
+void cancelExecutorOnException(Executor & executor, const LoggerPtr & log)
+{
+    try
+    {
+        executor.cancel();
+    }
+    catch (...)
+    {
+        if (getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED)
+            throw;
+        LOG_DEBUG(log, "Exception of the cancelled query execution: {}", getCurrentExceptionMessage(/* with_stacktrace */ false));
+    }
 }
 }
 
@@ -593,9 +551,7 @@ void TCPHandler::runImpl()
             /// If we need to shut down, or client disconnects.
             if (!tcp_server.isOpen() || in->isCanceled() || in->eof())
             {
-                LOG_TEST(log, "Closing connection (open: {}, in_canceled: {}, eof: {})",
-                    tcp_server.isOpen(), in->isCanceled(),
-                    !in->isCanceled() && in->eof());
+                LOG_TEST(log, "Closing connection (open: {}, in_canceled: {})", tcp_server.isOpen(), in->isCanceled());
                 return;
             }
         }
@@ -708,8 +664,7 @@ void TCPHandler::runImpl()
                 CurrentThread::attachInternalTextLogsQueue(query_state->logs_queue, client_logs_level);
             }
 
-            const auto send_profile_events = query_state->query_context->getSettingsRef()[Setting::send_profile_events];
-            if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_INCREMENTAL_PROFILE_EVENTS && send_profile_events)
+            if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_INCREMENTAL_PROFILE_EVENTS && shouldSendProfileEvents(*query_state))
             {
                 query_state->profile_queue = std::make_shared<InternalProfileEventsQueue>(std::numeric_limits<int>::max());
                 CurrentThread::attachInternalProfileEventsQueue(query_state->profile_queue);
@@ -797,24 +752,32 @@ void TCPHandler::runImpl()
                     if (context != query_state->query_context)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected context in InputBlocksReader");
 
-                    std::lock_guard lock(*callback_mutex);
-
-                    checkIfQueryCanceled(*query_state);
-
                     try
                     {
-                        if (receivePacketsExpectData(*query_state))
-                            return query_state->block_for_input;
+                        std::lock_guard lock(*callback_mutex);
 
-                        query_state->block_in.reset();
-                        query_state->maybe_compressed_in.reset();
-                        query_state->received_all_data_for_input = true;
-                        return {};
+                        checkIfQueryCanceled(*query_state);
+
+                        try
+                        {
+                            if (receivePacketsExpectData(*query_state))
+                                return query_state->block_for_input;
+
+                            query_state->block_in.reset();
+                            query_state->maybe_compressed_in.reset();
+                            query_state->received_all_data_for_input = true;
+                            return {};
+                        }
+                        catch (...)
+                        {
+                            query_state->stop_query = true;
+                            query_state->received_all_data_for_input = true;
+                            throw;
+                        }
                     }
                     catch (...)
                     {
-                        query_state->stop_query = true;
-                        query_state->received_all_data_for_input = true;
+                        killQueryIfStoppedByClient(*query_state);
                         throw;
                     }
                 });
@@ -830,25 +793,33 @@ void TCPHandler::runImpl()
                     Stopwatch watch;
                     CurrentMetrics::Increment callback_metric_increment(CurrentMetrics::ReadTaskRequestsSent);
 
-                    std::lock_guard lock(*callback_mutex);
-
-                    checkIfQueryCanceled(*query_state);
-
                     try
                     {
-                        sendReadTaskRequest();
+                        std::lock_guard lock(*callback_mutex);
 
-                        ProfileEvents::increment(ProfileEvents::ReadTaskRequestsSent);
+                        checkIfQueryCanceled(*query_state);
 
-                        auto res = receiveClusterFunctionReadTaskResponse(*query_state);
+                        try
+                        {
+                            sendReadTaskRequest();
 
-                        ProfileEvents::increment(ProfileEvents::ReadTaskRequestsSentElapsedMicroseconds, watch.elapsedMicroseconds());
+                            ProfileEvents::increment(ProfileEvents::ReadTaskRequestsSent);
 
-                        return res;
+                            auto res = receiveClusterFunctionReadTaskResponse(*query_state);
+
+                            ProfileEvents::increment(ProfileEvents::ReadTaskRequestsSentElapsedMicroseconds, watch.elapsedMicroseconds());
+
+                            return res;
+                        }
+                        catch (...)
+                        {
+                            query_state->stop_query = true;
+                            throw;
+                        }
                     }
                     catch (...)
                     {
-                        query_state->stop_query = true;
+                        killQueryIfStoppedByClient(*query_state);
                         throw;
                     }
                 });
@@ -862,51 +833,59 @@ void TCPHandler::runImpl()
                         /// Stands in for a follower that is still planning while the initiator gives up on it.
                         fiu_do_on(FailPoints::parallel_replicas_delay_announcement, { sleepForMilliseconds(3000); });
 
-                        std::lock_guard lock(*callback_mutex);
-
-                        /// A `Cancel` during the announcement exchange must stop this replica, not turn into
-                        /// "return what you have": there is no partial result to return before the ranges have
-                        /// even been handed out, and `processCancel` would otherwise return without setting
-                        /// `stop_query`, letting the announcement go out to an initiator that has already
-                        /// disconnected (`Broken pipe`). Secondary queries inherit
-                        /// `partial_result_on_first_cancel` from the initiator, so this has to be turned off
-                        /// explicitly, the same way `readTemporaryTables` does it.
-                        auto off_setting_guard = TurnOffBoolSettingTemporary(query_state->allow_partial_result_on_first_cancel);
-
-                        /// The initiator may have given up on this replica while it was planning, and it
-                        /// stops waiting for this announcement when it does. Look for the `Cancel` packet
-                        /// now rather than at the next interactive-delay tick, so the announcement is not
-                        /// written into a socket nobody reads.
-                        receivePacketsExpectCancel(*query_state, /* force= */ true);
-                        checkIfQueryCanceled(*query_state);
-
                         try
                         {
-                            const auto announcement_mode = announcement.mode;
-                            const bool wants_analyzed_ranges = announcement.wants_analyzed_ranges;
-                            sendMergeTreeAllRangesAnnouncement(*query_state, std::move(announcement));
-                            ProfileEvents::increment(ProfileEvents::MergeTreeAllRangesAnnouncementsSent);
-                            ProfileEvents::increment(
-                                ProfileEvents::MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds, watch.elapsedMicroseconds());
+                            std::lock_guard lock(*callback_mutex);
 
-                            /// Older initiators (protocol < ANNOUNCEMENT_RESPONSE) don't send a response.
-                            if (client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANNOUNCEMENT_RESPONSE)
-                                return std::nullopt;
+                            /// A `Cancel` during the announcement exchange must stop this replica, not turn into
+                            /// "return what you have": there is no partial result to return before the ranges have
+                            /// even been handed out, and `processCancel` would otherwise return without setting
+                            /// `stop_query`, letting the announcement go out to an initiator that has already
+                            /// disconnected (`Broken pipe`). Secondary queries inherit
+                            /// `partial_result_on_first_cancel` from the initiator, so this has to be turned off
+                            /// explicitly, the same way `readTemporaryTables` does it.
+                            auto off_setting_guard = TurnOffBoolSettingTemporary(query_state->allow_partial_result_on_first_cancel);
 
-                            /// In `Default` mode the initiator sends the response only when it was asked for the
-                            /// analyzed ranges (see `RemoteQueryExecutor::processMergeTreeInitialReadAnnouncement`),
-                            /// which an initiator older than this field cannot have been.
-                            /// Don't block on a packet that will never arrive.
-                            if (announcement_mode == CoordinationMode::Default
-                                && (!wants_analyzed_ranges
-                                    || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_REQUEST))
-                                return std::nullopt;
+                            /// The initiator may have given up on this replica while it was planning, and it
+                            /// stops waiting for this announcement when it does. Look for the `Cancel` packet
+                            /// now rather than at the next interactive-delay tick, so the announcement is not
+                            /// written into a socket nobody reads.
+                            receivePacketsExpectCancel(*query_state, /* force= */ true);
+                            checkIfQueryCanceled(*query_state);
 
-                            return receiveAllRangesAnnouncementResponse(*query_state);
+                            try
+                            {
+                                const auto announcement_mode = announcement.mode;
+                                const bool wants_analyzed_ranges = announcement.wants_analyzed_ranges;
+                                sendMergeTreeAllRangesAnnouncement(*query_state, std::move(announcement));
+                                ProfileEvents::increment(ProfileEvents::MergeTreeAllRangesAnnouncementsSent);
+                                ProfileEvents::increment(
+                                    ProfileEvents::MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds, watch.elapsedMicroseconds());
+
+                                /// Older initiators (protocol < ANNOUNCEMENT_RESPONSE) don't send a response.
+                                if (client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANNOUNCEMENT_RESPONSE)
+                                    return std::nullopt;
+
+                                /// In `Default` mode the initiator sends the response only when it was asked for the
+                                /// analyzed ranges (see `RemoteQueryExecutor::processMergeTreeInitialReadAnnouncement`),
+                                /// which an initiator older than this field cannot have been.
+                                /// Don't block on a packet that will never arrive.
+                                if (announcement_mode == CoordinationMode::Default
+                                    && (!wants_analyzed_ranges
+                                        || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_REQUEST))
+                                    return std::nullopt;
+
+                                return receiveAllRangesAnnouncementResponse(*query_state);
+                            }
+                            catch (...)
+                            {
+                                query_state->stop_query = true;
+                                throw;
+                            }
                         }
                         catch (...)
                         {
-                            query_state->stop_query = true;
+                            killQueryIfStoppedByClient(*query_state);
                             throw;
                         }
                     });
@@ -917,27 +896,35 @@ void TCPHandler::runImpl()
                         Stopwatch watch;
                         CurrentMetrics::Increment callback_metric_increment(CurrentMetrics::MergeTreeReadTaskRequestsSent);
 
-                        std::lock_guard lock(*callback_mutex);
-
-                        checkIfQueryCanceled(*query_state);
-
                         try
                         {
-                            sendMergeTreeReadTaskRequest(std::move(request));
+                            std::lock_guard lock(*callback_mutex);
 
-                            fiu_do_on(FailPoints::parallel_replicas_reading_response_timeout, {
-                                throw NetException(
-                                    ErrorCodes::SOCKET_TIMEOUT, "Simulated network error on the first attempt to get a task from the coordinator");
-                            });
+                            checkIfQueryCanceled(*query_state);
 
-                            ProfileEvents::increment(ProfileEvents::MergeTreeReadTaskRequestsSent);
-                            auto res = receivePartitionMergeTreeReadTaskResponse(*query_state);
-                            ProfileEvents::increment(ProfileEvents::MergeTreeReadTaskRequestsSentElapsedMicroseconds, watch.elapsedMicroseconds());
-                            return res;
+                            try
+                            {
+                                sendMergeTreeReadTaskRequest(std::move(request));
+
+                                fiu_do_on(FailPoints::parallel_replicas_reading_response_timeout, {
+                                    throw NetException(
+                                        ErrorCodes::SOCKET_TIMEOUT, "Simulated network error on the first attempt to get a task from the coordinator");
+                                });
+
+                                ProfileEvents::increment(ProfileEvents::MergeTreeReadTaskRequestsSent);
+                                auto res = receivePartitionMergeTreeReadTaskResponse(*query_state);
+                                ProfileEvents::increment(ProfileEvents::MergeTreeReadTaskRequestsSentElapsedMicroseconds, watch.elapsedMicroseconds());
+                                return res;
+                            }
+                            catch (...)
+                            {
+                                query_state->stop_query = true;
+                                throw;
+                            }
                         }
                         catch (...)
                         {
-                            query_state->stop_query = true;
+                            killQueryIfStoppedByClient(*query_state);
                             throw;
                         }
                     });
@@ -957,16 +944,24 @@ void TCPHandler::runImpl()
                 query_state->query_context->setInteractiveCancelCallback(
                     [this, &query_state]()
                     {
-                        std::lock_guard lock(*callback_mutex);
+                        try
+                        {
+                            std::lock_guard lock(*callback_mutex);
 
-                        if (!query_state->need_receive_data_for_input && !query_state->need_receive_data_for_insert)
-                            receivePacketsExpectCancel(*query_state);
+                            if (!query_state->need_receive_data_for_input && !query_state->need_receive_data_for_insert)
+                                receivePacketsExpectCancel(*query_state);
 
-                        if (query_state->stop_read_return_partial_result)
-                            return true;
+                            if (query_state->stop_read_return_partial_result)
+                                return true;
 
-                        sendInteractiveUpdates(*query_state);
-                        return false;
+                            sendInteractiveUpdates(*query_state);
+                            return false;
+                        }
+                        catch (...)
+                        {
+                            killQueryIfStoppedByClient(*query_state);
+                            throw;
+                        }
                     });
             }
 
@@ -991,11 +986,20 @@ void TCPHandler::runImpl()
                 query_state->need_receive_data_for_insert = true;
                 processInsertQuery(*query_state);
                 query_state->io.onFinish();
+
+                /// `onFinish` increments some profile events yet (e.g. `QueryTimeMicroseconds`), so send what is
+                /// left of them, for the initiator of a distributed query to charge them to its quotas over profile events.
+                std::lock_guard lock(*callback_mutex);
+                sendInsertProfileEvents(*query_state, /* final_report = */ true);
             }
             else if (query_state->io.pipeline.pulling())
             {
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
+
+                /// See the comment above.
+                std::lock_guard lock(*callback_mutex);
+                sendSelectProfileEvents(*query_state);
             }
             else if (query_state->io.pipeline.completed())
             {
@@ -1007,6 +1011,9 @@ void TCPHandler::runImpl()
                         !query_state->need_receive_data_for_input && callback)
                     {
                         executor.setCancelCallback(std::move(callback), interactive_delay / 1000);
+                        /// The callback sends `ProfileEvents` packets periodically, so the client accepts them
+                        /// at any moment, including right before an `Exception`.
+                        query_state->sending_interactive_updates = true;
                     }
 
                     executor.execute();
@@ -1188,6 +1195,21 @@ void TCPHandler::runImpl()
                 /// Try to send logs to client, but it could be risky too
                 /// Assume that we can't break output here
                 sendLogs(*query_state);
+
+                /// Flush the tail of the profile events accumulated since the last periodic report,
+                /// so that the initiator of a distributed query charges them to the quotas over
+                /// profile events even when this query fails. Only do it while streaming the result
+                /// of a `SELECT` or executing a completed pipeline (e.g. a secondary `INSERT SELECT` of
+                /// `parallel_distributed_insert_select`), where `ProfileEvents` packets are already sent
+                /// periodically, or for a secondary `INSERT` that has received all its data: its initiator (`RemoteInserter`)
+                /// is then waiting for the end of the query and accepts the final report, the same as
+                /// on the success path (`sendInsertProfileEvents` checks the query kind and the protocol
+                /// version). In other states the clients do not expect them before the `Exception`.
+                if (query_scope && (query_state->streaming_select_result || query_state->sending_interactive_updates))
+                    sendSelectProfileEvents(*query_state);
+                else if (query_scope && query_state->need_receive_data_for_insert && query_state->read_all_data
+                    && query_kind != ClientInfo::QueryKind::INITIAL_QUERY)
+                    sendInsertProfileEvents(*query_state, /* final_report = */ true);
             }
             catch (const Exception & e)
             {
@@ -1352,7 +1374,15 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state)
 {
     std::lock_guard lock(*callback_mutex);
-    return receivePacketsExpectData(state);
+    try
+    {
+        return receivePacketsExpectData(state);
+    }
+    catch (...)
+    {
+        state.stop_query = true;
+        throw;
+    }
 }
 
 bool TCPHandler::receivePacketsExpectData(QueryState & state)
@@ -1593,7 +1623,8 @@ void TCPHandler::processInsertQuery(QueryState & state)
         }
         catch (...)
         {
-            executor.cancel();
+            killQueryIfStoppedByClient(state);
+            cancelExecutorOnException(executor, log);
             throw;
         }
     };
@@ -1609,7 +1640,8 @@ void TCPHandler::processInsertQuery(QueryState & state)
         if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, state.query_context))
             async_insert_enabled |= table->areAsynchronousInsertsEnabled();
 
-    if (insert_queue && async_insert_enabled && !insert_query.select)
+    if (insert_queue && async_insert_enabled && !insert_query.select
+        && !AsynchronousInsertQueue::checkInsideTransaction(state.query_context))
     {
         auto result = processAsyncInsertQuery(state, *insert_queue);
         if (result.status == AsynchronousInsertQueue::PushResult::OK)
@@ -1643,7 +1675,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
                 std::lock_guard lock(*callback_mutex);
                 if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_PROGRESS_IN_ASYNC_INSERT)
                     sendProgress(state);
-                sendInsertProfileEvents(state);
+                sendInsertProfileEvents(state, /* final_report = */ true);
             }
             return;
         }
@@ -1666,7 +1698,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
     }
 
     std::lock_guard lock(*callback_mutex);
-    sendInsertProfileEvents(state);
+    sendInsertProfileEvents(state, /* final_report = */ true);
 }
 
 
@@ -1687,6 +1719,8 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
             out->sync();
         }
     }
+
+    state.streaming_select_result = true;
 
     /// INSERT ... RETURNING with the data sent by the client: the pipeline reads the data with `input` callbacks,
     /// and the result is sent while the client is still sending the data - the client reads it between sending the blocks.
@@ -1741,7 +1775,23 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
                     // Block might be empty in case of timeout, i.e. there is no data to process
                     if (!block.empty() && !state.io.null_format && !discard_query_data)
+                    {
+                        /// An older initiator cannot receive the number of rows of a block with no columns, so the
+                        /// rows of this part of the result would be lost there. Fail rather than return a wrong result.
+                        /// No data was sent yet, so an initiator with `skip_unavailable_shards_mode` set to
+                        /// `unavailable_or_exception_before_processing` skips this shard, which is what that mode asks for.
+                        if (block.columns() == 0 && client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
+                            throw Exception(
+                                ErrorCodes::NOT_IMPLEMENTED,
+                                "Cannot send {} rows that carry no columns: the client speaks protocol revision {}, "
+                                "and sending the number of rows of a block with no columns requires revision {}. "
+                                "Upgrade the server that initiates the query",
+                                block.rows(),
+                                client_tcp_protocol_version,
+                                DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
+
                         sendData(state, block);
+                    }
 
                     out->sync();
                 }
@@ -1749,7 +1799,8 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         }
         catch (...)
         {
-            executor.cancel();
+            killQueryIfStoppedByClient(state);
+            cancelExecutorOnException(executor, log);
             throw;
         }
 
@@ -1809,7 +1860,7 @@ void TCPHandler::processTablesStatusRequest()
             /// the hash validates below.
             request.read(*in, client_tcp_protocol_version);
 
-            String cluster_secret;
+            SecretString cluster_secret;
             try
             {
                 cluster_secret = server.context()->getCluster(cluster)->getSecret();
@@ -1828,8 +1879,7 @@ void TCPHandler::processTablesStatusRequest()
             /// `StringWithMemoryTracking` (as in `processQuery`) routes the digest/hash duplicate of
             /// the potentially large request through the throwing memory-tracker path.
             StringWithMemoryTracking data(salt);
-            if (nonce.has_value())
-                data += std::to_string(nonce.value());
+            data += std::to_string(nonce.value());
             data += cluster_secret;
             data += "TablesStatusRequest";
             data += request.getAuthDigest();
@@ -1987,9 +2037,21 @@ void TCPHandler::sendExtremes(QueryState & state, const Block & extremes)
 }
 
 
+bool TCPHandler::shouldSendProfileEvents(const QueryState & state) const
+{
+    /// The initiator of a distributed query charges the profile events reported by the remote servers to
+    /// the quotas over profile events of the initiating user, so a secondary query reports them regardless
+    /// of `send_profile_events`: the setting could be turned off by the `SETTINGS` clause of the query
+    /// (applied after the settings of the query packet), or by a constraint of the user on this server
+    /// (to which the settings of a secondary query are clamped), and bypass the limits.
+    return query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        || state.query_context->getSettingsRef()[Setting::send_profile_events];
+}
+
+
 void TCPHandler::sendProfileEvents(QueryState & state)
 {
-    if (!state.query_context->getSettingsRef()[Setting::send_profile_events])
+    if (!shouldSendProfileEvents(state))
         return;
 
     Stopwatch stopwatch;
@@ -2024,11 +2086,17 @@ void TCPHandler::sendSelectProfileEvents(QueryState & state)
 }
 
 
-void TCPHandler::sendInsertProfileEvents(QueryState & state)
+void TCPHandler::sendInsertProfileEvents(QueryState & state, bool final_report)
 {
     if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_INSERT)
         return;
-    if (query_kind != ClientInfo::QueryKind::INITIAL_QUERY)
+    /// The initiator of a distributed `INSERT` (`RemoteInserter`) does not read the packets of the remote
+    /// server while it sends the data, so the periodic reports could fill the socket buffers on both sides
+    /// and deadlock. But it waits for the end of the query after sending all the data, and charges the
+    /// final report to the quotas over profile events of the initiating user.
+    /// Older initiators do not expect even the final report and fail on it.
+    if (query_kind != ClientInfo::QueryKind::INITIAL_QUERY
+        && (!final_report || client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY_INSERT))
         return;
 
     sendProfileEvents(state);
@@ -2287,8 +2355,15 @@ void TCPHandler::receiveHello()
         }
 
         if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2)
-            LOG_WARNING(LogFrequencyLimiter(log, 10),
-                        "Using deprecated interserver protocol because the client is too old. Consider upgrading all nodes in cluster.");
+        {
+            auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED,
+                "Interserver mode is not supported for client protocol revision {}, the minimum is {}",
+                client_tcp_protocol_version, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
+            session = makeSession();
+            session->onAuthenticationFailure(/* user_name= */ std::nullopt, getClientAddressNoThrow(), exception);
+            throw exception; /// NOLINT
+        }
+
         processClusterNameAndSalt();
 
         /// Reject interserver mode unless the cluster has a `<secret>`; otherwise any client
@@ -2299,7 +2374,7 @@ void TCPHandler::receiveHello()
         /// the exception back to the unauthenticated peer (see the handshake catch block).
         try
         {
-            String cluster_secret;
+            SecretString cluster_secret;
             try
             {
                 cluster_secret = server.context()->getCluster(cluster)->getSecret();
@@ -2514,7 +2589,7 @@ void TCPHandler::sendHello()
             !session->sessionContext()->getSettingsRef()[Setting::apply_settings_from_server])
             Settings::writeEmpty(*out); // send empty list of setting changes
         else
-            session->sessionContext()->getSettingsRef().write(*out, SettingsWriteFormat::STRINGS_WITH_FLAGS);
+            session->sessionContext()->getSettingsRef().write(*out);
     }
 
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION)
@@ -2661,11 +2736,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
                 "Unexpected query kind in Query packet: {}",
                 static_cast<int>(client_info.query_kind));
 
-        correctQueryClientInfo(session->getClientInfo(), client_info);
-        const auto & config_ref = Context::getGlobalContextInstance()->getServerSettings();
-        if (config_ref[ServerSetting::validate_tcp_client_information])
-            validateClientInfo(session->getClientInfo(), client_info);
-
         /// An older peer can forward a server-initiated query whose context was never filled with
         /// a version, so `client_info.read` above overwrote the session seed with 0.0.0. Take the
         /// peer's version from the connection hello instead: otherwise the version-gated
@@ -2676,12 +2746,26 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     /// Per query settings are also passed via TCP.
     /// We need to check them before applying due to they can violate the settings constraints.
-    auto settings_format = (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
-        ? SettingsWriteFormat::STRINGS_WITH_FLAGS
-        : SettingsWriteFormat::BINARY;
-
     Settings passed_settings;
-    passed_settings.read(*in, settings_format);
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
+    {
+        passed_settings.read(*in);
+    }
+    else
+    {
+        /// Older clients serialize settings in a binary format, which is no longer supported.
+        /// They can still send queries without settings: an empty list is the same in both formats,
+        /// a single empty name (its length is 0) that marks the end of settings.
+        UInt64 first_setting_name_size = 0;
+        readVarUInt(first_setting_name_size, *in);
+        if (first_setting_name_size != 0)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Client with protocol revision {} sent settings in the binary format, which is no longer supported "
+                "(the minimum revision to pass settings is {}). Update the client",
+                client_tcp_protocol_version,
+                DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS);
+    }
 
     std::string received_extra_roles;
     // TODO: check if having `is_interserver_mode` doesn't break interoperability with the CH-client.
@@ -2729,7 +2813,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         client_info.interface = ClientInfo::Interface::TCP_INTERSERVER;
 #if USE_SSL
 
-        String cluster_secret;
+        SecretString cluster_secret;
         try
         {
             cluster_secret = server.context()->getCluster(cluster)->getSecret();
@@ -2748,7 +2832,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             throw exception; /// NOLINT
         }
 
-        if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2 && !nonce.has_value())
+        if (!nonce.has_value())
         {
             auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED, "Interserver authentication failed (no nonce)");
             session->onAuthenticationFailure(/* user_name= */ std::nullopt, getClientAddressNoThrow(), exception);
@@ -2761,9 +2845,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// would allocate through `allocNoThrow` and could push the server
         /// past `max_server_memory_usage` without throwing.
         StringWithMemoryTracking data(salt);
-        // For backward compatibility
-        if (nonce.has_value())
-            data += std::to_string(nonce.value());
+        data += std::to_string(nonce.value());
         data += cluster_secret;
         data += state->query;
         data += state->query_id;
@@ -2827,6 +2909,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         throw exception; /// NOLINT
 #endif
     }
+    /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
+    /// only a connection that uses the cluster secret is interserver.
+    else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
+        client_info.interface = ClientInfo::Interface::TCP;
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
@@ -2910,6 +2996,30 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     }
     state->query_context->applySettingsChanges(settings_changes);
 
+    /// The clamp above may drop or change a value that the initiator passed for a setting that chooses the
+    /// method of an aggregation key (see `markAggregationMethodSettingsChanged`). This server would then
+    /// number two-level buckets differently from the initiator, which merges the buckets of all servers by
+    /// their numbers. So it disables two-level aggregation, as for an initiator of an older revision (see
+    /// `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`): it sends single-level blocks,
+    /// and the initiator splits them into buckets with its own method. It keeps the value that its
+    /// constraints allow rather than the initiator's: any client may mark its query as secondary, so taking
+    /// the passed value would let a user get around its own constraints.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && aggregationMethodSettingsDifferFromInitiator(passed_settings, state->query_context->getSettingsRef()))
+    {
+        LOG_DEBUG(
+            log, "The settings constraints changed an aggregation method setting of the initiator, so two-level aggregation is disabled");
+        state->query_context->setSetting("group_by_two_level_threshold", Field(0));
+        state->query_context->setSetting("group_by_two_level_threshold_bytes", Field(0));
+    }
+
+    /// The clamp above drops a passed `group_by_overflow_mode` that is equal to the value of this server, so the
+    /// explicit mode of the user would look like a default (see `explicitGroupByOverflowModeIsLost`). Mark it as
+    /// changed again. The value stays the same, so this does not get around the constraints.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
+        state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins
     /// over a `database` setting that may have arrived with the passed settings; `setCurrentDatabase`
@@ -2961,6 +3071,8 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
         throwUnexpectedPacket(Protocol::Client::QueryPlan);
 
     const auto & context = state.query_context;
+
+    FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
@@ -3064,7 +3176,12 @@ bool TCPHandler::skipDataPacket(QueryState & state)
     else
         maybe_compressed_in = in;
 
-    NativeReader skip_block_in(*maybe_compressed_in, client_tcp_protocol_version, getNativeWireFormatSettings(state.query_context));
+    /// Skipped data is held to the same serialization kinds as data that `initBlockInput` reads.
+    NativeReader skip_block_in(
+        *maybe_compressed_in,
+        client_tcp_protocol_version,
+        getNativeWireFormatSettings(state.query_context),
+        ISerialization::KindSet{ISerialization::Kind::DEFAULT});
     bool has_rows = !skip_block_in.read().empty();
 
     state.at_packet_boundary = true;
@@ -3090,11 +3207,16 @@ void TCPHandler::initBlockInput(QueryState & state)
         else if (state.need_receive_data_for_input)
             header = state.input_header;
 
+        /// Only the default kind: senders materialize, and the consumers `assert_cast` columns to the declared type.
+        /// No peer is exempt: `query_kind` is declared by the client, and an initiator forwards client data to shards.
         state.block_in = std::make_unique<NativeReader>(
             *state.maybe_compressed_in,
             header,
             client_tcp_protocol_version,
-            getNativeWireFormatSettings(state.query_context));
+            getNativeWireFormatSettings(state.query_context),
+            /*block_missing_values_=*/ nullptr,
+            /*type_cache_=*/ nullptr,
+            ISerialization::KindSet{ISerialization::Kind::DEFAULT});
     }
 }
 
@@ -3201,6 +3323,21 @@ void TCPHandler::processCancel(QueryState & state)
     state.stop_query = true;
 
     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "Received 'Cancel' packet from the client, canceling the query.");
+}
+
+void TCPHandler::killQueryIfStoppedByClient(QueryState & state)
+{
+    {
+        std::lock_guard lock(*callback_mutex);
+        /// `out` is canceled when a write to the client fails.
+        if (!state.stop_query && !out->isCanceled())
+            return;
+    }
+
+    /// Cancelling the executor waits for its threads, and some code they run checks only the process list entry (e.g. `sleep`).
+    /// The client's exception is passed, so that it is the one the query fails with.
+    if (auto process_list_element = state.query_context->getProcessListElementSafe())
+        process_list_element->cancelQuery(CancelReason::CANCELLED_BY_USER, std::current_exception());
 }
 
 void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)

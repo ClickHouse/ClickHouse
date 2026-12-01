@@ -2,9 +2,12 @@
 
 #include <boost/range/join.hpp>
 
+#include <Columns/IColumn.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
 
@@ -207,6 +210,11 @@ void ExternalQueryBuilder::composeLoadAllQuery(WriteBuffer & out) const
 
 std::string ExternalQueryBuilder::composeUpdateQuery(const std::string & update_field, const std::string & time_point) const
 {
+    return composeUpdateQueryWithBound(update_field, "'" + time_point + "'");
+}
+
+std::string ExternalQueryBuilder::composeUpdateQueryWithBound(const std::string & update_field, const std::string & bound) const
+{
     WriteBufferFromOwnString out;
 
     if (query.empty())
@@ -218,7 +226,7 @@ std::string ExternalQueryBuilder::composeUpdateQuery(const std::string & update_
         else
             writeString(" WHERE ", out);
 
-        composeUpdateCondition(update_field, time_point, out);
+        composeUpdateCondition(update_field, bound, out);
 
         writeChar(';', out);
 
@@ -231,14 +239,14 @@ std::string ExternalQueryBuilder::composeUpdateQuery(const std::string & update_
     if (condition_position == std::string::npos)
     {
         writeString(" WHERE ", out);
-        composeUpdateCondition(update_field, time_point, out);
+        composeUpdateCondition(update_field, bound, out);
         writeString(";", out);
 
         return out.str();
     }
 
     WriteBufferFromOwnString condition_value_buffer;
-    composeUpdateCondition(update_field, time_point, condition_value_buffer);
+    composeUpdateCondition(update_field, bound, condition_value_buffer);
     const auto & condition_value = condition_value_buffer.str();
 
     auto query_copy = query;
@@ -422,7 +430,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
 }
 
 
-void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size_t row, WriteBuffer & out,
+void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out,
                                                size_t beg, size_t end) const
 {
     auto first = true;
@@ -438,13 +446,13 @@ void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size
         /// key_i=value_i
         writeQuoted(key_description.name, out);
         writeString("=", out);
-        key_description.type_serialization->serializeTextQuoted(*key_columns[i], row, out, format_settings);
+        writeKeyValue(i, *key_columns[i], row, method, out);
     }
 }
 
 
 void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows,
-                                               WriteBuffer & out, size_t beg, size_t end) const
+                                               LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const
 {
     composeKeyTupleDefinition(out, beg, end);
     writeString(" IN (", out);
@@ -456,7 +464,7 @@ void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, cons
             writeString(", ", out);
 
         first = false;
-        composeKeyTuple(key_columns, row, out, beg, end);
+        composeKeyTuple(key_columns, row, method, out, beg, end);
     }
 
     writeString(")", out);
@@ -484,7 +492,7 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
 }
 
 
-void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, WriteBuffer & out, size_t beg, size_t end) const
+void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const
 {
     writeString("(", out);
 
@@ -495,19 +503,28 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
             writeString(", ", out);
 
         first = false;
-        auto serialization = (*dict_struct.key)[i].type_serialization;
-        serialization->serializeTextQuoted(*key_columns[i], row, out, format_settings);
+        writeKeyValue(i, *key_columns[i], row, method, out);
     }
 
     writeString(")", out);
 }
 
-void ExternalQueryBuilder::composeUpdateCondition(const std::string & update_field, const std::string & time_point, WriteBuffer & out)
+void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & column, size_t row, LoadKeysMethod method, WriteBuffer & out) const
+{
+    const auto & key_description = (*dict_struct.key)[key_index];
+
+    /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
+    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(removeNullable(key_description.type)) && !column.isNullAt(row))
+        key_description.type_serialization->serializeText(column, row, out, format_settings);
+    else
+        key_description.type_serialization->serializeTextQuoted(column, row, out, format_settings);
+}
+
+void ExternalQueryBuilder::composeUpdateCondition(const std::string & update_field, const std::string & bound, WriteBuffer & out)
 {
     writeString(update_field, out);
-    writeString(" >= '", out);
-    writeString(time_point, out);
-    writeChar('\'', out);
+    writeString(" >= ", out);
+    writeString(bound, out);
 }
 
 void ExternalQueryBuilder::composeIdsCondition(const VectorWithMemoryTracking<UInt64> & ids, WriteBuffer & out) const
@@ -543,13 +560,13 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
             first = false;
 
             writeString("(", out);
-            composeKeyCondition(key_columns, row, out, 0, key_columns.size());
+            composeKeyCondition(key_columns, row, method, out, 0, key_columns.size());
             writeString(")", out);
         }
     }
     else if (method == IN_WITH_TUPLES)
     {
-        composeInWithTuples(key_columns, requested_rows, out, 0, key_columns.size());
+        composeInWithTuples(key_columns, requested_rows, method, out, 0, key_columns.size());
     }
     else /* if (method == CASSANDRA_SEPARATE_PARTITION_KEY) */
     {
@@ -560,11 +577,11 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
         /// for each partition key.
         /// `partition_key_prefix` is a number of columns from partition key.
         /// All `requested_rows` must have the same values of partition key.
-        composeKeyCondition(key_columns, requested_rows.at(0), out, 0, partition_key_prefix);
+        composeKeyCondition(key_columns, requested_rows.at(0), method, out, 0, partition_key_prefix);
         if (partition_key_prefix && partition_key_prefix < key_columns.size())
             writeString(" AND ", out);
         if (partition_key_prefix < key_columns.size())
-            composeInWithTuples(key_columns, requested_rows, out, partition_key_prefix, key_columns.size());
+            composeInWithTuples(key_columns, requested_rows, method, out, partition_key_prefix, key_columns.size());
     }
 
     if (!where.empty() && method != CASSANDRA_SEPARATE_PARTITION_KEY)
