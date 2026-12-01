@@ -12,7 +12,6 @@
 #include <roaring/roaring64map.hh>
 
 #include <limits>
-#include <string_view>
 
 namespace DB::ErrorCodes
 {
@@ -91,8 +90,7 @@ void checkIcebergDeletionVectorBlob(
     Int64 content_offset,
     Int64 content_size_in_bytes,
     const IcebergPathFromMetadata & data_file,
-    const IcebergPathFromMetadata & puffin_file,
-    const String & table_location)
+    const IcebergPathFromMetadata & puffin_file)
 {
     auto it = descriptors.blobs.find({content_offset, content_size_in_bytes});
     if (it == descriptors.blobs.end() || it->second.type != PUFFIN_DELETION_VECTOR_BLOB_TYPE)
@@ -105,36 +103,16 @@ void checkIcebergDeletionVectorBlob(
             content_size_in_bytes,
             puffin_file.serialize());
 
-    std::string_view referenced_data_file = it->second.referenced_data_file;
-    std::string_view data_path = data_file.serialize();
-    if (referenced_data_file == data_path)
-        return;
-
-    std::string_view location = table_location;
-    if (location.ends_with('/'))
-        location.remove_suffix(1);
-    auto is_below_location = [&](std::string_view path)
-    { return path.size() > location.size() + 1 && path.starts_with(location) && path[location.size()] == '/'; };
-
-    /// Relocating a table changes the paths up to its location, and a footer that was not rewritten keeps the old prefix,
-    /// so the path below the location must still match. A footer path below the current location must match exactly.
-    if (is_below_location(data_path) && !is_below_location(referenced_data_file))
-    {
-        std::string_view relative_path = data_path.substr(location.size() + 1);
-        if (referenced_data_file == relative_path
-            || (referenced_data_file.ends_with(relative_path)
-                && referenced_data_file[referenced_data_file.size() - relative_path.size() - 1] == '/'))
-            return;
-    }
-
-    throw Exception(
-        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Iceberg deletion vector of data file '{}' points at the blob at offset {} of Puffin file '{}', "
-        "whose `referenced-data-file` is '{}'",
-        data_file.serialize(),
-        content_offset,
-        puffin_file.serialize(),
-        referenced_data_file);
+    const String & referenced_data_file = it->second.referenced_data_file;
+    if (referenced_data_file != data_file.serialize())
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg deletion vector of data file '{}' points at the blob at offset {} of Puffin file '{}', "
+            "whose `referenced-data-file` is '{}'",
+            data_file.serialize(),
+            content_offset,
+            puffin_file.serialize(),
+            referenced_data_file);
 }
 
 }

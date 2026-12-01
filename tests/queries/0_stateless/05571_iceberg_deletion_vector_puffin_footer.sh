@@ -35,10 +35,14 @@ cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 echo 'legacy_bare_deletion_vector'
 $CLICKHOUSE_LOCAL -q "SELECT id, source FROM icebergLocal('data/persistent/legacy_bare_deletion_vector/warehouse/default/legacy_bare_deletion_vector') ORDER BY id"
 
-# The table was relocated without rewriting the Puffin footer, which keeps the old path of the data file.
+# The test kit rewrote the paths in the metadata but not in the Puffin footer, which keeps the path the data file was
+# written at.
 cd "$CUR_DIR/data_iceberg/tileverse" || exit 1
 echo 'deletion-vectors'
-$CLICKHOUSE_LOCAL -q "SELECT count(), sum(id) FROM icebergLocal('iceberg-deletes/deletion-vectors')"
+expect_violation "SELECT count(), sum(id) FROM icebergLocal('iceberg-deletes/deletion-vectors')"
+
+tmpdir=$(realpath "$(mktemp -d "${CLICKHOUSE_TMP}/05571.XXXXXX")")
+trap 'rm -rf "$tmpdir"' EXIT
 
 cd "$CUR_DIR/data_iceberg/dv_puffin_footer" || exit 1
 
@@ -51,6 +55,23 @@ expect_violation "SELECT fruit, count FROM icebergLocal('same_name_swapped') ORD
 echo 'nested_suffix'
 $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('nested_suffix') ORDER BY ALL" 2>&1 | grep -c "data file 'nested_suffix/data/a/data.parquet' points at the blob at offset 46 .*referenced-data-file. is 'nested_suffix/data/b/data/a/data.parquet'"
 
+# The same table with the footer path of the vector of `data/b/data/a/data.parquet` under another root, which ends
+# with the path of `data/a/data.parquet` below the table location.
+echo 'nested_suffix_other_root'
+mkdir -p "$tmpdir/other_root"
+cp -r nested_suffix "$tmpdir/other_root/"
+python3 - "$tmpdir"/other_root/nested_suffix/data/*.puffin <<'PY'
+import json, struct, sys
+data = open(sys.argv[1], "rb").read()
+start = len(data) - 12 - struct.unpack("<i", data[-12:-8])[0]
+footer = json.loads(data[start:-12])
+blob = footer["blobs"][1]["properties"]
+blob["referenced-data-file"] = "oldroot/" + blob["referenced-data-file"]
+payload = json.dumps(footer).encode()
+open(sys.argv[1], "wb").write(data[:start] + payload + struct.pack("<i", len(payload)) + data[-8:])
+PY
+(cd "$tmpdir/other_root" && expect_violation "SELECT fruit, count FROM icebergLocal('nested_suffix') ORDER BY ALL")
+
 # A blob of another type in the same Puffin file is ignored.
 echo 'mixed_blobs'
 $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('mixed_blobs') ORDER BY ALL"
@@ -61,8 +82,6 @@ $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('duplicate_range') O
 # Iceberg writers put all vectors of one write into one Puffin file, so its footer can exceed the 16 MiB limit of the
 # `Puffin` format. The table is `iceberg_v3_deletion_vector` with a 17 MiB property added to its Puffin footer.
 echo 'large_footer'
-tmpdir=$(realpath "$(mktemp -d "${CLICKHOUSE_TMP}/05571.XXXXXX")")
-trap 'rm -rf "$tmpdir"' EXIT
 mkdir -p "$tmpdir/$T"
 cp -r "$CUR_DIR/data_iceberg/sirius/$T/iceberg_v3_deletion_vector" "$tmpdir/$T/"
 python3 - "$tmpdir/$T"/iceberg_v3_deletion_vector/data/*.puffin <<'PY'

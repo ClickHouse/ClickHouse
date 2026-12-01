@@ -10,13 +10,15 @@ legacy_bare_deletion_vector
 1	legacy
 3	legacy
 deletion-vectors
-90	4473
+ICEBERG_SPECIFICATION_VIOLATION
 unknown_range
 ICEBERG_SPECIFICATION_VIOLATION
 same_name_swapped
 ICEBERG_SPECIFICATION_VIOLATION
 nested_suffix
 1
+nested_suffix_other_root
+ICEBERG_SPECIFICATION_VIOLATION
 mixed_blobs
 apple	1
 cherry	3

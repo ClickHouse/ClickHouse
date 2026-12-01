@@ -43,14 +43,13 @@ struct PuffinBlobDescriptors
 std::shared_ptr<const PuffinBlobDescriptors> readPuffinBlobDescriptors(
     const String & file_path, const ObjectStoragePtr & object_storage, ContextPtr context, LoggerPtr log);
 
-/// Throws ICEBERG_SPECIFICATION_VIOLATION unless the footer has a deletion vector blob at exactly this range that
-/// belongs to `data_file`.
+/// Throws ICEBERG_SPECIFICATION_VIOLATION unless the footer has a deletion vector blob at exactly this range whose
+/// `referenced-data-file` is the path of `data_file`.
 void checkIcebergDeletionVectorBlob(
     const PuffinBlobDescriptors & descriptors,
     Int64 content_offset,
     Int64 content_size_in_bytes,
     const IcebergPathFromMetadata & data_file,
-    const IcebergPathFromMetadata & puffin_file,
-    const String & table_location);
+    const IcebergPathFromMetadata & puffin_file);
 
 }
