@@ -1,5 +1,5 @@
 -- A key with many rows on one side of an `ALL` `full_sorting_merge` join and few on the other: the rows of the large
--- side are joined and released block by block instead of all being kept until the key ends.
+-- side are joined and released in batches instead of all being kept until the key ends.
 
 SET join_algorithm = 'full_sorting_merge';
 SET max_block_size = 8192;
@@ -45,6 +45,36 @@ SELECT max(blockSize()), count() FROM fsm_keys AS k ALL INNER JOIN (SELECT k, i 
 
 DROP TABLE fsm_hot;
 DROP TABLE fsm_keys;
+
+-- One wide row of the key on the side read in batches, the other side complete first: the copies of the wide row are
+-- spread over the output blocks, not returned in one.
+DROP TABLE IF EXISTS fsm_sparse;
+DROP TABLE IF EXISTS fsm_wide;
+CREATE TABLE fsm_sparse (k UInt64, i UInt64) ENGINE = MergeTree ORDER BY (k, i)
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+CREATE TABLE fsm_wide (k UInt64, i UInt64, payload String) ENGINE = MergeTree ORDER BY (k, i)
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+INSERT INTO fsm_sparse SELECT 1, number FROM numbers(32768);
+INSERT INTO fsm_wide SELECT 1, number, repeat('x', if(number = 512, 262144, 1)) FROM numbers(1024);
+SELECT count(), sum(length(w.payload)) FROM (SELECT k, i FROM fsm_sparse WHERE i % 256 = 0) AS s
+ALL INNER JOIN (SELECT k, i, payload FROM fsm_wide WHERE i <= 512 OR i >= 768) AS w ON s.k = w.k
+SETTINGS max_block_size = 256, max_memory_usage = 25000000;
+-- The wide row alone in the last batch: the output blocks are limited by bytes too.
+SELECT count(), sum(length(w.payload)) FROM (SELECT k, i FROM fsm_sparse WHERE i % 256 = 0) AS s
+ALL INNER JOIN (SELECT k, i, payload FROM fsm_wide WHERE i <= 512) AS w ON s.k = w.k
+SETTINGS max_block_size = 256, max_joined_block_size_bytes = '1Mi', max_memory_usage = 25000000;
+
+-- Many wide rows of the key on the side read in batches, one per block: the batches are limited by bytes too.
+DROP TABLE IF EXISTS fsm_wide_many;
+CREATE TABLE fsm_wide_many (k UInt64, i UInt64, payload String) ENGINE = MergeTree ORDER BY (k, i)
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+INSERT INTO fsm_wide_many SELECT 1, number, repeat('x', if(number % 256 = 0, 131072, 1)) FROM numbers(65536);
+SELECT count(), sum(length(w.payload)) FROM (SELECT k, i FROM fsm_sparse WHERE i = 0) AS s
+ALL INNER JOIN (SELECT k, i, payload FROM fsm_wide_many WHERE i % 256 = 0) AS w ON s.k = w.k
+SETTINGS max_block_size = 256, max_joined_block_size_bytes = '1Mi', max_memory_usage = 25000000;
+DROP TABLE fsm_sparse;
+DROP TABLE fsm_wide;
+DROP TABLE fsm_wide_many;
 
 DROP TABLE IF EXISTS fsm_l;
 DROP TABLE IF EXISTS fsm_r;

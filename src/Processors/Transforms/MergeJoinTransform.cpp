@@ -572,8 +572,7 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     if (smj_ptr)
         null_direction_hint = smj_ptr->getNullDirection();
 
-    min_block_rows = join_ptr->getTableJoin().minJoinedBlockRows();
-    min_block_bytes = join_ptr->getTableJoin().minJoinedBlockBytes();
+    max_block_bytes = join_ptr->getTableJoin().maxJoinedBlockBytes();
 
     if (strictness == JoinStrictness::Asof)
         setAsofInequality(join_ptr->getTableJoin().getAsofInequality());
@@ -817,29 +816,38 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
         if (!state.complete[0] && !state.complete[1])
             return Status(state.numRows(0) <= state.numRows(1) ? 0 : 1);
 
+        size_t other = state.complete[0] ? 1 : 0;
+        bool batch_full = (max_block_size && state.numRows(other) >= max_block_size)
+            || (max_block_bytes && state.numBytes(other) >= max_block_bytes);
+        if (!state.complete[other] && !batch_full)
+            return Status(other);
+
         if (state.empty())
         {
-            if (!state.complete[0] || !state.complete[1])
-                return Status(state.complete[0] ? 1 : 0);
-
-            Chunk result = state.takeOutput();
             all_join_state.reset();
-            if (!result.hasRows())
-                return {};
-            return Status(std::move(result));
+            return {};
         }
 
         stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
         state.emitting = true;
     }
 
-    if (state.output.empty())
-        state.output = getEmptyResultColumns();
-    MutableColumns & result_cols = state.output;
-    size_t & total_rows = state.output_rows;
+    MutableColumns result_cols = getEmptyResultColumns();
 
+    size_t fixed_row_bytes = 0;
+    VectorWithMemoryTracking<const IColumn *> variable_size_cols;
+    for (const auto & col : result_cols)
+    {
+        if (col->valuesHaveFixedSize())
+            fixed_row_bytes += col->sizeOfValueIfFixed();
+        else
+            variable_size_cols.push_back(col.get());
+    }
+
+    size_t total_rows = 0;
+    size_t total_bytes = 0;
     bool product_done = false;
-    while (!max_block_size || total_rows < max_block_size)
+    while ((!max_block_size || total_rows < max_block_size) && (!max_block_bytes || total_bytes < max_block_bytes))
     {
         const auto & left_range = state.getLeft();
         const auto & right_range = state.getRight();
@@ -853,6 +861,14 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
         /// And replicate current right column
         for (const auto & col : right_range.chunk.getColumns())
             result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+
+        if (max_block_bytes)
+        {
+            total_bytes = total_rows * fixed_row_bytes;
+            for (const auto * col : variable_size_cols)
+                total_bytes += col->byteSize();
+        }
+
         if (!state.next())
         {
             product_done = true;
@@ -860,26 +876,17 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
         }
     }
 
-    bool group_done = state.complete[0] && state.complete[1];
-    if (product_done && !group_done)
+    if (product_done && state.complete[0] && state.complete[1])
+    {
+        all_join_state.reset();
+    }
+    else if (product_done)
     {
         state.dropIncompleteSide();
         state.emitting = false;
-
-        size_t total_bytes = 0;
-        for (const auto & col : result_cols)
-            total_bytes += col->byteSize();
-        bool below_min = (min_block_rows || min_block_bytes)
-            && (!min_block_rows || total_rows < min_block_rows)
-            && (!min_block_bytes || total_bytes < min_block_bytes);
-        if (below_min && (!max_block_size || total_rows < max_block_size))
-            return Status(state.complete[0] ? 1 : 0);
     }
 
-    Chunk result = state.takeOutput();
-    if (product_done && group_done)
-        all_join_state.reset();
-    return Status(std::move(result));
+    return Status(Chunk(std::move(result_cols), total_rows));
 }
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinState()
