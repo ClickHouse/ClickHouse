@@ -17,6 +17,7 @@
 #include <Common/typeid_cast.h>
 #include <fmt/format.h>
 
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 
@@ -1107,6 +1108,14 @@ MergeTreeSetIndex::MergeTreeSetIndex(
     /// thread-local storage could pin arbitrarily large buffers after the query ends.
     cache_ranges = std::all_of(ordered_set.begin(), ordered_set.end(),
         [](const ColumnPtr & column) { return column->valuesHaveFixedSize(); });
+    has_null_element = std::ranges::any_of(ordered_set, [](const ColumnPtr & column)
+    {
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
+            return !memoryIsZero(nullable->getNullMapData().data(), 0, nullable->size());
+        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
+            return low_cardinality->containsNull();
+        return false;
+    });
 }
 
 MergeTreeSetIndex::FieldValueRanges & MergeTreeSetIndex::getFieldValueRangesBuffer(FieldValueRanges & scratch) const

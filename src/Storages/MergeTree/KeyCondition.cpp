@@ -4589,6 +4589,8 @@ public:
 
     String getName() const override { return func->getName(); }
 
+    const FunctionBasePtr & getFunction() const { return func; }
+
     const DataTypes & getArgumentTypes() const override { return func->getArgumentTypes(); }
 
     const DataTypePtr & getResultType() const override { return func->getResultType(); }
@@ -8302,6 +8304,31 @@ bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
     }
 }
 
+/// Whether `func` maps a NULL argument to NULL; false when that is not known.
+bool functionPropagatesNull(const IFunctionBase & func)
+{
+    const IFunctionBase * base = &func;
+    if (const auto * with_const_arg = typeid_cast<const FunctionWithOptionalConstArg *>(base))
+        base = with_const_arg->getFunction().get();
+
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(base))
+        return adaptor->getFunction()->isNullPropagating(base->getResultType());
+
+    return isNullTransparentIdentityCast(*base);
+}
+
+bool chainPropagatesNull(const std::vector<FunctionBasePtr> & chain)
+{
+    return std::ranges::all_of(chain, [](const FunctionBasePtr & func) { return functionPropagatesNull(*func); });
+}
+
+KeyCondition::NullState getNullState(const KeyCondition::NullStates * null_states, size_t key_column)
+{
+    if (!null_states || key_column >= null_states->size())
+        return KeyCondition::NullState::NoNulls;
+    return (*null_states)[key_column];
+}
+
 }
 
 /// `WHERE` rejects a row whose comparison is NULL, so a NULL key value satisfies neither a comparison
@@ -8314,7 +8341,8 @@ bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
 /// "neither true nor false" at row level. `IS NULL` and `IS NOT NULL` are excluded: they answer true or false for a NULL as well, so
 /// the algebra describes them exactly. Only `can_be_false` is affected; `can_be_true`, and with it
 /// every pruning decision, is left alone.
-bool KeyCondition::mayReadNullKeyValue(const Hyperrectangle & hyperrectangle, const DataTypes & key_types) const
+bool KeyCondition::mayReadNullKeyValue(
+    const Hyperrectangle & hyperrectangle, const DataTypes & key_types, const NullStates * null_states) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
@@ -8322,7 +8350,9 @@ bool KeyCondition::mayReadNullKeyValue(const Hyperrectangle & hyperrectangle, co
             continue;
 
         for (size_t key_column : element.key_columns)
-            if (key_column < hyperrectangle.size() && rangeOfKeyColumnMayHoldNull(element, hyperrectangle[key_column], key_types, key_column))
+            if (key_column < hyperrectangle.size()
+                && (getNullState(null_states, key_column) != NullState::NoNulls
+                    || rangeOfKeyColumnMayHoldNull(element, hyperrectangle[key_column], key_types, key_column)))
                 return true;
     }
 
@@ -8411,9 +8441,12 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const Hyperrectangle & hyperrectangle,
     const DataTypes & data_types,
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
-    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
+    const NullStates * null_states) const
 {
     absl::InlinedVector<BoolMask, 16> rpn_stack;
+
+    const auto column_has_nulls = [&](size_t key_column) { return getNullState(null_states, key_column) != NullState::NoNulls; };
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -8442,6 +8475,13 @@ BoolMask KeyCondition::checkInHyperrectangle(
             return false;
         }
 
+        if ((element.function == RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE || element.function == RPNElement::FUNCTION_POINT_IN_POLYGON)
+            && std::ranges::any_of(element.key_columns, column_has_nulls))
+        {
+            rpn_stack.emplace_back(true, true);
+            return false;
+        }
+
         if (element.function == RPNElement::FUNCTION_IN_RANGE
             || element.function == RPNElement::FUNCTION_NOT_IN_RANGE)
         {
@@ -8450,6 +8490,24 @@ BoolMask KeyCondition::checkInHyperrectangle(
             {
                 rpn_stack.emplace_back(true, true);
                 return false;
+            }
+
+            /// A NULL row does not satisfy a comparison (`NULL = 1` is NULL, `NULL <=> 1` is false), so it only adds
+            /// `can_be_false`. A negated atom, or a chain that turns NULL into a value, claims nothing.
+            const NullState null_state = getNullState(null_states, key_column);
+            if (null_state != NullState::NoNulls)
+            {
+                if (element.function == RPNElement::FUNCTION_NOT_IN_RANGE || !chainPropagatesNull(element.monotonic_functions_chain))
+                {
+                    rpn_stack.emplace_back(true, true);
+                    return false;
+                }
+
+                if (null_state == NullState::AllNulls)
+                {
+                    rpn_stack.emplace_back(false, true);
+                    return true;
+                }
             }
 
             /// Avoid copying Range when there is no monotonic function chain (the common case).
@@ -8535,7 +8593,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
             /// `not match(...)` set `can_be_true = false`, causing us to skip the granule, which would be incorrect.
             /// Therefore, we must set `can_be_false = true` to be safe.
             /// Additionally, when `KeyCondition::isRelaxed()` is true, the caller should ignore `can_be_false` anyway.
-            if (element.relaxed)
+            if (element.relaxed || null_state == NullState::SomeNulls)
                 rpn_stack.back().can_be_false = true;
 
             if (element.function == RPNElement::FUNCTION_NOT_IN_RANGE)
@@ -8756,13 +8814,17 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 return false;
             }
 
-            const Range * key_range = &hyperrectangle[key_column];
-
-            /// No need to apply monotonic functions as nulls are kept.
-            bool intersects = element.range.intersectsRange(*key_range);
-            bool contains = element.range.containsRange(*key_range);
-
-            rpn_stack.emplace_back(intersects, !contains);
+            /// The mask of `IS NOT NULL`. No need to apply monotonic functions as nulls are kept.
+            if (null_states)
+            {
+                const NullState null_state = getNullState(null_states, key_column);
+                rpn_stack.emplace_back(null_state != NullState::AllNulls, null_state != NullState::NoNulls);
+            }
+            else
+            {
+                const Range & key_range = hyperrectangle[key_column];
+                rpn_stack.emplace_back(element.range.intersectsRange(key_range), !element.range.containsRange(key_range));
+            }
 
             if (element.relaxed)
                 rpn_stack.back().can_be_false = true;
@@ -8776,6 +8838,36 @@ BoolMask KeyCondition::checkInHyperrectangle(
         {
             if (!element.set_index)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Set for IN is not created yet");
+
+            /// As for a range atom; a set holding NULL can also match a NULL row (`transform_null_in`, `nullIn`, `has`).
+            bool set_reads_nulls = false;
+            if (null_states)
+            {
+                bool set_reads_only_nulls = false;
+                bool chains_propagate_null = true;
+                for (const auto & mapping : element.set_index->getIndexesMapping())
+                {
+                    const NullState null_state = getNullState(null_states, mapping.key_index);
+                    set_reads_nulls |= null_state != NullState::NoNulls;
+                    set_reads_only_nulls |= null_state == NullState::AllNulls;
+                    chains_propagate_null &= chainPropagatesNull(mapping.functions);
+                }
+
+                if (set_reads_nulls)
+                {
+                    if (element.function == RPNElement::FUNCTION_NOT_IN_SET || element.set_index->hasNullElement() || !chains_propagate_null)
+                    {
+                        rpn_stack.emplace_back(true, true);
+                        return false;
+                    }
+
+                    if (set_reads_only_nulls)
+                    {
+                        rpn_stack.emplace_back(false, true);
+                        return true;
+                    }
+                }
+            }
 
             /// We call set_index->checkInRange.
             /// In theory this should be a checkInHyperrectangle rather than checkInRange.
@@ -8828,7 +8920,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
             /// If the condition is relaxed, the `can_be_false` branch is no longer reliable; it may have false negatives.
             /// Additionally, when `KeyCondition::isRelaxed()` is true, the caller should ignore `can_be_false` anyway.
             /// Therefore, we must set `can_be_false = true` to be safe.
-            if (element.relaxed)
+            if (element.relaxed || set_reads_nulls)
                 rpn_stack.back().can_be_false = true;
 
             if (element.function == RPNElement::FUNCTION_NOT_IN_SET)
@@ -8900,7 +8992,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     if (rpn_stack.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size in KeyCondition::checkInHyperrectangle");
 
-    if (unlikely(!rpn_stack[0].can_be_false && mayReadNullKeyValue(hyperrectangle, data_types)))
+    if (unlikely(!rpn_stack[0].can_be_false && mayReadNullKeyValue(hyperrectangle, data_types, null_states)))
         rpn_stack[0].can_be_false = true;
 
     return rpn_stack[0];

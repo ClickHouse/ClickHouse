@@ -410,6 +410,9 @@ public:
 
     [[nodiscard]] const std::vector<KeyTuplePositionMapping> & getIndexesMapping() const { return indexes_mapping; }
 
+    /// Whether an element of the set holds NULL, so the set can match a row whose key column is NULL.
+    [[nodiscard]] bool hasNullElement() const { return has_null_element; }
+
 private:
     /** Class that represents single value with possible infinities.
       * Single field is stored in column for more optimal inplace comparisons with other regular columns.
@@ -465,6 +468,7 @@ private:
     const UInt64 instance_id;
     /// Whether all key columns have fixed-width values, making the ranges buffer cacheable.
     bool cache_ranges = false;
+    bool has_null_element = false;
 };
 
 }
