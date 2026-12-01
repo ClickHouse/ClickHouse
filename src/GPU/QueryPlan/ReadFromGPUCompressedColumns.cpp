@@ -13,6 +13,8 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Common/typeid_cast.h>
 #include <Common/JSONBuilder.h>
 
 #include <cuda_runtime_api.h>
@@ -52,6 +54,32 @@ constexpr size_t batches_per_task = 4;
 /// A read of few rows is cut into batches of fewer rows, down to this many, so that every reader has some: the 23M rows of
 /// TPC-H A15 that a skip index leaves made two tasks of the batches by bytes, which two of the 32 readers read in 1.1 s.
 constexpr size_t min_batch_rows = 1UL << 18;
+
+/// The reader reads the columns of a part as they are stored. The read on the CPU changes them as it reads them where a
+/// mutation is not applied to the part yet: an `UPDATE`, an `ALTER` of a type, a `DROP COLUMN` of a column added again since,
+/// whose obsolete values are still in the part, a patch part or a lightweight delete. So none of them may be pending.
+void checkNoPendingMutations(const StorageSnapshotPtr & storage_snapshot, const std::vector<PartToRead> & parts)
+{
+    const auto * snapshot_data
+        = storage_snapshot ? typeid_cast<const MergeTreeData::SnapshotData *>(storage_snapshot->data.get()) : nullptr;
+    if (!snapshot_data || !snapshot_data->mutations_snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU without the mutations snapshot of its table");
+
+    const auto & mutations = *snapshot_data->mutations_snapshot;
+    if (mutations.hasDataMutations() || mutations.hasAlterMutations() || mutations.hasMetadataMutations() || mutations.hasPatchParts()
+        || mutations.hasLightweightDeletedMask())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of a table with mutations, patch parts or a lightweight delete mask");
+
+    for (const auto & part : parts)
+    {
+        if (part.part->hasLightweightDelete() || !mutations.getOnFlyMutationCommandsForPart(part.part).empty()
+            || !mutations.getPatchesForPart(part.part).empty())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "A read on the GPU of part {}, which has a lightweight delete, a mutation to apply on the fly or a patch",
+                part.part->name);
+    }
+}
 
 size_t partsReadInRanges(const std::vector<PartToRead> & parts)
 {
@@ -143,6 +171,7 @@ ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no columns");
     if (num_readers == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no readers");
+    checkNoPendingMutations(storage_snapshot, parts);
 }
 
 void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
