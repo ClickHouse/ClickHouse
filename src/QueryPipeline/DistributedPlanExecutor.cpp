@@ -1472,17 +1472,13 @@ void applyDistributedPlanSettings(ContextMutablePtr context)
     const char * requests_verb = wants.size() > 1 ? "request" : "requests";
     const char * conflicting_settings = wants.size() > 1 ? "those settings" : "that setting";
 
-    if (make_plan.changed && !make_plan.value)
+    const bool make_plan_set_explicitly = make_plan.changed && !settings.isChangedByCompatibility("make_distributed_plan");
+
+    if (make_plan_set_explicitly && !make_plan.value)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "`make_distributed_plan = 0` conflicts with {}, which {} a distributed query plan. Set "
             "`make_distributed_plan` to 1 or omit it.",
             fmt::join(wants, ", "), requests_verb);
-
-    if (workers_num.changed && workers_num.value == 0)
-        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-            "`distributed_plan_workers_num = 0` conflicts with {}, which {} a distributed query plan. Set "
-            "`distributed_plan_workers_num = DEFAULT`, or set {} back to `DEFAULT`.",
-            fmt::join(wants, ", "), requests_verb, conflicting_settings);
 
     /// `distributed_plan_execute_locally` requests local execution, `distributed_plan_worker_cluster`
     /// remote execution; reject the conflict.

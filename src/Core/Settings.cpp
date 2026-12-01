@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int UNKNOWN_SETTING;
 }
 
 /** List of settings: type, name, default value, description, flags
@@ -11781,7 +11782,7 @@ An empty string lets the catalog choose the codec when it writes the first metad
 )", EXPERIMENTAL, \
         {"25.8", "", "", "New setting"}) \
     DECLARE(Bool, make_distributed_plan, false, R"(
-Make distributed query plan. Enabled for the query when `distributed_plan_workers_num` or `distributed_plan_worker_cluster` asks for Stateless Workers, unless set explicitly. In a query's top-level `SETTINGS`, `= DEFAULT` counts as an explicit 0.
+Make distributed query plan. Enabled for the query when `distributed_plan_workers_num` or `distributed_plan_worker_cluster` asks for Stateless Workers, unless set explicitly. In a query's top-level `SETTINGS`, `= DEFAULT` counts as an explicit 0. A value assigned by the `compatibility` setting does not count as explicit.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
@@ -11826,7 +11827,7 @@ Removes unnecessary exchanges in distributed query plan. Disable it for debuggin
 )", 0, \
         {"25.5", true, true, "New experimental setting."}) \
     DECLARE(UInt64, distributed_plan_workers_num, 0, R"(
-How many Stateless Workers to lease for this query's distributed plan. A non-zero value enables `make_distributed_plan`; `0` set explicitly refuses the plan.
+How many Stateless Workers to lease for this query's distributed plan. A non-zero value enables `make_distributed_plan`; zero disables stateless-worker leasing.
 )", PRIVATE_PREVIEW, \
         {"26.6", 0, 0, "New experimental setting for how many stateless workers to lease for a distributed query. Zero disables leasing."}) \
     DECLARE(UInt64, distributed_plan_workers_provisioning_timeout_ms, 10000, R"(
@@ -12465,6 +12466,7 @@ struct SettingsImpl : public BaseSettings<SettingsTraits>, public IHints<2>
     void set(std::string_view name, const Field & value) override;
 
     [[nodiscard]] bool hasSettingsChangedByCompatibility() const { return num_settings_changed_by_compatibility_setting != 0; }
+    [[nodiscard]] bool isChangedByCompatibility(std::string_view name) const;
     void resetSettingsChangedByCompatibility();
     void resetSettingsChangedByCompatibility(const std::function<bool(std::string_view, const Field &)> & is_allowed);
     void markSettingsChangedByCompatibilityAsUnchanged();
@@ -12704,6 +12706,17 @@ void SettingsImpl::set(std::string_view name, const Field & value)
     }
 
     BaseSettings::set(name, value);
+}
+
+bool SettingsImpl::isChangedByCompatibility(std::string_view name) const
+{
+    const auto & accessor = Traits::Accessor::instance();
+    const size_t index = accessor.find(SettingsTraits::resolveName(name));
+
+    if (index == static_cast<size_t>(-1))
+        throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}'", String{name});
+
+    return isChangedByCompatibility(index);
 }
 
 void SettingsImpl::resetSettingsChangedByCompatibility()
@@ -12978,6 +12991,11 @@ void Settings::setDefaultValue(std::string_view name)
 bool Settings::hasSettingsChangedByCompatibility() const
 {
     return impl->hasSettingsChangedByCompatibility();
+}
+
+bool Settings::isChangedByCompatibility(std::string_view name) const
+{
+    return impl->isChangedByCompatibility(name);
 }
 
 void Settings::resetSettingsChangedByCompatibility()

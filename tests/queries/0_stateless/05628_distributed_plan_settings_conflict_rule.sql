@@ -4,12 +4,12 @@
 
 -- Whether a distributed query plan is wanted - `make_distributed_plan = 1`,
 -- `distributed_plan_workers_num > 0`, or a non-empty `distributed_plan_worker_cluster` - and
--- whether one is refused - `make_distributed_plan = 0`, `distributed_plan_workers_num = 0`, or a
--- settings constraint forbidding `make_distributed_plan = 1` - are judged together, once per
--- query, from their explicitly set values only (an unset setting counts toward neither side).
--- Wanting and refusing at once is rejected with an error instead of silently resolved one way, so
--- the result does not depend on which of the two settings was set first. A non-empty
--- `distributed_plan_worker_cluster` is rejected the same way together with
+-- whether one is refused - `make_distributed_plan = 0`, or a settings constraint forbidding
+-- `make_distributed_plan = 1` - are judged together, once per query, from their explicitly set
+-- values only (an unset setting counts toward neither side; a zero `distributed_plan_workers_num`
+-- is never, by itself, a refusal). Wanting and refusing at once is rejected with an error instead
+-- of silently resolved one way, so the result does not depend on which of the two settings was
+-- set first. A non-empty `distributed_plan_worker_cluster` is rejected the same way together with
 -- `distributed_plan_execute_locally = 1`, which runs the plan in-process and could not serve a
 -- named cluster of remote workers.
 
@@ -25,17 +25,14 @@ SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_worker_clus
 SELECT 'refuses only, via an explicit off: the plan stays off, no error';
 SELECT getSetting('make_distributed_plan') SETTINGS make_distributed_plan = 0;
 
-SELECT 'refuses only, via a zero workers num: the plan stays off, no error';
+SELECT 'a zero workers num alone neither wants nor refuses: the plan stays off';
 SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_workers_num = 0;
 
 SELECT 'wants via the workers num, refuses via an explicit off: rejected';
 SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_workers_num = 3, make_distributed_plan = 0; -- { serverError INVALID_SETTING_VALUE }
 
-SELECT 'wants via make_distributed_plan, refuses via a zero workers num: rejected';
-SELECT getSetting('make_distributed_plan') SETTINGS make_distributed_plan = 1, distributed_plan_workers_num = 0; -- { serverError INVALID_SETTING_VALUE }
-
-SELECT 'wants via the worker cluster, refuses via a zero workers num: rejected';
-SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_worker_cluster = 'some_cluster', distributed_plan_workers_num = 0; -- { serverError INVALID_SETTING_VALUE }
+SELECT 'make_distributed_plan = 1 with a zero workers num: the plan is on';
+SELECT getSetting('make_distributed_plan') SETTINGS make_distributed_plan = 1, distributed_plan_workers_num = 0;
 
 SELECT 'a worker cluster conflicts with running the plan in-process: rejected';
 SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_worker_cluster = 'some_cluster', distributed_plan_execute_locally = 1; -- { serverError INVALID_SETTING_VALUE }

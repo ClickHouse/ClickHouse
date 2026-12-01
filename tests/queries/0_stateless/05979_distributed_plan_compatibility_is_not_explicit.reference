@@ -1,0 +1,3 @@
+a workers num is not refused by the value compatibility assigned
+true
+but it is refused once the user sets make_distributed_plan explicitly
