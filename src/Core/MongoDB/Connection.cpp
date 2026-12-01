@@ -258,6 +258,11 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
     /// How far the clock of the responder can be off.
     static constexpr Int64 max_clock_skew_seconds = 300;
 
+    /// A status that does not tell when the next one is issued would never expire, and it could be shown
+    /// for as long as one likes after the certificate is revoked. Such a status is accepted for a week:
+    /// this is how long the statuses of the public certificate authorities are valid.
+    static constexpr Int64 max_age_without_next_update_seconds = 7 * 24 * 3600;
+
     certificate_status_failure.clear();
     auto fail = [](std::string_view reason)
     {
@@ -339,7 +344,8 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
     if (OCSP_resp_find_status(basic_response, certificate_id, &status, &reason, &revocation_time, &this_update, &next_update) != 1)
         return fail("the revocation status that the server has sent is about another certificate");
 
-    if (OCSP_check_validity(this_update, next_update, max_clock_skew_seconds, -1) != 1)
+    if (OCSP_check_validity(
+            this_update, next_update, max_clock_skew_seconds, next_update ? -1 : max_age_without_next_update_seconds) != 1)
         return fail("the revocation status of the certificate is outdated");
 
     if (status == V_OCSP_CERTSTATUS_REVOKED)
@@ -885,7 +891,13 @@ void Connection::checkReply(const BSON::Document & reply, std::string_view comma
     if (const auto code_name = reply.find("codeName"); code_name && code_name->type() == BSONType::STRING)
         code = shortenMessage(code_name->getString());
     if (const auto code_number = reply.find("code"); code_number && code_number->isNumber())
-        code = code.empty() ? fmt::format("{}", code_number->getNumberAsInt64()) : fmt::format("{}, {}", code_number->getNumberAsInt64(), code);
+    {
+        /// The number is only shown, so it is taken as it is, even if it is not an integer.
+        const String number = code_number->type() == BSONType::DOUBLE
+            ? fmt::format("{}", code_number->getDouble())
+            : fmt::format("{}", code_number->getNumberAsInt64());
+        code = code.empty() ? number : fmt::format("{}, {}", number, code);
+    }
 
     throw Exception(
         ErrorCodes::MONGODB_ERROR,

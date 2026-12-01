@@ -468,6 +468,9 @@ class Handler(socketserver.StreamRequestHandler):
                 reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True})
             else:
                 reply.update({"secondary": False, "primary": address})
+        elif application == "fractional_version":
+            # A number of the protocol that is not an integer.
+            reply["maxWireVersion"] = 21.5
         elif application == "ok_is_a_string":
             # A handshake whose flag of success is not a flag.
             reply["ok"] = "yes"

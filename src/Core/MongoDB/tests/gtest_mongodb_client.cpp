@@ -119,6 +119,27 @@ TEST(MongoDBBSON, Flags)
     }
 }
 
+TEST(MongoDBBSON, NumbersOfProtocol)
+{
+    const auto document = BSON::DocumentBuilder()
+        .addInt32("int32", -7)
+        .addInt64("int64", 5000000000)
+        .addBool("bool", true)
+        .addDouble("whole", 13.0)
+        .addDouble("fraction", 1.5)
+        .addDouble("huge", 1e300)
+        .addDouble("nan", std::numeric_limits<Float64>::quiet_NaN())
+        .addString("string", "1")
+        .build();
+
+    EXPECT_EQ(document.at("int32").getNumberAsInt64(), -7);
+    EXPECT_EQ(document.at("int64").getNumberAsInt64(), 5000000000);
+    EXPECT_EQ(document.at("bool").getNumberAsInt64(), 1);
+    EXPECT_EQ(document.at("whole").getNumberAsInt64(), 13);
+    for (const char * name : {"fraction", "huge", "nan", "string"})
+        EXPECT_EQ(thrownCode([&] { (void)document.at(name).getNumberAsInt64(); }), ErrorCodes::INCORRECT_DATA) << name;
+}
+
 TEST(MongoDBBSON, MalformedDocuments)
 {
     auto iterate = [](std::string_view bytes)

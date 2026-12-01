@@ -278,6 +278,10 @@ echo '--- The flag of success of the handshake has to be a number or a boolean'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?appName=ok_is_a_string', 'numbers', 'x Int32')" 2>&1 \
     | grep -o -m1 'refused the handshake'
 
+echo '--- The numbers of the handshake are integers'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?appName=fractional_version', 'numbers', 'x Int32')" 2>&1 \
+    | grep -o -m1 "BSON element 'maxWireVersion' has value 21.5, which is not an integer"
+
 echo '--- The handshake is not allowed to have long lists and names'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=long_host_name', 'numbers', 'x Int32')" 2>&1 \
     | grep -o -m1 'The handshake has a host name of [0-9]* bytes'

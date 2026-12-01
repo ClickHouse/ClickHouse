@@ -186,7 +186,8 @@ void authenticateScram(Connection & connection, const URI & uri, ScramHash hash)
             .addDocument("options", BSON::DocumentBuilder().addBool("skipEmptyExchange", true).build())
             .build());
 
-    const Int32 conversation_id = static_cast<Int32>(reply.at("conversationId").getNumberAsInt64());
+    /// The server identifies the conversation by a 32-bit integer, and the official driver accepts nothing else.
+    const Int32 conversation_id = reply.at("conversationId").getInt32();
 
     const String client_final_message = client.getClientFinalMessage(getPayload(reply));
     reply = connection.runCommand(

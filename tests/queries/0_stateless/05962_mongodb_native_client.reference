@@ -212,6 +212,8 @@ ALL_CONNECTION_TRIES_FAILED
 10
 --- The flag of success of the handshake has to be a number or a boolean
 refused the handshake
+--- The numbers of the handshake are integers
+BSON element 'maxWireVersion' has value 21.5, which is not an integer
 --- The handshake is not allowed to have long lists and names
 The handshake has a host name of 2006 bytes
 The handshake lists more than 100 tags

@@ -669,7 +669,7 @@ Int64 Element::getNumberAsInt64() const
         {
             const Float64 number = load<Float64>(value);
             /// The bounds are exactly representable, unlike the maximum of `Int64`.
-            if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0))
+            if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0) || std::trunc(number) != number)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "BSON element '{}' has value {}, which is not an integer", nameForMessage(element_name), number);
             return static_cast<Int64>(number);
         }

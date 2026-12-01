@@ -122,8 +122,9 @@ public:
     [[nodiscard]] Decimal128 getDecimal128() const;
 
     [[nodiscard]] bool isNumber() const;
-    /// The value of `Int32`, `Int64`, `Double` (truncated) or `Bool`. Servers are not consistent about the
-    /// numeric type of the fields of their replies. Throws `INCORRECT_DATA` for other types.
+    /// The value of `Int32`, `Int64`, `Bool`, or of a `Double` that is an integer. Servers are not consistent
+    /// about the numeric type of the fields of their replies. Throws `INCORRECT_DATA` for other types
+    /// and for a `Double` with a fraction: the numbers of the protocol are not rounded.
     [[nodiscard]] Int64 getNumberAsInt64() const;
     /// For the flags of the protocol, such as `ok` of a reply: `Bool` as is, numbers are true if nonzero.
     /// A value of any other type is not a flag, and it is false: a reply with `ok: "denied"` is not a success.
