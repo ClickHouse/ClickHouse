@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <Core/Field.h>
 #include <cmath>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -345,6 +346,12 @@ private:
         bool use_radix_sort = head_sampled.size() >= 256 && (is_arithmetic_v<T> && !is_big_int_v<T>);
         if (use_radix_sort)
             RadixSort<RadixSortNumTraits<T>>::executeLSD(head_sampled.data(), head_sampled.size());
+        else if constexpr (std::is_floating_point_v<T>)
+        {
+            /// `-0` and `0` are equal under `<` but are written differently: order them as the radix sort does.
+            ::sort(head_sampled.begin(), head_sampled.end(),
+                [](T l, T r) { return l < r || (l == r && std::signbit(l) && !std::signbit(r)); });
+        }
         else
             ::sort(head_sampled.begin(), head_sampled.end());
 
@@ -455,7 +462,12 @@ public:
 
     explicit QuantileGK(size_t accuracy) : data(1.0 / static_cast<double>(accuracy)) { }
 
-    void add(const Value & x) { data.insert(x); }
+    void add(const Value & x)
+    {
+        /// We must skip NaNs as they are not compatible with comparison sorting.
+        if (!isNaN(x))
+            data.insert(x);
+    }
 
     template <typename Weight>
     void add(const Value &, const Weight &)
