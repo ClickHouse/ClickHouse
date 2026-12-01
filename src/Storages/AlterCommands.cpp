@@ -2856,15 +2856,30 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
         {
             /// A drop followed by an add can preserve the declaration but change the meaning of stored states.
             /// `required_columns` of an aggregate projection also holds the columns its analysis folded away.
-            for (const auto & projection : original_metadata.projections)
+            /// The physical columns the drop removes: the column itself, or the columns of a flattened `Nested`.
+            /// A column named like `a.b` is a column of its own and not dropped with `a` unless `a` is such a `Nested`.
+            const auto & original_columns = original_metadata.columns;
+            NameSet dropped_columns;
+            if (original_columns.hasPhysical(alter_cmd.column_name))
+                dropped_columns.insert(alter_cmd.column_name);
+            else
+                for (const auto & column : original_columns.getAllPhysical())
+                    if (Nested::extractTableName(column.name) == alter_cmd.column_name)
+                        dropped_columns.insert(column.name);
+
+            auto is_dropped_column = [&](const String & name)
             {
-                auto is_dropped_column = [&](const String & name)
-                {
-                    return name == alter_cmd.column_name || name.starts_with(alter_cmd.column_name + '.');
-                };
+                if (dropped_columns.contains(name))
+                    return true;
+                /// A subcolumn depends on the column it is stored in.
+                if (original_columns.hasPhysical(name))
+                    return false;
+                auto subcolumn = original_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                return subcolumn && dropped_columns.contains(subcolumn->getNameInStorage());
+            };
+            for (const auto & projection : original_metadata.projections)
                 if (std::ranges::any_of(projection.required_columns, is_dropped_column))
                     projections_to_clear.insert(projection.name);
-            }
         }
 
         if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
