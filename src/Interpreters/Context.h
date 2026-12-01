@@ -280,7 +280,6 @@ struct NamedSession;
 struct BackgroundTaskSchedulingSettings;
 
 #if USE_NLP
-    class SynonymsExtensions;
     class Lemmatizers;
 #endif
 
@@ -1546,7 +1545,6 @@ public:
     WasmModuleManager & getWasmModuleManager() const;
 
 #if USE_NLP
-    SynonymsExtensions & getSynonymsExtensions() const;
     Lemmatizers & getLemmatizers() const;
 #endif
 

@@ -483,7 +483,6 @@ BlockIO InterpreterSystemQuery::execute()
             /// It's better than doing 'raise' or 'kill', because they have no effect for 'init' process (with pid = 0, usually in Docker).
             LOG_INFO(log, "Exit immediately as the SYSTEM KILL command has been issued.");
             _exit(128 + SIGKILL);
-            // break; /// unreachable
         }
         case Type::SUSPEND:
         {
@@ -2522,6 +2521,7 @@ void InterpreterSystemQuery::waitQueryRunner()
 
 void InterpreterSystemQuery::restartDisk(const String & disk_name)
 {
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::restartDisk");
     getContext()->checkAccess(AccessType::SYSTEM_RESTART_DISK);
 
     auto disk = getContext()->getDisk(disk_name);

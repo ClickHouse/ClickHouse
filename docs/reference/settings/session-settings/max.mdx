@@ -123,9 +123,9 @@ Possible values:
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting to control the number of threads used for parallel gzip compression of output streams."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to compress gzip output streams on multiple threads, `auto` (the number of CPU cores) by default. Earlier versions compressed on one thread."}]}]}/>
 
 The maximum number of threads used to compress generic stream-compressed output (currently `gzip`) when writing to output formats, files or storage, and when compressing HTTP query responses - both with `Content-Encoding: gzip` and with the response body codec selected by the `compression` setting.
 
@@ -133,10 +133,11 @@ The output stays in the standard `gzip` format and can be read by any decompress
 
 Possible values:
 
-- 0 or 1 — single-threaded compression (default).
-- Positive integer greater than 1 — compress on up to this many threads.
+- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine.
+- 1 - single-threaded compression.
+- Positive integer greater than 1 - compress on up to this many threads.
 
-Higher values will lead to higher memory usage.
+Each compressing stream buffers up to this many blocks of 256 KiB (at most 256): it starts with one block and grows with its output, so higher values lead to higher memory usage for large outputs. `gzip` levels above `9` are always compressed on one thread.
 
 For HTTP query responses, the compressing buffer is set up before the query is executed, like the other HTTP response-shaping settings (`enable_http_compression`, `http_zlib_compression_level`, `compression`). There the setting must be supplied via the HTTP URL parameter or a user profile; an in-query `SETTINGS` clause does not affect the compression of the HTTP response itself (it still applies to files and storage written by the query, e.g. `INSERT INTO FUNCTION file(...)` or `SELECT ... INTO OUTFILE`).
 
