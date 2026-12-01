@@ -54,6 +54,10 @@ namespace DB
   *
   *  {table_path}/metadata           - the description of the table structure; the version of the node is the version of the metadata.
   *  {table_path}/columns            - the list of columns.
+  *  {table_path}/incompatible_alter - the version of the metadata of the last ALTER that has dropped or renamed something
+  *                                    (a column, an index, a projection). A part that is written with the older metadata
+  *                                    cannot be added to the table after such ALTER: the mutation of the ALTER would not be applied to it.
+  *                                    So an INSERT checks that the version of this node did not change while the data was being written.
   *  {table_path}/block_number       - the last allocated block number. Block numbers are common for all partitions of the table,
   *                                    as in a non-replicated `MergeTree` table. A block number is allocated by updating the node
   *                                    with a check of its version, in the same transaction that adds what the number is allocated for:
@@ -74,9 +78,13 @@ namespace DB
   *  {table_path}/replicas/{replica}/mutation_pointer
   *                                  - the version of the last mutation that is done on the replica.
   *
-  * Why a merge that is assigned on an obsolete state cannot break the common set of parts:
-  * - new parts always get block numbers that are greater than all existing block numbers,
-  *   and there are no block numbers that are allocated but not committed, so a new part cannot appear between two existing parts;
+  * A replica assigns merges by its state in memory, which can be obsolete. Why it cannot break the common set of parts:
+  * - a part gets into the set of common parts in memory only when its partition is listed from Keeper (the listing is a consistent
+  *   snapshot), or as a result of a merge or a mutation that is assigned by this replica from the parts of that set.
+  *   In particular, a part that is inserted by this replica is not added to the set directly;
+  * - new parts always get block numbers that are greater than all existing block numbers, and there are no block numbers
+  *   that are allocated but not committed. So every part that the replica does not know about has greater block numbers
+  *   than all parts of its set, and it cannot be between two parts that are adjacent in the set;
   * - the transaction that assigns a merge removes the nodes of the source parts, so it fails if one of them is already replaced or removed;
   * - the transaction checks the version of the `mutations` node, so the replica knows all mutations
   *   that have to be applied to the source parts, and it does not merge the parts with different sets of applied mutations.
@@ -190,6 +198,11 @@ private:
         Int64 alter_version = -1;
 
         /// The state on this replica.
+
+        /// The parts of the table were listed from Keeper after the mutation had become known to the replica.
+        /// Before that, the replica may not know about some parts that the mutation has to be applied to
+        /// (the parts that were inserted on other replicas just before the mutation), so the mutation cannot be considered done.
+        bool parts_are_synced = false;
         bool is_done = false;
         time_t finish_time = 0;
         String latest_failed_part;
@@ -344,8 +357,12 @@ private:
     /// Incremented when the state is synchronized with Keeper.
     UInt64 sync_generation = 0;
     String last_sync_exception;
-    /// The number of queries that have added parts to the common set and have not added them to the working set of the replica yet.
-    size_t commits_in_progress = 0;
+    /// The parts that are being added to the common set by the queries on this replica
+    /// and are not added to the working set of the replica yet.
+    std::set<String> parts_being_committed;
+    /// The parts that are being fetched right now. A part can be needed by two tasks at once:
+    /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
+    std::set<String> currently_fetching_parts;
 
     std::map<Int64, MutationEntry> mutations;
     /// The version of the `mutations` node that corresponds to `mutations`.
@@ -355,6 +372,10 @@ private:
     /// The versions of the mutations that were removed before they were done (killed).
     std::set<Int64> killed_mutations;
     Int64 mutation_pointer_in_keeper = -1;
+
+    /// The value and the version of the `incompatible_alter` node. They are updated after the metadata of that ALTER is applied on this replica.
+    Int64 last_incompatible_alter_metadata_version = 0;
+    Int32 incompatible_alter_node_version = -1;
 
     /// --- The end of the section protected by `state_mutex`. ---
 
@@ -420,6 +441,7 @@ private:
     /// Returns the name of the part of the common set that contains the specified part (it can be the part itself), or an empty string.
     String getContainingCommonPart(const MergeTreePartInfo & info) const;
     bool isInRemovedRange(const MergeTreePartInfo & info) const;
+    void addRemovedRange(const MergeTreePartInfo & marker_info);
     /// Whether there are no parts of the common set between two parts of the same partition.
     bool areAdjacentInCommonSet(const MergeTreePartInfo & left, const MergeTreePartInfo & right) const;
 
@@ -509,13 +531,15 @@ private:
     bool applyMetadataFromKeeper(
         const zkutil::ZooKeeperPtr & zookeeper, const String & metadata_str, const String & columns_str, Int32 version, bool alter_lock_is_held);
     void waitForMetadataVersionOnReplicas(Int32 version, ContextPtr query_context);
+    void loadIncompatibleAlterVersion(const zkutil::ZooKeeperPtr & zookeeper);
 
     /// --- Adding and removal of data ---
 
     /// Add the parts to the table as new parts with new block numbers, atomically.
     /// Returns an empty vector if the parts are added. Otherwise returns, for every part, the identifiers of its blocks
     /// that already exist in the table, and nothing is added.
-    /// If `metadata_version_to_check` is not negative, the parts are added only if it is the current version of the metadata of the table.
+    /// If `metadata_version_to_check` is not negative, it is the version of the metadata that the parts are written with:
+    /// the parts are added only if nothing was dropped or renamed in the table since that version, see `incompatible_alter`.
     std::vector<Strings> commitNewParts(std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context);
     void waitForQuorum(const zkutil::ZooKeeperPtr & zookeeper, const Strings & part_names, size_t quorum, UInt64 timeout_ms, ContextPtr query_context);
 

@@ -1,0 +1,30 @@
+OPTIMIZE FINAL: a merge is assigned by one replica and is done by all replicas
+r1	0	1	20
+r1	1	1	30
+r2	0	1	20
+r2	1	1	30
+r1	50	1225
+r2	50	1225
+1
+OPTIMIZE of a partition from another replica
+r1	0	1	20
+r1	1	1	50
+r2	0	1	20
+r2	1	1	50
+OPTIMIZE DEDUPLICATE
+r2	80
+r1	70
+r2	70
+Nothing to merge
+Other engines of the family
+r1	1	111
+r1	2	202
+r1	3	30
+r2	1	111
+r2	2	202
+r2	3	30
+SimpleReplicatedSummingMergeTree
+r1	1	new	2
+r1	2	old	1
+r2	1	new	2
+r2	2	old	1

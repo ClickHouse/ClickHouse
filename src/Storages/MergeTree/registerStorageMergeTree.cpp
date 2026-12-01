@@ -4886,7 +4886,7 @@ ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{shard}/t', '{replica}')
 ORDER BY key
 ```
 
-## How it differs from ReplicatedMergeTree
+## How it differs from ReplicatedMergeTree {#how-it-differs-from-replicatedmergetree}
 
 A `ReplicatedMergeTree` table keeps in ClickHouse Keeper a replication log, a queue of every replica and a set of data parts of every replica.
 A `SimpleReplicatedMergeTree` table keeps none of them. There is one set of data parts that is common for all replicas of the table,
@@ -4911,28 +4911,29 @@ There are no nodes for block numbers that are allocated but not committed.
 
 A table uses one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
 
-## Structure in ClickHouse Keeper
+## Structure in ClickHouse Keeper {#structure-in-clickhouse-keeper}
 
 | Node | Description |
 |------|-------------|
 | `metadata`, `columns` | The structure of the table. The version of the `metadata` node is the version of the metadata. |
+| `incompatible_alter` | The version of the metadata of the last `ALTER` that has dropped or renamed a column, an index or a projection. An `INSERT` fails if such `ALTER` was done while the data was being written. Other `ALTER` queries do not affect running inserts. |
 | `block_number` | The last allocated block number. |
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. |
 | `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied. |
 
-## Supported features
+## Supported features {#supported-features}
 
 - `INSERT` with deduplication of blocks (see the `replicated_deduplication_window` and `replicated_deduplication_window_seconds` settings) and with `insert_quorum`.
 - Background merges, `OPTIMIZE`, TTL.
 - Mutations: `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, lightweight `DELETE`, `KILL MUTATION`.
 - `ALTER` of the structure of the table. The settings and the comment of a table are not replicated.
 - `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, `DETACH PART`, `ATTACH PARTITION`, `ATTACH PART`, `TRUNCATE`.
-- `SYSTEM SYNC REPLICA`, `SYSTEM STOP MERGES`, `SYSTEM STOP FETCHES`, `SYSTEM STOP REPLICATED SENDS`, `SYSTEM STOP REPLICATION QUEUES`.
+- `SYSTEM SYNC REPLICA`, `SYSTEM RESTART REPLICA`, `SYSTEM DROP REPLICA`, `SYSTEM STOP MERGES`, `SYSTEM STOP FETCHES`, `SYSTEM STOP REPLICATED SENDS`, `SYSTEM STOP REPLICATION QUEUES`.
 - All merging modes of the `MergeTree` family: `SimpleReplicatedReplacingMergeTree`, `SimpleReplicatedSummingMergeTree`, etc.
 
-## Limitations
+## Limitations {#limitations}
 
 The following is not supported yet:
 
@@ -4943,7 +4944,9 @@ The following is not supported yet:
 - Coordinated backups of replicas: every replica is backed up as an independent table.
 
 If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA 'replica' FROM ZKPATH '/path/to/table'`,
-otherwise the markers of the removed ranges will wait for it.
+otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that.
+If the lost replica has assigned a merge of parts and no other replica has all source parts of this merge, the merge cannot be finished:
+remove its result part with `ALTER TABLE ... DROP PART`.
 )DOCS_MD",
         .syntax = "ENGINE = SimpleReplicatedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
         .related = {"MergeTree", "ReplicatedMergeTree"}});

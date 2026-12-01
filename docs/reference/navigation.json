@@ -386,6 +386,7 @@
                 "reference/engines/table-engines/mergetree-family/graphitemergetree",
                 "reference/engines/table-engines/mergetree-family/replacingmergetree",
                 "reference/engines/table-engines/mergetree-family/replication",
+                "reference/engines/table-engines/mergetree-family/simplereplicatedmergetree",
                 "reference/engines/table-engines/mergetree-family/summingmergetree",
                 "reference/engines/table-engines/mergetree-family/textindexes",
                 "reference/engines/table-engines/mergetree-family/versionedcollapsingmergetree"

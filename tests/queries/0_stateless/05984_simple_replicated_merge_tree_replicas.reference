@@ -1,0 +1,30 @@
+A new replica obtains all data
+r2	1	a
+r2	2	x
+r2	3	c
+r2	4	d
+The structure of a new replica can be taken from Keeper
+r3	1	a
+r3	2	x
+r3	3	c
+r3	4	d
+A replica that was detached obtains the changes after it is attached
+r2	2	x
+r2	3	c
+r2	4	d
+r2	5	e
+SYSTEM RESTART REPLICA
+r1	10	restart
+A replica does not fetch parts while fetches are stopped
+r2	5
+r3	4
+r3	5
+The parts are the same on the replicas
+1
+SYSTEM DROP REPLICA
+r1
+r2
+The table is removed from Keeper along with its last replica
+1
+r2	6
+0

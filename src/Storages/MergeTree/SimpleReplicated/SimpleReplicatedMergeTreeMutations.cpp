@@ -51,14 +51,12 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
-    extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool table_readonly;
 }
 
 namespace ErrorCodes
 {
-    extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int NOT_IMPLEMENTED;
@@ -242,7 +240,7 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
         bool changed = false;
         for (auto & [version, mutation] : mutations)
         {
-            if (version > min_data_version)
+            if (version > min_data_version || !mutation.parts_are_synced)
                 break;
 
             if (!mutation.is_done)
@@ -448,12 +446,16 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
             if (isMutationDoneOnReplica(version))
                 break;
 
-            auto it = mutations.find(version);
-            if (it != mutations.end() && !it->second.latest_fail_reason.empty())
-                throw Exception(ErrorCodes::UNFINISHED,
-                    "Exception happened during execution of mutation '{}' with part '{}' reason: '{}'. "
-                    "This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query",
-                    mutation_id, it->second.latest_failed_part, it->second.latest_fail_reason);
+            /// The mutations are applied in the order of their versions, so the mutation cannot be done while an earlier mutation fails.
+            for (auto it = mutations.begin(); it != mutations.end() && it->first <= version; ++it)
+            {
+                const auto & mutation = it->second;
+                if (!mutation.is_done && !mutation.latest_fail_reason.empty())
+                    throw Exception(ErrorCodes::UNFINISHED,
+                        "Exception happened during execution of mutation '{}' with part '{}' reason: '{}'. "
+                        "This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query",
+                        MutationEntry::znodeName(it->first), mutation.latest_failed_part, mutation.latest_fail_reason);
+            }
 
             state_changed.wait_for(lock, std::chrono::milliseconds(200));
         }
@@ -939,6 +941,11 @@ void StorageSimpleReplicatedMergeTree::alter(
     metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "metadata", new_metadata_str, current_metadata_version));
     metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "columns", new_columns_str, -1));
 
+    /// The parts that are written with the previous metadata cannot be added to the table after the ALTER if it drops or renames something:
+    /// the mutation of the ALTER would not be applied to them. The inserts check the version of this node.
+    if (std::ranges::any_of(mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename(); }))
+        metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "incompatible_alter", toString(new_metadata_version), -1));
+
     if (auto txn = query_context->getZooKeeperMetadataTransaction())
     {
         /// The table is in a Replicated database: the metadata of the database is updated in the same transaction.
@@ -1022,6 +1029,7 @@ void StorageSimpleReplicatedMergeTree::alter(
 
     /// Apply the new metadata on this replica. The lock for ALTER is already held by the query.
     applyMetadataFromKeeper(zookeeper, new_metadata_str, new_columns_str, new_metadata_version, /*alter_lock_is_held=*/ true);
+    loadIncompatibleAlterVersion(zookeeper);
 
     table_lock_holder.unlock();
 
@@ -1058,7 +1066,10 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
     {
         auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
         if (stat.version <= current_metadata->getMetadataVersion())
+        {
+            loadIncompatibleAlterVersion(zookeeper);
             return true;
+        }
     }
 
     String columns_str = zookeeper->get(fs::path(zookeeper_path) / "columns");
@@ -1073,7 +1084,30 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER, "The metadata of the table was changed while it was being read from Keeper, will try again");
     }
 
-    return applyMetadataFromKeeper(zookeeper, metadata_str, columns_str, stat.version, /*alter_lock_is_held=*/ false);
+    if (!applyMetadataFromKeeper(zookeeper, metadata_str, columns_str, stat.version, /*alter_lock_is_held=*/ false))
+        return false;
+
+    loadIncompatibleAlterVersion(zookeeper);
+    return true;
+}
+
+void StorageSimpleReplicatedMergeTree::loadIncompatibleAlterVersion(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    Coordination::Stat stat;
+    Int64 metadata_version_of_alter = parse<Int64>(zookeeper->get(fs::path(zookeeper_path) / "incompatible_alter", &stat));
+
+    /// The values are used by the inserts along with the metadata of the table,
+    /// so they are updated only after the metadata of that ALTER is applied on this replica.
+    auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+    if (current_metadata->getMetadataVersion() < metadata_version_of_alter)
+        return;
+
+    std::lock_guard lock(state_mutex);
+    if (stat.version > incompatible_alter_node_version)
+    {
+        last_incompatible_alter_metadata_version = metadata_version_of_alter;
+        incompatible_alter_node_version = stat.version;
+    }
 }
 
 bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(

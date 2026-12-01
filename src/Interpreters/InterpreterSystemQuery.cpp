@@ -1569,7 +1569,8 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 
     /// The resolved pointer must not outlive this check. `waitDetachedTableNotInUse` below waits
     /// for the last reference to the detached table to be released.
-    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load))
+    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load)
+        && !castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load))
     {
         if (throw_on_error)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), replica.getNameForLogs());
