@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <memory>
-#include <mutex>
 #include <unordered_map>
 
 namespace ProfileEvents
