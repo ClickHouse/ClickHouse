@@ -99,8 +99,9 @@ FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_stats WHERE dt = '20240102'
 WHERE trim(explain) IN ('Statistics', 'PrimaryKey') OR trim(explain) ILIKE 'parts:%';
 
 SELECT '-- date-time text against Parquet row groups';
-INSERT INTO FUNCTION file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime') SELECT dt FROM t_text_transform
-SETTINGS output_format_parquet_row_group_size = 1, engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime')
+SETTINGS output_format_parquet_row_group_size = 1, engine_file_truncate_on_insert = 1
+VALUES ('2024-01-02 00:00:00'), ('2024-02-01 00:00:00');
 SELECT (SELECT count() FROM file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime') WHERE dt = '20240102'
         SETTINGS input_format_parquet_filter_push_down = 1),
        (SELECT countIf(dt = '20240102') FROM file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime'));
