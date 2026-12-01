@@ -1912,8 +1912,7 @@ template <typename JSONParser>
 class VariantNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    /// `order_` comes from `SerializationVariant::getVariantsDeserializeTextOrder` and is moved in as is.
-    VariantNode(VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, std::vector<size_t> order_) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    VariantNode(VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, VectorWithMemoryTracking<size_t> order_)
         : variant_nodes(std::move(variant_nodes_)), order(std::move(order_))
     {
     }
@@ -1984,7 +1983,7 @@ private:
     VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
     /// Order in which we should try variants nodes.
     /// For example, String should be always the last one.
-    std::vector<size_t> order; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: moved from `getVariantsDeserializeTextOrder`.
+    VectorWithMemoryTracking<size_t> order;
 };
 
 
@@ -2359,8 +2358,7 @@ private:
     /// Avoid building JSONExtractTreeNode for the same data types on each row by using cache.
     mutable UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> json_extract_nodes_cache;
     /// Avoid calling getVariantsDeserializeTextOrder for the same data types on each row by using cache.
-    /// The value is moved from `getVariantsDeserializeTextOrder`.
-    mutable UnorderedMapWithMemoryTracking<String, std::vector<size_t>> variants_order_cache; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    mutable UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> variants_order_cache;
 };
 
 template <typename JSONParser>
