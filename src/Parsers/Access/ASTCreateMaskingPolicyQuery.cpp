@@ -101,9 +101,12 @@ void ASTCreateMaskingPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSet
         formatWhereCondition(where_condition, ostr, settings);
 
     /// A missing `TO` clause means `ALL` for `CREATE` and `ATTACH` (see `ParserCreateMaskingPolicy`),
-    /// so an empty set must be formatted explicitly as `TO NONE`.
+    /// so an empty set must be formatted explicitly as `TO NONE`. The same holds for a query built
+    /// without a roles set, such as one made from a policy that applies to nobody.
     if (roles)
         formatToRoles(*roles, ostr, settings);
+    else if (!alter)
+        ostr << " TO NONE";
 
     if (priority != 0)
         formatPriority(priority, ostr, settings);

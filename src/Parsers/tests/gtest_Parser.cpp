@@ -6,6 +6,8 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
+#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
+#include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTAuthenticationData.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -330,6 +332,44 @@ TEST(ParserShowFunctionsQuery, PreserveEmptyLike)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
         EXPECT_EQ(query, ast->formatWithSecretsOneLine()) << "query: " << query;
+    }
+}
+
+/// A query built without a roles set (the parser never makes one for `CREATE` and `ATTACH`) applies to
+/// nobody, and a missing `TO` is read back as `ALL`, so it has to be formatted as `TO NONE`.
+TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
+{
+    struct Case
+    {
+        String query;
+        bool attach_mode;
+        String expected;
+    };
+
+    const std::vector<Case> cases = {
+        {"CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"},
+        {"ATTACH MASKING POLICY p ON db.t TO ALL", true, "ATTACH MASKING POLICY p ON db.t TO NONE"},
+        {"ALTER MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "ALTER MASKING POLICY p ON db.t UPDATE email = '***'"},
+    };
+
+    for (const auto & test_case : cases)
+    {
+        ParserCreateMaskingPolicy parser;
+        if (test_case.attach_mode)
+            parser.useAttachMode();
+
+        ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
+        ast->as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
+
+        const String formatted = ast->formatWithSecretsOneLine();
+        EXPECT_EQ(test_case.expected, formatted) << "query: " << test_case.query;
+
+        ASTPtr parsed_back = parseQuery(parser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, parsed_back) << "query: " << formatted;
+        const auto & roles = parsed_back->as<ASTCreateMaskingPolicyQuery &>().roles;
+        if (roles)
+            EXPECT_TRUE(roles->empty()) << "query: " << formatted;
     }
 }
 
