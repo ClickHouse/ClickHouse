@@ -1,18 +1,21 @@
 --- files, in the printed order
 Dumped database d_z schema to WORK/dir/d_z.sql
-Dumped database d_a schema to WORK/dir/d_a.sql
 Dumped database d_o schema to WORK/dir/d_o.sql
+Dumped database d_a schema to WORK/dir/d_a.sql
 Dumped database d_b schema to WORK/dir/d_b.sql
 Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
 d_z.sql:
 CREATE DATABASE d_z
+CREATE TABLE d_z.u
 CREATE TABLE d_z.t
-d_a.sql:
-CREATE DATABASE d_a
-CREATE TABLE d_a.tgt
-CREATE MATERIALIZED VIEW d_a.mv
 d_o.sql:
 CREATE DATABASE d_o
+d_a.sql:
+CREATE DATABASE d_a
+CREATE TABLE d_a.base
+CREATE TABLE d_a.tgt
+CREATE MATERIALIZED VIEW d_a.mv
+CREATE MATERIALIZED VIEW d_a.mv_merge
 d_b.sql:
 CREATE DATABASE d_b
 CREATE MATERIALIZED VIEW d_b.mv
@@ -22,9 +25,12 @@ CREATE DATABASE d_a
 CREATE DATABASE d_b
 CREATE DATABASE d_z
 CREATE DATABASE d_o
+CREATE TABLE d_a.base
 CREATE TABLE d_a.tgt
+CREATE TABLE d_z.u
 CREATE TABLE d_z.t
 CREATE MATERIALIZED VIEW d_a.mv
+CREATE MATERIALIZED VIEW d_a.mv_merge
 CREATE MATERIALIZED VIEW d_b.mv
 CREATE VIEW d_b.v
 replay rc=0

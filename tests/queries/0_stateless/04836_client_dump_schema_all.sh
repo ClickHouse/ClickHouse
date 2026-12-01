@@ -20,5 +20,17 @@ echo "rc=$?"
 heads "$WORK/all.sql" | grep -E ' d_(a|b)(\.|$)'
 echo "default: $(grep -cE '^CREATE DATABASE (IF NOT EXISTS )?default$' "$WORK/all.sql")"
 
+echo '--- a user whose profile allows only queries shorter than a list of every database'
+long=$(printf 'l%.0s' {1..90})
+long_databases=()
+for i in {1..25}; do long_databases+=("${D}_${long}_$i"); done
+q="CREATE USER ${D}_short IDENTIFIED WITH no_password SETTINGS max_query_size = 2000; GRANT SHOW ON *.* TO ${D}_short; "
+for db in "${long_databases[@]}"; do q+="CREATE DATABASE $db; "; done
+run "$q"
+$CLICKHOUSE_CLIENT --user "${D}_short" --dump-schema --dump-schema-exclude="default,${D}_b" > "$WORK/short.sql" 2>/dev/null
+echo "rc=$? long-named databases: $(grep -c "^CREATE DATABASE ${D}_${long}_" "$WORK/short.sql")"
+
+drop "${long_databases[@]}"
+run "DROP USER ${D}_short"
 drop "${D}_a" "${D}_b"
 rm -rf "$WORK"

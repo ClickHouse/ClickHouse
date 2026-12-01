@@ -9,10 +9,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 exec < /dev/null
 
 # `a` reads `z`, the Overlay `o` needs `z`, and `b` reads through `o`, so the order is not the name order.
-# The materialized view `b.mv` reads `o.t` when it is created, so stdout must write it after `z.t`.
+# The materialized views `b.mv` and `a.mv_merge` read `o.t` when they are created, so stdout must write them after `z.t`.
 run "
 CREATE DATABASE ${D}_z;
-CREATE TABLE ${D}_z.t (x UInt8) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE ${D}_z.u (x UInt8) ENGINE = Memory;
+CREATE TABLE ${D}_z.t (x UInt8, c UInt8 MATERIALIZED x IN ${D}_z.u) ENGINE = MergeTree ORDER BY x;
 CREATE DATABASE ${D}_a;
 CREATE TABLE ${D}_a.tgt (x UInt8) ENGINE = MergeTree ORDER BY x;
 CREATE MATERIALIZED VIEW ${D}_a.mv TO ${D}_a.tgt AS SELECT x FROM ${D}_z.t;
@@ -20,6 +21,8 @@ CREATE DATABASE ${D}_o ENGINE = Overlay('${D}_z');
 CREATE DATABASE ${D}_b;
 CREATE VIEW ${D}_b.v AS SELECT x FROM ${D}_o.t;
 CREATE MATERIALIZED VIEW ${D}_b.mv ENGINE = Memory AS SELECT x FROM ${D}_o.t;
+CREATE TABLE ${D}_a.base (x UInt8) ENGINE = Memory;
+CREATE MATERIALIZED VIEW ${D}_a.mv_merge TO ${D}_a.tgt AS SELECT b.x AS x FROM ${D}_a.base AS b JOIN merge('${D}_o', '^t\$') AS m ON b.x = m.x;
 "
 dbs="${D}_a,${D}_b,${D}_o,${D}_z"
 

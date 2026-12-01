@@ -42,6 +42,7 @@ CREATE TABLE from_file (id UInt64) AS file('${D}_b.v', 'CSV');
 CREATE TABLE uses_structure (v String) AS null('v String DEFAULT dictGet(''${D}_a.dict'', ''v'', toUInt64(1))');
 CREATE DICTIONARY dict_where (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'zzz_src' WHERE 'id IN (SELECT id FROM v1)')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY dict_query (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM v0')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE VIEW throwing_structure AS SELECT * FROM values('s String', 'x String DEFAULT (SELECT TOP 1 1 LIMIT 1)');
 SET flatten_nested = 0;
 CREATE TABLE nested (k UInt64, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY k;
 "
@@ -55,9 +56,12 @@ echo "refreshable view dumped with EMPTY: $(grep -c 'REFRESH AFTER 1 HOUR .* EMP
 echo "rows in its target after replay: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM ${D}_a.rtgt")"
 
 echo '--- session settings that shape or limit results leave the dump unchanged'
-for option in --limit=1 --format=Null --additional_result_filter=0 --max_result_rows=1 --use_query_cache=1 --max_query_size=250; do
+for option in --limit=1 --format=Null --additional_result_filter=0 --use_query_cache=1 --max_query_size=250; do
     $CLICKHOUSE_CLIENT "$option" --dump-schema="${D}_a,${D}_b" 2>/dev/null | cmp -s - "$WORK/dump.sql" && echo "$option: same"
 done
+echo '--- a result limit that the catalog exceeds fails the dump'
+$CLICKHOUSE_CLIENT --max_result_rows=1 --dump-schema="${D}_a,${D}_b" > "$WORK/limited.sql" 2> "$WORK/limited.err"
+echo "rc=$? $(grep -oE '\(TOO_MANY_ROWS_OR_BYTES\)' "$WORK/limited.err" | head -1), bytes written: $(wc -c < "$WORK/limited.sql" | tr -d ' ')"
 
 echo '--- selectors'
 run "CREATE DATABASE \`${D}_x,y\`"
@@ -84,6 +88,19 @@ CREATE VIEW ${D}_c.a3 AS SELECT x FROM ${D}_c.v1;
 CREATE TABLE ${D}_c.t (x UInt8) ENGINE = Memory;
 "
 round_trip "${D}_c"
+heads "$WORK/dump.sql"
+normalize < "$WORK/dump.err"
+
+echo '--- in a cycle, a view stored with its columns is written first'
+# The computed regexp gives `zz_v` an edge to every table of the database, `aa_mv` included.
+run "
+CREATE DATABASE ${D}_m;
+CREATE TABLE ${D}_m.zzz_t (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE VIEW ${D}_m.zz_v (id UInt64) AS SELECT id FROM merge('${D}_m', concat('^zzz', '_t\$'));
+CREATE TABLE ${D}_m.aaa_tgt (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE MATERIALIZED VIEW ${D}_m.aa_mv TO ${D}_m.aaa_tgt AS SELECT id FROM ${D}_m.zz_v;
+"
+round_trip "${D}_m"
 heads "$WORK/dump.sql"
 normalize < "$WORK/dump.err"
 
@@ -117,12 +134,23 @@ CREATE TABLE ${D}_e.t (x UInt8) ENGINE = Memory;
 CREATE USER ${D}_reader IDENTIFIED WITH no_password;
 GRANT SHOW ON ${D}_p.* TO ${D}_reader;
 GRANT SHOW TABLES ON ${D}_e.* TO ${D}_reader;
+CREATE USER ${D}_ro IDENTIFIED WITH no_password SETTINGS readonly = 1, max_result_rows = 100000;
+CREATE USER ${D}_const IDENTIFIED WITH no_password SETTINGS max_result_rows = 100000 CONST;
+GRANT SHOW ON ${D}_p.* TO ${D}_ro, ${D}_const;
 "
 $CLICKHOUSE_CLIENT --user "${D}_reader" --dump-schema="${D}_p" > "$WORK/reader.sql" 2>/dev/null
 echo "rc=$?"
 heads "$WORK/reader.sql"
 error $CLICKHOUSE_CLIENT --user "${D}_reader" --dump-schema="${D}_e"
 
-drop "${D}_a" "${D}_b" "${D}_c" "${D}_u" "${D}_x,y" "${D}_t" "${D}_p" "${D}_e"
-run "DROP USER ${D}_reader"
+echo '--- a profile result limit that a readonly user, or a constraint, keeps'
+# `CLICKHOUSE_CLIENT` passes settings, which a readonly user cannot change.
+for user in ro const; do
+    $CLICKHOUSE_CLIENT_BINARY --host "${CLICKHOUSE_HOST}" --port "${CLICKHOUSE_PORT_TCP}" --user "${D}_$user" --dump-schema="${D}_p" \
+        > "$WORK/$user.sql" 2>/dev/null
+    echo "$user: rc=$? $(heads "$WORK/$user.sql" | paste -sd ' ' -)"
+done
+
+drop "${D}_a" "${D}_b" "${D}_c" "${D}_m" "${D}_u" "${D}_x,y" "${D}_t" "${D}_p" "${D}_e"
+run "DROP USER ${D}_reader, ${D}_ro, ${D}_const"
 rm -rf "$WORK"
