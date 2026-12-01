@@ -723,12 +723,8 @@ inline void writeBackQuotedString(std::string_view s, WriteBuffer & buf)
 }
 
 /// Outputs a string in backquotes for MySQL.
-inline void writeBackQuotedStringMySQL(std::string_view s, WriteBuffer & buf)
-{
-    writeChar('`', buf);
-    writeAnyEscapedString<'`', true>(s.data(), s.data() + s.size(), buf);
-    writeChar('`', buf);
-}
+/// MySQL takes the bytes of a backquoted identifier as is, except for a doubled backtick: there are no backslash escapes.
+void writeBackQuotedStringMySQL(std::string_view s, WriteBuffer & buf);
 
 /// Outputs a string in backquotes with SQLite identifier escaping. Unlike MySQL-style formatting, control
 /// characters and backslashes stay literal; only an embedded backquote is escaped by doubling it.

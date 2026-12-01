@@ -2358,6 +2358,34 @@ def test_strict_query_local_only_column(started_cluster):
     conn.close()
 
 
+
+def test_identifiers_with_backslash_and_control_characters(started_cluster):
+    # MySQL takes the bytes of a backquoted identifier as is, except for a doubled backtick.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\q`")
+        cursor.execute("CREATE TABLE clickhouse.`ident\\q` (`c\\d` INT, `e\nf` INT, `g``h` INT)")
+    conn.commit()
+
+    source = f"'mysql80:3306', 'clickhouse', 'ident\\\\q', 'root', '{mysql_pass}'"
+    try:
+        node1.query(f"INSERT INTO FUNCTION mysql({source}) (`c\\\\d`, `e\\nf`, `g``h`) VALUES (1, 2, 3)")
+        assert node1.query(f"SELECT `c\\\\d`, `e\\nf`, `g``h` FROM mysql({source}) WHERE `c\\\\d` = 1") == "1\t2\t3\n"
+
+        node1.query("DROP TABLE IF EXISTS ident_engine")
+        node1.query(
+            f"CREATE TABLE ident_engine (`c\\\\d` Int32, `e\\nf` Int32, `g``h` Int32) ENGINE = MySQL({source})"
+        )
+        node1.query("INSERT INTO ident_engine VALUES (4, 5, 6)")
+        assert node1.query("SELECT * FROM ident_engine WHERE `e\\nf` > 0 ORDER BY `c\\\\d`") == "1\t2\t3\n4\t5\t6\n"
+    finally:
+        node1.query("DROP TABLE IF EXISTS ident_engine")
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\q`")
+        conn.commit()
+        conn.close()
+
+
 if __name__ == "__main__":
     with contextmanager(started_cluster)() as cluster:
         for name, instance in list(cluster.instances.items()):

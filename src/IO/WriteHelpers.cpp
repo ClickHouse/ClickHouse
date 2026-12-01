@@ -174,6 +174,23 @@ void writeProbablyDoubleQuotedStringPostgreSQL(std::string_view s, WriteBuffer &
     writeProbablyQuotedStringImpl(s, buf, [](std::string_view s_, WriteBuffer & buf_) { writeDoubleQuotedStringPostgreSQL(s_, buf_); });
 }
 
+void writeBackQuotedStringMySQL(std::string_view s, WriteBuffer & buf)
+{
+    writeChar('`', buf);
+    const char * pos = s.data();
+    const char * end = s.data() + s.size();
+    while (true)
+    {
+        const char * next_pos = find_first_symbols<'`'>(pos, end);
+        buf.write(pos, next_pos - pos);
+        if (next_pos == end)
+            break;
+        writeCString("``", buf);
+        pos = next_pos + 1;
+    }
+    writeChar('`', buf);
+}
+
 void writeProbablyBackQuotedStringMySQL(std::string_view s, WriteBuffer & buf)
 {
     writeProbablyQuotedStringImpl(s, buf, [](std::string_view s_, WriteBuffer & buf_) { writeBackQuotedStringMySQL(s_, buf_); });
