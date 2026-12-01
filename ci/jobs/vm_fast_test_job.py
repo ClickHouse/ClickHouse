@@ -21,6 +21,13 @@ DIAGNOSTIC_REPORTS = "/Library/Logs/DiagnosticReports"
 NOT_FORWARDED = {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PWD", "OLDPWD", "TMPDIR", "TART_HOME"}
 
 
+# Temporary diagnostic: the Python HTTP server of three tests calls `socket.getfqdn` before it writes its port file.
+LOOKUP_MONITOR = (
+    "( while true; do s=$(python3 -c 'import socket,time;t=time.time();socket.getfqdn(\"127.0.0.1\");print(round(time.time()-t,2))'); "
+    "echo \"$(date +%T) getfqdn $s\"; sleep 3; done ) > ci/tmp/getfqdn.log 2>&1 & MON=$!"
+)
+
+
 def sanitize(result):
     ci_tmp = (REPO / "ci" / "tmp").resolve()
     result.ext.pop("on_error_hook", None)
@@ -47,7 +54,7 @@ def main():
     vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     macos_vm.log("copying the checkout and job inputs into the VM")
     vm.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*", "ci/tmp/job.log"])
-    rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
+    rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n{LOOKUP_MONITOR}\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\nrc=$?\nkill $MON\necho '=== TEMP-DIAG slowest getfqdn(127.0.0.1) lookups'; sort -k3 -rn ci/tmp/getfqdn.log | head -5; echo \"lookups: $(wc -l < ci/tmp/getfqdn.log)\"\nexit $rc\n", check=False)
     macos_vm.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
     vm.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "job.log", "clickhouse_test_group_pid.*", "var/lib/clickhouse"])
     vm.rsync(f"{DIAGNOSTIC_REPORTS}/", f"{REPO}/ci/tmp/diagnostic_reports", to_guest=False, includes=["*.ips"], excludes=["*"])
