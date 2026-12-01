@@ -3,6 +3,19 @@
 #include <Interpreters/joinDispatch.h>
 namespace DB
 {
+/// A probe row may produce several output rows and needs a replication offset.
+constexpr bool needsReplication(JoinKind kind, JoinStrictness strictness)
+{
+    return strictness == JoinStrictness::All
+        || (kind == JoinKind::Right && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi));
+}
+
+constexpr bool needsProbeFilter(JoinKind kind, JoinStrictness strictness)
+{
+    return !needsReplication(kind, strictness)
+        && (isInnerOrRight(kind) || (kind == JoinKind::Left && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)));
+}
+
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Map>
 struct JoinFeatures
 {
@@ -18,17 +31,8 @@ struct JoinFeatures
     static constexpr bool inner = KIND == JoinKind::Inner;
     static constexpr bool full = KIND == JoinKind::Full;
 
-    /** Whether we may need duplicate rows from the left table.
-      * For example, when we have row (key1, attr1) in left table
-      * and rows (key1, attr2), (key1, attr3) in right table,
-      * then we need to duplicate row (key1, attr1) for each of joined rows from right table, so result will be
-      * (key1, attr1, key1, attr2)
-      * (key1, attr1, key1, attr3)
-      */
-    static constexpr bool need_replication = is_all_join || (is_any_join && right) || (is_semi_join && right);
-
-    /// Whether we need to filter rows from the left table that do not have matches in the right table.
-    static constexpr bool need_filter = !need_replication && (inner || right || (is_semi_join && left) || (is_anti_join && left));
+    static constexpr bool need_replication = needsReplication(KIND, STRICTNESS);
+    static constexpr bool need_filter = needsProbeFilter(KIND, STRICTNESS);
 
     /// Whether we need to add default values for columns from the left table.
     static constexpr bool add_missing = (left || full) && !is_semi_join;

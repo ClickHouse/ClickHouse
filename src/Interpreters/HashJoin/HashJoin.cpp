@@ -40,6 +40,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AutoFingerprintPolicy.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/JoinUtils.h>
 #include <DataTypes/NullableUtils.h>
@@ -1785,7 +1786,7 @@ UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
 
 }
 
-bool HashJoin::fingerprintIndexFits(size_t bytes) const
+bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block) const
 {
     /// During adoption both wrappers exist. The existing cell buffers transfer without another allocation.
     const size_t wrapper = data->tables.front()->fingerprintWrapperBytes();
@@ -1799,7 +1800,49 @@ bool HashJoin::fingerprintIndexFits(size_t bytes) const
     /// Include this probe thread's pending allocations in the query, user and server tracker readings.
     CurrentThread::flushUntrackedMemory();
     auto available = getCurrentQueryAvailableMemory();
-    return !available || bytes <= *available;
+    if (!available)
+        return true;
+    if (bytes > *available)
+        return false;
+    size_t remaining = *available - bytes;
+
+    /// The first probe has not allocated its row references or materialized its output yet.
+    /// Budget a block at the delivered row count. The padded arrays grow to a power of two,
+    /// so 65,536 UInt64 values can require 1 MiB even though their payload fits in 512 KiB.
+    const size_t rows = block.rows();
+    const auto fits_array = [&](size_t width)
+    {
+        constexpr size_t padding = PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right;
+        if (remaining < padding || width > (remaining - padding) / rows)
+            return false;
+        const size_t allocation = roundUpToPowerOfTwoOrZero(rows * width + padding);
+        if (allocation > remaining)
+            return false;
+        remaining -= allocation;
+        return true;
+    };
+
+    if (!fits_array(sizeof(UInt64))) /// `LazyOutput::row_refs`
+        return false;
+    if (needsReplication(kind, strictness) && !fits_array(sizeof(IColumn::Offset)))
+        return false;
+    if ((needsProbeFilter(kind, strictness) || required_right_keys.columns())
+        && (!fits_array(sizeof(IColumn::Offset)) || !fits_array(sizeof(UInt8))))
+        return false;
+
+    bool has_variable_width = false;
+    for (const auto & column : sample_block_with_columns_to_add)
+    {
+        if (column.type->haveMaximumSizeOfValue())
+        {
+            if (!fits_array(column.type->getMaximumSizeOfValueInMemory()))
+                return false;
+        }
+        else
+            has_variable_width = true;
+    }
+    /// For variable-width columns use the observed build payload per row, as in `HashJoinResult`.
+    return !has_variable_width || fits_array(data->allocated_size / std::max<size_t>(1, data->rows_to_join));
 }
 
 void HashJoin::rejectAutoFingerprints(const char * reason)
@@ -1882,7 +1925,7 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
         rejectAutoFingerprints("eligible probe budget or sample does not repay preparation");
         return;
     }
-    if (!fingerprintIndexFits(FingerprintHashTableDetails::indexBytes(capacity)))
+    if (!fingerprintIndexFits(FingerprintHashTableDetails::indexBytes(capacity), block))
     {
         rejectAutoFingerprints("tag array exceeds remaining join or query memory");
         return;
@@ -1957,7 +2000,7 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
         rejectAutoFingerprints("no partition has enough distinct sampled misses and local probe work");
         return;
     }
-    if (!fingerprintIndexFits(required))
+    if (!fingerprintIndexFits(required, block))
     {
         rejectAutoFingerprints("selected partitions exceed remaining join or query memory");
         return;
@@ -2099,7 +2142,7 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlo
                             selected.set(i);
                             required += FingerprintHashTableDetails::indexBytes(buckets[i].capacity);
                         }
-                        if (selected.none() || !fingerprintIndexFits(required))
+                        if (selected.none() || !fingerprintIndexFits(required, block))
                         {
                             fingerprint_decision.store("no eligible bucket or inadequate memory", std::memory_order_relaxed);
                             return;

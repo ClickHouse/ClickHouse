@@ -842,7 +842,7 @@ private:
 
     void rejectAutoFingerprints(const char * reason);
     void selectAutoFingerprints(const ScatteredBlock & block);
-    bool fingerprintIndexFits(size_t bytes) const;
+    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block) const;
     void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
     bool monitorPartitionedFingerprints(const ScatteredBlock & block);
     void disableFingerprintBucket(size_t bucket);
