@@ -1,10 +1,11 @@
 #include <Common/DateLUT.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
 
@@ -20,6 +21,10 @@ namespace DB
 namespace Setting
 {
     extern const SettingsTimezone session_timezone;
+}
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
 }
 }
 
@@ -268,30 +273,29 @@ DateLUT::DateLUT()
 
 const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
 {
-    std::lock_guard lock(mutex);
-
-    auto [it, inserted] = impls.emplace(time_zone, nullptr);
-    if (inserted)
+    std::string name(time_zone);
     {
-        /// Lives as long as the process, not the query that first named this time zone.
-        MemoryTrackerBlockerInThread not_charged_to_the_query;
-
-        try
-        {
-            it->second = std::unique_ptr<DateLUTImpl>(new DateLUTImpl(time_zone));
-        }
-        catch (...)
-        {
-            /// `DateLUTImpl` construction throws for an unknown time zone. Erase the just-inserted
-            /// empty slot; otherwise a stream of distinct invalid time zone names (which can come from
-            /// untrusted input, e.g. binary type decoding or `toDateTime(x, '<garbage>')`) would grow
-            /// this cache without bound, since entries are never evicted.
-            impls.erase(it);
-            throw;
-        }
+        std::lock_guard lock(mutex);
+        if (auto it = impls.find(name); it != impls.end())
+            return *it->second;
     }
 
-    return *it->second;
+    if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
+            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
+            "further from UTC than 14 hours",
+            time_zone);
+
+    /// Lives as long as the process, not the query that first named this time zone.
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    /// Built without `mutex`, so that lookups of other time zones do not wait for it.
+    DateLUTImplPtr impl(new DateLUTImpl(time_zone));
+
+    std::lock_guard lock(mutex);
+    /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
+    return *impls.try_emplace(std::move(name), std::move(impl)).first->second;
 }
 
 DateLUT & DateLUT::getInstance()

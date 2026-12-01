@@ -1050,7 +1050,7 @@ KeeperDigest KeeperStorage::getNodesDigest(bool committed, bool lock_transaction
 int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 {
     auto result = session_id_counter++;
-    session_and_timeout.emplace(result, session_timeout_ms);
+    session_and_timeout.insert_or_assign(result, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(result, session_timeout_ms);
     return result;
 }
@@ -1058,7 +1058,7 @@ int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 /// Add session id. Used when restoring KeeperStorage from snapshot.
 void KeeperStorage::addSessionID(int64_t session_id, int64_t session_timeout_ms)
 {
-    session_and_timeout.emplace(session_id, session_timeout_ms);
+    session_and_timeout.insert_or_assign(session_id, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(session_id, session_timeout_ms);
 }
 
@@ -1502,6 +1502,8 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
         responses.push_back(KeeperResponseForSession{.session_id = session_id, .response = std::move(watch_response)});
     };
 
+    SharedLockGuard storage_lock(storage_mutex);
+
     for (const auto & path : watches_paths)
     {
         KeeperNodeStats stats;
@@ -1524,7 +1526,7 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
                 add_watch(path, list_watches, WatchType::LIST_WATCH);
         }
         else
-            add_watch_response(path, Coordination::Event::CHANGED);
+            add_watch_response(path, Coordination::Event::CHILD);
     }
 
     for (const auto & path : exist_watches_paths)
