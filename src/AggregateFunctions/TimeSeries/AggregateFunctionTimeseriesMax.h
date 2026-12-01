@@ -13,7 +13,7 @@
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -46,7 +46,7 @@ struct AggregateFunctionTimeseriesMaxTraits
     }
 
     /// The maximum and the timestamp of the sample holding it. Samples at the same timestamp are collapsed by
-    /// `TimeSeriesDuplicateTimestampRule::floatSampleWinner`. Otherwise a real value beats a NaN, and among equal values (or NaNs)
+    /// `timeseriesMaxValueForDuplicateTimestamp`. Otherwise a real value beats a NaN, and among equal values (or NaNs)
     /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.
     struct Summary
     {
@@ -54,13 +54,13 @@ struct AggregateFunctionTimeseriesMaxTraits
         ValueType value{};
         bool has_value = false;
 
-        [[nodiscard]] bool empty() const { return !has_value; }
+        bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
             if (has_value && sample_timestamp == timestamp)
             {
-                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
+                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
             }
             else if (shouldReplace(sample_timestamp, sample_value))
             {
@@ -107,7 +107,7 @@ struct AggregateFunctionTimeseriesMaxTraits
         }
 
     private:
-        [[nodiscard]] bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
+        bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
         {
             if (!has_value)
                 return true;

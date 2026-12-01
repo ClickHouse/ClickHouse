@@ -75,16 +75,16 @@ namespace
 {
 
 /// The only indexing method currently supported by USearch
-[[clang::no_destroy]] const std::set<String> methods = {"hnsw"};
+const std::set<String> methods = {"hnsw"};
 
 /// Maps from user-facing name to internal name
-[[clang::no_destroy]] const std::unordered_map<String, unum::usearch::metric_kind_t> distanceFunctionToMetricKind = {
+const std::unordered_map<String, unum::usearch::metric_kind_t> distanceFunctionToMetricKind = {
     {"L2Distance", unum::usearch::metric_kind_t::l2sq_k},
     {"cosineDistance", unum::usearch::metric_kind_t::cos_k},
     {"dotProduct", unum::usearch::metric_kind_t::ip_k}};
 
 /// Maps from user-facing name to internal name
-[[clang::no_destroy]] const std::unordered_map<String, unum::usearch::scalar_kind_t> quantizationToScalarKind = {
+const std::unordered_map<String, unum::usearch::scalar_kind_t> quantizationToScalarKind = {
     {"f64", unum::usearch::scalar_kind_t::f64_k},
     {"f32", unum::usearch::scalar_kind_t::f32_k},
     {"f16", unum::usearch::scalar_kind_t::f16_k},
@@ -92,10 +92,6 @@ namespace
     {"i8", unum::usearch::scalar_kind_t::i8_k},
     {"b1", unum::usearch::scalar_kind_t::b1x8_k}};
 /// Usearch provides more quantizations but ^^ above ones seem the only ones comprehensively supported across all distance functions.
-
-/// Limits as in Lucene.
-constexpr UInt64 max_hnsw_max_connections_per_layer = 512;
-constexpr UInt64 max_hnsw_candidate_list_size_for_construction = 3200;
 
 template<typename T>
 concept is_set = std::same_as<T, std::set<typename T::key_type, typename T::key_compare, typename T::allocator_type>>;
@@ -385,7 +381,7 @@ void updateImpl(const ColumnArray * column_array, const ColumnArray::Offsets & c
         /// under sanitizers. Without this check, KILL QUERY or cancelling a merge cannot stop the index building.
         CurrentThread::checkIfNotCancelled();
 
-        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[static_cast<ssize_t>(row) - 1]];
+        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[row - 1]];
 
         checkVectorIsSane(&value, dimensions, scalar_kind, ErrorCodes::INCORRECT_DATA, "indexed vector");
 
@@ -598,13 +594,6 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
         parameters->reference_vector.data(), parameters->reference_vector.size(),
         granule->scalar_kind, ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
 
-    /// An index holds at most UInt32 max entries.
-    if (parameters->limit > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "The LIMIT of a vector search ({}) exceeds the maximum number of entries in a vector similarity index ({}). "
-            "Use a smaller LIMIT, or a lower 'max_limit_for_vector_search_queries' so that the query does not use the index",
-            parameters->limit, std::numeric_limits<UInt32>::max());
-
     size_t limit = parameters->limit;
     if (parameters->additional_filters_present || is_rescoring)
     {
@@ -620,10 +609,7 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
     /// The way to do this in USearch is to call index_dense_gt::change_expansion_search. Unfortunately, this introduces a need to
     /// synchronize index access, see https://github.com/unum-cloud/usearch/issues/500. As a workaround, we extended USearch' search method
     /// to accept a custom expansion_add setting. The config value is only used on the fly, i.e. not persisted in the index.
-    /// Values above the index size cannot change the result, they would only size the candidate buffers of the search.
-    const size_t max_neighbours = index->size();
-    auto search_result = index->search(parameters->reference_vector.data(), std::min(limit, max_neighbours),
-        USearchIndex::any_thread(), false, std::min(expansion_search, max_neighbours));
+    auto search_result = index->search(parameters->reference_vector.data(), limit, USearchIndex::any_thread(), false, expansion_search);
     if (!search_result)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Could not search in vector similarity index. Error: {}", search_result.error.release());
 
@@ -761,11 +747,6 @@ void vectorSimilarityIndexValidator(const IndexDescription & index, bool /* atta
         unum::usearch::index_dense_config_t config(connectivity, expansion_add, expansion_search);
         if (auto error = config.validate(); error)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid parameters passed to vector similarity index. Error: {}", error.release());
-
-        if (connectivity > max_hnsw_max_connections_per_layer)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Fifth argument (hnsw_max_connections_per_layer) of vector similarity index must not be greater than {}", max_hnsw_max_connections_per_layer);
-        if (expansion_add > max_hnsw_candidate_list_size_for_construction)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Sixth argument (hnsw_candidate_list_size_for_construction) of vector similarity index must not be greater than {}", max_hnsw_candidate_list_size_for_construction);
     }
 
     /// Check that the index is created on a single column

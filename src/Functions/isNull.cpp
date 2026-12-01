@@ -8,29 +8,11 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
 #include <Interpreters/Context.h>
-#include <Common/assert_cast.h>
 
 #include <Functions/isNull.h>
 
 namespace DB
 {
-
-namespace
-{
-
-template <typename IndexType>
-void vectorIndexEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
-{
-    const IndexType null_position = static_cast<IndexType>(null_index);
-    const IndexType * __restrict src = indexes.data();
-    UInt8 * __restrict dst = res.data();
-    const size_t size = indexes.size();
-    for (size_t i = 0; i < size; ++i)
-        dst[i] = src[i] == null_position;
-}
-
-}
-
 FunctionPtr FunctionIsNull::create(ContextPtr)
 {
     return std::make_shared<FunctionIsNull>();
@@ -73,19 +55,13 @@ ColumnPtr FunctionIsNull::executeImpl(const ColumnsWithTypeAndName & arguments, 
     if (elem.type->isLowCardinalityNullable())
     {
         const auto & low_cardinality_column = checkAndGetColumn<ColumnLowCardinality>(*elem.column);
-        const size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
-        const IColumn & indexes = low_cardinality_column.getIndexes();
-        auto res_column = ColumnUInt8::create(indexes.size());
-        auto & res_data = res_column->getData();
-        switch (low_cardinality_column.getSizeOfIndexType())
-        {
-            case sizeof(UInt8): vectorIndexEquals(assert_cast<const ColumnUInt8 &>(indexes).getData(), null_index, res_data); break;
-            case sizeof(UInt16): vectorIndexEquals(assert_cast<const ColumnUInt16 &>(indexes).getData(), null_index, res_data); break;
-            case sizeof(UInt32): vectorIndexEquals(assert_cast<const ColumnUInt32 &>(indexes).getData(), null_index, res_data); break;
-            case sizeof(UInt64): vectorIndexEquals(assert_cast<const ColumnUInt64 &>(indexes).getData(), null_index, res_data); break;
-            default: throwUnexpectedLowCardinalityIndexType(low_cardinality_column.getSizeOfIndexType());
-        }
-        return res_column;
+        size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
+        auto res = DataTypeUInt8().createColumn();
+        auto & data = typeid_cast<ColumnUInt8 &>(*res).getData();
+        data.reserve(low_cardinality_column.size());
+        for (size_t i = 0; i != low_cardinality_column.size(); ++i)
+            data.push_back(low_cardinality_column.getIndexAt(i) == null_index);
+        return res;
     }
 
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
@@ -124,7 +100,7 @@ REGISTER_FUNCTION(IsNull)
     FunctionDocumentation::Description description = R"(
 Checks if the argument is `NULL`.
 
-Also see: operator [`IS NULL`](/reference/operators/index#is_null).
+Also see: operator [`IS NULL`](/reference/operators#is_null).
     )";
     FunctionDocumentation::Syntax syntax = "isNull(x)";
     FunctionDocumentation::Arguments arguments = {

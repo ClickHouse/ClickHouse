@@ -27,6 +27,7 @@ function run_query()
         --workload "$workload"
         --max_bytes_before_external_set 0
         --max_bytes_ratio_before_external_set 0
+        --enable_adaptive_memory_spill_scheduler 0
         --enable_adaptive_aggregator 0
         --enable_parallel_replicas 0
         --use_index_for_in_with_subqueries 1
