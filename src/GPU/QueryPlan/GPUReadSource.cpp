@@ -16,7 +16,6 @@
 
 #include <array>
 #include <optional>
-#include <variant>
 
 namespace ProfileEvents
 {
@@ -162,21 +161,29 @@ public:
     String getName() const override { return "GPUReadFromCompressedColumns"; }
 
 protected:
+    /// A batch per call: a range of marks of the task being read.
     Chunk generate() override
     {
-        while (const auto piece = nextPiece())
+        while (true)
         {
-            checkCancelled();
-            if (const auto * block = std::get_if<Reader::ColumnBlock>(&*piece))
+            if (!current && !openNextTask())
             {
-                stage(*block);
+                batches.finish();
+                return {};
+            }
+            const auto rows = current->reader->nextRange();
+            if (!rows)
+            {
+                current.reset();
                 continue;
             }
-            /// A range ends: the blocks staged since the last make the batch of its rows.
-            return sendBatch(std::get<Reader::RangeEnd>(*piece).rows);
+            while (const auto block = current->reader->readBlock())
+            {
+                checkCancelled();
+                stage(*block);
+            }
+            return sendBatch(*rows);
         }
-        batches.finish();
-        return {};
     }
 
 private:
@@ -186,29 +193,21 @@ private:
         std::unique_ptr<Reader> reader;
     };
 
-    /// The next block or end of a batch of the tasks, which the reader of a task reads, and the next task is opened while
-    /// one is read, so that its first blocks are read in the background.
-    std::optional<Reader::Piece> nextPiece()
+    /// Makes the next task the current one, and opens the one after it, so that its first blocks are read in the background
+    /// while this one is read. False if there is none.
+    bool openNextTask()
     {
-        while (true)
-        {
-            if (!current)
-            {
-                current = ahead ? std::move(ahead) : openNextPart();
-                if (!current)
-                    return {};
-                current->reader->prefetchStart();
-                ahead = openNextPart();
-                if (ahead)
-                    ahead->reader->prefetchStart();
-            }
-            if (auto piece = current->reader->readNext())
-                return piece;
-            current.reset();
-        }
+        current = ahead ? std::move(ahead) : openTask();
+        if (!current)
+            return false;
+        current->reader->prefetchStart();
+        ahead = openTask();
+        if (ahead)
+            ahead->reader->prefetchStart();
+        return true;
     }
 
-    std::optional<OpenPart> openNextPart()
+    std::optional<OpenPart> openTask()
     {
         const auto * task = pool->take();
         if (!task)

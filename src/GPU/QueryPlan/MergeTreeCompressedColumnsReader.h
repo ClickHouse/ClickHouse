@@ -8,7 +8,6 @@
 
 #include <memory>
 #include <optional>
-#include <variant>
 #include <vector>
 
 namespace DB
@@ -21,8 +20,8 @@ class MergeTreeReaderStream;
   * for a caller that decompresses them elsewhere, such as a GPU: as the compressed blocks they are stored in.
   *
   * It reads the streams of the columns by ranges of marks, each range of every stream from the block its first row is in,
-  * by the marks of the stream, so that the caller has every column of exactly the rows of a range at its `RangeEnd`. The
-  * streams of a range are read together, always the one that is furthest behind in rows.
+  * by the marks of the stream, so that once `readBlock` has no more blocks of a range, the caller has every column of
+  * exactly its rows. The streams of a range are read together, always the one that is furthest behind in rows.
   *
   * A column of values of varying width - a `String` - is two streams: its bytes, in the column's own file, and their
   * sizes, in the `.size` stream. Its sizes are of exactly the rows of a range; its bytes, whose ends the sizes tell, are
@@ -51,14 +50,6 @@ public:
         size_t kept;
     };
 
-    /// The range read ends: every column has `rows` rows of it.
-    struct RangeEnd
-    {
-        size_t rows;
-    };
-
-    using Piece = std::variant<ColumnBlock, RangeEnd>;
-
     /// Reads the `ranges` of `part`, one range of every row where there are none, as the compressed blocks of its columns.
     MergeTreeCompressedColumnsReader(
         const IMergeTreeDataPart & part,
@@ -68,10 +59,12 @@ public:
 
     ~MergeTreeCompressedColumnsReader();
 
-    /// The next piece, range after range: a compressed block of the column furthest behind, whose payload is valid until the
-    /// next call, or the end of a range. None once every range is read; `rowsRead` is then the number of rows read.
-    std::optional<Piece> readNext();
-    size_t rowsRead() const { return rows_read; }
+    /// Starts the next range of marks: the rows of it, none after the last.
+    std::optional<size_t> nextRange();
+
+    /// The next block of the range, of the stream furthest behind, whose payload is valid until the next call; none once
+    /// every column has read through the range.
+    std::optional<ColumnBlock> readBlock();
 
     /// Of a part on a remote disk with `remote_filesystem_read_prefetch`: starts the first range and prefetches the first
     /// piece of each column, for a part opened ahead. Reading prefetches the next piece of a column after each one.
@@ -109,9 +102,10 @@ private:
     size_t next_range = 0;
     /// The rows of the range being read.
     std::optional<size_t> range_rows;
+    /// That `prefetchStart` started the range, which `nextRange` then gives.
+    bool started_ahead = false;
     /// The stream of the last block read, which gets its next piece in the background once the caller has taken it.
     std::optional<size_t> to_prefetch;
-    size_t rows_read = 0;
 };
 
 }
