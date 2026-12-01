@@ -8,6 +8,11 @@ allowed: NOSIGN
 allowed: NOSIGN without format
 --- no credentials in the environment
 unsigned
+--- cluster
+x	UInt8
+restricted: cluster without credentials
+allowed: cluster with NOSIGN
+allowed: cluster with NOSIGN without format
 --- table engine
 AzureBlobStorage(\'https://localhost:11111/nosign\', \'cont\', \'f.csv\', \'NOSIGN\', \'CSV\')
 allowed: table

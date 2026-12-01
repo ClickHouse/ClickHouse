@@ -55,6 +55,13 @@ else
     echo "unsigned"
 fi
 
+echo "--- cluster"
+CLUSTER="test_cluster_one_shard_three_replicas_localhost"
+$CLICKHOUSE_CLIENT -q "DESCRIBE azureBlobStorageCluster('${CLUSTER}', '${URL}', 'cont', 'f.csv', NOSIGN, 'CSV', 'auto', 'x UInt8')" | cut -f1,2
+classify "cluster without credentials" "SELECT * FROM azureBlobStorageCluster('${CLUSTER}', '${URL}', 'cont', 'f.csv', 'CSV', 'auto', 'x UInt8')"
+classify "cluster with NOSIGN" "SELECT * FROM azureBlobStorageCluster('${CLUSTER}', '${URL}', 'cont', 'f.csv', NOSIGN, 'CSV', 'auto', 'x UInt8')"
+classify "cluster with NOSIGN without format" "SELECT * FROM azureBlobStorageCluster('${CLUSTER}', '${URL}', 'cont', 'f.csv', NOSIGN)"
+
 echo "--- table engine"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE azure_nosign (x UInt8) ENGINE = AzureBlobStorage('${URL}', 'cont', 'f.csv', NOSIGN, 'CSV');
