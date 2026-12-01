@@ -112,30 +112,88 @@ void collectLambdaBodyAliases(const ASTPtr & ast, NameSet & aliases)
         collectLambdaBodyAliases(child, aliases);
 }
 
-/// The callable aliases in the body of a lambda. Only such an alias is found by the name of a function call:
-/// the alias of a lambda (`((x -> x + 1) AS f, f(1))`) or of a short identifier, which may refer to a lambda
-/// (`(f AS g, g(1))`), see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`
-/// and `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`.
-void collectLambdaBodyLambdaAliases(const ASTPtr & ast, NameSet & aliases)
+/// The aliases of the lambdas in the body of a lambda, and the aliases of the short identifiers there with the names
+/// of these identifiers.
+void collectCallableAliasCandidates(
+    const ASTPtr & ast, NameSet & lambda_aliases, std::vector<std::pair<String, String>> & identifier_aliases)
 {
     checkStackSize();
 
     if (tryGetLambda(ast))
     {
         if (auto alias = ast->tryGetAlias(); !alias.empty())
-            aliases.insert(alias);
+            lambda_aliases.insert(alias);
         return;
     }
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (auto alias = ast->tryGetAlias(); !alias.empty() && !identifier->compound())
-            aliases.insert(alias);
+            identifier_aliases.emplace_back(alias, identifier->name());
         return;
     }
 
     for (const auto & child : ast->children)
-        collectLambdaBodyLambdaAliases(child, aliases);
+        collectCallableAliasCandidates(child, lambda_aliases, identifier_aliases);
+}
+
+/// The callable aliases in the body of a lambda. Only such an alias is found by the name of a function call:
+/// the alias of a lambda (`((x -> x + 1) AS f, f(1))`) or of a short identifier that refers to a callable alias
+/// (`(f AS g, g(1))`), see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`
+/// and `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`. The alias of an identifier that refers to
+/// a value (`(v AS g)` with a parameter `v`) is not callable, so it does not hide a callable alias `g` of an outer lambda.
+/// An identifier in the body refers to an alias in the body first, then to a parameter of the lambda (`parameters`),
+/// and only then to a name around the lambda, which is callable if it is in `outer_callable_names`.
+void collectLambdaBodyLambdaAliases(
+    const ASTPtr & body, NameSet & aliases, const NameSet & parameters = {}, const NameSet & outer_callable_names = {})
+{
+    NameSet body_aliases;
+    collectLambdaBodyAliases(body, body_aliases);
+
+    std::vector<std::pair<String, String>> identifier_aliases;
+    collectCallableAliasCandidates(body, aliases, identifier_aliases);
+
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const auto & [alias, identifier_name] : identifier_aliases)
+        {
+            if (aliases.contains(alias))
+                continue;
+
+            bool is_callable = body_aliases.contains(identifier_name)
+                ? aliases.contains(identifier_name)
+                : !parameters.contains(identifier_name) && outer_callable_names.contains(identifier_name);
+
+            if (is_callable)
+            {
+                aliases.insert(alias);
+                changed = true;
+            }
+        }
+    }
+}
+
+/// The names of the parameters of a lambda.
+NameSet getLambdaParameterNames(ASTFunction & lambda)
+{
+    NameSet res;
+    for (const auto * parameter : getLambdaParameters(lambda))
+        res.insert((*parameter)->as<ASTIdentifier &>().name());
+    return res;
+}
+
+/// The callable names visible in the body of a lambda: its callable aliases (`body_callable_aliases`) and the callable
+/// names around it (`outer_callable_names`) that the lambda does not bind in another way.
+NameSet getCallableNamesInLambdaBody(const NameSet & outer_callable_names, const NameSet & bound_names, const NameSet & body_callable_aliases)
+{
+    NameSet res;
+    for (const auto & name : outer_callable_names)
+        if (!bound_names.contains(name))
+            res.insert(name);
+    res.insert(body_callable_aliases.begin(), body_callable_aliases.end());
+    return res;
 }
 
 void renameLambdaBodyAliases(ASTPtr & ast, const String & old_name, const String & new_name)
@@ -228,7 +286,7 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 /// So the parameters of the lambdas around this one do not matter here: this lambda binds the identifier before them.
 /// If `old_name` is a callable alias (see `collectLambdaBodyLambdaAliases`), the calls `old_name(...)` refer to it
 /// as well (`rename_calls`). A function call is resolved only to a callable alias, so only such an alias of a nested
-/// lambda hides it.
+/// lambda hides it. `callable_names` are the callable names visible at `ast`.
 /// `rename_identifiers` is false inside a nested lambda that binds `old_name` in another way: the identifiers there
 /// refer to that binding, while the calls still refer to the alias of the outer lambda.
 void renameLambdaParameterReferences(
@@ -237,6 +295,7 @@ void renameLambdaParameterReferences(
     const String & new_name,
     const NameSet & sibling_parameters,
     bool rename_calls,
+    const NameSet & callable_names,
     const NameSet & nested_parameters = {},
     bool rename_identifiers = true)
 {
@@ -274,19 +333,21 @@ void renameLambdaParameterReferences(
         auto bound_names = getLambdaBoundNames(*lambda);
         bool nested_rename_identifiers = rename_identifiers;
         bool nested_rename_calls = rename_calls;
+        NameSet lambda_aliases;
+        collectLambdaBodyLambdaAliases(body, lambda_aliases, getLambdaParameterNames(*lambda), callable_names);
         /// The nested lambda has a parameter or an alias with the same name: its body refers to that one.
         if (bound_names.contains(old_name))
         {
             nested_rename_identifiers = false;
-            NameSet lambda_aliases;
-            collectLambdaBodyLambdaAliases(body, lambda_aliases);
             if (lambda_aliases.contains(old_name))
                 nested_rename_calls = false;
         }
         if (!nested_rename_identifiers && !nested_rename_calls)
             return;
+        auto nested_callable_names = getCallableNamesInLambdaBody(callable_names, bound_names, lambda_aliases);
         nested.merge(bound_names);
-        renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, nested_rename_calls, nested, nested_rename_identifiers);
+        renameLambdaParameterReferences(
+            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, nested, nested_rename_identifiers);
         return;
     }
 
@@ -294,7 +355,7 @@ void renameLambdaParameterReferences(
         function->name = new_name;
 
     for (auto & child : ast->children)
-        renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, nested_parameters, rename_identifiers);
+        renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
 }
 
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
@@ -303,8 +364,14 @@ void renameLambdaParameterReferences(
 /// The identifier `column_name` that the replacement brings must refer to the column as well: a parameter with
 /// this name of a lambda around the replacement (`arrayMap(a -> `a.x`, arr)`), or an alias with this name in its body
 /// (`arrayMap(y -> length(([1] AS a)) + `a.x`, arr)`), is renamed, so it does not capture it.
+/// `callable_names` are the callable names visible at `ast`, see `collectLambdaBodyLambdaAliases`.
 void replaceIdentifierWithSubcolumnExtraction(
-    ASTPtr & ast, const String & name, const String & column_name, const String & subcolumn_name, const NameSet & lambda_parameters = {})
+    ASTPtr & ast,
+    const String & name,
+    const String & column_name,
+    const String & subcolumn_name,
+    const NameSet & lambda_parameters,
+    const NameSet & callable_names)
 {
     checkStackSize();
 
@@ -333,7 +400,8 @@ void replaceIdentifierWithSubcolumnExtraction(
             return;
 
         NameSet lambda_aliases;
-        collectLambdaBodyLambdaAliases(body, lambda_aliases);
+        collectLambdaBodyLambdaAliases(body, lambda_aliases, getLambdaParameterNames(*lambda), callable_names);
+        auto body_callable_names = getCallableNamesInLambdaBody(callable_names, bound_names, lambda_aliases);
 
         /// Give another name to the parameter or the alias `old_name` of this lambda.
         auto rename_binding = [&](const String & old_name)
@@ -351,7 +419,7 @@ void replaceIdentifierWithSubcolumnExtraction(
             bool rename_calls = lambda_aliases.contains(old_name);
 
             parameters.erase(old_name);
-            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls);
+            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
                     replaceIdentifier(*parameter, {new_name});
@@ -363,6 +431,8 @@ void replaceIdentifierWithSubcolumnExtraction(
             {
                 lambda_aliases.erase(old_name);
                 lambda_aliases.insert(new_name);
+                body_callable_names.erase(old_name);
+                body_callable_names.insert(new_name);
             }
         };
 
@@ -374,12 +444,12 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (lambda_aliases.contains("getSubcolumn"))
             rename_binding("getSubcolumn");
 
-        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters);
+        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters);
+        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -447,12 +517,14 @@ void addDefaultRequiredExpressionsRecursively(
                     String new_name = "__alias_getSubcolumn";
                     while (used_names.contains(new_name))
                         new_name += "_";
-                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true);
+                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
                     renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
                 }
             }
 
-            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName());
+            NameSet callable_names;
+            collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
+            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }
