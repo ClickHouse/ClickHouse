@@ -130,7 +130,12 @@ void checkLayout(GuardPage guard_page)
 /// Whether the page is in a mapping (it may be not resident).
 bool isMapped(const char * address)
 {
+    /// The type of the vector of `mincore` is `unsigned char` in Linux and `char` in the other systems.
+#if defined(OS_LINUX)
     unsigned char residency = 0;
+#else
+    char residency = 0;
+#endif
     return 0 == ::mincore(const_cast<char *>(address), getPageSize(), &residency) || errno != ENOMEM;
 }
 
