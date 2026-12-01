@@ -62,12 +62,13 @@ namespace
         return unalignedLoadBigEndian<UInt32>(data);
     }
 
-    /// `readBigAt` needs plain `pread`, no direct IO and no reader executor.
+    /// `readBigAt` needs plain `pread`, without direct IO, reader executor or distributed cache.
     ReadSettings adjustReadSettings(ReadSettings settings)
     {
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
         settings.local_fs_settings.direct_io_threshold = 0;
         settings.reader_executor.enabled = false;
+        settings.read_through_distributed_cache = false;
         return settings;
     }
 
