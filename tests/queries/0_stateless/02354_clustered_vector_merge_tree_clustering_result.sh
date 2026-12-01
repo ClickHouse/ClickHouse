@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests the contract for the result of the clustering function of an IVF organization: a tree of centroids as named
 # tuples is accepted (the index assigns its own cluster ids to the leaves, in their order), malformed trees fail CREATE TABLE, and

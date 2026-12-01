@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests that tables with an IVF organization can be renamed and exchanged within a database, and keep using their
 # own centroids for the cluster ids assigned by the DEFAULT expression. Moving them to another database is rejected.

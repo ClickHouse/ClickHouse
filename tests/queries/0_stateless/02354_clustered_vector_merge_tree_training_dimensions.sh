@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests that CREATE TABLE of an IVF organization fails if the clustering function returns centroids with a dimension other than
 # the declared one: neither the table nor its hidden objects are left behind.

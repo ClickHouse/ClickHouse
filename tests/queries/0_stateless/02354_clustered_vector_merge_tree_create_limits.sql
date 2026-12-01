@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests that CREATE TABLE of a ClusteredVectorMergeTree table creates the table or leaves nothing behind: limits on the result of the
 -- query (and the settings which reshape it, like filter) neither stop it before the table exists nor cut the training short, and when the hidden objects can not all be created (the limit on the number of tables
 -- of the database), none of them is left.
@@ -30,11 +33,17 @@ CREATE TABLE tab_large (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_large', clustering = groupArray(2)) ORDER BY id FORMAT Null; -- { serverError INCORRECT_DATA }
 EXISTS TABLE tab_large;
 
-SELECT 'TRUNCATE ALL TABLES keeps the centroids';
+SELECT 'TRUNCATE ALL TABLES keeps the centroids, also of a detached table';
 TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
 SYSTEM RELOAD DICTIONARIES;
 INSERT INTO tab (id, vec) VALUES (2, [100, 100]);
 SELECT count() FROM tab;
+DETACH TABLE tab_filter;
+TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
+ATTACH TABLE tab_filter;
+SYSTEM RELOAD DICTIONARIES;
+INSERT INTO tab_filter (id, vec) VALUES (3, [100, 100]);
+SELECT count() FROM tab_filter;
 
 SELECT 'Limit on the number of tables';
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS max_tables = 2;

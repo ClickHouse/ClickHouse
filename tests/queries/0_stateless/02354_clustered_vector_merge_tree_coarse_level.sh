@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests that training derives a coarse level (level 1) from the leaves when there are at least 8192 of them, written together with
 # the leaves as one generation, and none below that. Inserts and vector search keep working with the coarse level present.

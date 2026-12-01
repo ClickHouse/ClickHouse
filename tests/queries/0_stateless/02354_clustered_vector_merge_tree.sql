@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests the declaration of ClusteredVectorMergeTree tables:
 --     ENGINE = ClusteredVectorMergeTree(vec, 'distance_function', dimensions, samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n])
 

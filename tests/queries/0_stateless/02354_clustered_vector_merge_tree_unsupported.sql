@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests the operations which are not supported for ClusteredVectorMergeTree tables yet: BACKUP (the backup of a table would not
 -- contain its centroids), UNDROP (the hidden objects are dropped with the table), the engine as the inner table of a materialized
 -- view, moving or copying partitions between tables (the cluster ids of a table refer to its own centroids), and forms of CREATE

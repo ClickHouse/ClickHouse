@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests when queries on a table with an IVF organization are not rewritten to the nearest clusters:
 # when the query already filters by the cluster id column, and when the reference vector is not a constant.

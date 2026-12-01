@@ -1172,20 +1172,13 @@ void IvfMergeObserver::finish()
         part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
 }
 
-bool isIvfInnerObject(const StorageID & table_id, ContextPtr context)
+bool isIvfInnerObject(const StorageID & table_id)
 {
     for (const String prefix : {"_ivf_quantizer_", "_ivf_centroids_dict_"})
     {
-        if (!table_id.table_name.starts_with(prefix))
-            continue;
         UUID owner_uuid;
-        if (!tryParse(owner_uuid, table_id.table_name.substr(prefix.size())))
-            return false;
-        const auto owner = DatabaseCatalog::instance().tryGetByUUID(owner_uuid).second;
-        if (!owner)
-            return false;
-        const auto owner_metadata = owner->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-        return owner_metadata->hasOrganization();
+        if (table_id.table_name.starts_with(prefix) && tryParse(owner_uuid, table_id.table_name.substr(prefix.size())))
+            return true;
     }
     return false;
 }

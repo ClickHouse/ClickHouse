@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests that training gives the leaves ranges of cluster ids within epoch 0, i.e. [2^40, 2^55) (the ids below 2^40 are for the
 # coarse level), so that a later epoch can get ids of its own: the ranges start at 2^40, end at 2^55, do not overlap and leave no

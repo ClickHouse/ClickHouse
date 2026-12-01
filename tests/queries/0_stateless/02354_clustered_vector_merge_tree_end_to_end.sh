@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # End-to-end test of the IVF organization: CREATE TABLE trains the centroids from a sample table, rows are
 # assigned to clusters by the DEFAULT expression, and vector search reads only the nearest clusters with high recall.

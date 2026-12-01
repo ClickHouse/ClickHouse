@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests that merges of a ClusteredVectorMergeTree table with target_cluster_size report the clusters of the new part which exceed it
 -- (see IvfMergeObserver), and change neither the rows nor the centroids. Tables without target_cluster_size report nothing.
 

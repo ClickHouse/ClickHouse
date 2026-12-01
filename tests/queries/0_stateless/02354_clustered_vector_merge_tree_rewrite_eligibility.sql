@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests that the IVF rewrite (reading only the nearest clusters) applies only to queries which return the first rows of the order:
 -- queries whose result depends on other rows (a negative or fractional LIMIT or OFFSET, window functions, aggregation, DISTINCT,
 -- LIMIT BY, WITH TIES) read all rows, and so do queries whose reference vector reads a column (e.g. of an outer query) or calls a

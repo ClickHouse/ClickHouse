@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+# The engine is supported in Atomic databases only.
 
 # Tests the grants needed for a ClusteredVectorMergeTree table. Inserting needs dictGet on its hidden centroids dictionary (the cluster
 # id column is computed from it) and searching needs SELECT on its hidden centroids table, in addition to the grants on the table.

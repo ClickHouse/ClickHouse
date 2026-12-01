@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
+-- The engine is supported in Atomic databases only.
+
 -- Tests the hidden centroids table and dictionary created for a ClusteredVectorMergeTree table
 
 DROP TABLE IF EXISTS tab;
