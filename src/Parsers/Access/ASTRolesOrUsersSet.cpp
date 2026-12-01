@@ -1,4 +1,5 @@
 #include <Access/Common/AccessRightsElement.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
@@ -10,14 +11,25 @@ namespace DB
 {
 namespace
 {
+    /// `ParserRolesOrUsersSet` reads these bare words as keywords, so a role or user with such a name must stay quoted.
+    bool isRolesOrUsersSetKeyword(std::string_view name)
+    {
+        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER"})
+            if (equalsCaseInsensitive(name, keyword))
+                return true;
+        return false;
+    }
+
     void formatNameOrID(const ASTUserNameWithHost & name, bool is_id, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         if (is_id)
             ostr << "ID(" << quoteString(name.toString()) << ")";
         else if (name.usernameWasQueryParameter())
             name.format(ostr, settings);
+        else if (const String str = name.toString(); isRolesOrUsersSetKeyword(str))
+            ostr << backQuote(str);
         else
-            ostr << backQuoteIfNeed(name.toString());
+            ostr << backQuoteIfNeed(str);
     }
 }
 
