@@ -987,12 +987,12 @@ public:
         return schema_reader->readNumberOrRows();
     }
 
-    bool hasStrictOrderOfColumns() const override
+    [[nodiscard]] bool hasStrictOrderOfColumns() const override
     {
         return schema_reader->hasStrictOrderOfColumns();
     }
 
-    bool needContext() const override
+    [[nodiscard]] bool needContext() const override
     {
         return schema_reader->needContext();
     }
@@ -1007,7 +1007,7 @@ public:
         schema_reader->setMaxRowsAndBytesToRead(max_rows, max_bytes);
     }
 
-    size_t getNumRowsRead() const override
+    [[nodiscard]] size_t getNumRowsRead() const override
     {
         return schema_reader->getNumRowsRead();
     }

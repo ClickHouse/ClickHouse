@@ -29,15 +29,15 @@ public:
     explicit UTFConvertingReadBuffer(ReadBuffer & impl_, bool replace_invalid_sequences_ = true);
     ~UTFConvertingReadBuffer() override;
 
-    const ReadBuffer & getWrappedReadBuffer() const override { return *impl; }
+    [[nodiscard]] const ReadBuffer & getWrappedReadBuffer() const override { return *impl; }
 
     /// Returns the wrapped buffer with its position matching the data consumed from this buffer.
     /// In the UTF-8 passthrough mode this buffer shares the working buffer of the wrapped one without copying,
     /// so the position of the wrapped buffer is only advanced lazily; this advances it to the current position.
     /// Used to measure the number of source bytes read, e.g. for `input_format_max_bytes_to_read_for_schema_inference`.
-    const ReadBuffer & getWrappedReadBufferWithSyncedPosition() const;
+    [[nodiscard]] const ReadBuffer & getWrappedReadBufferWithSyncedPosition() const;
 
-    Encoding getEncoding() const { return encoding; }
+    [[nodiscard]] Encoding getEncoding() const { return encoding; }
 
     bool poll(size_t timeout_microseconds) override;
 
@@ -55,7 +55,7 @@ private:
 
     /// Encode a Unicode code point to UTF-8 (1-4 bytes)
     /// Returns the number of bytes written
-    size_t encodeUTF8(uint32_t code_point, char * output);
+    size_t encodeUTF8(uint32_t code_point, char * output) const;
 
     /// Convert from UTF-16 to UTF-8
     /// Returns true if any bytes were written
@@ -65,8 +65,9 @@ private:
     /// Returns true if any bytes were written
     bool convertFromUTF32();
 
-    ReadBuffer * impl;
+    /// Declared before `impl`, so that `impl` can be initialized from it.
     std::unique_ptr<ReadBuffer> owned_impl;
+    ReadBuffer * impl;
     bool replace_invalid_sequences = true;
     bool bom_detected = false;
     Encoding encoding = Encoding::UTF8;

@@ -138,8 +138,8 @@ bool isDefinitiveBOM(const uint8_t * prefix, size_t len)
 
 UTFConvertingReadBuffer::UTFConvertingReadBuffer(std::unique_ptr<ReadBuffer> impl_, bool replace_invalid_sequences_)
     : ReadBuffer(nullptr, 0)
-    , impl(impl_.get())
     , owned_impl(std::move(impl_))
+    , impl(owned_impl.get())
     , replace_invalid_sequences(replace_invalid_sequences_)
     , pending_bytes{}
 {
@@ -359,7 +359,7 @@ bool UTFConvertingReadBuffer::readUTF32CodePoint(uint32_t & code_point)
     return true;
 }
 
-size_t UTFConvertingReadBuffer::encodeUTF8(uint32_t code_point, char * output)
+size_t UTFConvertingReadBuffer::encodeUTF8(uint32_t code_point, char * output) const
 {
     /// Validate code point
     if (code_point > MAX_UNICODE || (code_point >= HIGH_SURROGATE_START && code_point <= LOW_SURROGATE_END))
