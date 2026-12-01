@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, long
 # Tag no-fasttest: needs a local HTTP listener
-# Tag long: the uncancelled arm deliberately waits out the full 30s dictionary budget
+# Tag long: the uncancelled case deliberately waits out the full 30s dictionary budget
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -52,9 +52,9 @@ s.close()
 done
 
 # 30s wait budget: long enough that an unfixed build blows the limit below, short enough
-# that the timeout arm of the test does not take a full minute.
+# that the timeout case of the test does not take a full minute.
 WAIT_MS=30000
-# Bound for the max_execution_time arm only (the KILL arm has its own, narrower one below). The
+# Bound for the max_execution_time case only (the KILL case has its own, narrower one below). The
 # server arms that timeout for the query itself, so this measures the whole client invocation: a
 # cancelled query must return in well under WAIT_MS. Generous, so a loaded CI host does not make
 # it timing-fragile, while still failing an unfixed build (which waits 30s).
@@ -92,7 +92,7 @@ CLIENT_PID=$!
 # the dictionary wait and the cancellation lands there. Gating only on the query being visible
 # in system.processes is not enough: ProcessList::insert publishes it before the pipeline
 # executor is attached, so if KILL QUERY won that race the cancellation would be thrown from
-# QueryStatus::addPipelineExecutor instead, and this arm would pass without the fix. The wait
+# QueryStatus::addPipelineExecutor instead, and this case would pass without the fix. The wait
 # budget is 30s, so a 1s floor still leaves the bound below ample margin.
 KILL_ELAPSED=
 for _ in $(seq 1 600); do
@@ -103,7 +103,7 @@ for _ in $(seq 1 600); do
 done
 
 if [ -z "$KILL_ELAPSED" ] || ! awk "BEGIN{exit !($KILL_ELAPSED > 1)}" 2>/dev/null; then
-    # Not in .reference on purpose: never reaching the wait means the arm measured nothing, so
+    # Not in .reference on purpose: never reaching the wait means the case measured nothing, so
     # the test must fail with a readable diff instead of falling through to the KILL.
     echo "query did not reach the dictionary wait"
     cat "${CLICKHOUSE_TMP}/04649_kill_err.txt"
@@ -154,7 +154,7 @@ for KEY in 1 2; do
         SELECT dictGetString('dict_04649_push', 'value', toUInt64($KEY)) SETTINGS max_execution_time = 0
     " > /dev/null 2>&1 &
     PUSH_PIDS+=($!)
-    # Parked in its wait (see the KILL arm), so its update is running or queued.
+    # Parked in its wait (see the KILL case), so its update is running or queued.
     PARKED=
     for _ in $(seq 1 600); do
         PARKED=$(${CLICKHOUSE_CLIENT} --query "
