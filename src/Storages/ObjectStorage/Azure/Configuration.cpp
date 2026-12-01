@@ -218,7 +218,7 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
     if (url_without_credentials && !connection_params.forbid_implicit_credentials
         && std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(connection_params.auth_method)
         && Azure::Identity::WorkloadIdentityCredentialOptions{}.TokenFilePath.empty()
-        && connection_url.find(';') == String::npos)
+        && !connection_url.contains(';'))
         connection_params.auth_method = AzureBlobStorage::ConnectionString{getAnonymousConnectionString(connection_url)};
 
     return connection_params;
