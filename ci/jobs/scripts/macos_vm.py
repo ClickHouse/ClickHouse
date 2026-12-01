@@ -196,15 +196,19 @@ def ensure_golden():
         return name
     building = f"{name}-building"
     if building in names:
+        tart("stop", building, check=False)
         tart("delete", building)
     log(f"building {building} from {BASE_IMAGE}")
     tart("clone", BASE_IMAGE, building)
     tart("set", building, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
     vm = VM(building).start()
-    vm.authorize_key()
-    vm.ssh(PROVISION)
-    vm.ssh("sudo shutdown -h now", check=False)
-    vm.proc.wait()
+    try:
+        vm.authorize_key()
+        vm.ssh(PROVISION)
+        vm.ssh("sudo shutdown -h now", check=False)
+        vm.proc.wait()
+    finally:
+        vm.stop()
     tart("rename", building, name)
     for old in (n for n in vm_names() if n.startswith("ch-golden-") and n != name):
         tart("delete", old)
