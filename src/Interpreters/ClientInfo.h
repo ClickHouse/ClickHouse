@@ -218,8 +218,6 @@ public:
     /// Initialize parameters related to HTTP request.
     void setFromHTTPRequest(const Poco::Net::HTTPRequest & request);
 
-    bool clientVersionEquals(const ClientInfo & other, bool compare_patch) const;
-
     String getVersionStr() const;
 
     /// Hostname of the machine this `ClientInfo` describes.

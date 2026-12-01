@@ -642,6 +642,8 @@ void StorageBuffer::read(
         buffers_select_query_options.is_local_plan_for_distributed_query = true;
         buffers_select_query_options.view_source_in_subqueries
             = query_info.planner_context && query_info.planner_context->isViewSourceInSubqueries();
+        /// The query is printed from the resolved query tree: read its table names as written.
+        buffers_select_query_options.allowCompoundTableIdentifierQualification(false);
 
         /// Column kinds must match this table, so the query below requests only the columns the buffers provide.
         auto storage = std::make_shared<StorageValues>(
@@ -836,7 +838,8 @@ static void appendBlock(LoggerPtr log, const Block & from, Block & to)
             }
         }
         CurrentMetrics::add(CurrentMetrics::StorageBufferRows, rows);
-        CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, to.bytes() - old_bytes);
+        /// `bytes` can decrease: an empty LowCardinality column that adopts a shared dictionary stops counting its own.
+        CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, static_cast<Int64>(to.bytes()) - static_cast<Int64>(old_bytes));
     }
     catch (...)
     {

@@ -78,6 +78,10 @@ public:
         bool tags_and_samples = false;
         /// The "metric families" table.
         bool metric_families = false;
+        /// Whether the table stores histogram samples (has the outer column `histograms`), and whether
+        /// the INSERT writes that column. If it does, the "tags" and "samples" tables are written too.
+        bool has_histograms_column = false;
+        bool histograms = false;
 
         /// Whether the target of `target_kind` belongs to one of the groups above. The optional targets the table
         /// does not have (see `hasTarget`) are not checked here.

@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InsertStartGates.h>
 #include <Storages/TableLockHolder.h>
@@ -83,8 +84,8 @@ protected:
     void runHiddenPreWriteChecks(const StorageID * forwarded_to = nullptr) const;
 
 private:
-    std::vector<TableLockHolder> table_locks;
-    std::vector<std::shared_ptr<const Context>> interpreter_context;
+    VectorWithMemoryTracking<TableLockHolder> table_locks;
+    VectorWithMemoryTracking<std::shared_ptr<const Context>> interpreter_context;
 
     InsertStartGatePtr insert_start_gate;
     std::shared_ptr<InsertStartGate::DeferredOutcome> isolated_pre_write_outcome;
