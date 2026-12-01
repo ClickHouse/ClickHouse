@@ -176,6 +176,9 @@
     M(HashJoinDestroyThreads, "Number of threads in the thread pool for destroying the right table of a hash join.") \
     M(HashJoinDestroyThreadsActive, "Number of threads in the thread pool for destroying the right table of a hash join running a task.") \
     M(HashJoinDestroyThreadsScheduled, "Number of queued or active jobs in the thread pool for destroying the right table of a hash join.") \
+    M(GraceHashJoinLoadThreads, "Number of threads in the thread pool that loads a bucket of a grace hash join from disk.") \
+    M(GraceHashJoinLoadThreadsActive, "Number of threads in the thread pool that loads a bucket of a grace hash join from disk running a task.") \
+    M(GraceHashJoinLoadThreadsScheduled, "Number of queued or active jobs in the thread pool that loads a bucket of a grace hash join from disk.") \
     M(HashedDictionaryThreads, "Number of threads in the HashedDictionary thread pool.") \
     M(HashedDictionaryThreadsActive, "Number of threads in the HashedDictionary thread pool running a task.") \
     M(HashedDictionaryThreadsScheduled, "Number of queued or active jobs in the HashedDictionary thread pool.") \
@@ -656,6 +659,7 @@
 
 namespace CurrentMetrics
 {
+    /// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of metrics and its data.
     #define M(NAME, DOCUMENTATION) extern const Metric NAME = Metric(__COUNTER__);
         APPLY_FOR_METRICS(M)
     #undef M
@@ -688,7 +692,7 @@ namespace CurrentMetrics
         return docs[event];
     }
 
-    Metric end() { return END; }
+    extern const Metric num_metrics = END;
 }
 
 #undef APPLY_FOR_METRICS
