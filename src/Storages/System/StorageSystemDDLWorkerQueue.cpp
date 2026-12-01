@@ -15,7 +15,6 @@
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
-#include <Access/ContextAccess.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 
 
@@ -27,7 +26,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_settings_after_format_in_insert;
-    extern const SettingsBool format_display_secrets_in_show_and_select;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
@@ -295,12 +293,9 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         }
         else
         {
-            /// Parse failed: fail closed so credentials embedded in a malformed DDL entry
-            /// are not exposed to users without the displaySecretsInShowAndSelect privilege.
-            const bool show_secrets = context->displaySecretsInShowAndSelect()
-                && context->getSettingsRef()[Setting::format_display_secrets_in_show_and_select]
-                && context->getAccess()->isGranted(AccessType::displaySecretsInShowAndSelect);
-            masked_query = show_secrets ? task.entry.query : "<DDL entry could not be parsed>";
+            /// Parse failed: we cannot locate and mask secrets in the raw text, so always
+            /// fail closed and hide the entry entirely — even from privileged users.
+            masked_query = "<DDL entry could not be parsed>";
         }
         UInt64 query_create_time_ms = task_info.stat.ctime;
 

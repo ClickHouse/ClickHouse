@@ -172,13 +172,14 @@ def test_distributed_ddl_rubbish(started_cluster):
             f"Unprivileged user should see placeholder for malformed DDL, got: {unprivileged!r}"
         )
 
-        # An admin with format_display_secrets_in_show_and_select=1 sees the raw text.
+        # Even a privileged admin with format_display_secrets_in_show_and_select=1 sees the
+        # placeholder: an unparseable entry fails closed because its secrets cannot be masked.
         privileged = node1.query(
             f"SELECT query FROM system.distributed_ddl_queue WHERE entry='{new_query}' AND cluster='' LIMIT 1",
             settings={"format_display_secrets_in_show_and_select": "1"},
         )
-        assert "TUBLE" in privileged, (
-            f"Privileged user should see raw query for malformed DDL, got: {privileged!r}"
+        assert privileged.strip() == "<DDL entry could not be parsed>", (
+            f"Privileged user should also see placeholder for malformed DDL, got: {privileged!r}"
         )
     finally:
         node1.query("DROP USER IF EXISTS ddl_viewer")
