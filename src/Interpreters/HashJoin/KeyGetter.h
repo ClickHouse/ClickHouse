@@ -217,8 +217,8 @@ struct PreparedJoinKeys
     /// `ready_keys` is empty, each key is built where it is read.
     size_t ready_begin = 0;
     std::span<const UInt128> ready_keys;
-    /// After `prepareRange`: the buffer that `ready_keys` views, the end of the rows to prepare, the rows of the next chunk,
-    /// and the skip bytes.
+    /// After `prepareRange` or `prepareAscendingRows`: the buffer that `ready_keys` views, the end of the rows to prepare,
+    /// the rows of the next chunk (`prepareRange` only), and the skip bytes.
     PaddedPODArray<UInt128> prepared_keys;
     size_t prepare_end = 0;
     size_t next_chunk_rows = max_chunk_rows;
