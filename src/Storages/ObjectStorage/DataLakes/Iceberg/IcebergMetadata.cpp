@@ -1074,10 +1074,14 @@ Pipe IcebergMetadata::executeCommand(
                 "To allow its usage, enable setting allow_experimental_iceberg_add_files");
         }
 
+#if USE_PARQUET
         checkTableRootIsQueriedPath("add_files");
         return Iceberg::executeAddFiles(
             args, context, object_storage_, *data_lake_settings, persistent_components,
             write_format, catalog_, storage_id);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Iceberg add_files requires ClickHouse to be built with Parquet support");
+#endif
     }
     else
     {

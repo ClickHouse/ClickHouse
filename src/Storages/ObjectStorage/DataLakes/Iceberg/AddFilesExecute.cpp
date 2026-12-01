@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_AVRO
+#if USE_AVRO && USE_PARQUET
 
 #include <Columns/ColumnString.h>
 #include <Core/Block.h>
@@ -43,11 +43,7 @@
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 
-#include <arrow/api.h>
-#include <parquet/file_reader.h>
-#include <parquet/metadata.h>
-#include <parquet/statistics.h>
-#include <Processors/Formats/Impl/ArrowBufferedStreams.h>
+#include <Processors/Formats/Impl/Parquet/FooterMetadata.h>
 #include <Common/FieldVisitorToString.h>
 
 #include <charconv>
@@ -480,74 +476,73 @@ struct AnalyzedFile
 /// Other representations (e.g. decimals, millisecond or nanosecond timestamps, INT96, widening
 /// INT32 to long) are rejected rather than converted.
 void checkParquetColumnType(
-    const parquet::ColumnDescriptor & column, const String & iceberg_type, const String & registration_path)
+    const Parquet::FooterMetadata::Column & column, const String & iceberg_type, const String & registration_path)
 {
-    const auto physical_type = column.physical_type();
-    const auto & logical_type = column.logical_type();
-    const bool no_logical_type = !logical_type || logical_type->is_none();
+    using Parquet::parq::Type;
+    const auto physical_type = column.physical_type;
+    /// `FooterMetadata` spells the logical type as parquet-cpp does, and "None" stands for no logical type.
+    const String & logical_type = column.logical_type;
+    const bool no_logical_type = logical_type == "None";
 
     auto is_int_of_width = [&](int bit_width)
     {
-        if (no_logical_type)
-            return true;
-        if (!logical_type->is_int())
-            return false;
-        const auto & int_type = static_cast<const parquet::IntLogicalType &>(*logical_type);
-        return int_type.bit_width() == bit_width && int_type.is_signed();
+        return no_logical_type || logical_type == fmt::format("Int(bitWidth={}, isSigned=true)", bit_width);
     };
 
     bool matches = false;
     if (iceberg_type == "int")
-        matches = physical_type == parquet::Type::INT32 && is_int_of_width(32);
+        matches = physical_type == Type::INT32 && is_int_of_width(32);
     else if (iceberg_type == "long")
-        matches = physical_type == parquet::Type::INT64 && is_int_of_width(64);
+        matches = physical_type == Type::INT64 && is_int_of_width(64);
     else if (iceberg_type == "string")
-        matches = physical_type == parquet::Type::BYTE_ARRAY && (no_logical_type || logical_type->is_string());
+        matches = physical_type == Type::BYTE_ARRAY && (no_logical_type || logical_type == "String");
     else if (iceberg_type == "date")
-        matches = physical_type == parquet::Type::INT32 && logical_type && logical_type->is_date();
+        matches = physical_type == Type::INT32 && logical_type == "Date";
     else if (iceberg_type == "timestamp" || iceberg_type == "timestamptz")
-        matches = physical_type == parquet::Type::INT64 && logical_type && logical_type->is_timestamp()
-            && static_cast<const parquet::TimestampLogicalType &>(*logical_type).time_unit() == parquet::LogicalType::TimeUnit::MICROS;
+        matches = physical_type == Type::INT64 && logical_type.starts_with("Timestamp(")
+            && logical_type.contains("timeUnit=microseconds,");
     else if (iceberg_type == "boolean")
-        matches = physical_type == parquet::Type::BOOLEAN;
+        matches = physical_type == Type::BOOLEAN;
     else if (iceberg_type == "float")
-        matches = physical_type == parquet::Type::FLOAT;
+        matches = physical_type == Type::FLOAT;
     else if (iceberg_type == "double")
-        matches = physical_type == parquet::Type::DOUBLE;
+        matches = physical_type == Type::DOUBLE;
     else
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "add_files: column '{}' of file {} has Iceberg type '{}', which add_files does not support yet",
-            column.path()->ToDotString(), registration_path, iceberg_type);
+            column.path, registration_path, iceberg_type);
 
     if (!matches)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "add_files: column '{}' of file {} is stored as parquet type {} ({}), which does not match the Iceberg type '{}' "
             "of the table column",
-            column.path()->ToDotString(), registration_path, parquet::TypeToString(physical_type),
-            logical_type ? logical_type->ToString() : "no logical type", iceberg_type);
+            column.path, registration_path,
+            physical_type ? Parquet::parq::_Type_VALUES_TO_NAMES.at(*physical_type) : "UNKNOWN",
+            logical_type, iceberg_type);
 }
 
 ColumnBounds aggregateColumnBounds(
-    const parquet::ColumnChunkMetaData & column,
+    Int64 chunk_num_values,
+    const std::optional<Parquet::FooterMetadata::Statistics> & stats,
+    std::optional<Parquet::parq::Type::type> physical_type,
     ColumnBounds acc)
 {
-    std::shared_ptr<parquet::Statistics> stats = column.is_stats_set() ? column.statistics() : nullptr;
-    if (!stats || !stats->HasMinMax())
+    using Parquet::parq::Type;
+    if (!stats || !stats->min || !stats->max)
     {
         /// Only a row group whose values are all null may lack min/max.
-        if (!stats || !stats->HasNullCount() || stats->null_count() != column.num_values())
+        if (!stats || !stats->null_count || *stats->null_count != chunk_num_values)
             acc.incomplete = true;
         return acc;
     }
 
-    String encoded_min = stats->EncodeMin();
-    String encoded_max = stats->EncodeMax();
-    auto physical_type = stats->physical_type();
+    const String encoded_min(*stats->min);
+    const String encoded_max(*stats->max);
 
     SourceValueKind kind = SourceValueKind::Unsupported;
-    if (physical_type == parquet::Type::INT32 || physical_type == parquet::Type::INT64)
+    if (physical_type == Type::INT32 || physical_type == Type::INT64)
         kind = SourceValueKind::Integer;
-    else if (physical_type == parquet::Type::BYTE_ARRAY || physical_type == parquet::Type::FIXED_LEN_BYTE_ARRAY)
+    else if (physical_type == Type::BYTE_ARRAY || physical_type == Type::FIXED_LEN_BYTE_ARRAY)
         kind = SourceValueKind::String;
 
     if (kind == SourceValueKind::Unsupported)
@@ -558,9 +553,9 @@ ColumnBounds aggregateColumnBounds(
         acc.kind = kind;
         if (kind == SourceValueKind::Integer)
         {
-            acc.int_is_32bit = physical_type == parquet::Type::INT32;
-            acc.min_int = physical_type == parquet::Type::INT32 ? Int64(decodeLE<Int32>(encoded_min)) : decodeLE<Int64>(encoded_min);
-            acc.max_int = physical_type == parquet::Type::INT32 ? Int64(decodeLE<Int32>(encoded_max)) : decodeLE<Int64>(encoded_max);
+            acc.int_is_32bit = physical_type == Type::INT32;
+            acc.min_int = physical_type == Type::INT32 ? Int64(decodeLE<Int32>(encoded_min)) : decodeLE<Int64>(encoded_min);
+            acc.max_int = physical_type == Type::INT32 ? Int64(decodeLE<Int32>(encoded_max)) : decodeLE<Int64>(encoded_max);
         }
         else
         {
@@ -576,8 +571,8 @@ ColumnBounds aggregateColumnBounds(
 
     if (kind == SourceValueKind::Integer)
     {
-        Int64 this_min = physical_type == parquet::Type::INT32 ? Int64(decodeLE<Int32>(encoded_min)) : decodeLE<Int64>(encoded_min);
-        Int64 this_max = physical_type == parquet::Type::INT32 ? Int64(decodeLE<Int32>(encoded_max)) : decodeLE<Int64>(encoded_max);
+        Int64 this_min = physical_type == Type::INT32 ? Int64(decodeLE<Int32>(encoded_min)) : decodeLE<Int64>(encoded_min);
+        Int64 this_max = physical_type == Type::INT32 ? Int64(decodeLE<Int32>(encoded_max)) : decodeLE<Int64>(encoded_max);
         acc.min_int = std::min(acc.min_int, this_min);
         acc.max_int = std::max(acc.max_int, this_max);
     }
@@ -610,13 +605,11 @@ AnalyzedFile analyzeFile(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: file {} does not exist", registration_path);
     result.stats.file_size_in_bytes = static_cast<Int64>(object_metadata->size_bytes);
 
-    std::shared_ptr<parquet::FileMetaData> parquet_metadata;
+    std::optional<Parquet::FooterMetadata> footer;
     try
     {
-        std::atomic<int> is_stopped = 0;
         auto buffer = object_storage->readObject(StoredObject(result.storage_path), context->getReadSettings());
-        auto arrow_file = asArrowFile(*buffer, format_settings, is_stopped, "Parquet", PARQUET_MAGIC_BYTES, /* avoid_buffering */ true);
-        parquet_metadata = parquet::ReadMetaData(arrow_file);
+        footer.emplace(Parquet::FooterMetadata::read(*buffer, format_settings));
     }
     catch (...)
     {
@@ -627,24 +620,23 @@ AnalyzedFile analyzeFile(
             registration_path, result.storage_path, getCurrentExceptionMessage(false));
     }
 
-    result.stats.record_count = parquet_metadata->num_rows();
+    result.stats.record_count = footer->metadata().num_rows;
 
     /// Validate the type of every table column present in the file. Columns whose Iceberg type is not
     /// known here (leaves of lists and maps) are registered without bounds.
     std::unordered_set<Int32> columns_with_bounds;
-    const auto * parquet_schema = parquet_metadata->schema();
-    for (int col = 0; col < parquet_schema->num_columns(); ++col)
+    const auto & leaf_columns = footer->columns();
+    for (const auto & descriptor : leaf_columns)
     {
-        const auto * descriptor = parquet_schema->Column(col);
-        auto field_it = column_path_to_field_id.find(descriptor->path()->ToDotString());
+        auto field_it = column_path_to_field_id.find(descriptor.path);
         if (field_it == column_path_to_field_id.end())
             continue;
         auto type_it = iceberg_type_by_field_id.find(field_it->second);
         if (type_it == iceberg_type_by_field_id.end())
             continue;
-        checkParquetColumnType(*descriptor, type_it->second, registration_path);
+        checkParquetColumnType(descriptor, type_it->second, registration_path);
         columns_with_bounds.insert(static_cast<Int32>(field_it->second));
-        if (descriptor->max_definition_level() == 0)
+        if (descriptor.max_definition_level == 0)
             result.non_nullable_field_ids.insert(static_cast<Int32>(field_it->second));
     }
 
@@ -654,28 +646,26 @@ AnalyzedFile analyzeFile(
     std::unordered_set<Int32> incomplete_null_counts;
     std::unordered_map<Int32, ColumnBounds> bounds;
 
-    for (int rg = 0; rg < parquet_metadata->num_row_groups(); ++rg)
+    for (size_t rg = 0; rg < footer->metadata().row_groups.size(); ++rg)
     {
-        auto row_group = parquet_metadata->RowGroup(rg);
-        for (int col = 0; col < row_group->num_columns(); ++col)
+        for (size_t col = 0; col < leaf_columns.size(); ++col)
         {
-            auto column = row_group->ColumnChunk(col);
-            String dot_path = column->path_in_schema()->ToDotString();
-            auto field_it = column_path_to_field_id.find(dot_path);
+            const auto & column = footer->columnChunk(rg, col);
+            auto field_it = column_path_to_field_id.find(leaf_columns[col].path);
             if (field_it == column_path_to_field_id.end())
                 continue;
             Int32 field_id = static_cast<Int32>(field_it->second);
 
-            column_sizes[field_id] += column->total_compressed_size();
-            value_counts[field_id] += column->num_values();
-            std::shared_ptr<parquet::Statistics> stats = column->is_stats_set() ? column->statistics() : nullptr;
-            if (stats && stats->HasNullCount())
-                null_value_counts[field_id] += stats->null_count();
+            column_sizes[field_id] += column.total_compressed_size;
+            value_counts[field_id] += column.num_values;
+            const auto stats = footer->statistics(rg, col);
+            if (stats && stats->null_count)
+                null_value_counts[field_id] += *stats->null_count;
             else
                 incomplete_null_counts.insert(field_id);
 
             if (columns_with_bounds.contains(field_id))
-                bounds[field_id] = aggregateColumnBounds(*column, std::move(bounds[field_id]));
+                bounds[field_id] = aggregateColumnBounds(column.num_values, stats, leaf_columns[col].physical_type, std::move(bounds[field_id]));
             else
                 bounds.try_emplace(field_id);
         }
@@ -872,15 +862,17 @@ PartitionFieldValue derivePartitionField(
     auto days_of = [&](Int64 v) { return is_timestamp ? floorDiv(v, 86400000000LL) : v; };
     auto year_of = [&](Int64 v)
     {
-        Int64 y;
-        unsigned m, d;
+        Int64 y = 0;
+        unsigned m = 0;
+        unsigned d = 0;
         civilFromDays(days_of(v), y, m, d);
         return y - 1970;
     };
     auto month_of = [&](Int64 v)
     {
-        Int64 y;
-        unsigned m, d;
+        Int64 y = 0;
+        unsigned m = 0;
+        unsigned d = 0;
         civilFromDays(days_of(v), y, m, d);
         return (y - 1970) * 12 + static_cast<Int64>(m) - 1;
     };

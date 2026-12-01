@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_AVRO
+#if USE_AVRO && USE_PARQUET
 
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/Context_fwd.h>
