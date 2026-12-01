@@ -543,12 +543,12 @@ private:
                 unsigned char last_buf[block_size];
                 auto * last = deferred ? reinterpret_cast<unsigned char *>(encrypted) : last_buf;
 #if defined(__x86_64__)
+                __builtin_memset(last, static_cast<int>(block_size - remaining), block_size);
+                if (remaining > 0)
+                    memcpy(last, input + full_blocks * block_size, remaining);
+
                 if (is_cbc)
                 {
-                    __builtin_memset(last, static_cast<int>(block_size - remaining), block_size);
-                    if (remaining > 0)
-                        memcpy(last, input + full_blocks * block_size, remaining);
-
                     /// XOR complete values instead of byte read-modify-writes after a partial padding store.
                     using Block = UInt8 __attribute__((vector_size(16)));
                     Block value;
@@ -557,12 +557,6 @@ private:
                     __builtin_memcpy(&previous, chain, block_size);
                     value ^= previous;
                     __builtin_memcpy(last, &value, block_size);
-                }
-                else
-                {
-                    if (remaining > 0)
-                        memcpy(last, input + full_blocks * block_size, remaining);
-                    memset(last + remaining, static_cast<int>(block_size - remaining), block_size - remaining);
                 }
 #else
                 if (remaining > 0)
