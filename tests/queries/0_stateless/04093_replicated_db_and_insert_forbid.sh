@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: replica, zookeeper
+# Tags: replica, zookeeper, no-replicated-database
 
 # Test for CREATE TABLE IF NOT EXISTS ... AND INSERT restrictions with ReplicatedMergeTree
 # in a Replicated database.
