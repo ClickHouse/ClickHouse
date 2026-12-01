@@ -717,11 +717,12 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
-        # For the check in clickhouse_add_no_lto_sources.
+        # For the check in clickhouse_add_no_lto_sources, which every executable of clickhouse_add_executable depends on.
         ch_find_program (LLVM_DIS_PATH NAMES "llvm-dis-${COMPILER_VERSION_MAJOR}" "llvm-dis")
         if (NOT LLVM_DIS_PATH)
             message (FATAL_ERROR "ENABLE_CFI requires llvm-dis.")
         endif ()
+        add_custom_target (check_no_lto_sources)
         if (GLIBC_COMPATIBILITY)
             # Rust std finds `__pthread_get_minstack` with `dlsym` (see base/glibc-compatibility/pthread_get_minstack.c).
             set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--export-dynamic-symbol=__pthread_get_minstack")
@@ -775,11 +776,6 @@ function (clickhouse_add_no_lto_sources target)
         DEPENDS ${check} $<TARGET_OBJECTS:${check}> "${script}"
         VERBATIM)
     add_custom_target (${check}_run DEPENDS "${stamp}")
-    if (NOT TARGET check_no_lto_sources)
-        add_custom_target (check_no_lto_sources)
-        # `clickhouse` is defined later.
-        cmake_language (DEFER DIRECTORY "${PROJECT_SOURCE_DIR}" CALL add_dependencies clickhouse check_no_lto_sources)
-    endif ()
     add_dependencies (check_no_lto_sources ${check}_run)
 endfunction ()
 
@@ -991,6 +987,9 @@ macro (clickhouse_add_executable target)
         target_link_libraries (${target} PUBLIC clickhouse_new_delete)
         if (TARGET pthread_get_minstack)
             target_sources (${target} PRIVATE $<TARGET_OBJECTS:pthread_get_minstack>)
+        endif ()
+        if (TARGET check_no_lto_sources)
+            add_dependencies (${target} check_no_lto_sources)
         endif ()
 
         # In case of static jemalloc, because zone_register() is located in zone.c and
