@@ -19,7 +19,7 @@ dbt 正在基于全新引擎重构，而 ClickHouse 从一开始就参与其中�
 ClickHouse 是 dbt OSS、dbt v2 和 dbt 平台上的首个社区 adapter。dbt 官方的第一方 adapter 与我们同步发布，而我们是 dbt Labs 之外的第一个。dbt Core 1.x 的 Python adapter `dbt-clickhouse` 不会被弃用：我们会持续跟进 dbt 1.x 的 发行版，并同时维护这两个 adapter。
 
 <Warning>
-  **目前为 Beta 阶段，尚未正式可用 (GA) 。** 面向 dbt OSS 和 dbt v2 的 ClickHouse 适配器目前处于 Beta 阶段，dbt 平台连接则处于私有 Beta 阶段。dbt Core 1.x adapter `dbt-clickhouse` 已正式可用 (GA) ，可用于生产环境；本页内容不会改变这一点。
+  **目前为 Beta 阶段，尚未正式可用 (GA) 。** 面向 dbt OSS、dbt v2 和 dbt 平台的 ClickHouse 适配器目前处于 Beta 阶段。dbt Core 1.x adapter `dbt-clickhouse` 已正式可用 (GA) ，可用于生产环境；本页内容不会改变这一点。
 </Warning>
 
 <Note>
@@ -32,20 +32,16 @@ ClickHouse 是 dbt OSS、dbt v2 和 dbt 平台上的首个社区 adapter。dbt �
 
 dbt v2 adapter 在功能上已与 `dbt-clickhouse` 1.10.3 (即 2026 年 9 月发布的 dbt Core 1.x 版本 adapter) 保持一致，少数例外情况列于 [v1 与 v2 一致性](#parity) 部分。
 
-#### 在 dbt 平台中体验 ClickHouse {#request-access}
-
-如果你有兴趣参与私有 Beta 测试，请通过 [dbt Labs 的私有 Beta 申请表](https://docs.google.com/forms/d/e/1FAIpQLScjHwRchnKarq_RpNM7hATjphNFxqBEePmAwRtSpMWG1snGHA/viewform) 提交申请。该表单由 dbt Labs 提供，因此你提交的信息将发送给 dbt Labs，而非 ClickHouse。开通后，请参照 dbt 文档中的 [Connect ClickHouse](https://docs.getdbt.com/docs/platform/connect-data-platform/connect-clickhouse) 配置连接。
-
 ## 术语与可用性 {#terminology}
 
 dbt 有多种形态，同一个 adapter 可以在其中多种形态下运行。下表说明各个名称的含义以及当前的 ClickHouse 支持级别。
 
-| 术语               | 含义                                                                                                                                                                           | ClickHouse 状态及获取方式                                                                                                                                                                                                                                                              |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **dbt Core 1.x** | 基于 Python 的 dbt 引擎，open source (Apache 2.0) 。我们的 adapter 是 `dbt-clickhouse`，由 [ClickHouse GitHub 组织](https://github.com/ClickHouse/dbt-clickhouse) 维护，与 `dbt-core` 一并安装。 | **GA，持续维护。** 与 dbt v2 并行持续发布发行版。                                                                                                                                                                                                                                                |
-| **dbt OSS**      | 用 Rust 对 dbt 引擎进行的彻底 rewrite，open source (Apache 2.0) 。新版本包含 v1 的全部功能，并带来多项性能提升。                                                                                        | **Beta。** 请参阅 dbt 文档中的 [dbt v2 升级指南](https://docs.getdbt.com/docs/dbt-versions/core-upgrade/upgrading-to-v2) 和 [v2 的 ClickHouse 设置页面](https://docs.getdbt.com/docs/local/connect-data-platform/clickhouse-setup?version=2)。ClickHouse adapter 已内置于 dbt binary 中，无需单独安装 package。 |
-| **dbt v2**       | dbt OSS 加上 dbt Labs 提供的附加功能：SQL 理解、静态分析、LSP、VS Code extension 以及列感知。闭源，依据 [dbt Product Licensing Agreement](https://www.getdbt.com/dbt-fusion-engine-license-agreement) 授权。  | **Beta。** adapter 可与 v2 binary 配合运行，但新的 SQL 功能尚不支持 ClickHouse。                                                                                                                                                                                                                  |
-| **dbt platform** | 托管版 dbt，原名 dbt Cloud：Studio IDE、定时 jobs、环境、Catalog、Semantic Layer。该平台仅运行 dbt v2，因此平台中的 ClickHouse 即指 v2 adapter。                                                             | **私有 Beta。** 参见[如何申请访问权限](#request-access)。设置方式：参阅 dbt 文档中的 [Connect ClickHouse](https://docs.getdbt.com/docs/platform/connect-data-platform/connect-clickhouse)。                                                                                                          |
+| 术语               | 含义                                                                                                                                                                          | ClickHouse 状态及获取方式                                                                                                                                                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **dbt Core 1.x** | 基于 Python 的 dbt 引擎，open source (Apache 2.0) 。我们的 adapter 是 `dbt-clickhouse`，由 [ClickHouse GitHub 组织](https://github.com/ClickHouse/dbt-clickhouse) 维护，与 `dbt-core` 一并安装。    | **正式可用，持续维护。** 与 dbt v2 并行持续发布发行版。                                                                                                                                                                                                                                                |
+| **dbt OSS**      | 用 Rust 对 dbt 引擎进行的彻底 rewrite，open source (Apache 2.0) 。新版本包含 v1 的全部功能，并带来多项性能提升。                                                                                            | **Beta。** 请参阅 dbt 文档中的 [dbt v2 升级指南](https://docs.getdbt.com/docs/dbt-versions/core-upgrade/upgrading-to-v2) 和 [v2 的 ClickHouse 设置页面](https://docs.getdbt.com/docs/local/connect-data-platform/clickhouse-setup?version=2)。ClickHouse 适配器 已内置于 dbt binary 中，无需单独安装 package。 |
+| **dbt v2**       | dbt OSS 加上 dbt Labs 提供的附加功能：SQL 理解、静态分析、LSP、VS Code 扩展 以及列感知。闭源，依据 [dbt Product Licensing Agreement](https://www.getdbt.com/dbt-fusion-engine-license-agreement) 授权。 | **Beta。** adapter 可与 v2 binary 配合运行，但新的 SQL 功能尚不支持 ClickHouse。                                                                                                                                                                                                                  |
+| **dbt platform** | 托管版 dbt，原名 dbt Cloud：Studio IDE、定时 jobs、环境、目录、Semantic Layer。该平台仅运行 dbt v2，因此平台中的 ClickHouse 即指 v2 adapter。                                                            | **Beta。** 设置方式：参阅 dbt 文档中的 [Connect ClickHouse](https://docs.getdbt.com/docs/platform/connect-data-platform/connect-clickhouse)。                                                                                                                                                |
 
 ## 当前状态详情 {#v2-adapter-status}
 

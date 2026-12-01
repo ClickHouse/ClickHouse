@@ -16,14 +16,14 @@ import { ClickHouseSupportedBadge } from "/snippets/ko/components/ClickHouseSupp
 
 ## dbt-clickhouse 어댑터 {#dbt-clickhouse-adapter}
 
-**dbt**(data build tool)는 분석 엔지니어가 SELECT SQL 문만 작성하여 웨어하우스의 데이터를 변환할 수 있게 해줍니다. dbt는 이러한 SELECT SQL 문을 테이블과 뷰 형태의 데이터베이스 객체로 구체화하여 [Extract Load and Transform (ELT)](https://en.wikipedia.org/wiki/Extract,_load,_transform)의 T를 수행합니다. SELECT SQL 문으로 정의된 모델을 생성할 수 있습니다.
+**dbt**(data build tool)는 분석 엔지니어가 SELECT 문만 작성하여 웨어하우스의 데이터를 변환할 수 있게 해줍니다. dbt는 이러한 SELECT 문을 테이블과 뷰(view) 형태의 데이터베이스 객체로 구체화하여 [Extract Load and Transform (ELT)](https://en.wikipedia.org/wiki/Extract,_load,_transform)의 T를 수행합니다. SELECT 문으로 정의된 모델을 생성할 수 있습니다.
 
 dbt에서는 이러한 모델을 서로 참조하고 여러 계층으로 쌓아 더 높은 수준의 개념을 구성할 수 있습니다. 모델을 연결하는 데 필요한 보일러플레이트 SQL은 자동으로 생성됩니다. 또한 dbt는 모델 간의 의존성을 식별하고 방향성 비순환 그래프(DAG)를 사용해 적절한 순서로 생성되도록 합니다.
 
 dbt는 [ClickHouse에서 지원하는 어댑터](https://github.com/ClickHouse/dbt-clickhouse)를 통해 ClickHouse와 호환됩니다.
 
 <Note>
-  **dbt OSS, dbt v2 및 dbt 플랫폼.** ClickHouse는 이제 dbt OSS(베타), dbt v2(베타) 및 dbt 플랫폼(프라이빗 베타, [액세스 요청 방법](/ko/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform#request-access) 참조)과 함께 사용할 수 있습니다. 이 통합은 아직 프로덕션 환경에 사용할 준비가 되어 있지는 않습니다. 현재 상태와 알려진 제한 사항은 [dbt OSS, dbt v2 및 dbt 플랫폼 페이지](/ko/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform)를 참조하십시오. 이 문서의 나머지 내용도 해당 페이지의 지원 범위 표에 명시된 제한 사항을 전제로 이들 모두에 동일하게 적용됩니다.
+  **dbt OSS, dbt v2 및 dbt 플랫폼.** ClickHouse는 이제 dbt OSS, dbt v2 및 dbt 플랫폼과 함께 사용할 수 있으며, 모두 베타 상태입니다. 이 통합은 아직 프로덕션 환경에 사용할 준비가 되어 있지는 않습니다. 현재 상태와 알려진 제한 사항은 [dbt OSS, dbt v2 및 dbt 플랫폼 페이지](/ko/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform)를 참조하십시오. 이 문서의 나머지 내용도 해당 페이지의 지원 범위 표에 명시된 제한 사항을 전제로 이들 모두에 동일하게 적용됩니다.
 </Note>
 
 ## 관련 페이지 {#related-pages}

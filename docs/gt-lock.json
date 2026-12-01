@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T13:46:39.974Z",
+          "updatedAt": "2026-12-01T13:49:41.918Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T13:46:40.112Z",
+          "updatedAt": "2026-12-01T13:49:42.064Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T13:46:40.251Z",
+          "updatedAt": "2026-12-01T13:49:42.216Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T13:46:40.182Z",
+          "updatedAt": "2026-12-01T13:49:42.141Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T13:46:39.905Z",
+          "updatedAt": "2026-12-01T13:49:41.843Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T13:46:40.042Z",
+          "updatedAt": "2026-12-01T13:49:41.991Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T13:46:39.758Z",
+          "updatedAt": "2026-12-01T13:49:41.689Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T13:46:39.830Z",
+          "updatedAt": "2026-12-01T13:49:41.765Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -96657,47 +96657,47 @@
     },
     {
       "fileId": "402d6134a2ab36413d167b749aea0541976b02ced3a479564a595cbb998c8e13",
-      "versionId": "c6620b14c33f04c352d058da35286b703904ef14f2c58ccee8d4f3fdd5115e0e",
+      "versionId": "250e15915a38819f7197921446ca5872f3cc2800c0d3dd9db1d243a78e19dc72",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.604Z",
-          "fileName": "es/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "087d118aefaa7e50d5dd377bf49425cc4daa1dd797ded1f811f89e5a3fa99812"
+        "fr": {
+          "updatedAt": "2026-12-01T13:49:45.111Z",
+          "fileName": "fr/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
+          "postProcessHash": "35b179182db5c464aa783665fdd2f3baa6261785a3a5a8a7bb71dba782ee13f5"
         },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.747Z",
-          "fileName": "pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "f1aacaa5a24c19f3faa3772edd68ae2d4d72ed4c175d550ef568e6e3e121856a"
+        "es": {
+          "updatedAt": "2026-12-01T13:49:45.111Z",
+          "fileName": "es/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
+          "postProcessHash": "a9734db6274e9ab585215ae30b2dfb32353d1271c88511cc212600f2763ed5a8"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.771Z",
+          "updatedAt": "2026-12-01T13:49:45.112Z",
           "fileName": "ko/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "d5c18e1f950124bc665812c1f65cebe62bb5bae2795ffe9fc8fedadaeec4902b"
+          "postProcessHash": "daf533313aa778c7bfab8aa4ff17cba276a66a4fe8a17834ef8ad99616d5bed0"
         },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.790Z",
-          "fileName": "zh/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "a37e5c1e12c9d959823445b709ff5af5a14dbff3ae95f21db64f8e57939c99cb"
+        "pt-BR": {
+          "updatedAt": "2026-12-01T13:49:45.113Z",
+          "fileName": "pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
+          "postProcessHash": "512b9c936586d408e153fb52cb88d26862e90e0ac35089ab56a4a442132d94ca"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.829Z",
+          "updatedAt": "2026-12-01T13:49:45.113Z",
           "fileName": "ru/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "4b8e4ec4f48b4784d22a7d244900729d3e2021d8840188cb0cb795b34824f3e7"
+          "postProcessHash": "583bcf5c10b44c15918d5ca02be64b8815da5762cfb85f082e44ed1a2bcec34d"
         },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.845Z",
-          "fileName": "ar/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "53d40c58f0e917557a0611665e0fc9fda83d891145ee2cb3eadc28ea1e75c80b"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.857Z",
-          "fileName": "fr/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "7d30789e3bdf0c1665e31cc39fcb5d71a07dc96a93211808fa61bc18e23ec07a"
+        "zh": {
+          "updatedAt": "2026-12-01T13:49:45.113Z",
+          "fileName": "zh/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
+          "postProcessHash": "1111a20587d82038ebdef80a680bbcfba639ed17eeebaeba65ad679834e4d584"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.858Z",
+          "updatedAt": "2026-12-01T13:49:45.114Z",
           "fileName": "ja/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
-          "postProcessHash": "ee145c3525a46b6b6bb186520f5b8d94b996df427d5274764b0e5a70a5088c60"
+          "postProcessHash": "5e0d1ce3216f9a5c94329deb8674bb4a0420ab5fde3f27954025b68470bf33e2"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T13:49:45.114Z",
+          "fileName": "ar/integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx",
+          "postProcessHash": "7b83e54b6253c3c42ac7d5caa12b2c7d1b10426fb56ffe65bb3777a755c6e7b9"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/etl-tools/dbt/index.mdx"
@@ -138089,47 +138089,47 @@
     },
     {
       "fileId": "81a4bdd139f54e5334bd52f7a611945e52f0bce3ef346e6298d3ade3246cef7d",
-      "versionId": "6f02a32a5bc7ce213c8d85f65f400830944f5889a8402f3ef6f2cb2490eb988e",
+      "versionId": "2947bc6981ff59ed05269935507093a8130786d28f421362209e882c21dc046c",
       "translations": {
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.273Z",
+          "updatedAt": "2026-12-01T13:49:45.115Z",
           "fileName": "ko/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "d890c2ea708c021c8e87fec345c9315e8922b0aa0261e85d79103a902cf8d083"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.832Z",
-          "fileName": "es/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "daf3494d7b8c74ca2af70af6820e77629dd9f7f5117cc7de96e84ecc3aef53ae"
+          "postProcessHash": "eec96c22fe336018f5c56a06a0263afdebc123befb97c247e30911118fd5a873"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.859Z",
+          "updatedAt": "2026-12-01T13:49:45.115Z",
           "fileName": "ja/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "d2e50991de1a0f969d3b5a2e8dd2a6e5c3c605f216f53da13d8777e3941da3f4"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.865Z",
-          "fileName": "fr/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "6fe185e0dd343f2e62fda07391664679dc80460af5c1ecdc74c9b553712f10bc"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.883Z",
-          "fileName": "pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "38cec40fde6d57f1b279313d4b1684d8804c85e722b33bf13ee3a69825e494ea"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.883Z",
-          "fileName": "ru/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "7ac64286fa7971e807c596b99f3c206e9ebc9a373240269581d19c6052bf200e"
+          "postProcessHash": "c9eca115d52ce472fc3c027c3cd5ac4ff3ed24746b4e64c210ce557b1a83aa99"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.884Z",
+          "updatedAt": "2026-12-01T13:49:45.116Z",
           "fileName": "zh/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "07b38a2198ea6f394784fad545111777336ef908faac393dc4efe68f0ca272a3"
+          "postProcessHash": "d80c2c6a6fac3cbee753ad08cbc9490c82a3d75c52faf082efc1f9a4b2e52313"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T13:49:45.116Z",
+          "fileName": "ru/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
+          "postProcessHash": "ec08c9d3742668dfcb38277df4d9d1ffac770d8235c802e1f5566533050d4bde"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T13:49:45.116Z",
+          "fileName": "pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
+          "postProcessHash": "e2c91db619dcfbc170288e61841c05e9db889b4e63f80a55dd991816b570847c"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T13:49:45.117Z",
+          "fileName": "es/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
+          "postProcessHash": "01ad11354f78f377ce402f0808a9d807ab722587b69c70e706b703c9f3c768bb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T13:49:45.117Z",
+          "fileName": "fr/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
+          "postProcessHash": "f470674d0844e813a825ccd0be787026d2ae08317c4346ce630c1f2f20b28649"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.888Z",
+          "updatedAt": "2026-12-01T13:49:45.118Z",
           "fileName": "ar/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx",
-          "postProcessHash": "8d117b4a61a5bb8bad2eb88704aa04ce12f37f9352a54e473fb9bd246af76f33"
+          "postProcessHash": "44103d8e18985dbf495d363f7d3f0db7b4877e36f94a61ac0018aad2c4fe8a8e"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform.mdx"

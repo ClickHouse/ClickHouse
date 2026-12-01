@@ -16,14 +16,14 @@ import { ClickHouseSupportedBadge } from "/snippets/pt-BR/components/ClickHouseS
 
 ## O adaptador dbt-clickhouse {#dbt-clickhouse-adapter}
 
-**dbt** (data build tool) permite que engenheiros de analytics transformem dados em seus warehouses simplesmente escrevendo instruções select. O dbt cuida de materializar essas instruções select em objetos no banco de dados, na forma de tabelas e views, realizando o T de [Extrair, Carregar e Transformar (ELT)](https://en.wikipedia.org/wiki/Extract,_load,_transform). Você pode criar um modelo definido por uma instrução SELECT.
+**dbt** (data build tool) permite que engenheiros de analytics transformem dados em seus warehouses simplesmente escrevendo instruções select. O dbt cuida de materializar essas instruções select em objetos no banco de dados, na forma de tabelas e visões, realizando o T de [Extrair, Carregar e Transformar (ELT)](https://en.wikipedia.org/wiki/Extract,_load,_transform). Você pode criar um modelo definido por uma instrução SELECT.
 
 No dbt, esses modelos podem ser referenciados entre si e organizados em camadas, permitindo a construção de conceitos de nível mais alto. O SQL boilerplate necessário para conectar os modelos é gerado automaticamente. Além disso, o dbt identifica as dependências entre os modelos e garante que eles sejam criados na ordem adequada usando um grafo acíclico direcionado (DAG).
 
 O dbt é compatível com o ClickHouse por meio de um [adaptador com suporte a ClickHouse](https://github.com/ClickHouse/dbt-clickhouse).
 
 <Note>
-  **dbt OSS, dbt v2 e a plataforma dbt.** O ClickHouse agora funciona com o dbt OSS (Beta), o dbt v2 (Beta) e a plataforma dbt (Private Beta; veja [como solicitar acesso](/pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform#request-access)). A integração ainda não está pronta para produção. Consulte a [página do dbt OSS, dbt v2 e plataforma dbt](/pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform) para conhecer o status atual e as limitações conhecidas. O restante desta documentação também se aplica a todos eles, sujeito às limitações listadas na tabela de paridade dessa página.
+  **dbt OSS, dbt v2 e a plataforma dbt.** O ClickHouse agora funciona com o dbt OSS, o dbt v2 e a plataforma dbt, todos em Beta. A integração ainda não está pronta para produção. Consulte a [página do dbt OSS, dbt v2 e plataforma dbt](/pt-BR/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform) para conhecer o status atual e as limitações conhecidas. O restante desta documentação também se aplica a todos eles, sujeito às limitações listadas na tabela de paridade dessa página.
 </Note>
 
 ## Páginas relacionadas {#related-pages}

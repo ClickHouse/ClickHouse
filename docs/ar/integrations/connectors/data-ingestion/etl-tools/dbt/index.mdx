@@ -14,16 +14,16 @@ import { ClickHouseSupportedBadge } from "/snippets/ar/components/ClickHouseSupp
 
 <ClickHouseSupportedBadge />
 
-## مُهايئ dbt-clickhouse {#dbt-clickhouse-adapter}
+## adapter dbt-clickhouse {#dbt-clickhouse-adapter}
 
 يُمكّن **dbt** (أداة بناء البيانات) مهندسي التحليلات من تحويل البيانات في مستودعاتهم بمجرد كتابة عبارات SELECT. ويتولى dbt تحويل عبارات SELECT هذه إلى كائنات داخل قاعدة البيانات، مثل الجداول والعروض، وبذلك ينفّذ مرحلة التحويل (T) من [Extract Load and Transform (ELT)](https://en.wikipedia.org/wiki/Extract,_load,_transform). يمكنك إنشاء نموذج يحدّده عبارة SELECT.
 
 داخل dbt، يمكن لهذه النماذج أن تشير إلى بعضها بعضًا وأن تُرتَّب في طبقات، مما يتيح بناء مفاهيم ذات مستوى أعلى. ويُولِّد تلقائيًا شيفرة SQL النمطية المطلوبة لربط النماذج. إضافة إلى ذلك، يحدّد dbt التبعيات بين النماذج ويضمن إنشاءها بالترتيب المناسب باستخدام رسم بياني موجّه لا دوري (DAG).
 
-يتوافق dbt مع ClickHouse عبر [مُهايئ مدعوم من ClickHouse](https://github.com/ClickHouse/dbt-clickhouse).
+يتوافق dbt مع ClickHouse عبر [adapter مدعوم من ClickHouse](https://github.com/ClickHouse/dbt-clickhouse).
 
 <Note>
-  **dbt OSS وdbt v2 ومنصة dbt.** يعمل ClickHouse الآن مع dbt OSS (Beta) وdbt v2 (Beta) ومنصة dbt (Private Beta؛ راجع [كيفية طلب الوصول](/ar/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform#request-access)). وهذا التكامل ليس جاهزًا للاستخدام في الإنتاج بعد. راجع [صفحة dbt OSS وdbt v2 ومنصة dbt](/ar/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform) للاطلاع على الحالة الراهنة والقيود المعروفة. كما ينطبق ما تبقّى من هذه الوثائق عليها جميعًا، وفقًا للقيود المذكورة في جدول التكافؤ في تلك الصفحة.
+  **dbt OSS وdbt v2 ومنصة dbt.** يعمل ClickHouse الآن مع dbt OSS وdbt v2 ومنصة dbt، وجميعها في مرحلة تجريبية. وهذا التكامل ليس جاهزًا للاستخدام في الإنتاج بعد. راجع [صفحة dbt OSS وdbt v2 ومنصة dbt](/ar/integrations/connectors/data-ingestion/etl-tools/dbt/dbt-core-v2-fusion-and-platform) للاطلاع على الحالة الراهنة والقيود المعروفة. كما ينطبق ما تبقّى من هذه الوثائق عليها جميعًا، وفقًا للقيود المذكورة في جدول التكافؤ في تلك الصفحة.
 </Note>
 
 ## صفحات ذات صلة {#related-pages}
