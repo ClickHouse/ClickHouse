@@ -22,9 +22,10 @@ NOT_FORWARDED = {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PWD", "OLDPWD", "T
 
 
 def sanitize(result):
-    allowed = [(REPO / "ci" / "tmp").resolve(), Path(DIAGNOSTIC_REPORTS).resolve()]
+    ci_tmp = (REPO / "ci" / "tmp").resolve()
     result.ext.pop("on_error_hook", None)
-    result.files = [f for f in result.files if any(Path(f).resolve().is_relative_to(a) for a in allowed)]
+    files = [ci_tmp / "diagnostic_reports" / Path(f).name if Path(f).parent == Path(DIAGNOSTIC_REPORTS) else Path(f) for f in result.files]
+    result.files = [str(f) for f in files if f.resolve().is_relative_to(ci_tmp)]
     for sub in result.results:
         sanitize(sub)
 
@@ -49,7 +50,7 @@ def main():
     rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
     macos_vm.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
     vm.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "job.log", "clickhouse_test_group_pid.*", "var/lib/clickhouse"])
-    vm.rsync(f"{DIAGNOSTIC_REPORTS}/", DIAGNOSTIC_REPORTS, to_guest=False, includes=["*.ips"], excludes=["*"], sudo=True)
+    vm.rsync(f"{DIAGNOSTIC_REPORTS}/", f"{REPO}/ci/tmp/diagnostic_reports", to_guest=False, includes=["*.ips"], excludes=["*"])
     name = Info().job_name
     if Result.exist(name):
         result = Result.from_fs(name)
