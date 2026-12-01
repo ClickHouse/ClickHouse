@@ -1648,6 +1648,14 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                            evidence.path,
                            [&](const String & text)
                            {
+                               /// An empty sampled value is no evidence of text: the parsers of the
+                               /// text formats fill an empty field with the default value (e.g.
+                               /// `input_format_csv_empty_as_default`), while the replay under the
+                               /// inferred `Nullable(String)` or `String` type cannot tell such a field
+                               /// from an empty string (`input_format_csv_missing_nullable_as_empty_string`,
+                               /// `schema_inference_make_columns_nullable` = 0). Stay inconclusive.
+                               if (text.empty())
+                                   return true;
                                return is_valid_text(destination, destination_serialization, text)
                                    || (!format_reads_string_values_as_whole_text
                                        && is_valid_text(number_type, number_serialization, text));
@@ -1700,6 +1708,52 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         if (const auto * inferred_tuple = typeid_cast<const DataTypeTuple *>(inferred_unwrapped.get()))
         {
             const auto * expected_tuple = typeid_cast<const DataTypeTuple *>(expected_unwrapped.get());
+
+            /// The schema readers of the binary formats that store typed values (`BSONEachRow`,
+            /// `MsgPack`) represent a heterogeneous stored document or array as a `Tuple`, while their
+            /// parsers read the members of a stored document into a `Map` (and a named `Tuple` by the
+            /// member names), and the elements of a stored array into an `Array`. Follow the same
+            /// mapping: compare every element against the destination's element type, and the elements
+            /// of a named `Tuple` by name; a destination element without a same-named source element
+            /// leaves the comparison inconclusive.
+            if (format_stores_typed_numeric_values)
+            {
+                DataTypePtr expected_element_type;
+                if (const auto * expected_array = typeid_cast<const DataTypeArray *>(expected_unwrapped.get()))
+                    expected_element_type = expected_array->getNestedType();
+                else if (const auto * expected_map = typeid_cast<const DataTypeMap *>(expected_unwrapped.get()))
+                    expected_element_type = expected_map->getValueType();
+
+                if (expected_element_type)
+                {
+                    const auto & inferred_elements = inferred_tuple->getElements();
+                    for (size_t i = 0; i < inferred_elements.size(); ++i)
+                        if (!types_are_compatible(
+                                inferred_elements[i],
+                                expected_element_type,
+                                nested_evidence(evidence, {SampledValueStep::Kind::TupleElement, i})))
+                            return false;
+                    return true;
+                }
+
+                if (expected_tuple && inferred_tuple->hasExplicitNames() && expected_tuple->hasExplicitNames())
+                {
+                    const auto & expected_elements = expected_tuple->getElements();
+                    const auto & expected_element_names = expected_tuple->getElementNames();
+                    for (size_t i = 0; i < expected_elements.size(); ++i)
+                    {
+                        auto inferred_position = inferred_tuple->tryGetPositionByName(expected_element_names[i]);
+                        if (!inferred_position)
+                            return true;
+                        if (!types_are_compatible(
+                                inferred_tuple->getElement(*inferred_position),
+                                expected_elements[i],
+                                nested_evidence(evidence, {SampledValueStep::Kind::TupleElement, *inferred_position})))
+                            return false;
+                    }
+                    return true;
+                }
+            }
 
             /// The cast of a named `Tuple` maps the elements by name (`FunctionCast::createTupleWrapper`,
             /// and the struct conversion of the `Arrow`-based readers), so it may project away or reorder
