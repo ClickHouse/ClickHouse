@@ -57,8 +57,8 @@ namespace
     [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
 
-    /// A set is tested with SIMD as a union of byte ranges, if the set or its complement has at most this many.
-    constexpr size_t SIMD_RANGES_MAX = 8;
+    /// Members of a set listed individually are only used when the set (or its complement) is small.
+    constexpr size_t SIMD_MEMBERS_MAX = 8;
     constexpr uint32_t UNBOUNDED = std::numeric_limits<uint32_t>::max();
 }
 
@@ -450,20 +450,13 @@ private:
             module, arr_type, /* isConstant */ true, llvm::GlobalValue::PrivateLinkage, init, "regexp_set");
     }
 
-    /// The maximal ranges `[lo, hi]` of bytes that are in `set` (or not in it, if `complement`).
-    static std::vector<std::pair<uint8_t, uint8_t>> listRanges(const CharSet & set, bool complement)
+    static std::vector<uint8_t> listMembers(const CharSet & set, bool complement)
     {
-        std::vector<std::pair<uint8_t, uint8_t>> ranges;
+        std::vector<uint8_t> members;
         for (unsigned c = 0; c < 256; ++c)
-        {
-            if (set.contains(static_cast<uint8_t>(c)) == complement)
-                continue;
-            if (!ranges.empty() && ranges.back().second + 1u == c)
-                ranges.back().second = static_cast<uint8_t>(c);
-            else
-                ranges.emplace_back(static_cast<uint8_t>(c), static_cast<uint8_t>(c));
-        }
-        return ranges;
+            if (set.contains(static_cast<uint8_t>(c)) != complement)
+                members.push_back(static_cast<uint8_t>(c));
+        return members;
     }
 
     /// Emit a scan that consumes the maximal run of bytes that are in `set`, starting at `cursor`,
@@ -479,14 +472,24 @@ private:
         if (in_count == 256)
             return scan_limit; /// Every byte is in the set, so the run extends all the way to `scan_limit`.
 
-        /// Pick the cheaper set to test with SIMD: the set itself, or the stop set (complement).
-        auto ranges = listRanges(set, /* complement */ false);
-        auto stop_ranges = listRanges(set, /* complement */ true);
-        /// If true, stop at the first byte in `ranges`, otherwise at the first byte not in them.
-        const bool stop_when_member = stop_ranges.size() < ranges.size();
-        if (stop_when_member)
-            ranges = std::move(stop_ranges);
-        const bool use_simd = ranges.size() <= SIMD_RANGES_MAX;
+        /// Pick the cheaper set to test with SIMD: the members themselves, or the stop set (complement).
+        bool stop_when_member = false;
+        std::vector<uint8_t> members;
+        bool use_simd = true;
+        if (in_count <= SIMD_MEMBERS_MAX)
+        {
+            members = listMembers(set, /* complement */ false);
+            stop_when_member = false; /// stop at the first byte that is NOT one of the members.
+        }
+        else if (256 - in_count <= SIMD_MEMBERS_MAX)
+        {
+            members = listMembers(set, /* complement */ true);
+            stop_when_member = true; /// stop at the first byte that IS a stop member.
+        }
+        else
+        {
+            use_simd = false;
+        }
 
         auto * set_table = bakeSetTable(set);
         auto * vec_type = llvm::FixedVectorType::get(b.getInt8Ty(), 16);
@@ -527,17 +530,11 @@ private:
             b.SetInsertPoint(simd_body);
             auto * vec = b.CreateAlignedLoad(vec_type, p, llvm::Align(1));
             llvm::Value * match_vec = nullptr;
-            for (auto [lo, hi] : ranges)
+            for (uint8_t m : members)
             {
-                /// `lo <= x <= hi` is `x - lo <= hi - lo` in unsigned arithmetic.
-                llvm::Value * in_range = nullptr;
-                if (lo == hi)
-                    in_range = b.CreateICmpEQ(vec, b.CreateVectorSplat(16, b.getInt8(lo)));
-                else
-                    in_range = b.CreateICmpULE(
-                        b.CreateSub(vec, b.CreateVectorSplat(16, b.getInt8(lo))),
-                        b.CreateVectorSplat(16, b.getInt8(static_cast<uint8_t>(hi - lo))));
-                match_vec = match_vec ? b.CreateOr(match_vec, in_range) : in_range;
+                auto * splat = b.CreateVectorSplat(16, b.getInt8(m));
+                auto * eq = b.CreateICmpEQ(vec, splat);
+                match_vec = match_vec ? b.CreateOr(match_vec, eq) : eq;
             }
             auto * match_mask = b.CreateBitCast(match_vec, b.getInt16Ty());
             auto * stop_mask = stop_when_member ? match_mask : b.CreateNot(match_mask);
