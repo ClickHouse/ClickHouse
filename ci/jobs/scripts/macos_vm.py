@@ -6,6 +6,7 @@ The host needs `/usr/bin/expect`; `tart` is installed on first use from its rele
 reach instance metadata through NAT, which needs `--http-put-response-hop-limit 2` on the instance.
 """
 
+import fcntl
 import getpass
 import hashlib
 import json
@@ -34,9 +35,6 @@ brew cleanup --prune=all -s
 ~/venv/bin/pip install --upgrade boto3 pygithub requests urllib3 unidiff dohq-artifactory pyjwt \
     numpy==2.3.2 pandas==2.3.3 Jinja2==3.1.6
 ~/venv/bin/python3 -c "import http.server, socket, ssl"
-VERSION=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r '.tag_name | ltrimstr("v")')
-mkdir -p ~/actions-runner && cd ~/actions-runner
-curl -fsSL "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-osx-arm64-$VERSION.tar.gz" | tar xz
 sudo mdutil -a -i off || true
 sudo tmutil disable || true
 """
@@ -191,27 +189,30 @@ def ensure_golden():
     ensure_tart()
     tart_home()
     name = golden_name()
-    names = vm_names()
-    if name in names:
+    if name in vm_names():
         return name
-    building = f"{name}-building"
-    if building in names:
-        tart("stop", building, check=False)
-        tart("delete", building)
-    log(f"building {building} from {BASE_IMAGE}")
-    tart("clone", BASE_IMAGE, building)
-    tart("set", building, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
-    vm = VM(building).start()
-    try:
-        vm.authorize_key()
-        vm.ssh(PROVISION)
-        vm.ssh("sudo shutdown -h now", check=False)
-        vm.proc.wait()
-    finally:
-        vm.stop()
-    tart("rename", building, name)
-    for old in (n for n in vm_names() if n.startswith("ch-golden-") and n != name):
-        tart("delete", old)
+    with open(tart_home() / f"{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if name in vm_names():
+            return name
+        building = f"{name}-building"
+        if building in vm_names():
+            tart("stop", building, check=False)
+            tart("delete", building)
+        log(f"building {building} from {BASE_IMAGE}")
+        tart("clone", BASE_IMAGE, building)
+        tart("set", building, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
+        vm = VM(building).start()
+        try:
+            vm.authorize_key()
+            vm.ssh(PROVISION)
+            vm.ssh("sudo shutdown -h now", check=False)
+            vm.proc.wait(timeout=300)
+        finally:
+            vm.stop()
+        tart("rename", building, name)
+        for old in (n for n in vm_names() if n.startswith("ch-golden-") and n != name):
+            tart("delete", old)
     log(f"{name} ready")
     return name
 
