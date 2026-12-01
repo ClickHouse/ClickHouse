@@ -1520,6 +1520,9 @@ class CHServer:
             --keeper_server.storage_path {serever_path}/coordination --zookeeper.node.port {keeper_port} \
             --interserver_http_port {inter_server_port} \
             --jemalloc_profiler_sampling_rate {self.JEMALLOC_PROFILER_SAMPLING_RATE}"
+        if is_left:
+            # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+            self.start_cmd += " --skip_binary_checksum_checks 1"
         # Nightly Arrow Flight tests: a ticket is freed after its `DoGet`, tickets expire after 60 s (default 600 s).
         if nightly:
             self.start_cmd += (
@@ -3379,7 +3382,8 @@ def main():
 
     test_keyword = args.test
     selection_path = Path(temp_dir) / "performance_selection.json"
-    all_query_tests = set()
+    # A pull request runs every query of the tests it adds or changes.
+    all_query_tests = set(test_discovery.changed_tests(info.get_changed_files() or [], "./tests/performance/")) if info.pr_number > 0 else set()
     selection_result = None
 
     # Selected up front (after the release_base vintage checkout above): Configure needs the list for the S3 decision.

@@ -54,6 +54,32 @@ concurrency:
   group: rerun-on-review-threads-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || github.run_id }}
   cancel-in-progress: false
 
+env:
+  # The unresolved blocking review thread count of a PR, shared by both jobs.
+  # Only threads started by the AI review count, and not those whose first
+  # comment starts with a non-blocking severity tag. Keep the login and the
+  # pattern in sync with AI_REVIEW_BOT_LOGIN and NON_BLOCKING_THREAD_PATTERN in
+  # ci/jobs/scripts/workflow_hooks/review_threads.py. The jq filter runs once
+  # per page, so its outputs are summed.
+  BLOCKING_THREADS_QUERY: |
+    query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { isResolved comments(first: 1) { nodes { body author { login } } } }
+          }
+        }
+      }
+    }
+  BLOCKING_THREADS_JQ: |
+    [.data.repository.pullRequest.reviewThreads.nodes[]
+     | select(.isResolved | not)
+     | .comments.nodes[0]
+     | select(.author.login == "clickhouse-gh")
+     | select((.body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
+    ] | length
+
 jobs:
   poll:
     if: github.event_name == 'schedule'
@@ -105,25 +131,11 @@ jobs:
           dispatched=0
           while read -r pr head_sha; do
             [ -n "$pr" ] || continue
-            # The live unresolved blocking review thread count. Keep the
-            # pattern in sync with NON_BLOCKING_THREAD_PATTERN in
-            # ci/jobs/scripts/workflow_hooks/review_threads.py.
+            # The live unresolved blocking review thread count (see `env`).
             unresolved=$(gh api graphql --paginate \
-              -f query='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $pr) {
-                    reviewThreads(first: 100, after: $endCursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { isResolved comments(first: 1) { nodes { body } } }
-                    }
-                  }
-                }
-              }' \
+              -f query="$BLOCKING_THREADS_QUERY" \
               -f owner="$owner" -f name="$name" -F pr="$pr" \
-              --jq '[.data.repository.pullRequest.reviewThreads.nodes[]
-                     | select(.isResolved | not)
-                     | select((.comments.nodes[0].body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
-                    ] | length' \
+              --jq "$BLOCKING_THREADS_JQ" \
               | awk '{s+=$1} END {print s+0}')
             if [ "$unresolved" -gt 0 ]; then
               continue
@@ -265,28 +277,13 @@ jobs:
             exit 0
           fi
 
-          # --- Live unresolved blocking review thread count ---
-          # A thread whose first comment starts with a non-blocking severity tag
-          # does not count. Keep the pattern in sync with
-          # NON_BLOCKING_THREAD_PATTERN in ci/jobs/scripts/workflow_hooks/review_threads.py.
+          # --- Live unresolved blocking review thread count (see `env`) ---
           owner="${GH_REPO%%/*}"
           name="${GH_REPO##*/}"
           unresolved=$(api_with_retries graphql --paginate \
-            -f query='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
-              repository(owner: $owner, name: $name) {
-                pullRequest(number: $pr) {
-                  reviewThreads(first: 100, after: $endCursor) {
-                    pageInfo { hasNextPage endCursor }
-                    nodes { isResolved comments(first: 1) { nodes { body } } }
-                  }
-                }
-              }
-            }' \
+            -f query="$BLOCKING_THREADS_QUERY" \
             -f owner="$owner" -f name="$name" -F pr="$pr" \
-            --jq '[.data.repository.pullRequest.reviewThreads.nodes[]
-                   | select(.isResolved | not)
-                   | select((.comments.nodes[0].body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
-                  ] | length' \
+            --jq "$BLOCKING_THREADS_JQ" \
             | awk '{s+=$1} END {print s+0}')
 
           desired_blocked=false
