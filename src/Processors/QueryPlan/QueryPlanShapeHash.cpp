@@ -102,12 +102,25 @@ void hashStorageID(const StorageID & storage_id, const ContextPtr & context, Sip
     /// The global context has no session, and no temporary tables of one.
     if (context && !context->isGlobalContext())
     {
+        /// A table of the session is known by the name the user gave it.
+        if (context->hasSessionContext())
+        {
+            for (const auto & [name, table] : context->getSessionContext()->getExternalTables())
+            {
+                if (table && table->getStorageID() == storage_id)
+                {
+                    hashString(name, hash);
+                    return;
+                }
+            }
+        }
+
         for (const auto & [name, table] : context->getExternalTables())
         {
             if (table && table->getStorageID() == storage_id)
             {
-                /// A materialized CTE is registered as `_materialized_cte_<name>_<random number>`
-                /// (see `MaterializedCTE`), so only the name of the CTE is kept.
+                /// A materialized CTE is registered with the query as `_materialized_cte_<name>_<random
+                /// number>` (see `MaterializedCTE`), so only the name of the CTE is kept.
                 std::string_view table_name = name;
                 if (table_name.starts_with("_materialized_cte_"))
                     table_name = table_name.substr(0, table_name.rfind('_'));
@@ -228,7 +241,14 @@ void hashColumn(const String & name, const Block * header, SipHash & hash)
 {
     if (!header)
     {
-        hashString(name, hash);
+        /// A text index read directly adds a virtual column for each search, named
+        /// `__text_index_<index>_<function>_<hash of the searched terms>` (see
+        /// `MergeTreeIndexConditionText`): the terms are literals, so only the index and the function
+        /// are kept.
+        if (name.starts_with("__text_index_"))
+            hashString(std::string_view(name).substr(0, name.rfind('_')), hash);
+        else
+            hashString(name, hash);
         return;
     }
 
@@ -676,6 +696,16 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
             hashString(projection.name, hash);
             break;
         }
+    }
+
+    /// The projection indexes that filter the read of the table itself. The ranges they selected depend
+    /// on the data and on the constants, like those of the other indexes below.
+    const auto & projection_index_infos = read.getProjectionIndexReadDescription().read_infos;
+    hash.update(projection_index_infos.size());
+    for (const auto & info : projection_index_infos)
+    {
+        hashString(info.projection ? info.projection->name : "", hash);
+        hash.update(info.prewhere_info != nullptr);
     }
 
     if (const auto & input_order = read.getInputOrder())

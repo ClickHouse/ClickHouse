@@ -15,6 +15,12 @@ DROP TABLE IF EXISTS t_plan_hash_names;
 DROP TABLE IF EXISTS t_plan_hash_sides;
 DROP TABLE IF EXISTS t_plan_hash_count;
 DROP TABLE IF EXISTS t_plan_hash_count_other;
+DROP TABLE IF EXISTS t_plan_hash_projection_index;
+DROP TABLE IF EXISTS t_plan_hash_text_index;
+DROP TABLE IF EXISTS t_plan_hash_buffer;
+DROP TABLE IF EXISTS t_plan_hash_buffer_other;
+DROP TABLE IF EXISTS t_plan_hash_buffer_destination;
+DROP TABLE IF EXISTS t_plan_hash_buffer_destination_other;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -40,6 +46,29 @@ CREATE TEMPORARY TABLE t_plan_hash_temporary (a UInt64);
 INSERT INTO t_plan_hash_temporary SELECT number FROM numbers(10);
 CREATE TEMPORARY TABLE t_plan_hash_temporary_other (a UInt64);
 INSERT INTO t_plan_hash_temporary_other SELECT number * 2 FROM numbers(10);
+
+CREATE TABLE t_plan_hash_projection_index (n UInt64, x UInt64, PROJECTION x_index INDEX x TYPE basic)
+ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 64;
+INSERT INTO t_plan_hash_projection_index SELECT number, number FROM numbers(4096);
+
+CREATE TABLE t_plan_hash_text_index (n UInt64, s String, INDEX s_index s TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 8;
+INSERT INTO t_plan_hash_text_index SELECT number, if(number % 2 = 0, 'blue', 'green') FROM numbers(4096);
+
+CREATE TABLE t_plan_hash_buffer_destination (x UInt64) ENGINE = Memory;
+CREATE TABLE t_plan_hash_buffer_destination_other (x UInt64) ENGINE = Memory;
+CREATE TABLE t_plan_hash_buffer (x UInt64)
+ENGINE = Buffer(currentDatabase(), t_plan_hash_buffer_destination, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+CREATE TABLE t_plan_hash_buffer_other (x UInt64)
+ENGINE = Buffer(currentDatabase(), t_plan_hash_buffer_destination_other, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+INSERT INTO t_plan_hash_buffer VALUES (10);
+INSERT INTO t_plan_hash_buffer_other VALUES (20);
+
+-- Temporary tables of the session named like the tables of materialized CTEs.
+CREATE TEMPORARY TABLE _materialized_cte_input_1 (a UInt64);
+INSERT INTO _materialized_cte_input_1 VALUES (10);
+CREATE TEMPORARY TABLE _materialized_cte_input_2 (a UInt64);
+INSERT INTO _materialized_cte_input_2 VALUES (20);
 
 CREATE TABLE t_plan_hash_count (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_count SELECT number FROM numbers(10);
@@ -135,6 +164,14 @@ SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternative
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_2' FORMAT Null;
 
+-- A search of a text index read directly adds a column named after a hash of the searched token.
+SELECT max(n) FROM t_plan_hash_text_index WHERE hasToken(s, 'blue')
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_use_implicit_projections = 0,
+    use_query_condition_cache = 0, optimize_move_to_prewhere = 0, log_comment = 'same_text_index_1' FORMAT Null;
+SELECT max(n) FROM t_plan_hash_text_index WHERE hasToken(s, 'green')
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_use_implicit_projections = 0,
+    use_query_condition_cache = 0, optimize_move_to_prewhere = 0, log_comment = 'same_text_index_2' FORMAT Null;
+
 -- A materialized CTE is written to a temporary table named afresh each time the query runs.
 WITH c AS MATERIALIZED (SELECT number AS n FROM numbers(10)) SELECT max(n) FROM c UNION ALL SELECT min(n) FROM c
 SETTINGS enable_materialized_cte = 1, log_comment = 'same_materialized_cte_1' FORMAT Null;
@@ -206,6 +243,20 @@ SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_table_2' 
 -- Two temporary tables of the session, which are named `_tmp_<UUID>` underneath.
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'different_temporary_table_1' FORMAT Null;
 SELECT sum(a) FROM t_plan_hash_temporary_other SETTINGS log_comment = 'different_temporary_table_2' FORMAT Null;
+SELECT sum(a) FROM _materialized_cte_input_1 SETTINGS log_comment = 'different_temporary_table_like_cte_1' FORMAT Null;
+SELECT sum(a) FROM _materialized_cte_input_2 SETTINGS log_comment = 'different_temporary_table_like_cte_2' FORMAT Null;
+
+-- The read of the table filtered by a projection index, or not.
+SELECT max(n) FROM t_plan_hash_projection_index WHERE x = 1
+SETTINGS optimize_use_projections = 1, min_table_rows_to_use_projection_index = 0, use_query_condition_cache = 0,
+    optimize_move_to_prewhere = 0, optimize_use_projection_filtering = 1, log_comment = 'different_projection_index_1' FORMAT Null;
+SELECT max(n) FROM t_plan_hash_projection_index WHERE x = 1
+SETTINGS optimize_use_projections = 1, min_table_rows_to_use_projection_index = 0, use_query_condition_cache = 0,
+    optimize_move_to_prewhere = 0, optimize_use_projection_filtering = 0, log_comment = 'different_projection_index_2' FORMAT Null;
+
+-- The rows still in the buffers of two `Buffer` tables of the same schema.
+SELECT max(x) FROM t_plan_hash_buffer SETTINGS log_comment = 'different_buffer_table_1' FORMAT Null;
+SELECT max(x) FROM t_plan_hash_buffer_other SETTINGS log_comment = 'different_buffer_table_2' FORMAT Null;
 
 -- The final `DISTINCT` run over hash partitions of the streams, or over the merged stream.
 SELECT DISTINCT number % 10000 AS k FROM numbers_mt(1000000)
@@ -270,3 +321,9 @@ DROP TABLE t_plan_hash_names;
 DROP TABLE t_plan_hash_sides;
 DROP TABLE t_plan_hash_count;
 DROP TABLE t_plan_hash_count_other;
+DROP TABLE t_plan_hash_projection_index;
+DROP TABLE t_plan_hash_text_index;
+DROP TABLE t_plan_hash_buffer;
+DROP TABLE t_plan_hash_buffer_other;
+DROP TABLE t_plan_hash_buffer_destination;
+DROP TABLE t_plan_hash_buffer_destination_other;
