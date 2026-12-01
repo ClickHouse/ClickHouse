@@ -677,18 +677,22 @@ def _run_promql_sql(sql: str):
             timeout=DEFAULT_QUERY_TIMEOUT,
         )
     except Exception as e:
-        return "", str(e)
+        return "", promqltest.EvalError(str(e), is_query_error=False)
     if error:
-        return "", error
+        return "", promqltest.EvalError(
+            error, is_query_error=not promqltest.is_infrastructure_error(error)
+        )
     if _HTTP_EXCEPTION_RE.search(answer or ""):
-        return "", answer
+        return "", promqltest.EvalError(
+            answer, is_query_error=not promqltest.is_infrastructure_error(answer)
+        )
     return answer or "", None
 
 
 def _run_promql_ddl(sql: str):
     _, error = _run_promql_sql(sql)
     if error:
-        raise RuntimeError(f"{sql}: {error}")
+        raise RuntimeError(f"{sql}: {error.message}")
 
 
 def _run_promql_http_api(path_prefix: str, case: promqltest.EvalCase, session=None):
@@ -711,21 +715,66 @@ def _run_promql_http_api(path_prefix: str, case: promqltest.EvalCase, session=No
     try:
         response = client.get(url, params=params, timeout=DEFAULT_QUERY_TIMEOUT)
     except Exception as e:
-        return None, str(e)
+        return None, promqltest.EvalError(str(e), is_query_error=False)
 
     try:
         body = response.json()
     except Exception:
-        return None, f"HTTP {response.status_code}: {response.text[:200]}"
+        body = None
+    return promqltest.parse_http_api_response(response.status_code, body, response.text)
 
-    if body.get("status") == "success":
-        return body.get("data"), None
 
-    error_msg = body.get("error", response.text[:200])
-    error_type = body.get("errorType", "")
-    if error_type:
-        return None, f"HTTP {response.status_code} {error_type}: {error_msg}"
-    return None, f"HTTP {response.status_code}: {error_msg}"
+def _probe_native_histogram_support(table: str, session) -> frozenset[str]:
+    probes = (
+        ("exp", "__nh_probe_exp", promqltest.HistogramSample(schema=0, count=1.0, sum=1.0, positive=[(0, 1.0)])),
+        (
+            "cbh",
+            "__nh_probe_cbh",
+            promqltest.HistogramSample(schema=-53, count=1.0, sum=1.0, positive=[(0, 1.0)], custom_values=[1.0]),
+        ),
+    )
+    values = [
+        promqltest.series_insert_values(
+            0,
+            promqltest.SeriesSpec(
+                metric=metric,
+                labels={},
+                samples=[promqltest.Sample(offset_index=0, value=None, native_histogram=True, histogram=hist)],
+                native_histogram=True,
+            ),
+        )
+        for _, metric, hist in probes
+    ]
+    _, err = _run_promql_sql(
+        f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES " + ", ".join(values)
+    )
+    if err:
+        raise AssertionError(f"native histogram probe INSERT failed: {err.message}")
+
+    supported: set[str] = set()
+    for kind, metric, _ in probes:
+        ok = True
+        for expr in (metric, f"last_over_time({metric}[5m])"):
+            probe_case = promqltest.EvalCase(
+                eval_id=f"probe:{kind}", file_name="probe", line=0, kind="instant", expr=expr, time_s=0.0
+            )
+            data, err = _run_promql_http_api("promqltest", probe_case, session)
+            if err is not None and not err.is_query_error:
+                raise AssertionError(f"native histogram probe failed for {expr}: {err.message}")
+            has_hist = (
+                err is None
+                and isinstance(data, dict)
+                and data.get("resultType") == "vector"
+                and any(
+                    isinstance(item, dict) and item.get("histogram") is not None
+                    for item in (data.get("result") or [])
+                )
+            )
+            if not has_hist:
+                ok = False
+        if ok:
+            supported.add(kind)
+    return frozenset(supported)
 
 
 def _print_promqltest_report(title: str, record: dict) -> None:
@@ -762,6 +811,7 @@ def test_promql_extended_support():
     table = promqltest.TABLE_NAME
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:
+        supported_nh_kinds = _probe_native_histogram_support(table, http_session)
         for scenario in scenarios:
             _run_promql_ddl(f"TRUNCATE TABLE {table}")
             for command in scenario.commands:
@@ -777,7 +827,7 @@ def test_promql_extended_support():
                         _, err = _run_promql_sql(sql)
                         if err:
                             raise AssertionError(
-                                f"INSERT failed {scenario.file_name}:{command.line}: {err}"
+                                f"INSERT failed {scenario.file_name}:{command.line}: {err.message}"
                             )
                     continue
                 seen.append(command.eval_id)
@@ -795,7 +845,9 @@ def test_promql_extended_support():
                     continue
                 if is_native_histogram:
                     data, err = _run_promql_http_api("promqltest", command, http_session)
-                    status, reason = promqltest.compare_http_eval(command, data, err)
+                    status, reason = promqltest.compare_http_eval(
+                        command, data, err, supported_nh_kinds=supported_nh_kinds
+                    )
                 else:
                     sql = promqltest.eval_sql(table, command)
                     tsv, err = _run_promql_sql(sql)

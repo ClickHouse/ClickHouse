@@ -221,6 +221,16 @@ def test_loader_routes_native_histograms_and_expands_schemas(tmp_path: Path):
     evals = scenarios[1].evals
     assert promqltest.is_native_histogram_eval(evals[0])
     assert promqltest.is_native_histogram_eval(evals[1])
+    assert evals[0].required_native_histogram_kinds() == frozenset()
+    assert evals[1].required_native_histogram_kinds() == frozenset({"cbh"})
+
+
+def _eval_by_id(eval_id: str) -> promqltest.EvalCase:
+    for scenario in promqltest.parse_all_files():
+        for case in scenario.evals:
+            if case.eval_id == eval_id:
+                return case
+    raise AssertionError(f"eval not found: {eval_id}")
 
 
 def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
@@ -299,7 +309,7 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
                             "count": "4",
                             "sum": "5",
                             "buckets": [
-                                [0, "-Inf", "5", "1"],
+                                [3, "-Inf", "5", "1"],
                                 [0, "5", "10", "2"],
                                 [0, "10", "+Inf", "1"],
                             ],
@@ -310,6 +320,33 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
         ],
     }
     assert promqltest.compare_http_eval(cbh_case, cbh_payload, None) == ("passed", "")
+
+    real_cbh_case = _eval_by_id("native_histograms.test:1086")
+    real_cbh_hist = {
+        "count": "4",
+        "sum": "5",
+        "buckets": [[3, "-Inf", "5", "1"], [0, "5", "10", "2"], [0, "10", "+Inf", "1"]],
+    }
+    real_cbh_payload = {
+        "resultType": "vector",
+        "result": [{"metric": {}, "histogram": [300, real_cbh_hist]}],
+    }
+    assert promqltest.compare_http_eval(real_cbh_case, real_cbh_payload, None) == ("passed", "")
+
+    neg_zero_hist = promqltest.HistogramSample(
+        schema=0, zero_threshold=0.1, zero_count=-2.0, positive=[(0, 1.0)]
+    )
+    assert promqltest._expected_histogram_buckets(neg_zero_hist) == [(0, 0.5, 1.0, 1.0)]
+
+    for unverifiable_id in ("native_histograms.test:6", "native_histograms.test:1936", "native_histograms.test:1596"):
+        assert promqltest.classify_eval(_eval_by_id(unverifiable_id)) == "excluded_assertion"
+
+    assert promqltest._histogram_http_json_unverifiable(
+        promqltest.HistogramSample(schema=-53, custom_values=[1.0, 2.0, 3.0], positive=[(0, 1.0)])
+    )
+    assert promqltest._histogram_http_json_unverifiable(
+        promqltest.HistogramSample(schema=0, zero_threshold=0.5, zero_count=0.0, positive=[(0, 1.0)])
+    )
 
     empty_vector = {"resultType": "vector", "result": []}
     status, _ = promqltest.compare_http_eval(exp_case, empty_vector, None)
@@ -359,3 +396,41 @@ def test_sql_literal_escapes_backslashes_and_expect_fail_rejects_parse_errors():
     assert promqltest.compare_http_eval(fail_case, None, not_impl_err)[0] == "unsupported"
     assert promqltest.compare_eval(fail_case, "", dup_err) == ("passed", "")
     assert promqltest.compare_http_eval(fail_case, None, dup_err) == ("passed", "")
+
+    for status_code, body, raw in (
+        (404, {"status": "error", "errorType": "not_found", "error": "Table missing. (UNKNOWN_TABLE)"}, ""),
+        (500, {"status": "error", "errorType": "internal", "error": "Bad schema. (INCOMPATIBLE_SCHEMA)"}, ""),
+        (403, None, "Forbidden"),
+    ):
+        _, infra_err = promqltest.parse_http_api_response(status_code, body, raw)
+        assert promqltest.compare_http_eval(fail_case, None, infra_err)[0] == "failed"
+
+    transport_err = promqltest.EvalError("connection refused", is_query_error=False)
+    assert promqltest.compare_http_eval(fail_case, None, transport_err)[0] == "failed"
+
+    for msg, expected in ((dup_err, "passed"), (parse_err, "unsupported"), (not_impl_err, "unsupported")):
+        _, api_err = promqltest.parse_http_api_response(
+            400, {"status": "error", "errorType": "bad_data", "error": msg}
+        )
+        assert promqltest.compare_http_eval(fail_case, None, api_err)[0] == expected
+
+
+def test_compare_http_eval_gates_dropped_native_histogram_inputs():
+    empty_vector = {"resultType": "vector", "result": []}
+    empty_matrix = {"resultType": "matrix", "result": []}
+
+    for eval_id, payload in (
+        ("operators.test:978", empty_vector),
+        ("operators.test:980", empty_matrix),
+        ("functions.test:1570", empty_vector),
+    ):
+        assert promqltest.compare_http_eval(
+            _eval_by_id(eval_id), payload, None, supported_nh_kinds=frozenset()
+        )[0] == "unsupported"
+
+    assert promqltest.compare_http_eval(
+        _eval_by_id("operators.test:964"), empty_vector, None, supported_nh_kinds=frozenset()
+    ) == ("passed", "")
+    assert promqltest.compare_http_eval(
+        _eval_by_id("operators.test:978"), empty_vector, None, supported_nh_kinds=frozenset({"cbh"})
+    ) == ("passed", "")
