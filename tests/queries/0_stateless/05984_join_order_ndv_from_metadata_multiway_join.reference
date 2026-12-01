@@ -6,4 +6,3 @@ dphyp	10.00 thousand
 greedy	10.00 thousand
 The join of the two tables themselves takes the numbers of both keys: every row of `ones` joins most rows of `fact`.
 1.00 billion
-It has	999000000

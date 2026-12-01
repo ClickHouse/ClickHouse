@@ -53,10 +53,10 @@ SELECT 'greedy', extract(arrayStringConcat(groupArray(explain), '\n'), 'Output r
 FROM (EXPLAIN SELECT count() FROM fact JOIN ids ON fact.id = ids.id JOIN ones ON fact.k = ones.k)
 SETTINGS query_plan_optimize_join_order_algorithm = 'greedy';
 
+-- The join is not run: it has 99900 * 10000 = 999000000 rows.
 SELECT 'The join of the two tables themselves takes the numbers of both keys: every row of `ones` joins most rows of `fact`.';
 SELECT extract(arrayStringConcat(groupArray(explain), '\n'), 'Output rows: estimated ([^\n]+)')
 FROM (EXPLAIN SELECT count() FROM fact JOIN ones ON fact.k = ones.k);
-SELECT 'It has', count() FROM fact JOIN ones ON fact.k = ones.k;
 
 DROP TABLE fact;
 DROP TABLE ids;
