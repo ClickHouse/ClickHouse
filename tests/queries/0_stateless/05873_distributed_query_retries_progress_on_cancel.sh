@@ -18,7 +18,7 @@ $CLICKHOUSE_CLIENT --query_id "$query_id" --query "
 
 # Wait until the remote server has reported some progress to the initiator: it sends the progress
 # every `interactive_delay` (100 ms), and here it has been reading for a few seconds.
-while true
+while clickhouse_test_time_left
 do
     state=$($CLICKHOUSE_CLIENT --query "
         SELECT if(count() = 0, 'absent', if(max(read_rows) >= 30, 'ready', 'waiting'))

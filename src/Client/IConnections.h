@@ -75,7 +75,7 @@ public:
     /// connection failed (dropped by the implementation before the error was rethrown), or, if the error
     /// cannot be attributed to a particular replica, all replicas these connections are established to.
     /// The default is for implementations that do not support such retries.
-    virtual std::vector<ReplicaAddress> getFailedReplicaAddresses() const { return {}; }
+    [[nodiscard]] virtual std::vector<ReplicaAddress> getFailedReplicaAddresses() const { return {}; }
 
     struct ReplicaInfo
     {

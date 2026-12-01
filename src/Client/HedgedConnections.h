@@ -130,7 +130,7 @@ public:
 
     std::string dumpAddresses() const override;
 
-    std::vector<ReplicaAddress> getFailedReplicaAddresses() const override;
+    [[nodiscard]] std::vector<ReplicaAddress> getFailedReplicaAddresses() const override;
 
     size_t size() const override { return offset_states.size(); }
 
