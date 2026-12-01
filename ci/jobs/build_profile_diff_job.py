@@ -239,12 +239,7 @@ class Db:
                 read_budget_s=read_budget_s,
             )
         else:
-            try:
-                _host, password = log_export.get_credentials()
-            except Exception as e:
-                raise LogClusterUnavailable(
-                    f"CI Logs credentials unavailable ({type(e).__name__}: {e})"
-                ) from e
+            _host, password = log_export.get_credentials()
             self._cluster = LogCluster(
                 readonly=True,
                 user=user,
