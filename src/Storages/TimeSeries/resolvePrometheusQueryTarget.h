@@ -20,6 +20,8 @@ struct PrometheusQueryDistributedTarget
     /// The table's declared shard-skip settings, restated on the generated cluster() call.
     bool skip_unavailable_shards = false;
     String skip_unavailable_shards_mode;
+    /// All samples of each time series are on one shard, so the shards can evaluate the functions over a series.
+    bool series_on_one_shard = false;
 };
 
 /// Checks the SELECT grant and that the table is a TimeSeries table or a Distributed table over them.

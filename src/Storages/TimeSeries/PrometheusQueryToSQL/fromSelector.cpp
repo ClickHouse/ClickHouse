@@ -26,21 +26,12 @@ namespace
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
     }
 
-    /// Selects on each shard and evaluates centrally, so every shard only sends raw samples.
-    ASTPtr fromRangeSelectorOnCluster(std::string_view instant_selector_text,
-                                      TimestampType min_time,
-                                      TimestampType max_time,
-                                      bool filter_stale_markers,
-                                      const ConverterContext & context)
+    /// The query run on each shard: SELECT <select_list> FROM timeSeriesSelector(...) [WHERE ...] [GROUP BY <group_by>]
+    ASTPtr makeShardQuery(const ShardSelector & shard_selector, ASTs && select_list, ASTs && group_by, const ConverterContext & context)
     {
-        /// Per shard: SELECT timeSeriesIdToTags(id) AS tags, timestamp, value FROM timeSeriesSelector(...)
         SelectQueryBuilder shard_builder;
-
-        shard_builder.select_list.push_back(makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
-        shard_builder.select_list.back()->setAlias(ColumnNames::Tags);
-
-        shard_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
-        shard_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+        shard_builder.select_list = std::move(select_list);
+        shard_builder.group_by = std::move(group_by);
 
         const auto & remote_storage_id = context.distributed->remote_time_series_storage_id;
         auto selector_function = makeASTFunction("timeSeriesSelector");
@@ -48,23 +39,29 @@ namespace
         if (remote_storage_id.hasDatabase())
             selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.database_name));
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.getTableName()));
-        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
+        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(shard_selector.instant_selector_text));
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(shard_selector.min_time, context.result_timestamp_type));
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(shard_selector.max_time, context.result_timestamp_type));
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"}));
         shard_builder.from_table_function = std::move(selector_function);
 
         /// Filtered on each shard, as on the local path, see fromRangeSelector().
-        if (filter_stale_markers)
+        if (shard_selector.filter_stale_markers)
             shard_builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
 
-        /// SELECT tags, timestamp, value FROM cluster(<cluster>, view(<shard query>))
+        return shard_builder.getSelectQuery();
+    }
+
+    /// Collects the rows of `shard_query`, which identify series by `tags`, and replaces the tags with groups.
+    ASTPtr collectFromShards(ASTPtr shard_query, const Strings & columns, const ConverterContext & context)
+    {
+        /// SELECT tags, <columns> FROM cluster(<cluster>, view(<shard query>))
         SelectQueryBuilder cluster_builder;
 
         cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
-        cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
-        cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+        for (const auto & column : columns)
+            cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(column));
 
         /// Set on cluster() so that the settings of the caller still override them.
         auto cluster_settings = make_intrusive<ASTSetQuery>();
@@ -75,7 +72,7 @@ namespace
         cluster_builder.from_table_function = makeASTFunction(
             "cluster",
             make_intrusive<ASTLiteral>(context.distributed->cluster_name),
-            makeASTFunction("view", shard_builder.getSelectQuery()),
+            makeASTFunction("view", std::move(shard_query)),
             std::move(cluster_settings));
 
         /// Group numbers are node-local, so view() keeps this part on the initiator instead of the shards.
@@ -84,12 +81,26 @@ namespace
         builder.select_list.push_back(makeASTFunction("timeSeriesTagsToGroup", make_intrusive<ASTIdentifier>(ColumnNames::Tags)));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+        for (const auto & column : columns)
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(column));
 
         builder.from_table_function = makeASTFunction("view", cluster_builder.getSelectQuery());
 
         return builder.getSelectQuery();
+    }
+
+    /// Selects on each shard and evaluates centrally, so every shard only sends raw samples.
+    ASTPtr fromRangeSelectorOnCluster(const ShardSelector & shard_selector, const ConverterContext & context)
+    {
+        /// Per shard: SELECT timeSeriesIdToTags(id) AS tags, timestamp, value FROM timeSeriesSelector(...)
+        ASTs select_list;
+        select_list.push_back(makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
+        select_list.back()->setAlias(ColumnNames::Tags);
+        select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
+        select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+
+        return collectFromShards(
+            makeShardQuery(shard_selector, std::move(select_list), {}, context), {ColumnNames::Timestamp, ColumnNames::Value}, context);
     }
 
     SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
@@ -116,8 +127,12 @@ namespace
         /// The shards return one sample per row, whatever their tables store.
         if (context.distributed)
         {
+            auto shard_selector = std::make_shared<ShardSelector>(
+                ShardSelector{String{instant_selector_text}, min_time, max_time, filter_stale_markers, /* select_query = */ nullptr});
+            shard_selector->select_query = fromRangeSelectorOnCluster(*shard_selector, context);
             res.store_method = StoreMethod::TIMESTAMP_AND_VALUE;
-            res.select_query = fromRangeSelectorOnCluster(instant_selector_text, min_time, max_time, filter_stale_markers, context);
+            res.select_query = shard_selector->select_query;
+            res.shard_selector = std::move(shard_selector);
             return res;
         }
 
@@ -248,6 +263,26 @@ namespace
         vector_grid.select_query = filter_builder.getSelectQuery();
         return std::move(vector_grid);
     }
+}
+
+
+ASTPtr selectGridsOnShards(const ShardSelector & shard_selector, ASTPtr values, const ConverterContext & context)
+{
+    /// Per shard: SELECT timeSeriesIdToGroup(id) AS group, timeSeriesGroupToTags(group) AS tags, <values> AS values
+    ///            FROM timeSeriesSelector(...) GROUP BY group
+    ASTs select_list;
+    select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
+    select_list.back()->setAlias(ColumnNames::Group);
+    select_list.push_back(makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group)));
+    select_list.back()->setAlias(ColumnNames::Tags);
+    select_list.push_back(std::move(values));
+    select_list.back()->setAlias(ColumnNames::Values);
+
+    ASTs group_by;
+    group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+    return collectFromShards(
+        makeShardQuery(shard_selector, std::move(select_list), std::move(group_by), context), {ColumnNames::Values}, context);
 }
 
 

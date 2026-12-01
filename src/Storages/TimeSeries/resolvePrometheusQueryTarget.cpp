@@ -28,6 +28,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
+    extern const SettingsBool optimize_distributed_group_by_sharding_key;
 }
 
 namespace DistributedSetting
@@ -76,6 +77,13 @@ std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(con
     const auto & declared = distributed->getDistributedSettingsRef();
     target.skip_unavailable_shards = declared[DistributedSetting::skip_unavailable_shards].value;
     target.skip_unavailable_shards_mode = declared[DistributedSetting::skip_unavailable_shards_mode].toString();
+
+    /// The series columns are equal for all samples of a series. As for GROUP BY sharding_key, the data is trusted to be where its key puts it.
+    static const NameSet series_columns{
+        TimeSeriesColumnNames::ID, TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags, TimeSeriesColumnNames::AllTags};
+    const auto cluster = distributed->tryGetCluster();
+    target.series_on_one_shard = context->getSettingsRef()[Setting::optimize_distributed_group_by_sharding_key]
+        && ((cluster && cluster->getShardCount() == 1) || distributed->isShardingKeyFunctionOf(series_columns));
     return target;
 }
 

@@ -154,6 +154,8 @@ public:
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
+    /// Whether rows equal in `columns` always go to one shard: the sharding key is deterministic and reads only these columns.
+    bool isShardingKeyFunctionOf(const NameSet & columns) const;
 
     /// Used by InterpreterSystemQuery
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
