@@ -80,6 +80,17 @@ bool hasClusterVariant(std::string_view engine_name)
     return std::ranges::find(engines, engine_name) != std::end(engines);
 }
 
+/// The settings of an insert that the definition of a table keeps, e.g. `s3_create_new_file_on_insert` for `S3`.
+/// As query settings they would only apply to the `CREATE` query, and be dropped from the definition, so an insert that
+/// does not set them itself, e.g. the one of a materialized view of a system log, would not see them.
+bool isInsertSettingOfDefinition(std::string_view name, std::string_view type_name)
+{
+    if (!name.starts_with(type_name))
+        return false;
+    name.remove_prefix(type_name.size());
+    return name == "_truncate_on_insert" || name == "_create_new_file_on_insert";
+}
+
 std::shared_ptr<StorageObjectStorage>
 createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObjectStorageConfigurationPtr configuration)
 {
@@ -169,6 +180,17 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     if (hasClusterVariant(args.engine_name))
         storage->setHasClusterVariant();
 
+    if (args.storage_def->settings && !configuration->isDataLakeConfiguration())
+    {
+        SettingsChanges insert_settings;
+        for (const auto & change : args.storage_def->settings->changes)
+        {
+            if (isInsertSettingOfDefinition(change.name, configuration->getTypeName()))
+                insert_settings.push_back(change);
+        }
+        storage->setInsertSettingsFromDefinition(std::move(insert_settings));
+    }
+
     return storage;
 }
 
@@ -176,6 +198,11 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
 }
 
 #if USE_AZURE_BLOB_STORAGE
+static bool hasBuiltinAzureSetting(std::string_view name)
+{
+    return StorageObjectStorageSettings::hasBuiltin(name) || isInsertSettingOfDefinition(name, StorageAzureConfiguration::type_name);
+}
+
 static void registerStorageAzure(StorageFactory & factory)
 {
     factory.registerStorage(AzureDefinition::storage_engine_name, [](const StorageFactory::Arguments & args)
@@ -190,7 +217,7 @@ static void registerStorageAzure(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
-        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .has_builtin_setting_fn = hasBuiltinAzureSetting,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -337,6 +364,11 @@ select _path, * from azure_table;
 #endif
 
 #if USE_AWS_S3
+static bool hasBuiltinS3Setting(std::string_view name)
+{
+    return StorageObjectStorageSettings::hasBuiltin(name) || isInsertSettingOfDefinition(name, StorageS3Configuration::type_name);
+}
+
 static void registerStorageS3Impl(const String & name, StorageFactory & factory)
 {
     /// The full embedded documentation below describes the Amazon `S3` engine. This same implementation
@@ -671,6 +703,8 @@ CREATE TABLE aapl_stock (Date Date, Open Float32, High Float32, Low Float32, Clo
 - [s3_skip_empty_files](/reference/settings/session-settings/s3#s3_skip_empty_files) - allows to skip empty files while reading. Enabled by default.
 - [s3_base](/reference/settings/session-settings/s3#s3_base) - base URL for resolving relative URLs passed to the engine. Empty (disabled) by default.
 
+`s3_truncate_on_insert` and `s3_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table that does not set them itself, including the inserts of materialized views.
+
 ## S3-related settings {#settings}
 
 The following settings can be set before query execution or placed into configuration file.
@@ -826,7 +860,7 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::S3,
-        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .has_builtin_setting_fn = hasBuiltinS3Setting,
     },
     Documentation{
         .description = description,
@@ -857,6 +891,11 @@ static void registerStorageGCS(StorageFactory & factory)
 #endif
 
 #if USE_HDFS
+static bool hasBuiltinHDFSSetting(std::string_view name)
+{
+    return StorageObjectStorageSettings::hasBuiltin(name) || isInsertSettingOfDefinition(name, StorageHDFSConfiguration::type_name);
+}
+
 static void registerStorageHDFS(StorageFactory & factory)
 {
     factory.registerStorage(HDFSDefinition::storage_engine_name, [=](const StorageFactory::Arguments & args)
@@ -871,7 +910,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
-        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .has_builtin_setting_fn = hasBuiltinHDFSSetting,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1110,6 +1149,8 @@ libhdfs3 support HDFS namenode HA.
 - [hdfs_truncate_on_insert](/reference/settings/session-settings/hdfs#hdfs_truncate_on_insert) - allows to truncate file before insert into it. Disabled by default.
 - [hdfs_create_new_file_on_insert](/reference/settings/session-settings/hdfs#hdfs_create_new_file_on_insert) - allows to create a new file on each insert if format has suffix. Disabled by default.
 - [hdfs_skip_empty_files](/reference/settings/session-settings/hdfs#hdfs_skip_empty_files) - allows to skip empty files while reading. Disabled by default.
+
+`hdfs_truncate_on_insert` and `hdfs_create_new_file_on_insert` given in the `SETTINGS` clause of the table are kept in its definition and apply to every insert into the table that does not set them itself, including the inserts of materialized views.
 
 **See Also**
 

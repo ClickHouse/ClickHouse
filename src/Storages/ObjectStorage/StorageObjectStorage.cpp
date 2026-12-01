@@ -1030,8 +1030,24 @@ SinkToStoragePtr StorageObjectStorage::write(
         configuration->update(object_storage, local_context);
     }
 
+    /// The settings of the insert itself, e.g. of its session, take precedence over the ones of the table definition.
+    SettingsChanges insert_settings;
+    for (const auto & change : insert_settings_from_definition)
+    {
+        if (!local_context->getSettingsRef().isChanged(change.name))
+            insert_settings.push_back(change);
+    }
+
+    ContextPtr insert_context = local_context;
+    if (!insert_settings.empty())
+    {
+        auto context_with_insert_settings = Context::createCopy(local_context);
+        context_with_insert_settings->applySettingsChanges(insert_settings);
+        insert_context = std::move(context_with_insert_settings);
+    }
+
     return createSink(
-        configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
+        configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, insert_context,
         getPartitionedWriteAccessCheck());
 }
 
