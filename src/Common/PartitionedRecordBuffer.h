@@ -94,12 +94,15 @@ public:
     /// both. Combined appends write their records to one cache line per partition, in a contiguous array that stays in
     /// the cache, and a full line goes to the partition's chunk with one append of all its records, copied as a whole
     /// line. A record still never straddles two chunks, and `finishAppending` writes the lines that are not full into
-    /// the room reserved when they started, so it allocates nothing unless plain appends to a partition took that room.
-    /// `record_bytes` is the size of every record, and `written_bytes` the most bytes that writing a record stores from
-    /// its start: the bytes past a record stay in its line. Returns false, and leaves combining off, where a line would
-    /// hold fewer than two records. Combined and plain appends may be mixed; the records of a partition are then not
-    /// kept in append order.
+    /// the room reserved when they started. `record_bytes` is the size of every record, and `written_bytes` the most
+    /// bytes that writing a record stores from its start: the bytes past a record stay in its line. Returns false, and
+    /// leaves combining off, where a line would hold fewer than two records. Plain appends that follow combined ones
+    /// come after `stopCombining` (or a `startCombining` that changes the record size), so a line's reserved room stays
+    /// its own and `finishAppending` allocates nothing; the records of a partition then keep their append order.
     bool startCombining(size_t record_bytes, size_t written_bytes);
+
+    /// Writes the records of the combining lines to their chunks and leaves combining off until the next `startCombining`.
+    void stopCombining();
 
     /// Prefetches the chunk position that the partition's line goes to. The line copied there spans two cache lines.
     /// The position is null while the partition has no chunk, so the addresses are computed as integers: a prefetch of

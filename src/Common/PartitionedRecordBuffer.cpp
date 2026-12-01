@@ -97,6 +97,14 @@ bool PartitionedRecordBuffer::startCombining(size_t record_bytes, size_t written
     return true;
 }
 
+void PartitionedRecordBuffer::stopCombining()
+{
+    if (!combine_records_per_line)
+        return;
+    flushAllCombined();
+    combine_records_per_line = 0;
+}
+
 void PartitionedRecordBuffer::startCombinedLine(size_t partition)
 {
     /// The flush leaves the line unreserved, which it stays if `startChunk` throws.
@@ -237,7 +245,11 @@ void PartitionedRecordBuffer::startChunk(size_t partition, size_t bytes)
 void PartitionedRecordBuffer::finishAppending()
 {
     if (combine_records_per_line)
+    {
+        [[maybe_unused]] const size_t allocated_before_flush = allocated_chunk_bytes;
         flushAllCombined();
+        chassert(allocated_chunk_bytes == allocated_before_flush);
+    }
     for (size_t partition = 0; partition < num_partitions; ++partition)
         if (ChunkHeader * last = chains[partition].last)
             last->used = static_cast<UInt32>(cursors[partition].pos - last->records());

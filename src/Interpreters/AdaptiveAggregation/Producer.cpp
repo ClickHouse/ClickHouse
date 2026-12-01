@@ -1254,6 +1254,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             };
             if (record_positions)
             {
+                /// The positions point into the chunks, so the records that the combining lines hold go there first.
+                partitions.stopCombining();
                 append(std::true_type{});
                 tails->recordsWritten(format);
             }

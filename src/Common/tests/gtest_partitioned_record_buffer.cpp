@@ -12,7 +12,6 @@
 #include <functional>
 #include <limits>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -57,8 +56,7 @@ size_t allocatedByAppend(
     return static_cast<size_t>(tracker.get() - before);
 }
 
-/// A record of `bytes` that starts with its size and holds `row`, so the records of a test are distinct and a
-/// partition's bytes split back into records of mixed sizes.
+/// A record of `bytes` that starts with its size and holds `row`, so the records of a test are distinct.
 std::string sizedRecord(size_t row, size_t bytes)
 {
     std::string record(bytes, static_cast<char>('a' + row % 26));
@@ -66,19 +64,6 @@ std::string sizedRecord(size_t row, size_t bytes)
     const UInt32 value = static_cast<UInt32>(row);
     std::memcpy(record.data() + 1, &value, std::min(bytes - 1, sizeof(value)));
     return record;
-}
-
-std::vector<std::string> splitSizedRecords(std::string_view bytes)
-{
-    std::vector<std::string> records;
-    for (size_t pos = 0; pos < bytes.size();)
-    {
-        const size_t size = std::max<size_t>(static_cast<UInt8>(bytes[pos]), 1);
-        records.emplace_back(bytes.substr(pos, size));
-        pos += size;
-    }
-    std::sort(records.begin(), records.end());
-    return records;
 }
 
 /// Appends `record` through the partition's combining line, writing `written_bytes` from its start: the bytes past the
@@ -523,35 +508,38 @@ TEST(PartitionedRecordBuffer, CombiningNeedsTwoRecordsPerLine)
     EXPECT_EQ(buffer.recordsOf(1), 3);
 }
 
-/// Combined and plain appends to the same partitions, and records of two sizes, all reach their partitions; their order
-/// is not kept across the two kinds of appends. `clear` drops the records still in lines.
+/// Combined and plain appends to the same partitions, and records of two sizes, all reach their partitions in append
+/// order where the plain appends come after `stopCombining`. `clear` drops the records still in lines.
 TEST(PartitionedRecordBuffer, CombinedAndPlainAppendsMix)
 {
     constexpr size_t partitions = 3;
     PartitionedRecordBuffer buffer(partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes);
-    std::array<std::vector<std::string>, partitions> expected;
+    std::array<std::string, partitions> expected;
+    std::array<size_t, partitions> records{};
     size_t row = 0;
     const auto append_combined = [&](size_t partition, size_t bytes)
     {
+        ASSERT_TRUE(buffer.startCombining(bytes, bytes));
         const std::string record = sizedRecord(row++, bytes);
         appendCombined(buffer, partition, record);
-        expected[partition].push_back(record);
+        expected[partition] += record;
+        ++records[partition];
     };
     const auto append_plain = [&](size_t partition, size_t bytes)
     {
+        buffer.stopCombining();
         const std::string record = sizedRecord(row++, bytes);
         appendRecord(buffer, partition, record);
-        expected[partition].push_back(record);
+        expected[partition] += record;
+        ++records[partition];
     };
 
-    ASSERT_TRUE(buffer.startCombining(9, 9));
     for (size_t i = 0; i < 40; ++i)
     {
         append_combined(i % partitions, 9);
         if (i % 4 == 0)
             append_plain(i % partitions, 9);
     }
-    ASSERT_TRUE(buffer.startCombining(5, 5));
     for (size_t i = 0; i < 60; ++i)
     {
         append_combined(i % partitions, 5);
@@ -561,9 +549,8 @@ TEST(PartitionedRecordBuffer, CombinedAndPlainAppendsMix)
     buffer.finishAppending();
     for (size_t partition = 0; partition < partitions; ++partition)
     {
-        std::sort(expected[partition].begin(), expected[partition].end());
-        EXPECT_EQ(splitSizedRecords(readPartition(buffer, partition)), expected[partition]) << partition;
-        EXPECT_EQ(buffer.recordsOf(partition), expected[partition].size()) << partition;
+        EXPECT_EQ(readPartition(buffer, partition), expected[partition]) << partition;
+        EXPECT_EQ(buffer.recordsOf(partition), records[partition]) << partition;
     }
 
     for (size_t i = 0; i < 10; ++i)
@@ -579,4 +566,63 @@ TEST(PartitionedRecordBuffer, CombinedAndPlainAppendsMix)
     EXPECT_EQ(readPartition(buffer, 0), "");
     EXPECT_EQ(readPartition(buffer, 1), record);
     EXPECT_EQ(buffer.recordsOf(1), 1);
+}
+
+/// Plain appends after `stopCombining` cannot take the room of a line that still holds records, so `finishAppending`
+/// allocates nothing even where they leave less room in a chunk than a line holds.
+TEST(PartitionedRecordBuffer, StopCombiningKeepsFinishAppendingAllocationFree)
+{
+    runTracked([](const MemoryTracker & tracker)
+    {
+        constexpr size_t partitions = 4;
+        constexpr size_t record_bytes = 9;
+        PartitionedRecordBuffer buffer(partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes);
+        ASSERT_TRUE(buffer.startCombining(record_bytes, record_bytes));
+        const size_t records_per_line = buffer.combiningAppender().records_per_line;
+        const size_t line_record_bytes = records_per_line * record_bytes;
+        std::array<std::string, partitions> expected;
+        size_t row = 0;
+
+        /// The last line of every partition is one record short of full.
+        for (size_t partition = 0; partition < partitions; ++partition)
+            for (size_t i = 0; i < (partition + 1) * records_per_line + records_per_line - 1; ++i)
+            {
+                const std::string record = sizedRecord(row++, record_bytes);
+                appendCombined(buffer, partition, record);
+                expected[partition] += record;
+            }
+        buffer.stopCombining();
+
+        /// A plain append that starts a chunk tells its capacity, and the chunk header makes the room left less than
+        /// the capacity without the tail padding and the records appended since.
+        for (size_t partition = 0; partition < partitions; ++partition)
+        {
+            size_t capacity = 0;
+            size_t used = 0;
+            while (!capacity || capacity - PartitionedRecordBuffer::tail_padding_bytes - used >= line_record_bytes)
+            {
+                const size_t chunk_bytes = buffer.allocatedChunkBytes();
+                const std::string record = sizedRecord(row++, record_bytes);
+                appendRecord(buffer, partition, record);
+                expected[partition] += record;
+                if (buffer.allocatedChunkBytes() != chunk_bytes)
+                {
+                    capacity = buffer.allocatedChunkBytes() - chunk_bytes;
+                    used = 0;
+                }
+                used += record_bytes;
+            }
+        }
+
+        const Int64 memory = tracker.get();
+        const size_t chunk_bytes = buffer.allocatedChunkBytes();
+        buffer.finishAppending();
+        EXPECT_EQ(tracker.get(), memory);
+        EXPECT_EQ(buffer.allocatedChunkBytes(), chunk_bytes);
+        for (size_t partition = 0; partition < partitions; ++partition)
+        {
+            EXPECT_EQ(readPartition(buffer, partition), expected[partition]) << partition;
+            EXPECT_EQ(buffer.recordsOf(partition), expected[partition].size() / record_bytes) << partition;
+        }
+    });
 }
