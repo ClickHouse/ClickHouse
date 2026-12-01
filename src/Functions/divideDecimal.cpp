@@ -36,7 +36,7 @@ struct DivideDecimalsImpl
         Wide sign_a = a.value < 0 ? -1 : 1;
         Wide sign_b = b.value < 0 ? -1 : 1;
 
-        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<UnsignedWide>(DecimalOpHelpers::magnitude<Wide>(a.value));
+        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::digitsOfMagnitude<Wide>(a.value);
 
         while (scale_a < scale_b + result_scale)
         {

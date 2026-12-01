@@ -97,6 +97,22 @@ struct DecimalOpHelpers
         return x < 0 ? Unsigned(0) - extended : extended;
     }
 
+    /// The decimal digits of the absolute value of `x`, the most significant one first.
+    /// The digits are taken off in the signed type: its division is the fast one, the division of the unsigned type
+    /// is not inlined. Only the absolute value of the minimum does not fit there, and its last digit is taken off first.
+    template <typename Wide, typename T>
+    static VectorWithMemoryTracking<UInt8> digitsOfMagnitude(const T & x)
+    {
+        const auto absolute = magnitude<Wide>(x);
+        const Wide absolute_signed = static_cast<Wide>(absolute);
+        if (absolute_signed >= 0)
+            return toDigits<Wide>(absolute_signed);
+
+        VectorWithMemoryTracking<UInt8> result = toDigits<Wide>(static_cast<Wide>(absolute / 10));
+        result.push_back(static_cast<UInt8>(absolute % 10));
+        return result;
+    }
+
     /// The digits of the quotient of `number` and `divisor`, without leading zeros. The divisor is not zero,
     /// and it is the absolute value of a signed number of the same width (see `magnitude`).
     /// It is long division, a digit of the number at a time. The remainder is below the divisor, but ten times
