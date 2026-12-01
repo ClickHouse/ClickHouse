@@ -387,8 +387,7 @@ void ReadRangesRegistry::countAndFree()
             bytes += range.end - range.begin;
     }
     (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
-    if (block->max_counted_ranges)
-        block->read_ranges.fetch_sub(freed, std::memory_order_relaxed);
+    block->read_ranges.fetch_sub(freed, std::memory_order_relaxed);
 }
 
 UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
@@ -490,8 +489,7 @@ void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
 void ReadRangesRegistry::charge(size_t num_ranges)
 {
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
-    if (block->max_counted_ranges)
-        block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
+    block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
 }
 
 bool ReadRangesRegistry::overLimit() const

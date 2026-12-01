@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -103,23 +104,24 @@ private:
         /// Gives the streams, and those created later, a sink for the ranges they read from the files of the part whose
         /// path has the hash `part_hash`.
         void attachRangesSinks(UInt64 part_hash);
-        void forEachRangesRead(const std::function<void(RangesRead & ranges_read)> & callback);
+        /// The ranges of all the streams, those with nothing read too. Valid only while no task runs, like `getAll`.
+        std::span<RangesRead * const> getRangesRead() const;
 
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
         std::unordered_set<String> prefetched;
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
-        bool count_ranges TSA_GUARDED_BY(mutex) = false;
-        UInt64 ranges_part_hash TSA_GUARDED_BY(mutex) = 0;
+        /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
+        VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
+        /// The hash of the path of the part, once the sinks are attached.
+        std::optional<UInt64> ranges_part_hash TSA_GUARDED_BY(mutex);
 
         /// The sink of the stream `stream_name`, made with the key of its file if there is none yet.
         CompressedBlockRanges * getRangesSink(const String & stream_name) TSA_REQUIRES(mutex);
     };
 
     FileStreams streams;
-    /// The streams that loaded something since the last `registerReadRanges`, gathered to be registered at once.
-    VectorWithMemoryTracking<FileStreams::RangesRead *> ranges_read_to_register;
 
     /// A substream of a column resolved once, in `addStreams` or on first use in `readData`: the name of its file in
     /// the part (none when the part has no file for it), its key in the substreams cache and its slot in

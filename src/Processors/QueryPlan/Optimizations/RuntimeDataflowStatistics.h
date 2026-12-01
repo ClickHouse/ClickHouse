@@ -177,7 +177,7 @@ struct RuntimeDataflowStatisticsBlock
 
     std::atomic_bool unsupported_case{false};
 
-    /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`. Not kept with no limit.
+    /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`.
     std::atomic_size_t read_ranges{0};
 
     /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`, see
