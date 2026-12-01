@@ -98,7 +98,8 @@ SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/metada
 DROP TABLE IF EXISTS t_v3;
 CREATE TABLE t_v3 ENGINE = IcebergS3(s3_conn, filename = '05366_v3/' || currentDatabase());
 ALTER TABLE t_v3 DELETE WHERE k = -1;
-ALTER TABLE t_v3 UPDATE v = 'x' WHERE k = -2;
+-- A Replicated database runs the ALTER once per shard on the same files, so a second run must match no rows.
+ALTER TABLE t_v3 UPDATE v = 'x' WHERE k = -2 AND v != 'x';
 SELECT k, v FROM t_v3 ORDER BY k SETTINGS use_iceberg_partition_pruning = 0;
 SELECT 'v3 k = -2',
     (SELECT count() FROM t_v3 WHERE k = -2 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
