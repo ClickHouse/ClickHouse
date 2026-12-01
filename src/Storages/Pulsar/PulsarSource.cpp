@@ -210,8 +210,9 @@ Chunk PulsarSource::generateImpl()
                 // before exception, we need to fix it.
                 result_columns[i]->rollback(*checkpoints[i]);
 
-                // all data columns will get default value in case of error
-                result_columns[i]->insertDefault();
+                /// All data columns get the default value of their type in case of an error. It is not always
+                /// the zero value of the column: an `Enum` may have no element with the value 0.
+                non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
             }
 
             return 1;

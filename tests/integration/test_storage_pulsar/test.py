@@ -2036,6 +2036,55 @@ def test_stream_error_mode_does_not_swallow_resource_errors(pulsar_cluster):
         instance.query(f"DROP TABLE {table} SYNC")
 
 
+def test_stream_error_mode_uses_type_defaults(pulsar_cluster):
+    # With `pulsar_handle_error_mode = 'stream'` a message that cannot be parsed becomes
+    # a row of default values. The default of a column is the default of its type, not
+    # the zero value of the column: an `Enum` without an element 0 gets its first
+    # element, and not a value that reading the column would reject with
+    # `UNKNOWN_ELEMENT_OF_ENUM`.
+    suffix = uuid.uuid4().hex[:8]
+    reader = f"test.pulsar_enum_reader_{suffix}"
+    writer = f"test.pulsar_enum_writer_{suffix}"
+    topic = f"stream_enum_default_topic_{suffix}"
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    try:
+        instance.query(
+            f"""
+            CREATE TABLE {reader} (e Enum8('a' = 1, 'b' = 2), n UInt64)
+            ENGINE = Pulsar
+            SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                     pulsar_topic_list = '{topic}',
+                     pulsar_group_name = 'stream_enum_default_group_{suffix}',
+                     pulsar_format = 'JSONEachRow',
+                     pulsar_handle_error_mode = 'stream',
+                     pulsar_commit_on_select = 1
+            """
+        )
+        instance.query(
+            f"""
+            CREATE TABLE {writer} (data String)
+            ENGINE = Pulsar
+            SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                     pulsar_topic_list = '{topic}',
+                     pulsar_group_name = 'stream_enum_default_writer_group_{suffix}',
+                     pulsar_format = 'RawBLOB'
+            """
+        )
+        instance.query(f"INSERT INTO {writer} VALUES ('not json')")
+
+        query = f"SELECT e, n, _raw_message, _error != '' FROM {reader}"
+        deadline = time.monotonic() + 120
+        result = ""
+        while time.monotonic() < deadline and not result.strip():
+            result = instance.query(query)
+            if not result.strip():
+                time.sleep(1)
+        assert TSV(result) == TSV("a\t0\tnot json\t1")
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS {reader} SYNC")
+        instance.query(f"DROP TABLE IF EXISTS {writer} SYNC")
+
+
 def test_repeated_broker_identity_setting_rejected(pulsar_cluster):
     # The last occurrence of a repeated setting wins, while the value unfolded from
     # the {database}/{table} macros replaces the first one in the stored definition.
