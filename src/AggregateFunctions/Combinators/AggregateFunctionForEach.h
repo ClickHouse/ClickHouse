@@ -153,40 +153,6 @@ public:
         return nested_func->getName() + "ForEach";
     }
 
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        const AggregateFunctionForEachData & rhs_state = data(rhs_place);
-        AggregateFunctionForEachData & state = ensureAggregateData(place, rhs_state.dynamic_array_size, *arena);
-
-        const size_t rhs_nested_size_of_data = ::Memory::alignUp(rhs_nested->sizeOfData(), rhs_nested->alignOfData());
-
-        const char * rhs_nested_state = rhs_state.array_of_aggregate_datas;
-        char * nested_state = state.array_of_aggregate_datas;
-
-        for (size_t i = 0; i < state.dynamic_array_size && i < rhs_state.dynamic_array_size; ++i)
-        {
-            nested_func->mergeStateFromDifferentVariant(nested_state, *rhs_nested, rhs_nested_state, arena);
-
-            rhs_nested_state += rhs_nested_size_of_data;
-            nested_state += nested_size_of_data;
-        }
-    }
-
     static DataTypePtr createResultType(AggregateFunctionPtr nested_)
     {
         return std::make_shared<DataTypeArray>(nested_->getResultType());
@@ -491,16 +457,15 @@ public:
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
-        if (nested_size_of_data == 0)
+        if (nested_size_of_data == 0 || places.empty())
             return;
 
-        size_t max_size = 0;
-        for (auto * place : places)
-            max_size = std::max(max_size, data(place).dynamic_array_size);
+        /// The nested prepare takes the first place as the destination, so only the elements the destination has are prepared.
+        const size_t size = data(places[0]).dynamic_array_size;
 
         AggregateDataPtrs nested_places;
         nested_places.reserve(places.size());
-        for (size_t i = 0; i < max_size; ++i)
+        for (size_t i = 0; i < size; ++i)
         {
             nested_places.clear();
             for (auto * place : places)
