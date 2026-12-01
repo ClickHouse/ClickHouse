@@ -60,6 +60,8 @@ public:
     /// threshold of the TopN filter, so the read must neither consult nor write the TopK cache entries.
     void disableTopKQueryConditionCache() { allow_top_k_query_condition_cache = false; }
 
+    bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
+
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     QueryPlanStepPtr clone() const override;
 #if CLICKHOUSE_CLOUD
@@ -75,6 +77,8 @@ public:
     /// Returns true only if the pipeline will deliver one sorted run per output port. Decides
     /// everything here: it runs during optimization, and the caller drops the sorting step on true.
     bool requestReadingInOrder(int direction, const QueryPlanOptimizationSettings & optimization_settings);
+
+    void setParallelizeOutputAfterReading(bool value) { parallelize_output_after_reading = value; }
 
     // The name of the returned type is misleading, this order has nothing in common with the corresponding SELECT query
     // and is taken from the storage metadata.
@@ -94,8 +98,8 @@ public:
 
     LazyObjectStorageFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
 
-    /// Registers a JOIN runtime filter on `column_name` that every row of this read passes.
-    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const String & filter_id, const String & column_name, const DataTypePtr & column_type);
+    /// Registers a JOIN runtime filter on `descriptor.key_column_name` that every row of this read passes.
+    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
 
 private:
     /// What the main read keeps besides `required_names` when columns are split off.
@@ -110,8 +114,10 @@ private:
     StorageMetadataPtr iterator_metadata;
 
     RuntimeFilterIndexAnalysisDescriptors join_runtime_filters_for_file_pruning;
-    /// Built from `join_runtime_filters_for_file_pruning` by `createIterator`, shared by the file iterator and the formats.
+    /// Built from `join_runtime_filters_for_file_pruning` by `createIterator`, for the file iterator.
     std::shared_ptr<const RuntimeFilterPruningPredicate> join_runtime_filter_predicate;
+    /// Its subset on the keys the format returns unchanged, for the format.
+    std::shared_ptr<const RuntimeFilterPruningPredicate> format_join_runtime_filter_predicate;
 
     /// Memoized `getOrCreateDataLakeReadEstimate`, which walks the manifests; reset when the filter changes.
     /// A storage without an estimate returns nullptr without any work, so nullptr is not memoized.
@@ -132,6 +138,8 @@ private:
     const bool distributed_processing;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
     bool allow_top_k_query_condition_cache = true;
+    /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.
+    bool parallelize_output_after_reading = true;
 
     /// Set by a successful requestReadingInOrder. `read_in_order_files` is the file list
     /// enumerated there, so initializePipeline consumes it instead of re-deciding.
@@ -155,7 +163,7 @@ private:
     /// Whether every read of an object is pinned to the generation (`ETag`) the object had when it was listed.
     bool isReadPinnedToListedGeneration() const;
 
-    bool sortingKeyIsComputableFromSourceHeader() const;
+    [[nodiscard]] bool sortingKeyIsComputableFromSourceHeader() const;
     Pipe buildInOrderPipe(
         const ContextPtr & local_context,
         const FormatFilterInfoPtr & format_filter_info,

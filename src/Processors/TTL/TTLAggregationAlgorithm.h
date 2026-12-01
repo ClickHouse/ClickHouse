@@ -4,6 +4,7 @@
 #include <Interpreters/Aggregator.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Core/SortDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -45,6 +46,9 @@ private:
     Columns calculateSortingKey(const Block & block) const;
 
     const Block header;
+    /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
+    Block aggregator_header;
+    VectorWithMemoryTracking<std::pair<ExpressionActionsPtr, Names>> argument_expressions;
     /// Calculates the sorting key from the columns of the header. Empty if the table has no sorting key.
     ExpressionActionsPtr sorting_key_expression;
     /// The columns of the header the sorting key is calculated from.

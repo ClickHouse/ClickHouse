@@ -7,6 +7,7 @@
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 
 #if USE_EMBEDDED_COMPILER
@@ -1405,6 +1406,14 @@ void SingleValueDataString::read(ReadBuffer & buf, const ISerialization & /*seri
         }
         else
         {
+            /// The buffer was allocated for `size - 1` bytes above, so it may have no room for the appended byte.
+            if (capacity < size)
+            {
+                /// Arena allocations remain valid until the Arena is destroyed.
+                const char * old_data = large_data;
+                allocateLargeDataIfNeeded(size, arena);
+                memcpy(large_data, old_data, size - 1);
+            }
             large_data[size - 1] = last_char;
         }
         ++size;
@@ -1880,6 +1889,13 @@ void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMe
     static_assert(sizeof(SingleValueDataGenericWithColumn) <= sizeof(SingleValueDataBaseMemoryBlock::memory));
     static_assert(alignof(SingleValueDataGenericWithColumn) <= alignof(SingleValueDataBaseMemoryBlock));
     new (&data.memory) SingleValueDataGenericWithColumn;
+}
+
+bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type)
+{
+    const auto value_type = removeLowCardinality(type);
+    const WhichDataType which(value_type);
+    return !which.isFloat() && (value_type->isValueRepresentedByNumber() || which.isStringOrFixedString());
 }
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx)
