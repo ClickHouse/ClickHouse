@@ -844,9 +844,10 @@ private:
     void selectAutoFingerprints(const ScatteredBlock & block);
     bool fingerprintIndexFits(size_t bytes) const;
     void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
-    void monitorPartitionedFingerprints(const ScatteredBlock & block);
+    bool monitorPartitionedFingerprints(const ScatteredBlock & block);
     void disableFingerprintBucket(size_t bucket);
-    void monitorAutoFingerprints(const ScatteredBlock & block);
+    /// Whether this probe block can use the fused lookup on the original cells.
+    bool monitorAutoFingerprints(const ScatteredBlock & block);
     std::optional<TypeIndex> asof_type;
     const ASOFJoinInequality asof_inequality;
 

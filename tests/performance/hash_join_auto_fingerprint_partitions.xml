@@ -17,7 +17,7 @@
     </settings>
     <create_query>CREATE TABLE fp_partition_build (k UInt64, v UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE fp_partition_keys (k UInt64) ENGINE = Memory</create_query>
-    <create_query>CREATE TABLE fp_partition_probe (repeated UInt64, mixed UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp_partition_probe (repeated UInt64, mixed UInt64, one_bucket UInt64) ENGINE = Memory</create_query>
     <fill_query>INSERT INTO fp_partition_build SELECT number, number + 1 FROM numbers(131072)</fill_query>
     <!-- Constrain four CRC32C bits so the first block probes sixteen buckets. All keys miss. -->
     <fill_query>
@@ -25,19 +25,21 @@
         SELECT k FROM numbers(1048576)
         WHERE arrayAll(mask -> bitCount(bitAnd(k, mask)) % 2 = 0, [0x6386f2c2, 0xc70de584, 0x8e1bcb09, 0x1c379612])
     </fill_query>
-    <fill_query>INSERT INTO fp_partition_probe SELECT k, k FROM fp_partition_keys ORDER BY k</fill_query>
+    <fill_query>INSERT INTO fp_partition_probe SELECT k, k, k FROM fp_partition_keys ORDER BY k</fill_query>
     <!-- The repeated stream revisits 128 keys. The mixed stream keeps probes dispersed in eight of the sixteen buckets. -->
     <fill_query>
         INSERT INTO fp_partition_probe
         WITH (SELECT groupArray(k) FROM (SELECT k FROM fp_partition_keys ORDER BY k LIMIT 128)) AS cycle,
              (SELECT groupArray(k) FROM (SELECT k FROM fp_partition_keys WHERE bitCount(bitAnd(k, 0xb1c37961)) % 2 = 0 ORDER BY k)) AS dispersed,
              cycle[1 + number % length(cycle)] AS hot
-        SELECT hot, if(bitCount(bitAnd(hot, 0xb1c37961)) % 2, hot, dispersed[1 + number % length(dispersed)])
+        SELECT hot, if(bitCount(bitAnd(hot, 0xb1c37961)) % 2, hot, dispersed[1 + number % length(dispersed)]), cycle[1]
         FROM numbers(16777216)
     </fill_query>
+    <!-- one_bucket visits one retired bucket while fifteen prepared buckets remain active. -->
     <drop_query>DROP TABLE IF EXISTS fp_partition_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS fp_partition_keys</drop_query>
     <drop_query>DROP TABLE IF EXISTS fp_partition_build</drop_query>
     <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.repeated = b.k</query>
     <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.mixed = b.k</query>
+    <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.one_bucket = b.k</query>
 </test>

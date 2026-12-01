@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
+#include <Common/ProfileEvents.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/FindKeys.h>
@@ -12,6 +13,11 @@
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
 #include <type_traits>
+
+namespace ProfileEvents
+{
+extern const Event HashJoinAutoFingerprintOrdinaryProbeDispatches;
+}
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
 /// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
@@ -934,7 +940,7 @@ struct InactivePartitionedLookup
 };
 
 template <typename Handling, bool fast_path>
-AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table)
+AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table, bool use_ordinary_fingerprint_lookup)
 {
     switch (key_type)
     {
@@ -948,8 +954,11 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoin
 #undef M
             if constexpr (!std::is_same_v<typename Handling::Maps, HashJoin::MapsAsof>)
             {
-                if (!table.activeFingerprintBuckets())
+                const size_t active_buckets = table.activeFingerprintBuckets();
+                if (use_ordinary_fingerprint_lookup || !active_buckets)
                 {
+                    if (active_buckets)
+                        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintOrdinaryProbeDispatches);
                     using enum HashJoin::Type;
                     if (key_type == fingerprint_key32 || key_type == scalar_fingerprint_key32)
                         return &findKeysAndAddMatches<key32, fast_path, Handling, InactiveSerialLookup>;
@@ -975,11 +984,18 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
 /// build filled the tables.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, const HashJoinTable & first_table, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
+Functions selectFunctions(
+    HashJoin::Type key_type,
+    const HashJoinTable & first_table,
+    size_t num_disjuncts,
+    bool has_additional_filter,
+    const LeftBlockState & left_block_state,
+    bool need_filter)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
 
+    const bool fast_path = canUseFastPath(left_block_state);
     Functions functions;
     /// A template, so that it is instantiated only where it is called. An ASOF join never calls it, so its file does not
     /// instantiate `selectFindKeys` for `MapsAsof`.
@@ -1033,8 +1049,9 @@ Functions selectFunctions(HashJoin::Type key_type, const HashJoinTable & first_t
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
-    functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type, first_table)
-                                       : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type, first_table);
+    functions.add_matches = fast_path
+        ? selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type, first_table, left_block_state.use_ordinary_fingerprint_lookup)
+        : selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type, first_table, left_block_state.use_ordinary_fingerprint_lookup);
     return functions;
 }
 
@@ -1054,7 +1071,7 @@ size_t probeBlock(
         *tables.front(),
         tables.size(),
         added_columns.additional_filter_expression != nullptr,
-        canUseFastPath(left_block_state),
+        left_block_state,
         added_columns.need_filter);
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }

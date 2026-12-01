@@ -1972,7 +1972,7 @@ void HashJoin::disableFingerprintBucket(size_t bucket)
         fingerprint_decision.store("disabled after probe pattern changed", std::memory_order_relaxed);
 }
 
-void HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
+bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
 {
     auto & table = *data->tables.front();
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
@@ -1981,37 +1981,42 @@ void HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
         for (size_t i = 0; i < NUM_HASH_TABLE_BUCKETS; ++i)
             if (table.fingerprintsEnabled(i))
                 disableFingerprintBucket(i);
-        return;
+        return false;
     }
+    bool use_ordinary_lookup = false;
     constexpr auto rows = AutoFingerprintPolicy::monitor_sample_rows;
     visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
     {
-        if (!table.fingerprintsEnabled(i))
-            return;
-        const auto sample = summarizeFingerprintKeys(table, values, source);
-        const size_t repeats = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse ? sample.eligible - sample.distinct : 0;
-        const bool short_window_reuse = repeats && sample.eligible >= rows / 2
-            && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
-        if (short_window_reuse || table.shouldDisableFingerprintBucket(i, sample.eligible, sample.hits, repeats))
+        if (table.fingerprintsEnabled(i))
+        {
+            const auto sample = summarizeFingerprintKeys(table, values, source);
+            const size_t repeats = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse ? sample.eligible - sample.distinct : 0;
+            const bool short_window_reuse = repeats && sample.eligible >= rows / 2
+                && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
+            if (!short_window_reuse && !table.shouldDisableFingerprintBucket(i, sample.eligible, sample.hits, repeats))
+                return;
             disableFingerprintBucket(i);
+        }
+        if (values.size() == source)
+            use_ordinary_lookup = true;
     });
+    /// The sample covered one inactive bucket without skipped rows. Look up this block in the original cells.
+    /// Unsampled rows in other buckets still find their cells, and the next block can use their indexes.
+    return use_ordinary_lookup;
 }
 
-void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
+bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
 {
     auto & table = *data->tables.front();
     if (!table.activeFingerprintBuckets())
-        return;
+        return false;
     if (build_layout.two_level)
-    {
-        monitorPartitionedFingerprints(block);
-        return;
-    }
+        return monitorPartitionedFingerprints(block);
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
     {
         disableFingerprintBucket(0);
-        return;
+        return false;
     }
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
@@ -2021,6 +2026,7 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
     if (frequent_hits || repeated_keys)
         disableFingerprintBucket(0);
+    return false;
 }
 
 JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state)
@@ -2108,8 +2114,7 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlo
         });
         if (fingerprint_exception)
             std::rethrow_exception(fingerprint_exception);
-        if (fingerprint_mode == 4 && !initialized_here)
-            monitorAutoFingerprints(block);
+        left_block_state.use_ordinary_fingerprint_lookup = fingerprint_mode == 4 && !initialized_here && monitorAutoFingerprints(block);
     }
 
     return dispatch();
