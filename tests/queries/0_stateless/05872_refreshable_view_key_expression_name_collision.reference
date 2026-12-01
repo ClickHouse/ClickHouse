@@ -25,3 +25,11 @@ po	2
 rmv_lc	
 rmv_nk	
 rmv_po	
+nested	1
+nn	1
+tgt_nested	k	UInt32
+tgt_nested	n	Nested(a UInt32, b String)
+tgt_nn	k	UInt32
+tgt_nn	s	String
+rmv_nested	
+rmv_nn	

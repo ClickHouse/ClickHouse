@@ -800,8 +800,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
     NamesAndTypesList column_names_and_types;
 
-    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator.
-    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal();
+    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator. A stored
+    /// definition (e.g. the target that a refreshable view recreates) was normalized when it was created, so it is replayed as is.
+    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal() || context_->isRecoveryFromStoredMetadata();
 
     bool make_columns_nullable = mode < LoadingStrictnessLevel::SECONDARY_CREATE
         && !already_normalized_on_initiator

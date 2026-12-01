@@ -114,6 +114,23 @@ for name in lc nk po; do
 done
 $CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_lc', 'rmv_nk', 'rmv_po') ORDER BY view"
 
+# The recreated target keeps its stored columns: `flatten_nested` of the refresh does not flatten a stored `Nested`,
+# and `data_type_default_nullable` in the view's query does not make its columns `Nullable`.
+$CLICKHOUSE_CLIENT --flatten_nested=0 -q "CREATE TABLE tgt_nested (k UInt32, n Nested(a UInt32, b String)) ENGINE = MergeTree ORDER BY k"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE tgt_nn (k UInt32, s String) ENGINE = MergeTree ORDER BY k;
+    CREATE MATERIALIZED VIEW rmv_nested REFRESH EVERY 1 YEAR TO tgt_nested EMPTY
+        AS SELECT toUInt32(1) AS k, [(toUInt32(2), 'x')]::Nested(a UInt32, b String) AS n;
+    CREATE MATERIALIZED VIEW rmv_nn REFRESH EVERY 1 YEAR TO tgt_nn EMPTY
+        AS SELECT toUInt32(1) AS k, 'v' AS s SETTINGS data_type_default_nullable = 1;
+"
+for name in nested nn; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_$name; SYSTEM WAIT VIEW rmv_$name;"
+    $CLICKHOUSE_CLIENT -q "SELECT '$name', count() FROM tgt_$name"
+done
+$CLICKHOUSE_CLIENT -q "SELECT table, name, type FROM system.columns WHERE database = currentDatabase() AND table IN ('tgt_nested', 'tgt_nn') ORDER BY table, position"
+$CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_nested', 'rmv_nn') ORDER BY view"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -137,6 +154,10 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_nk;
     DROP TABLE rmv_po;
     DROP TABLE tgt_po;
+    DROP TABLE rmv_nested;
+    DROP TABLE tgt_nested;
+    DROP TABLE rmv_nn;
+    DROP TABLE tgt_nn;
     DROP TABLE src_fv;
     DROP TABLE src;
     DROP TABLE src_kv;
