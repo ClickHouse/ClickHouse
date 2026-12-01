@@ -422,6 +422,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
+    adaptive.extremum_images = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work += estimated_merge_work;

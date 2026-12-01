@@ -179,9 +179,9 @@ public:
 
         /// Bucket-local Top-K of the final conversion, set by the `aggregation_bucket_top_k`
         /// plan optimization (never by users) when the plan proves this aggregation feeds
-        /// `ORDER BY` with `LIMIT n` by a count: the output of the aggregate
-        /// `bucket_top_k_rank_index`, a lone `count`, `uniqExact` or `uniqExactIf`. Each two-level bucket
-        /// materializes only its n best cells by that count. Exact, because a group outside its
+        /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
+        /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
+        /// two-level bucket materializes only its n best cells by that rank. Exact, because a group outside its
         /// own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
         /// out of the constructor and off the wire deliberately: it is a property of the plan
         /// shape, and a deserialized plan re-runs without the optimization, which is the safe direction.

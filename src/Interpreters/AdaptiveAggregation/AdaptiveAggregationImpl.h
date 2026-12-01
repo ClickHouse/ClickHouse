@@ -215,10 +215,11 @@ struct AdaptiveAggregationSession
     /// `adaptive_spill_min_buffer_bytes`), when the aggregation may spill.
     const TemporaryDataOnDiskScopePtr spill_scope;
 
-    /// Set when the aggregation feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact` or `uniqExactIf` (see
-    /// `AdaptiveTopKPruning`). The producers hand their count bins, or their tables if they never froze, over to it,
-    /// and after the finish barrier `Aggregator::prepareAdaptiveTopK` keeps it only for a merge that can
-    /// prune. It is kept only together with `top_k_threshold`, whose value it prunes by.
+    /// Set when the aggregation feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact`, `uniqExactIf`, a
+    /// descending `max` or an ascending `min` (see `AdaptiveTopKPruning`). The producers hand their count bins, or
+    /// their tables if they never froze, over to it, and after the finish barrier `Aggregator::prepareAdaptiveTopK`
+    /// keeps it only for a merge that can prune. It is kept only together with `top_k_threshold`, whose value it
+    /// prunes by.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
     /// Set by `Aggregator::prepareAdaptiveTopK`.
     bool top_k_pruning_prepared = false;
