@@ -23,6 +23,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/PartitionSpecResolver.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
@@ -49,12 +50,14 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
 {
     extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
     extern const SettingsBool iceberg_insert_single_manifest_for_all_partitions;
+    extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
 namespace DB::DataLakeStorageSetting
@@ -92,6 +95,7 @@ struct DataFilePlan
     Iceberg::IcebergPathFromMetadata patched_path;
     UInt64 new_records_count = 0;
     UInt64 new_bytes_count = 0;
+    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
 };
 
 /// Compaction plan: all data files, the delete files applied to them, and prior metadata.
@@ -228,6 +232,7 @@ static Plan getPlan(
     /// next_row_id).
     if (initial_metadata_object->getValue<Int32>(Iceberg::f_format_version) != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Compaction is supported only for format_version 2.");
+    persistent_table_components.schema_processor->registerMetadata(initial_metadata_object);
 
     auto current_schema_id = initial_metadata_object->getValue<Int64>(Iceberg::f_current_schema_id);
     auto schemas = initial_metadata_object->getArray(Iceberg::f_schemas);
@@ -245,7 +250,7 @@ static Plan getPlan(
 
     /// A snapshot's manifest list also lists the manifests of the earlier snapshots.
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
-    std::unordered_set<Iceberg::IcebergPathFromMetadata> seen_position_delete_files;
+    std::unordered_set<String> seen_position_delete_files;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, std::shared_ptr<ManifestFilePlan>> manifest_files;
     for (const auto & snapshot : snapshots_info)
     {
@@ -267,7 +272,9 @@ static Plan getPlan(
             }
             manifest_files[manifest_file.manifest_file_path]->manifest_lists_path.push_back(snapshot.manifest_list_path);
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
-                if (seen_position_delete_files.insert(pos_delete_file->parsed_entry->file_path_key).second)
+                if (seen_position_delete_files
+                        .insert(persistent_table_components.path_resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key))
+                        .second)
                     all_positional_delete_files.push_back(pos_delete_file);
 
             for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
@@ -295,7 +302,8 @@ static Plan getPlan(
                         .data_object_info = data_object_info,
                         .manifest_list = manifest_files[manifest_file.manifest_file_path],
                         .partition_specification = data_file->common_partition_specification,
-                        .patched_path = plan.generator.generateDataFileName()});
+                        .patched_path = plan.generator.generateDataFileName(),
+                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key)});
                     plan.path_to_data_file[data_file_path] = data_file_ptr;
                     plan.partitions[partition_index].push_back(data_file_ptr);
                 }
@@ -321,6 +329,8 @@ static Plan getPlan(
         /// so a data file outside them has no deleted rows recorded in this delete file.
         const auto & lower = delete_file->parsed_entry->lower_reference_data_file_path;
         const auto & upper = delete_file->parsed_entry->upper_reference_data_file_path;
+        const auto lower_key = lower ? persistent_table_components.path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
+        const auto upper_key = upper ? persistent_table_components.path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{};
         const auto & delete_file_specification = *delete_file->common_partition_specification;
 
         for (auto & data_file : plan.partitions[partition_index])
@@ -334,14 +344,26 @@ static Plan getPlan(
                 continue;
 
             const auto & data_file_path = data_file->data_object_info->info.data_object_file_path_key;
-            bool can_contain_data_file_deletes
-                = (!lower.has_value() || *lower <= data_file_path)
-                && (!upper.has_value() || *upper >= data_file_path);
-            if (!can_contain_data_file_deletes)
+            const auto scope = persistent_table_components.path_resolver.matchPositionDeleteBounds(
+                lower, lower_key, upper, upper_key, data_file_path, data_file->match_key);
+            if (scope == Iceberg::PositionDeleteScope::None)
                 continue;
 
+            /// Compaction reads the data files under the current schema, which the ORC and Avro readers resolve by name, not by field id.
+            const auto & data_file_format = data_file->data_object_info->info.file_format;
+            const auto & delete_file_format = delete_file->parsed_entry->file_format;
+            if (Poco::toUpper(data_file_format) != "PARQUET" || Poco::toUpper(delete_file_format) != "PARQUET")
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Compaction of Iceberg tables with position deletes is supported only for data and delete files of Parquet format, "
+                    "but got a data file of format {} with a delete file of format {}",
+                    data_file_format,
+                    delete_file_format);
+
             data_file->data_object_info->addPositionDeleteFile(
-                delete_file, persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key));
+                delete_file,
+                persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key),
+                scope == Iceberg::PositionDeleteScope::ThisFile);
         }
     }
     plan.history = std::move(snapshots_info);
@@ -357,7 +379,6 @@ static void writeDataFiles(
     const std::optional<FormatSettings> & format_settings,
     ContextPtr context,
     const String & write_format,
-    CompressionMethod write_compression_method,
     IcebergColumnSketches * column_sketches)
 {
     ColumnMapperPtr column_mapper;
@@ -381,17 +402,15 @@ static void writeDataFiles(
 
     for (auto & [_, data_file] : initial_plan.path_to_data_file)
     {
-        /// The transform requires `ChunkInfoRowNumbers` in every chunk even when it has nothing
-        /// to delete, and only the Parquet input formats attach it. Data files with attached
-        /// position deletes are guaranteed to be Parquet by `addPositionDeleteFile`, but a data
-        /// file without them (e.g. an ORC file newer than all position deletes) may be in any
-        /// format, so the transform must be skipped for it.
+        /// Only data files with position deletes need the transform; `addPositionDeleteFile` admits
+        /// only formats whose readers attach `ChunkInfoRowNumbers`.
         std::shared_ptr<IcebergBitmapPositionDeleteTransform> delete_file_transform;
         if (data_file->data_object_info->info.hasPositionDeletes())
             delete_file_transform = std::make_shared<IcebergBitmapPositionDeleteTransform>(
                 sample_block,
                 data_file->data_object_info,
                 object_storage,
+                path_resolver,
                 iceberg_format_settings,
                 // todo make compaction using same FormatParserSharedResources
                 std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), 1),
@@ -422,7 +441,7 @@ static void writeDataFiles(
             parser_shared_resources,
             input_format_filter_info,
             object_storage->isRemote(),
-            chooseCompressionMethod(data_file->data_object_info->getPath(), toContentEncodingName(write_compression_method)),
+            chooseCompressionMethod(data_file->data_object_info->getPath(), "auto"),
             false);
 
         auto write_buffer = object_storage->writeObject(
@@ -603,105 +622,10 @@ static bool writeConsolidatedManifestFile(
             "Iceberg metadata does not contain a schema entry matching current-schema-id {}",
             current_schema_id);
 
-    auto partitions_specs = metadata_object->getArray(f_partition_specs);
-
     /// After partition evolution each manifest must be rewritten under the spec its source files used, and after schema evolution
     /// (e.g. widening `decimal(P, S)`) its partition values must be encoded under the schema its source files were written with;
     /// resolve and cache spec info per (spec-id, schema-id).
-    struct ResolvedPartitionSpec
-    {
-        Poco::JSON::Object::Ptr spec;
-        std::vector<String> partition_columns;
-        DataTypes partition_types;
-    };
-    std::map<std::pair<Int32, Int32>, ResolvedPartitionSpec> resolved_specs;
-    auto resolve_partition_spec = [&](Int32 spec_id, Int32 files_schema_id) -> const ResolvedPartitionSpec &
-    {
-        if (auto it = resolved_specs.find({spec_id, files_schema_id}); it != resolved_specs.end())
-            return it->second;
-
-        Poco::JSON::Object::Ptr spec;
-        for (UInt32 i = 0; i < partitions_specs->size(); ++i)
-        {
-            auto candidate = partitions_specs->getObject(i);
-            if (candidate->getValue<Int64>(Iceberg::f_spec_id) == spec_id)
-            {
-                spec = candidate;
-                break;
-            }
-        }
-        if (!spec)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Iceberg metadata does not contain a partition spec entry matching spec-id {}",
-                spec_id);
-
-        ResolvedPartitionSpec resolved;
-        resolved.spec = spec;
-        auto spec_fields = spec->getArray(f_fields);
-
-        /// Partition field names and the schema source-ids they transform.
-        std::vector<Int32> source_ids;
-        for (UInt32 i = 0; i < spec_fields->size(); ++i)
-        {
-            auto spec_field = spec_fields->getObject(i);
-            resolved.partition_columns.push_back(spec_field->getValue<String>(f_name));
-            source_ids.push_back(spec_field->getValue<Int32>(Iceberg::f_source_id));
-        }
-
-        /// Derive partition value types from a schema that defines every source column the spec references, preferring the schema
-        /// the source files were written with, then the current one, then any historical one; register all schemas first so they can be queried by id.
-        for (UInt32 i = 0; i < schemas->size(); ++i)
-            persistent_table_components.schema_processor->addIcebergTableSchema(schemas->getObject(i));
-
-        auto build_sample_block = [&](Int32 schema_id) -> std::optional<Block>
-        {
-            auto fields_characteristics
-                = persistent_table_components.schema_processor->tryGetFieldsCharacteristics(schema_id, source_ids);
-            /// A short result means this schema does not define every partition source column.
-            if (fields_characteristics.size() != source_ids.size())
-                return std::nullopt;
-            Block block;
-            for (const auto & name_and_type : fields_characteristics)
-                block.insert(ColumnWithTypeAndName(name_and_type.type, name_and_type.name));
-            return block;
-        };
-
-        Int32 schema_id_for_spec = files_schema_id;
-        std::optional<Block> spec_sample_block = build_sample_block(schema_id_for_spec);
-        if (!spec_sample_block && files_schema_id != static_cast<Int32>(current_schema_id))
-        {
-            schema_id_for_spec = static_cast<Int32>(current_schema_id);
-            spec_sample_block = build_sample_block(schema_id_for_spec);
-        }
-        if (!spec_sample_block)
-        {
-            for (UInt32 i = 0; i < schemas->size(); ++i)
-            {
-                Int32 candidate_id = schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id);
-                if (candidate_id == files_schema_id || candidate_id == static_cast<Int32>(current_schema_id))
-                    continue;
-                spec_sample_block = build_sample_block(candidate_id);
-                if (spec_sample_block)
-                {
-                    schema_id_for_spec = candidate_id;
-                    break;
-                }
-            }
-        }
-        if (!spec_sample_block)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "No Iceberg schema defines all source columns referenced by partition spec {}",
-                spec_id);
-
-        auto schema_for_spec = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
-        auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-        resolved.partition_types
-            = ChunkPartitioner(spec_fields, schema_for_spec->getArray(Iceberg::f_fields), context, shared_sample_block).getResultTypes();
-
-        return resolved_specs.emplace(std::make_pair(spec_id, files_schema_id), std::move(resolved)).first->second;
-    };
+    PartitionSpecResolver partition_spec_resolver(metadata_object, persistent_table_components.schema_processor, context);
 
     /// Return the raw metadata schema object for a given schema-id, used as the verbatim Avro `schema` header of a rewritten manifest so its data-file bounds resolve under the same schema the files were written with.
     auto get_schema_object_by_id = [&](Int32 schema_id) -> Poco::JSON::Object::Ptr
@@ -746,8 +670,12 @@ static bool writeConsolidatedManifestFile(
 
     // Collect live data files from the current snapshot only; iterating older snapshots would resurrect deleted files.
     size_t total_data_files = 0;
-    // Only data manifests are consolidated; delete-file manifests are carried forward unchanged so deleted rows do not reappear.
-    std::unordered_set<String> delete_manifest_paths;
+    /// Manifests that are carried forward unchanged:
+    /// - delete-file manifests (only data manifests are consolidated), so deleted rows do not reappear;
+    /// - data manifests whose schema has no `schema-id` and is not a schema of metadata.json (see
+    ///   `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its schema,
+    ///   and this schema has none, while writing the current schema instead would make the data files be read with wrong columns.
+    std::unordered_set<String> carried_forward_manifest_paths;
     /// The data manifests of the current snapshot, i.e. exactly the ones a rewrite would replace.
     std::vector<IcebergPathFromMetadata> data_manifest_paths;
 
@@ -758,16 +686,25 @@ static bool writeConsolidatedManifestFile(
     {
         if (manifest_file.content_type == ManifestFileContentType::DELETE)
         {
-            delete_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
             continue;
         }
-        data_manifest_paths.push_back(manifest_file.manifest_file_path);
         const Int32 source_partition_spec_id = manifest_file.partition_spec_id;
 
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
 
-        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
+        if (std::ranges::any_of(data_files, [](const auto & data_file) { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
+        {
+            LOG_INFO(log, "Manifest file {} has a schema without `schema-id` that is not a schema of the table metadata; it is kept as is",
+                     manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            continue;
+        }
+        data_manifest_paths.push_back(manifest_file.manifest_file_path);
+
+        for (const auto & data_file : data_files)
         {
             const Int32 source_schema_id = data_file->resolved_schema_id;
             /// The dump carries a type tag, so `UInt64` and `Int64` partition values never collide.
@@ -835,7 +772,7 @@ static bool writeConsolidatedManifestFile(
         write_format);
     generator.setBaseMetadataFile(metadata_version, metadata_file_path);
 
-    MetadataGenerator metadata_generator(metadata_object);
+    MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     auto generated_metadata_info = generator.generateMetadataPathWithInfo();
 
     // Manifest-only rewrite: use a snapshot type that carries all total-* counters forward unchanged, since passing deltas would inflate the totals.
@@ -935,7 +872,7 @@ static bool writeConsolidatedManifestFile(
             existing_entry_counts.push_back(consolidated_counts);
 
             /// Rewrite this manifest under the partition spec and the schema its source files used, not the default and the current ones.
-            const auto & resolved_spec = resolve_partition_spec(pd.partition_spec_id, pd.schema_id);
+            const auto & resolved_spec = partition_spec_resolver.resolve(pd.partition_spec_id, pd.schema_id);
             entry_partition_spec_ids.push_back(pd.partition_spec_id);
 
             /// Each partition tuple must match the resolved spec; a mismatch (corrupt or inconsistently-evolved
@@ -1010,7 +947,7 @@ static bool writeConsolidatedManifestFile(
             false,
             /* per_entry_content_types */ {},
             existing_entry_counts,
-            /* carry_forward_manifest_paths */ delete_manifest_paths,
+            /* carry_forward_manifest_paths */ carried_forward_manifest_paths,
             /* entry_partition_spec_ids */ entry_partition_spec_ids,
             /* entry_partition_summaries */ entry_partition_summaries);
         buffer_manifest_list->finalize();
@@ -1064,6 +1001,13 @@ static bool writeConsolidatedManifestFile(
                 }
             }
         }
+    }
+    catch (const Exception & e)
+    {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
+        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            cleanup();
+        throw;
     }
     catch (...)
     {
@@ -1144,8 +1088,10 @@ static bool writeMetadataFiles(
     ColumnsDescription columns_description = ColumnsDescription::fromNamesAndTypes(sample_block_->getNamesAndTypes());
     auto [metadata_object, metadata_object_str] = createEmptyMetadataFile(table_path, columns_description, nullptr, nullptr, context);
     /// The rewritten data files, manifests and manifest list use the source table's field ids and partition specs, so the new metadata must define them.
+    /// The table properties, such as `write.metadata.previous-versions-max`, are carried over as well.
     for (const auto * key : {Iceberg::f_schemas, Iceberg::f_current_schema_id, Iceberg::f_last_column_id,
-                             Iceberg::f_partition_specs, Iceberg::f_default_spec_id, Iceberg::f_last_partition_id})
+                             Iceberg::f_partition_specs, Iceberg::f_default_spec_id, Iceberg::f_last_partition_id,
+                             Iceberg::f_properties})
         if (plan.initial_metadata_object->has(key))
             metadata_object->set(key, plan.initial_metadata_object->get(key));
     metadata_object->set(Iceberg::f_last_column_id, getLastAssignedFieldId(metadata_object));
@@ -1162,7 +1108,7 @@ static bool writeMetadataFiles(
         }
     }
 
-    MetadataGenerator metadata_generator(metadata_object);
+    MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     std::vector<MetadataGenerator::NextMetadataResult> new_snapshots;
     auto generated_metadata_info = plan.generator.generateMetadataPathWithInfo();
     std::unordered_map<Int64, Poco::JSON::Object::Ptr> snapshot_id_to_snapshot;
@@ -1604,6 +1550,7 @@ void compactIcebergManifests(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "OPTIMIZE TABLE ... MANIFEST is not yet supported for Iceberg format-version 3: "
                 "row-lineage 'first_row_id' round-trip is not implemented");
+        persistent_table_components.schema_processor->registerMetadata(metadata_object);
 
         /// Cheap pre-check: read just the current manifest list to decide whether the table is above the configured threshold.
         if (!isCurrentManifestListAboveThreshold(
@@ -1706,7 +1653,6 @@ void compactIcebergTable(
             format_settings_,
             context_,
             write_format,
-            persistent_table_components.metadata_compression_method,
             column_sketches ? &*column_sketches : nullptr);
         if (writeMetadataFiles(
                 plan,

@@ -13,10 +13,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/ConcatProcessor.h>
+#include <Processors/ResizeProcessor.h>
+#include <QueryPipeline/Pipe.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -182,6 +186,30 @@ ReadFromFormatInfo prepareReadingFromFormat(
         /// If format doesn't support reading subset of columns, read all columns.
         /// Requested columns/subcolumns will be extracted after reading.
         info.columns_description = storage_snapshot->getDescriptionForColumns(columns_in_data_file.getNames());
+
+        /// Unrequested columns are dropped after reading: keep only the defaults of requested columns and of the columns they read.
+        NameSet needed;
+        Names to_visit;
+        for (const auto & column : info.requested_columns)
+            if (needed.insert(column.getNameInStorage()).second)
+                to_visit.push_back(column.getNameInStorage());
+        while (!to_visit.empty())
+        {
+            auto column_default = info.columns_description.getDefault(to_visit.back());
+            to_visit.pop_back();
+            if (!column_default)
+                continue;
+            RequiredSourceColumnsVisitor::Data columns_context;
+            auto expression = column_default->expression->clone();
+            RequiredSourceColumnsVisitor(columns_context).visit(expression);
+            for (const auto & input : columns_context.requiredColumns())
+                if (auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
+                    if (needed.insert(column->getNameInStorage()).second)
+                        to_visit.push_back(column->getNameInStorage());
+        }
+        for (const auto & column : columns_in_data_file)
+            if (!needed.contains(column.name) && info.columns_description.hasDefault(column.name))
+                info.columns_description.modify(column.name, [](ColumnDescription & description) { description.default_desc = {}; });
     }
 
     /// Create header for InputFormat with columns that will be read from the data.
@@ -196,6 +224,39 @@ ReadFromFormatInfo prepareReadingFromFormat(
     if (info.format_header.columns() == 0)
         for (const auto & column : info.columns_description)
             info.format_header.insert(ColumnWithTypeAndName{column.type, column.name});
+
+    NameSet unread_columns_read_by_defaults;
+    for (const auto & [_, column_default] : info.columns_description.getDefaults())
+    {
+        if (!column_default.expression)
+            continue;
+        RequiredSourceColumnsVisitor::Data columns_context;
+        auto expression = column_default.expression->clone();
+        RequiredSourceColumnsVisitor(columns_context).visit(expression);
+        for (const auto & input : columns_context.requiredColumns())
+        {
+            auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
+            if (!column)
+                continue;
+            const auto name = column->getNameInStorage();
+            if (info.format_header.has(name))
+                continue;
+            auto it = hive_parameters.hive_partition_columns_to_read_from_file_path_map.find(name);
+            if (it == hive_parameters.hive_partition_columns_to_read_from_file_path_map.end())
+                unread_columns_read_by_defaults.insert(name);
+            else if (!info.hive_partition_columns_read_by_defaults.contains(name))
+                info.hive_partition_columns_read_by_defaults.emplace_back(name, it->second);
+        }
+    }
+    /// Among the read columns, an unread column `k.null` would resolve to a subcolumn of the Hive column `k`.
+    info.hive_partition_columns_read_by_defaults.remove_if([&](const NameAndTypePair & hive_column)
+    {
+        return std::ranges::any_of(unread_columns_read_by_defaults, [&](const String & name)
+        {
+            return name.starts_with(hive_column.name + ".")
+                && hive_column.type->tryGetSubcolumnType(std::string_view(name).substr(hive_column.name.size() + 1));
+        });
+    });
 
     info.serialization_hints = getSerializationHintsForFileLikeStorage(storage_snapshot->metadata, context);
 
@@ -389,8 +450,11 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     /// virtual columns (as in prepareReadingFromFormat), otherwise the source skips appending them
     /// to the chunk and selecting a hive column while filtering a real one fails.
     new_info.hive_partition_columns_to_read_from_file_path = info.hive_partition_columns_to_read_from_file_path;
+    new_info.hive_partition_columns_read_by_defaults = info.hive_partition_columns_read_by_defaults;
     for (const auto & column_from_file_path : new_info.hive_partition_columns_to_read_from_file_path)
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
+
+    new_info.columns_added_after_format = info.columns_added_after_format;
 
     new_info.requested_virtual_columns = info.requested_virtual_columns;
     new_info.columns_read_under_other_names = info.columns_read_under_other_names;
@@ -454,16 +518,72 @@ bool ReadFromFormatInfo::formatReadsHivePartitionColumns() const
     return false;
 }
 
+bool ReadFromFormatInfo::formatReturnsColumnUnchanged(const String & name, const DataTypePtr & type) const
+{
+    if (formatReadsHivePartitionColumns())
+        return false;
+
+    if (columns_read_under_other_names.contains(name))
+        return false;
+
+    const auto * format_column = format_header.findByName(name);
+    if (!format_column || !format_column->type->equals(*type))
+        return false;
+
+    /// A column with a default expression is recomputed above the format for the values the reader reported as missing.
+    return !columns_description.hasDefault(name);
+}
+
+bool ReadFromFormatInfo::hasDefaultOfColumnOrParent(const String & name) const
+{
+    if (columns_description.hasDefault(name))
+        return true;
+    for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+        if (columns_description.hasDefault(name.substr(0, pos)))
+            return true;
+    return false;
+}
+
+bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) const
+{
+    if (!columns_description.hasDefaults())
+        return false;
+
+    const auto physical_columns = columns_description.getAllPhysical();
+    for (const auto & column : columns_description)
+    {
+        if (!column.default_desc.expression)
+            continue;
+
+        Block available;
+        for (const auto & physical_column : physical_columns)
+            if (physical_column.name != column.name)
+                available.insert({physical_column.type->createColumn(), physical_column.type, physical_column.name});
+        for (const auto & hive_column : hive_partition_columns_read_by_defaults)
+            if (!available.has(hive_column.name))
+                available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
+        if (!available.columns())
+            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
+
+        auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        if (dag && dag->hasNonDeterministicOrStatefulFunctions())
+            return true;
+    }
+    return false;
+}
+
 std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const
 {
-    if (!filter_actions_dag || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty()))
+    if (!filter_actions_dag
+        || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()))
         return filter_actions_dag;
     if (formatReadsHivePartitionColumns())
         return nullptr;
 
     auto is_added_after_format = [&](const String & name)
     {
-        return hive_partition_columns_to_read_from_file_path.contains(name) || requested_virtual_columns.contains(name);
+        return hive_partition_columns_to_read_from_file_path.contains(name) || requested_virtual_columns.contains(name)
+            || columns_added_after_format.contains(name);
     };
 
     auto reads_added_column = [&](const ActionsDAG::Node * atom)
@@ -528,6 +648,16 @@ void ReadFromFormatInfo::serialize(IQueryPlanStep::Serialization & ctx) const
     ctx.out << "\n";
 
     hive_partition_columns_to_read_from_file_path.writeTextWithNamesInStorage(ctx.out);
+    /// At an older step version the set is not written: the peer reads it as empty, as before it existed.
+    if (ctx.step_version >= SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT)
+    {
+        /// Sorted, so that the bytes do not depend on the order of the hash set.
+        Names names(columns_added_after_format.begin(), columns_added_after_format.end());
+        std::sort(names.begin(), names.end());
+        writeVarUInt(names.size(), ctx.out);
+        for (const auto & name : names)
+            writeStringBinary(name, ctx.out);
+    }
     writeBinary(prewhere_info != nullptr, ctx.out);
     if (prewhere_info != nullptr)
         prewhere_info->serialize(ctx);
@@ -567,6 +697,17 @@ ReadFromFormatInfo ReadFromFormatInfo::deserialize(IQueryPlanStep::Deserializati
     ctx.in >> "\n";
 
     result.hive_partition_columns_to_read_from_file_path.readTextWithNamesInStorage(ctx.in);
+    if (ctx.step_version >= SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT)
+    {
+        size_t num_columns_added_after_format = 0;
+        readVarUInt(num_columns_added_after_format, ctx.in);
+        for (size_t i = 0; i < num_columns_added_after_format; ++i)
+        {
+            String name;
+            readStringBinary(name, ctx.in);
+            result.columns_added_after_format.insert(std::move(name));
+        }
+    }
     bool has_prewhere_info = false;
     readBinary(has_prewhere_info, ctx.in);
     if (has_prewhere_info)
@@ -628,6 +769,52 @@ size_t clampClusterFunctionNumStreams(UInt64 num_streams)
     return std::min<UInt64>(num_streams, 256 * getNumberOfCPUCoresToUse());
 }
 
+void resizeOutputAfterReading(Pipe & pipe, size_t resize_to, bool keep_streams, size_t min_streams_per_group)
+{
+    const size_t output_ports = pipe.numOutputPorts();
+    if (output_ports > 0 && output_ports < resize_to)
+        pipe.resize(resize_to);
+    else if (output_ports > 1 && !keep_streams)
+    {
+        /// One processor over many streams contends on its node lock, as for `Pipe::resize`.
+        size_t groups = min_streams_per_group ? output_ports / min_streams_per_group : 0;
+        if (groups < 2)
+            groups = 1;
+
+        pipe.transform([&](const OutputPortRawPtrs & ports)
+        {
+            const auto & header = pipe.getSharedHeader();
+            Processors overflows;
+            Processors resizes;
+            Processors concats;
+            for (size_t g = 0, next = 0; g < groups; ++g)
+            {
+                const size_t group_size = output_ports / groups + (g < output_ports % groups ? 1 : 0);
+                auto resize = std::make_shared<StickyResizeProcessor>(header, group_size);
+                auto resize_input = resize->getInputs().begin();
+                auto resize_output = resize->getOutputs().begin();
+                for (size_t i = 0; i < group_size; ++i, ++next, ++resize_input, ++resize_output)
+                {
+                    auto overflow = std::make_shared<OverflowProcessor>(header);
+                    auto concat = std::make_shared<ConcatProcessor>(header, 2, /* read_ahead = */ false);
+                    connect(*ports[next], overflow->getInputs().front());
+                    connect(overflow->getOutputs().front(), concat->getInputs().front());
+                    connect(overflow->getOutputs().back(), *resize_input);
+                    connect(*resize_output, concat->getInputs().back());
+                    overflows.emplace_back(std::move(overflow));
+                    concats.emplace_back(std::move(concat));
+                }
+                resizes.emplace_back(std::move(resize));
+            }
+
+            Processors processors = std::move(overflows);
+            processors.insert(processors.end(), resizes.begin(), resizes.end());
+            processors.insert(processors.end(), concats.begin(), concats.end());
+            return processors;
+        });
+    }
+}
+
 std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromFormatInfo & info, const NameSet & required_names)
 {
     /// Columns that the PREWHERE needs as inputs must stay in the main read because filtering
@@ -686,12 +873,8 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     /// main branch. The last rule feeds itself (pinning an input can strand another default's
     /// expression), so iterate to a fixpoint.
     ///
-    /// A hive partition column is such a format-unread input: it is parsed from the file path and
-    /// appended to the chunk only after the per-file reader pipeline, where `AddingDefaultsTransform`
-    /// runs, so no branch ever sees its real value and a default over one cannot be evaluated at
-    /// all - the single-pass plan fails with `UNKNOWN_IDENTIFIER` just the same (a pre-existing
-    /// limitation of hive partitioning). Keeping such a defaulted column on the main branch
-    /// preserves the single-pass behavior exactly.
+    /// A hive partition column is such a format-unread input: only the main branch's `AddingDefaultsTransform` gets it
+    /// from the file path, so a defaulted column whose expression reads one stays on the main branch.
     ///
     /// Only the defaults that this query can actually evaluate matter: `AddingDefaultsTransform`
     /// applies a default expression solely for a column present in the block of its own branch
