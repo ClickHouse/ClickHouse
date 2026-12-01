@@ -12,7 +12,6 @@
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Columns/ColumnsNumber.h>
-#include <boost/algorithm/string/case_conv.hpp>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <Processors/Port.h>
@@ -485,14 +484,8 @@ void VortexBlockInputFormat::prepareReader()
         auto geo_it = file_schema->custom_metadata.find("geo");
         geo_columns = parseGeoMetadataEncoding(geo_it != file_schema->custom_metadata.end() ? &geo_it->second : nullptr);
     }
-    requested_types.clear();
-    for (const auto & header_column : getPort().getHeader())
-    {
-        String name = header_column.name;
-        if (format_settings.arrow.case_insensitive_column_matching)
-            boost::to_lower(name);
-        requested_types[name] = header_column.type;
-    }
+    const ArrowIPC::DictionaryRegistry no_dictionaries;
+    requested_types = ArrowIPC::RecordBatchDecoder(*file_schema, format_settings, no_dictionaries).bindRequestedTypes(getPort().getHeader());
 
     const VortexScanPlan plan = planVortexScan(getPort().getHeader(), *file_schema, format_filter_info.get(), format_settings, log);
 
@@ -962,11 +955,15 @@ in `INSERT` and `SELECT` queries.
 | `vortex.time`                       | [Time64](/reference/data-types/time64)                        | `vortex.time`               |
 | `List`                              | [Array](/reference/data-types/array)                          | `List`                      |
 | `Struct`                            | [Tuple](/reference/data-types/tuple)                          | `Struct`                    |
+| `Map`                               | [Map](/reference/data-types/map)                              | `Map`                       |
 | `Null`                              | [Nullable(Nothing)](/reference/data-types/special-data-types/nothing) | `Null`             |
 
-Other types are not supported. In particular, [Map](/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint), [IPv6](/reference/data-types/ipv6)
-and [Interval](/reference/data-types/special-data-types/interval) columns cannot be written to Vortex files.
+Other types are not supported. In particular, [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint),
+[IPv6](/reference/data-types/ipv6) and [Interval](/reference/data-types/special-data-types/interval) columns
+cannot be written to Vortex files. Writing a [Map](/reference/data-types/map) nested in an
+[Array](/reference/data-types/array) or in the value of another `Map`, directly or through a
+[Tuple](/reference/data-types/tuple), can throw an exception depending on the data, because Vortex cannot compare
+`Map` values.
 [String](/reference/data-types/string) columns are written as `Utf8`, which Vortex compresses better
 than `Binary`. Vortex requires `Utf8` values to be valid UTF-8 while ClickHouse strings are arbitrary
 byte sequences, so writing a value that is not valid UTF-8 throws an exception; with
