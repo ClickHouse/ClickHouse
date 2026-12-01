@@ -11,6 +11,12 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
+#include <Common/Concepts.h>
+
+#include <algorithm>
+#include <array>
+#include <ranges>
+
 namespace DB
 {
 
@@ -52,19 +58,48 @@ QueryTreeNodePtr cloneForComparison(const QueryTreeNodePtr & node)
     return result;
 }
 
-/// The value of the condition, if it is a constant number.
+/// The value of the condition, if it is a constant integer.
 std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
 {
     const auto * constant_node = node->as<ConstantNode>();
     if (!constant_node)
         return {};
 
-    const auto & value = constant_node->getValue();
-    if (value.getType() == Field::Types::Int64)
-        return value.safeGet<Int64>() != 0;
-    if (value.getType() == Field::Types::UInt64)
-        return value.safeGet<UInt64>() != 0;
-    return {};
+    return Field::dispatch(
+        []<typename T>(const T & value) -> std::optional<bool>
+        {
+            if constexpr (is_any_of<T, Int64, UInt64>)
+                return value != 0;
+            else
+                return {};
+        },
+        constant_node->getValue());
+}
+
+/// The arguments of `multiIf` that stay: a false condition drops its branch, and a true condition makes its branch the last one.
+std::vector<size_t> getKeptArguments(const QueryTreeNodes & arguments)
+{
+    std::vector<size_t> kept;
+    size_t else_index = arguments.size() - 1;
+    for (const size_t i : std::views::iota(0uz, else_index) | std::views::stride(2))
+    {
+        const auto condition = tryGetConstantCondition(arguments[i]);
+        if (!condition)
+            kept.append_range(std::array{i, i + 1});
+        else if (*condition)
+        {
+            else_index = i + 1;
+            break;
+        }
+    }
+    kept.push_back(else_index);
+    return kept;
+}
+
+/// Aggregate functions and `arrayJoin` decide the number of rows.
+bool decidesRowCount(const QueryTreeNodePtr & node)
+{
+    return !isQueryOrUnionNode(node) && (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"));
 }
 
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
@@ -99,60 +134,33 @@ public:
         if (arguments.size() < 3 || arguments.size() % 2 == 0)
             return;
 
-        /// A false condition drops its branch, and a true condition makes its branch the last one.
-        std::vector<bool> is_kept(arguments.size());
-        size_t else_index = arguments.size() - 1;
-        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
-        {
-            auto condition = tryGetConstantCondition(arguments[i]);
-            if (!condition)
-            {
-                is_kept[i] = true;
-                is_kept[i + 1] = true;
-            }
-            else if (*condition)
-            {
-                else_index = i + 1;
-                break;
-            }
-        }
-        is_kept[else_index] = true;
-
-        const size_t kept_count = std::ranges::count(is_kept, true);
-        if (kept_count == arguments.size())
+        const auto kept = getKeptArguments(arguments);
+        if (kept.size() == arguments.size())
             return;
 
-        /// Aggregate functions and `arrayJoin` decide the number of rows, so an argument with them must not be dropped.
-        for (size_t i = 0; i < arguments.size(); ++i)
-        {
-            if (!is_kept[i] && !isQueryOrUnionNode(arguments[i])
-                && (hasAggregateFunctionNodes(arguments[i]) || hasFunctionNode(arguments[i], "arrayJoin")))
-                return;
-        }
+        /// An argument that decides the number of rows must not be dropped.
+        std::vector<size_t> dropped;
+        std::ranges::set_difference(std::views::iota(0uz, arguments.size()), kept, std::back_inserter(dropped));
+        if (std::ranges::any_of(dropped, decidesRowCount, [&](size_t i) -> const auto & { return arguments[i]; }))
+            return;
 
-        if (kept_count > 1)
+        if (kept.size() > 1)
         {
-            auto argument_columns = function_node->getArgumentColumns();
-            QueryTreeNodes kept_arguments;
-            ColumnsWithTypeAndName kept_columns;
-            for (size_t i = 0; i < arguments.size(); ++i)
+            const auto select = [&]<typename Range>(const Range & range)
             {
-                if (!is_kept[i])
-                    continue;
-                kept_arguments.push_back(arguments[i]);
-                kept_columns.push_back(std::move(argument_columns[i]));
-            }
+                return kept | std::views::transform([&](size_t i) -> const auto & { return range[i]; }) | std::ranges::to<Range>();
+            };
 
-            auto function = FunctionFactory::instance().get("multiIf", getContext())->build(kept_columns);
+            auto function = FunctionFactory::instance().get("multiIf", getContext())->build(select(function_node->getArgumentColumns()));
             if (function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
             {
-                function_node->getArguments().getNodes() = std::move(kept_arguments);
+                function_node->getArguments().getNodes() = select(arguments);
                 function_node->resolveAsFunction(std::move(function));
             }
             return;
         }
 
-        QueryTreeNodePtr argument_node = arguments[else_index];
+        QueryTreeNodePtr argument_node = arguments[kept.front()];
 
         if (node->getResultType()->equals(*argument_node->getResultType()))
         {
