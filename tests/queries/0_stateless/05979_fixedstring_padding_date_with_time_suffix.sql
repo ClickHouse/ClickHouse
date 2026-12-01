@@ -12,7 +12,8 @@ SELECT
     toDateOrNull(toFixedString('2024-03-20 x', 19)),
     toDateOrNull(toFixedString('2024-03-20 01:02:03.12x', 30)),
     toDate32OrNull(toFixedString('2024-03-20 x', 19)),
-    toDateOrZero(toFixedString('2024-03-20 x', 19));
+    toDateOrZero(toFixedString('2024-03-20 x', 19)),
+    toDateOrNull(toFixedString(concat('2024-3-20', char(0), ' 01:02:03'), 20));
 
 SELECT
     toDateOrNull(toFixedString('2024-03-20 01:02:03', 19)),
