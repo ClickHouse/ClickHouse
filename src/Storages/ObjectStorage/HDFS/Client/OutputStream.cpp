@@ -207,9 +207,10 @@ public:
             PacketHeader header;
             header.seqno = -1; /// `DFSPacket.HEART_BEAT_SEQNO`
             const String packet = serializePacket(header, checksum_type, bytes_per_checksum, {});
-            connection->out().write(packet.data(), packet.size());
-            connection->out().next();
-            last_sent = std::chrono::steady_clock::now();
+            /// The thread of the lease renewal sends the heartbeats of all streams, and must not wait for a stalled pipeline.
+            /// A pipeline with a full socket buffer is not idle: its next write or `close` hits the timeout and recovers it.
+            if (connection->trySendWithoutBlocking(packet))
+                last_sent = std::chrono::steady_clock::now();
         }
         catch (...)
         {
