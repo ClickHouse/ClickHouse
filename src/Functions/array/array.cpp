@@ -5,7 +5,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -356,82 +355,43 @@ private:
         auto & out_nested = out_array->getData();
         out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
 
-        static constexpr size_t max_average_bytes_to_gather = 128;
-        size_t source_elements = 0;
-        size_t source_bytes = 0;
+        /// When only one argument has elements, the nested column of the result consists of all its elements in order.
+        const ColumnArray * only_array_with_elements = nullptr;
+        size_t arrays_with_elements = 0;
         for (const auto * array : arrays)
         {
-            source_elements += array->getData().size();
-            source_bytes += array->getData().byteSize();
+            if (!array->getData().empty())
+            {
+                ++arrays_with_elements;
+                only_array_with_elements = array;
+            }
         }
-        const size_t result_arrays = input_rows_count * arrays.size();
-        /// `byteSize` may not count all the data of other values of a variable size (an aggregate function state is in an arena).
-        const bool bytes_are_known = out_nested.valuesHaveFixedSize() || typeid_cast<const ColumnString *>(&out_nested);
-        if (source_elements == 0 || !bytes_are_known
-            || std::max(source_bytes, source_elements * sizeof(UInt64)) > result_arrays * max_average_bytes_to_gather)
+
+        if (arrays_with_elements == 1 && out_nested.empty())
         {
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 for (const auto * array : arrays)
                 {
                     const auto & offsets = array->getOffsets();
-                    const size_t offset = offsets[ssize_t(i) - 1];
-                    const size_t size = offsets[i] - offset;
-                    out_nested.insertRangeFrom(array->getData(), offset, size);
-                    out_offsets.push_back(out_offsets.back() + size);
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offsets[ssize_t(i) - 1]);
                 }
             }
+            out_array->getDataPtr() = only_array_with_elements->getDataPtr();
             return true;
         }
 
-        /// The elements are gathered from the only argument that has them, or from all of them concatenated.
-        size_t arrays_with_elements = 0;
-        const IColumn * source = nullptr;
-        for (const auto * array : arrays)
-        {
-            if (!array->getData().empty())
-            {
-                ++arrays_with_elements;
-                source = &array->getData();
-            }
-        }
-
-        MutableColumnPtr concatenated;
-        VectorWithMemoryTracking<size_t> starts(arrays.size());
-        if (arrays_with_elements > 1)
-        {
-            concatenated = out_nested.cloneEmpty();
-            concatenated->reserve(source_elements);
-            for (size_t k = 0; k < arrays.size(); ++k)
-            {
-                starts[k] = concatenated->size();
-                concatenated->insertRangeFrom(arrays[k]->getData(), 0, arrays[k]->getData().size());
-            }
-            source = concatenated.get();
-        }
-
-        auto indexes = ColumnUInt64::create(source_elements);
-        UInt64 * out = indexes->getData().data();
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            for (size_t k = 0; k < arrays.size(); ++k)
+            for (const auto * array : arrays)
             {
-                const auto & offsets = arrays[k]->getOffsets();
+                const auto & offsets = array->getOffsets();
                 const size_t offset = offsets[ssize_t(i) - 1];
                 const size_t size = offsets[i] - offset;
-                for (size_t j = 0; j < size; ++j)
-                    out[j] = starts[k] + offset + j;
-                out += size;
+                out_nested.insertRangeFrom(array->getData(), offset, size);
                 out_offsets.push_back(out_offsets.back() + size);
             }
         }
-
-        auto gathered = source->index(*indexes, 0);
-        concatenated.reset();
-        if (out_nested.empty())
-            out_array->getDataPtr() = std::move(gathered);
-        else
-            out_nested.insertRangeFrom(*gathered, 0, source_elements);
         return true;
     }
 
