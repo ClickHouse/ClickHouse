@@ -1060,7 +1060,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    if (args.mode <= LoadingStrictnessLevel::CREATE)
+                    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
@@ -1212,7 +1212,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index granularity must be a positive integer{}", verbose_help_message);
         ++arg_num;
 
-        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
 
@@ -1229,7 +1229,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         MergeTreeData::checkStoredExpressions(metadata, args.getLocalContext());
 
     DataTypes data_types = metadata.partition_key.data_types;
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
+    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition
+        && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
     {
         for (size_t i = 0; i < data_types.size(); ++i)
             if (isFloat(data_types[i]))
@@ -1237,7 +1238,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     "Floating point partition key is not supported: {}", metadata.partition_key.column_names[i]);
     }
 
-    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE)
+    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE && !is_stored_definition)
     {
         /// Now let's handle the merge tree family. Note we only handle in the mode of CREATE due to backward compatibility.
         /// Otherwise, it would fail to start in the case of existing projections with special mergetree.

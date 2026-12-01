@@ -11,3 +11,11 @@ rmv_old
 rmv_saf	
 2
 
+float	2
+proj	2
+codec	2
+stat	2
+rmv_codec	
+rmv_float	
+rmv_proj	
+rmv_stat	

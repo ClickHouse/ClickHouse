@@ -714,7 +714,7 @@ namespace
 void checkSubcolumnCodecsAreEnabled(const ContextPtr & context, LoadingStrictnessLevel mode, bool is_restore_from_backup)
 {
     if (mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup && !context->getParentTable()
-        && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
+        && !context->isRecoveryFromStoredMetadata() && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 }
 
@@ -726,7 +726,8 @@ void applyCodecDeclarations(
     LoadingStrictnessLevel mode,
     bool is_restore_from_backup)
 {
-    const bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode;
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is.
+    const bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode || context->isRecoveryFromStoredMetadata();
     const CodecValidationSettings codec_validation_settings
         = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
 
@@ -848,7 +849,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
     }
 
-    bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode;
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is:
+    /// its codecs and statistics were accepted when it was created.
+    bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode || context_->isRecoveryFromStoredMetadata();
     CodecValidationSettings codec_validation_settings = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context_->getSettingsRef());
 
     ColumnsDescription res;

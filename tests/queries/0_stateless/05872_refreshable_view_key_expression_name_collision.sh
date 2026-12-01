@@ -67,6 +67,33 @@ $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_ttl; SYSTEM WAIT VIEW rmv_ttl;"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM tgt_ttl"
 $CLICKHOUSE_CLIENT -q "SELECT exception FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rmv_ttl'"
 
+# Checks of a fresh definition elsewhere in `MergeTree` and in the column list, each of which a stored target can
+# fail: a floating-point partition key, a projection of a `ReplacingMergeTree` (`deduplicate_merge_projection_mode`),
+# a suspicious codec combination and statistics under `allow_statistics = 0` in the view's query.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE IF EXISTS src_fv;
+    CREATE TABLE src_fv (x Float32, k UInt64, v UInt64) ENGINE = MergeTree ORDER BY v;
+    INSERT INTO src_fv VALUES (1.5, 1, 7), (2.5, 2, 8);
+"
+for name in float proj codec stat; do
+    declare "uuid_$name=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")"
+done
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_float UUID '$uuid_float' (x Float32, v UInt64) ENGINE = MergeTree PARTITION BY x ORDER BY v"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_proj UUID '$uuid_proj' (k UInt64, v UInt64, PROJECTION p (SELECT k, v ORDER BY v)) ENGINE = ReplacingMergeTree ORDER BY k"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_codec UUID '$uuid_codec' (v UInt64 CODEC(ZSTD(1), LZ4)) ENGINE = MergeTree ORDER BY v"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_stat UUID '$uuid_stat' (v UInt64 STATISTICS(tdigest)) ENGINE = MergeTree ORDER BY v"
+$CLICKHOUSE_CLIENT -q "
+    CREATE MATERIALIZED VIEW rmv_float REFRESH EVERY 1 YEAR TO tgt_float EMPTY AS SELECT x, v FROM src_fv;
+    CREATE MATERIALIZED VIEW rmv_proj REFRESH EVERY 1 YEAR TO tgt_proj EMPTY AS SELECT k, v FROM src_fv;
+    CREATE MATERIALIZED VIEW rmv_codec REFRESH EVERY 1 YEAR TO tgt_codec EMPTY AS SELECT v FROM src_fv;
+    CREATE MATERIALIZED VIEW rmv_stat REFRESH EVERY 1 YEAR TO tgt_stat EMPTY AS SELECT v FROM src_fv SETTINGS allow_statistics = 0;
+"
+for name in float proj codec stat; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_$name; SYSTEM WAIT VIEW rmv_$name;"
+    $CLICKHOUSE_CLIENT -q "SELECT '$name', count() FROM tgt_$name"
+done
+$CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_float', 'rmv_proj', 'rmv_codec', 'rmv_stat') ORDER BY view"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -76,6 +103,15 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_old;
     DROP TABLE rmv_ttl;
     DROP TABLE tgt_ttl;
+    DROP TABLE rmv_float;
+    DROP TABLE tgt_float;
+    DROP TABLE rmv_proj;
+    DROP TABLE tgt_proj;
+    DROP TABLE rmv_codec;
+    DROP TABLE tgt_codec;
+    DROP TABLE rmv_stat;
+    DROP TABLE tgt_stat;
+    DROP TABLE src_fv;
     DROP TABLE src;
     DROP TABLE src_kv;
 "
