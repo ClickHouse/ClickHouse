@@ -215,7 +215,7 @@ public:
         const size_t old_size = cache.size();
         const size_t entry_size_in_bytes = weight_function(*mapped);
 
-        /// The metrics have to follow the cache also if the insert below throws after entries were removed.
+        /// Update the metrics even if there was an exception.
         SCOPE_EXIT({
             /// Both operands have to be cast: with an unsigned right-hand side the subtraction happens
             /// in `size_t` and only the conversion of the wrapped result back to `Int64` makes a shrinking
@@ -243,8 +243,8 @@ public:
 
         if (sufficient_space_in_cache() && sufficient_space_in_cache_for_user())
         {
-            /// Insert or replace key. An existing entry is removed explicitly instead of overwriting its value: the key of the new entry
-            /// compares equal to the key of the existing entry but it carries different data, e.g. another expiry time.
+            /// Remove existing entries instead of overwriting its value: the new/old entry keys compare equal
+            /// but the entry keys could carry different data.
             if (auto it = cache.find(key); it != cache.end())
                 eraseEntry(it);
 
@@ -280,9 +280,7 @@ private:
 
     /// Additionally index the entries sorted by their expiry time (`Key::expires_at`).
     /// This allows to find stale entries faster than iterating `cache`.
-    ///
-    /// The index refers to the keys in `cache` but `cache` does not refer to the index. The index entry of a cache entry is found
-    /// by its expiry time and the address of its key.
+    /// A multi-map because multiple expiry index entries can theoretically expire at the same time.
     using ExpiresAt = std::remove_const_t<decltype(Key::expires_at)>;
     using ExpiryIndex = MultiMapWithMemoryTracking<ExpiresAt, const Key *>;
     ExpiryIndex expiry_index;
@@ -310,7 +308,6 @@ private:
         return cache.erase(it);
     }
 
-    /// Multiple entries can expire at the same time, find the one which refers to the given key.
     void eraseFromExpiryIndex(const Key & key)
     {
         auto [begin, end] = expiry_index.equal_range(key.expires_at);
