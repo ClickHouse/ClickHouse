@@ -11,6 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 user_name="${CLICKHOUSE_DATABASE}_test_user_05961"
 no_grant_user_name="${CLICKHOUSE_DATABASE}_test_user_05961_no_grant"
+unmatched_user_name="${CLICKHOUSE_DATABASE}_test_user_05961_unmatched"
 macros_policy="${CLICKHOUSE_DATABASE}_policy_05961_macros"
 server_settings_policy="${CLICKHOUSE_DATABASE}_policy_05961_server_settings"
 merge_tree_settings_policy="${CLICKHOUSE_DATABASE}_policy_05961_merge_tree_settings"
@@ -21,7 +22,7 @@ function cleanup()
     DROP ROW POLICY IF EXISTS $macros_policy ON system.macros;
     DROP ROW POLICY IF EXISTS $server_settings_policy ON system.server_settings;
     DROP ROW POLICY IF EXISTS $merge_tree_settings_policy ON system.merge_tree_settings;
-    DROP USER IF EXISTS $user_name, $no_grant_user_name;
+    DROP USER IF EXISTS $user_name, $no_grant_user_name, $unmatched_user_name;
     "
 }
 
@@ -31,12 +32,13 @@ cleanup
 $CLICKHOUSE_CLIENT -q "
 CREATE USER $user_name IDENTIFIED WITH plaintext_password BY 'password';
 CREATE USER $no_grant_user_name IDENTIFIED WITH plaintext_password BY 'password';
-GRANT SELECT(macro, substitution) ON system.macros TO $user_name;
-GRANT SELECT(name, value) ON system.server_settings TO $user_name;
-GRANT SELECT(name, value) ON system.merge_tree_settings TO $user_name;
+CREATE USER $unmatched_user_name IDENTIFIED WITH plaintext_password BY 'password';
+GRANT SELECT(macro, substitution) ON system.macros TO $user_name, $unmatched_user_name;
+GRANT SELECT(name, value) ON system.server_settings TO $user_name, $unmatched_user_name;
+GRANT SELECT(name, value) ON system.merge_tree_settings TO $user_name, $unmatched_user_name;
 "
 
-# Prints which check rejected the query: the grant or the row policy.
+# Prints which check rejected the query: the grant, the row policy, or no policy for the user on a table with policies.
 function run_as()
 {
     local output
@@ -45,6 +47,8 @@ function run_as()
         echo "ACCESS_DENIED: not enough privileges"
     elif echo "$output" | grep -q "because a row policy is applied on table"; then
         echo "ACCESS_DENIED: row policy"
+    elif echo "$output" | grep -q "has row policies, but none of them are for the current user"; then
+        echo "ACCESS_DENIED: unmatched row policy"
     else
         echo "$output"
     fi
@@ -97,3 +101,13 @@ check_values "grant, row policy USING 1" "$user_name"
 # Without the grant, the grant check rejects the query first.
 set_policies "0" "0" "0"
 check_denied "no grant, row policy USING 0" "$no_grant_user_name"
+
+# With `throw_on_unmatched_row_policies` (enabled in the test config), a user to whom none of the policies on the table
+# apply cannot read the table, and so cannot use the functions either.
+echo "--- grant, row policies only for other users"
+run_as "$unmatched_user_name" "SELECT count() FROM system.macros"
+run_as "$unmatched_user_name" "SELECT getMacro('test')"
+run_as "$unmatched_user_name" "SELECT count() FROM system.server_settings"
+run_as "$unmatched_user_name" "SELECT getServerSetting('max_connections')"
+run_as "$unmatched_user_name" "SELECT count() FROM system.merge_tree_settings"
+run_as "$unmatched_user_name" "SELECT getMergeTreeSetting('index_granularity')"

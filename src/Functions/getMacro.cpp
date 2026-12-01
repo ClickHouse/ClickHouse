@@ -100,7 +100,7 @@ Macros are defined in the [`<macros>`](/reference/settings/server-settings/setti
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
 Requires the `SELECT` privilege on `system.macros`, just like reading that table.
-Requires either no row policy on `system.macros` or one that is always true (such as `USING 1`), otherwise an `ACCESS_DENIED` error is returned.
+Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMacro(name)";
     FunctionDocumentation::Arguments arguments = {

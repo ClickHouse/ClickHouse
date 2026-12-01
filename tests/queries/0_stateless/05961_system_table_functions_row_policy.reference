@@ -28,3 +28,10 @@ ACCESS_DENIED: not enough privileges
 ACCESS_DENIED: not enough privileges
 ACCESS_DENIED: not enough privileges
 ACCESS_DENIED: not enough privileges
+--- grant, row policies only for other users
+ACCESS_DENIED: unmatched row policy
+ACCESS_DENIED: unmatched row policy
+ACCESS_DENIED: unmatched row policy
+ACCESS_DENIED: unmatched row policy
+ACCESS_DENIED: unmatched row policy
+ACCESS_DENIED: unmatched row policy

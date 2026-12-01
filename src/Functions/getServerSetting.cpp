@@ -123,7 +123,7 @@ REGISTER_FUNCTION(GetServerSetting)
 Returns the currently set value, given a server setting name.
 
 Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
-Requires either no row policy on `system.server_settings` or one that is always true (such as `USING 1`), otherwise an `ACCESS_DENIED` error is returned.
+Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     )";
     FunctionDocumentation::Syntax syntax = "getServerSetting(setting_name')";
     FunctionDocumentation::Arguments arguments = {
