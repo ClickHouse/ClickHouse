@@ -59,7 +59,8 @@ std::map<String, Int64> limitReadRoundBounds(
 
     for (const auto & partition : changed_partitions)
     {
-        const Int64 from = state.getPartitionCursor(partition.partition_id).block_number;
+        const auto cursor = state.getPartitionCursor(partition.partition_id);
+        const Int64 from = cursor.block_number;
         Int64 & bound = safe_block_numbers.at(partition.partition_id);
 
         if (budget_exhausted)
@@ -74,8 +75,17 @@ std::map<String, Int64> limitReadRoundBounds(
             if (part->info.max_block < from || part->info.min_block > safe_block_number)
                 continue;
 
-            const auto rows = static_cast<double>(part->rows_count);
-            const auto bytes = static_cast<double>(part->getBytesUncompressedOnDisk());
+            auto rows = static_cast<double>(part->rows_count);
+            auto bytes = static_cast<double>(part->getBytesUncompressedOnDisk());
+
+            /// An unmerged part read up to `block_offset`: count only the rest. A partially read merged part is counted in full.
+            const auto & info = part->info;
+            if (cursor.block_offset >= 0 && rows > 0 && info.min_block == from && info.max_block == from && info.level == 0 && info.mutation == 0)
+            {
+                const double unread_rows = std::max(0.0, rows - static_cast<double>(cursor.block_offset) - 1);
+                bytes *= unread_rows / rows;
+                rows = unread_rows;
+            }
 
             /// Read at least one part per round.
             if (any_part_taken && (rows > rows_budget || bytes > bytes_budget))
@@ -87,7 +97,7 @@ std::map<String, Int64> limitReadRoundBounds(
 
             rows_budget -= rows;
             bytes_budget -= bytes;
-            any_part_taken = true;
+            any_part_taken |= rows > 0;
         }
     }
 
