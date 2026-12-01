@@ -17,16 +17,11 @@ struct PlanWalk;
 /// (`5_UInt8`) and that name propagates into every expression above it, so a column is identified
 /// by its position in the step's input header instead.
 ///
-/// A step's hash also covers its children and the plans it owns, so the root's hash is the plan's.
-///
 /// Not stable across releases: a release that changes what the optimizer does changes the plans,
 /// and their hashes with them.
 ///
 /// Must run after the plan is optimized and before its pipeline is built, since building the
 /// pipeline moves the `ActionsDAG` out of every expression step.
-///
-/// Only the child plans the steps have already built are hashed, so that hashing a plan does not
-/// change the work the query does (see `IQueryPlanStep::getBuiltChildPlans`).
 UInt64 hashQueryPlanShape(const PlanWalk & walk);
 
 /// `hash` as the fixed-width hex string the plan document carries it as. A JSON number cannot carry
