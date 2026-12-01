@@ -7,6 +7,7 @@ from collections import defaultdict, deque
 
 from ..mangle import _get_artifact_to_providing_job_map, _get_workflows
 from ..settings import Settings
+from ..utils import Shell
 from ..workflow import Workflow
 
 
@@ -1066,8 +1067,43 @@ def _make_local_patcher():
     return _patch
 
 
+def _disable_imds():
+    """Cache what jobs read from the metadata endpoint, then disable it."""
+    import urllib.request
+
+    base = "http://169.254.169.254/latest/meta-data/"
+
+    def get(path):
+        try:
+            return urllib.request.urlopen(base + path, timeout=2).read().decode()
+        except Exception:
+            return ""
+
+    instance_id = get("instance-id")
+    if not instance_id:
+        return
+    for key, path in (
+        ("INSTANCE_ID", "instance-id"),
+        ("INSTANCE_TYPE", "instance-type"),
+        ("INSTANCE_LIFE_CYCLE", "instance-life-cycle"),
+    ):
+        os.environ.setdefault(key, get(path))
+    role = get("iam/security-credentials/").strip()
+    if role and "AWS_ACCESS_KEY_ID" not in os.environ:
+        creds = json.loads(get(f"iam/security-credentials/{role}"))
+        os.environ["AWS_ACCESS_KEY_ID"] = creds["AccessKeyId"]
+        os.environ["AWS_SECRET_ACCESS_KEY"] = creds["SecretAccessKey"]
+        os.environ["AWS_SESSION_TOKEN"] = creds["Token"]
+    os.environ.setdefault("AWS_DEFAULT_REGION", get("placement/region"))
+    Shell.check(
+        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled",
+        strict=True,
+    )
+
+
 def run(event_file=None, args=None):
     """CLI entry-point (``praktika orchestrate workflow [event.json]``)."""
+    _disable_imds()
     _apply_settings_overrides(getattr(args, "settings", None))
     if event_file:
         with open(event_file) as f:
