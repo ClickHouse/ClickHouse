@@ -279,6 +279,10 @@ private:
         bool use_delimiter = true; /// List with the '/' delimiter to discover (and prune) sub-directories.
                                    /// Kept true even for keyspace-split slices, so a mixed prefix that
                                    /// only looked flat on its first page is never scanned recursively.
+        bool is_continuation = false; /// The rest of a hierarchical parent after one of its pages (see
+                                   /// `continuation_token`). It resumes by the token, or after the last
+                                   /// entry of that page (`start_after`) if the parent itself started after
+                                   /// a key. Unlike a fresh range, it does not probe a recursive listing.
         std::string continuation_token; /// Resumes a hierarchical parent whose pages of common prefixes are
                                    /// walked as separate ranges (so a directory with more immediate
                                    /// sub-directories than fit in one page does not buffer one child range

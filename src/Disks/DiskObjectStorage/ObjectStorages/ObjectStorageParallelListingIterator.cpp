@@ -283,7 +283,7 @@ void ObjectStorageParallelListingIterator::trimToBudgetLocked(
         /// re-lists the parent strictly after the last kept child: the storage then re-discovers the unkept
         /// siblings of this page and, past them, the parent's later pages — so the resume also subsumes the
         /// continuation-token range, which is dropped.
-        const size_t first_child = follow_up.front().continuation_token.empty() ? 0 : 1;
+        const size_t first_child = follow_up.front().is_continuation ? 1 : 0;
         chassert(follow_up.size() > first_child);
 
         std::vector<ListRange> kept;
@@ -772,6 +772,17 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
     std::string continuation_token = range.continuation_token;
     std::string last_key = range.start_after;
     bool first = continuation_token.empty();
+    /// A range that starts after a key goes on after the last entry it has listed (with `StartAfter` again),
+    /// not by the continuation tokens of its pages. The `StartAfter` of its first request often names no key
+    /// (a boundary of a keyspace split, a common prefix, the successor of one), and a storage may answer
+    /// such a request with a wrong continuation token: MinIO skipped one key that way
+    /// (https://github.com/minio/minio/issues/21463), which would silently lose a file. The last entry of a
+    /// page is a key that exists or a common prefix that the page ended with, and no token is followed.
+    const bool resumes_by_key = allow_start_after && !range.start_after.empty() && !range.resume_by_relisting;
+    /// The entry that the next request of such a range starts after, and whether it is a common prefix: a
+    /// storage that takes `StartAfter` for a plain key filter returns that common prefix again.
+    std::string resume_after = range.start_after;
+    bool resume_after_is_prefix = range.skip_prefixes_not_after;
     /// Whether a flat keyspace split may still be attempted. We attempt it at most once per range:
     /// once we decide a flat range cannot be usefully split, we paginate it serially without probing
     /// again on every page (which would otherwise issue one wasted probe request per page).
@@ -784,7 +795,7 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
     /// qualify (its storage has no `StartAfter`), and neither does a marker-only range (which lists one
     /// page only). The recursive listing relies on the order of the keys to stop at `range.end`.
     bool may_list_recursively = allow_recursive_listing && listing_is_ordered && range.use_delimiter && first && !range.marker_only
-        && !range.resume_by_relisting;
+        && !range.resume_by_relisting && !range.is_continuation;
     /// How many more pages of this range are listed as the serial listing lists them; see
     /// `start_as_serial_listing` in the constructor comment. Only the fresh root range has any: its
     /// continuation carries a token, and the ranges derived from it do not carry the flag.
@@ -819,6 +830,10 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
                 /// Every key of the page is an object of this range, as in any recursive page.
                 may_list_recursively = false;
             }
+            else if (resumes_by_key && continuation_token.empty())
+            {
+                result = list_level(range.prefix, delimiter, resume_after, /* continuation_token */ {});
+            }
             else
             {
                 result = list_level(range.prefix, delimiter, send_start_after ? range.start_after : std::string{}, continuation_token);
@@ -834,6 +849,21 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
                 {
                     result = std::move(*recursive_page);
                     delimiter.clear();
+                }
+            }
+
+            /// The last entry of the page among its objects and common prefixes: a range that resumes by key
+            /// goes on after it. Taken now, because the loops below move the entries out of the page.
+            std::string page_last_entry;
+            bool page_last_entry_is_prefix = false;
+            if (resumes_by_key)
+            {
+                if (!result.objects.empty())
+                    page_last_entry = result.objects.back()->getPath();
+                if (!result.common_prefixes.empty() && result.common_prefixes.back() > page_last_entry)
+                {
+                    page_last_entry = result.common_prefixes.back();
+                    page_last_entry_is_prefix = true;
                 }
             }
 
@@ -853,12 +883,14 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
                     reached_end = true;
                     break;
                 }
-                /// On a budget-trim resume, `start_after` is itself a common prefix whose subtree was kept
-                /// as its own range. Real S3 already omits `CommonPrefixes` not greater than `StartAfter`
-                /// (this filter is then a no-op), but an S3-compatible storage treating `StartAfter` as a
-                /// plain key filter re-emits the equal group (its keys are all greater than it), and it must
-                /// be skipped to not list that subtree twice.
-                if (range.skip_prefixes_not_after && common_prefix <= range.start_after)
+                /// On a resume after a common prefix (a budget-trim resume, a range after the serial pages,
+                /// or a page of a range that resumes by key and ended with a common prefix), `StartAfter` is
+                /// a common prefix whose subtree is covered already. Real S3 already omits `CommonPrefixes`
+                /// not greater than `StartAfter` (this filter is then a no-op), but an S3-compatible storage
+                /// treating `StartAfter` as a plain key filter re-emits the equal group (its keys are all
+                /// greater than it), and it must be skipped to not list that subtree twice.
+                if (resumes_by_key ? (resume_after_is_prefix && common_prefix <= resume_after)
+                                   : (range.skip_prefixes_not_after && common_prefix <= range.start_after))
                     continue;
                 if (should_descend(common_prefix))
                 {
@@ -948,6 +980,15 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
             else if (!reached_end && result.is_truncated)
             {
                 continuation_token = result.next_continuation_token;
+                /// A range that resumes by key goes on after the last entry of the page. The token is kept
+                /// only for a page that gives no entry to go on from: an empty one, or one with nothing but
+                /// the common prefix that the request started after, returned again.
+                if (resumes_by_key && page_last_entry > resume_after)
+                {
+                    resume_after = std::move(page_last_entry);
+                    resume_after_is_prefix = page_last_entry_is_prefix;
+                    continuation_token.clear();
+                }
                 if (had_common_prefixes)
                 {
                     /// Do not paginate a hierarchical parent in place: that would append one child range per
@@ -960,6 +1001,12 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
                     /// siblings; the frontier then holds at most one page of siblings per active parent.
                     ListRange continuation = range;
                     continuation.continuation_token = continuation_token;
+                    if (resumes_by_key && continuation_token.empty())
+                    {
+                        continuation.start_after = resume_after;
+                        continuation.skip_prefixes_not_after = resume_after_is_prefix;
+                    }
+                    continuation.is_continuation = true;
                     follow_up.insert(follow_up.begin(), std::move(continuation));
                 }
                 else if (!may_split)

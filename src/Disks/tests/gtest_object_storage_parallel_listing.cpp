@@ -94,6 +94,11 @@ struct FakeS3
     /// `reject_start_after`, as on those endpoints.
     bool unordered = false;
 
+    /// MinIO had a defect (https://github.com/minio/minio/issues/21463): the continuation token of a page
+    /// that was requested with a `StartAfter` naming no existing key skipped the entry that follows the
+    /// page. With this set, the fake does the same, so a listing that follows such a token loses a key.
+    bool token_after_missing_start_after_skips_entry = false;
+
     /// Optional `ObjectMetadata` payload attached to every listed object. Real S3 listings buffer an
     /// `etag` per object and a `_tags` scan fills `metadata.tags`, so tests of the buffered-object byte
     /// accounting need objects whose metadata dwarfs the path.
@@ -126,6 +131,28 @@ struct FakeS3
         if (unordered)
             return listUnordered(prefix, delimiter, token);
 
+        auto res = listOrdered(prefix, delimiter, start_after, token, page_size, nullptr);
+        if (token_after_missing_start_after_skips_entry && res.is_truncated && token.empty() && !start_after.empty()
+            && !std::binary_search(keys.begin(), keys.end(), start_after))
+        {
+            /// The token of a page that is one entry longer.
+            std::string token_of_longer_page;
+            listOrdered(prefix, delimiter, start_after, token, page_size + 1, &token_of_longer_page);
+            res.next_continuation_token = token_of_longer_page;
+        }
+        return res;
+    }
+
+    /// One page of at most `limit` entries. `last_entry_token`, if set, gets the token that continues the
+    /// listing after the last entry of the page, whether the page is truncated or not.
+    ObjectStorageListResult listOrdered(
+        const std::string & prefix,
+        const std::string & delimiter,
+        const std::string & start_after,
+        const std::string & token,
+        size_t limit,
+        std::string * last_entry_token) const
+    {
         /// The continuation token is opaque in real `ListObjectsV2`, so its meaning cannot be recovered
         /// from the marker text: a real object key can itself end with the delimiter (a directory-marker
         /// object like `root/dir/`). The fake therefore encodes the kind in the token it mints below —
@@ -179,10 +206,12 @@ struct FakeS3
                         continue; /// real S3: `CommonPrefixes` must be greater than `StartAfter`
                     if (cp == last_group)
                         continue;
-                    if (count >= page_size)
+                    if (count >= limit)
                     {
                         res.is_truncated = true;
                         res.next_continuation_token = last_token;
+                        if (last_entry_token)
+                            *last_entry_token = last_token;
                         return res;
                     }
                     res.common_prefixes.push_back(cp);
@@ -193,10 +222,12 @@ struct FakeS3
                 }
             }
 
-            if (count >= page_size)
+            if (count >= limit)
             {
                 res.is_truncated = true;
                 res.next_continuation_token = last_token;
+                if (last_entry_token)
+                    *last_entry_token = last_token;
                 return res;
             }
             std::optional<ObjectMetadata> metadata;
@@ -210,6 +241,8 @@ struct FakeS3
             last_token = "O:" + key;
             ++count;
         }
+        if (last_entry_token)
+            *last_entry_token = last_token;
         return res;
     }
 
@@ -2573,6 +2606,107 @@ TEST(ObjectStorageParallelListing, WalkAfterSerialPagesKeepsPruning)
     EXPECT_EQ(listed, expected);
     /// The two serial pages, the rest of the root, and `root/e/`.
     EXPECT_EQ(s3.requests.load(), 4u);
+}
+
+TEST(ObjectStorageParallelListing, TokenAfterStartAfterThatNamesNoKeyIsNotFollowed)
+{
+    /// A storage that gives a wrong continuation token in answer to a `StartAfter` that names no key (see
+    /// `token_after_missing_start_after_skips_entry`). The ranges of the walk start after such keys all the
+    /// time: a boundary of a keyspace split, a common prefix, the successor of one. They go on after the
+    /// last entry of every page instead of following the token, so no key is lost.
+
+    /// The fake does lose a key for a client that follows the token.
+    {
+        FakeS3 s3;
+        s3.token_after_missing_start_after_skips_entry = true;
+        s3.page_size = 2;
+        for (const auto * name : {"a", "b", "c", "d", "e"})
+            s3.add(fmt::format("root/{}", name));
+        s3.finalize();
+        auto first_page = s3.list("root/", "", "root/0", "");
+        ASSERT_TRUE(first_page.is_truncated);
+        auto second_page = s3.list("root/", "", "", first_page.next_continuation_token);
+        ASSERT_FALSE(second_page.objects.empty());
+        EXPECT_EQ(second_page.objects.front()->relative_path, "root/d");
+    }
+
+    /// A dense "directory" followed by sparse siblings: the serial pages end inside the dense one, and the
+    /// range that resumes the root after it probes the recursive listing after the successor of its prefix,
+    /// `root/aaa0`, which names no key.
+    auto fill_dense_then_sparse = [](FakeS3 & s3)
+    {
+        s3.page_size = 8;
+        for (size_t f = 0; f < 17; ++f)
+            s3.add(fmt::format("root/aaa/data{:04}.csv", f));
+        for (size_t d = 0; d < 17; ++d)
+            s3.add(fmt::format("root/aaa{:04}/data.csv", d));
+    };
+    /// A flat "directory" with uniformly distributed names: it is keyspace-split at boundaries that name
+    /// no key, and every slice takes several pages.
+    auto fill_flat = [](FakeS3 & s3)
+    {
+        s3.page_size = 8;
+        for (size_t f = 0; f < 3000; ++f)
+            s3.add("root/" + hexName(f) + ".csv");
+    };
+    /// A level of many "directories": its pages end with common prefixes, which name no key either.
+    auto fill_wide = [](FakeS3 & s3)
+    {
+        s3.page_size = 8;
+        for (size_t d = 0; d < 300; ++d)
+            for (size_t f = 0; f < 20; ++f)
+                s3.add(fmt::format("root/d{:03}/{:02}.csv", d, f));
+    };
+
+    for (const auto & fill : std::vector<std::function<void(FakeS3 &)>>{fill_dense_then_sparse, fill_flat, fill_wide})
+    {
+        for (const bool start_after_excludes_common_prefixes : {true, false})
+        {
+            FakeS3 s3;
+            s3.token_after_missing_start_after_skips_entry = true;
+            s3.start_after_excludes_common_prefixes = start_after_excludes_common_prefixes;
+            fill(s3);
+            s3.finalize();
+            const auto expected = expectedUnder(s3, "root/");
+
+            for (const bool start_as_serial_listing : {true, false})
+            {
+                for (size_t threads : {1, 4, 16})
+                {
+                    auto listed = SerialStartListing{.threads = threads, .start_as_serial_listing = start_as_serial_listing}.list(s3);
+                    /// Sorting keeps duplicates, so this also checks that every key is listed exactly once.
+                    std::sort(listed.begin(), listed.end());
+                    EXPECT_EQ(listed, expected)
+                        << "keys=" << expected.size() << " threads=" << threads << " serial_start=" << start_as_serial_listing
+                        << " strict=" << start_after_excludes_common_prefixes;
+                }
+            }
+        }
+    }
+
+    /// The same over the tree with names that sort around '/', for every small page size. Except for pages
+    /// of one entry on a storage that returns the common prefix that a request starts after again: such a
+    /// page holds nothing but that common prefix, so there is no entry to go on after, and the token has
+    /// to be followed. (MinIO does not return it again.)
+    for (const bool start_after_excludes_common_prefixes : {true, false})
+    {
+        FakeS3 s3;
+        s3.token_after_missing_start_after_skips_entry = true;
+        s3.start_after_excludes_common_prefixes = start_after_excludes_common_prefixes;
+        fillTreeWithNamesAroundSlash(s3);
+        const auto expected = expectedUnder(s3, "root/");
+        for (size_t page_size = start_after_excludes_common_prefixes ? 1 : 2; page_size <= 40; ++page_size)
+        {
+            s3.page_size = page_size;
+            for (size_t threads : {1, 16})
+            {
+                auto listed = SerialStartListing{.threads = threads}.list(s3);
+                std::sort(listed.begin(), listed.end());
+                EXPECT_EQ(listed, expected)
+                    << "page_size=" << page_size << " threads=" << threads << " strict=" << start_after_excludes_common_prefixes;
+            }
+        }
+    }
 }
 
 TEST(ObjectStorageParallelListing, SerialStartIsNotUsedWhereRecursiveListingIsNot)
