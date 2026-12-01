@@ -3290,27 +3290,19 @@ def test_committing_select_background_yields(started_cluster):
     node.query(f"DROP TABLE {bg}_dst")
 
 
-def test_committing_select_loopback_remote_waits_for_release(started_cluster):
+def test_committing_select_loopback_remote_same_queue(started_cluster):
     """
-    A committing SELECT over an unbucketed ordered queue with a filter, read
-    both locally and through a loopback `remote` (its secondary query). The
-    loopback branch shares the initial query's locks: its commit waits for
-    the local branch to commit and release the queue, then proceeds with what
-    is left, so no row is read twice and the queue is consumed.
-    A materialized view is attached so a background reader exists (a viewless
-    ordered queue is never consumed in the background). Files a and b are
-    uploaded before the table is created, so the background's first (and, with
-    polling parked for an hour, only) S3 listing sees them and commits them
-    (their rows are persisted to the view, the files end Processed and the
-    processed pointer moves to b); the test waits for that first wave to
-    settle. Files c and d are uploaded afterwards, so the query is the only
-    reader that can claim them: the local branch reads them and the loopback
-    branch, after waiting for the release, finds nothing left to read. File
-    contents are sequential (exactly 5 even rows per file of 10), so the
-    expected count is exactly the 10 even rows of c and d.
+    A committing SELECT over an unbucketed ordered queue, read both locally and through a
+    loopback `remote` (its secondary query). The loopback branch shares the initial query's
+    lock group and commit: the branches' claims serialize file access, so every file is
+    read exactly once and the query consumes the whole queue in a single commit.
+    The queue is created with polling parked for an hour, so the background lists and
+    consumes nothing while the test runs and the test is fully deterministic: the query's
+    answer is the sum of all the files (a file read by both branches would double it), the
+    queue ends up empty and every file is Processed.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
-    table_name = f"test_loopback_remote_wait_{generate_random_string()}"
+    table_name = f"test_loopback_remote_{generate_random_string()}"
     files_path = f"{table_name}_data"
     row_num = 10
 
@@ -3320,9 +3312,12 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
         ) + "\n"
         put_s3_file_content(started_cluster, f"{files_path}/test_{i}.csv", values.encode())
 
-    for i in range(2):
+    for i in range(4):
         put_file(i)
 
+    # Park the polling from creation: the background's first pass parks for the whole timeout
+    # and never lists the files. (An MV-attached queue would reject a committing SELECT by an
+    # engine check, so no view is attached.)
     create_table(
         started_cluster,
         node,
@@ -3335,52 +3330,29 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
             "enable_hash_ring_filtering": 0,
             "s3queue_polling_min_timeout_ms": 3600000,
             "s3queue_polling_max_timeout_ms": 3600000,
+            "s3queue_polling_backoff_ms": 3600000,
         },
     )
-    # Attach a view so a background reader exists; a viewless ordered queue is never consumed in
-    # the background, which is what lets the first wave below happen.
-    create_mv(node, table_name, f"{table_name}_dst")
-
-    # Wait for the background's first pass to settle: the files end Processed (their rows are in
-    # the view) and the processed pointer moves to test_1.
-    entries, processing = 0, 0
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        entries, processing = (
-            int(x) for x in node.query(
-                f"SELECT count(), countIf(status = 'Processing') FROM system.s3queue_metadata_cache "
-                f"WHERE zookeeper_path ilike '%{table_name}%'"
-            ).split()
-        )
-        if entries == 2 and processing == 0:
-            break
-        time.sleep(0.2)
-    # Both first-wave files are done (Processed, pointer at test_1); with polling parked for an
-    # hour the background cannot claim anything else, so the query below claims every new file.
-    assert processing == 0 and entries == 2, f"the first wave did not settle (entries={entries})"
-
-    for i in range(2, 4):
-        put_file(i)
 
     remote = f"remote('127.0.0.1', 'default', '{table_name}')"
-    # The filter matches exactly half of the rows of every file (5 of 10), so only c and d, which
-    # the query claims, contribute: the even rows of c and d are 10 in total.
+    # Every file has 10 rows, so the whole queue is 40 rows; a file read by both branches
+    # would double the answer.
     answer = node.query(
         f"SELECT count() FROM (SELECT * FROM {table_name} UNION ALL SELECT * FROM {remote}) "
-        "WHERE column1 % 2 = 0 SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
+        "SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
         timeout=120,
     )
-    assert 10 == int(answer), answer
+    assert 40 == int(answer), answer
+    # The queue is fully consumed: a second (committing) select over it reads nothing.
     assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
-    # Every file of the queue is consumed (the first wave processed a and b, the query c and d):
-    # no row can be read again.
+    # Every file is Processed and none is left pending.
     assert 4 == int(node.query(
         f"SELECT countIf(status = 'Processed') FROM system.s3queue_metadata_cache "
         f"WHERE zookeeper_path ilike '%{table_name}%'"
     ))
-    # The first wave's rows (a and b, 10 in total) were persisted to the view.
-    assert 10 == int(node.query(f"SELECT count() FROM {table_name}_dst"))
+    assert 0 == int(node.query(
+        f"SELECT countIf(status != 'Processed') FROM system.s3queue_metadata_cache "
+        f"WHERE zookeeper_path ilike '%{table_name}%'"
+    ))
 
-    node.query(f"DROP TABLE {table_name}_mv")
-    node.query(f"DROP TABLE {table_name}_dst")
     node.query(f"DROP TABLE {table_name} SYNC")
