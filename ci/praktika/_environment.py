@@ -11,7 +11,7 @@ from .utils import MetaClasses, Shell, T, Utils
 
 
 def _instance_data():
-    """Return (id, type, life cycle) of the EC2 host; the ImdsDisabler Lambda disables its metadata endpoint."""
+    """Return (id, type, life cycle) of the EC2 host and disable its metadata endpoint through the Lambda."""
     dmi = "/sys/devices/virtual/dmi/id/"
     try:
         instance_id = open(dmi + "board_asset_tag").read().strip()
@@ -24,11 +24,24 @@ def _instance_data():
     if cache.exists():
         return instance_id, instance_type, cache.read_text()
     life_cycle = Shell.get_output(
-        f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text"
+        f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text",
+        strict=True,
     ).replace("None", "on-demand")
-    if life_cycle:
-        Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
-        cache.write_text(life_cycle)
+    if Settings.DISABLE_IMDS_LAMBDA_NAME:
+        import boto3
+
+        for line in Shell.get_output(
+            "aws configure export-credentials --format env", strict=True
+        ).splitlines():
+            key, _, value = line.removeprefix("export ").partition("=")
+            os.environ[key] = value
+        response = boto3.client("lambda", region_name=Settings.AWS_REGION or None).invoke(
+            FunctionName=Settings.DISABLE_IMDS_LAMBDA_NAME,
+            Payload=json.dumps({"instance_id": instance_id}),
+        )
+        assert "FunctionError" not in response, response["Payload"].read()
+    Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
+    cache.write_text(life_cycle)
     return instance_id, instance_type, life_cycle
 
 

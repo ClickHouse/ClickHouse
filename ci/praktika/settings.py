@@ -208,6 +208,8 @@ class _Settings:
     AWS_REGION: str = ""
     AWS_ACCOUNT_ID: str = ""
     AWS_PROFILE: str = ""
+    # Lambda that disables the instance metadata endpoint of the host; empty keeps the endpoint enabled
+    DISABLE_IMDS_LAMBDA_NAME: str = ""
     # S3 path for Slack feed events storage (format: bucket/prefix)
     # Used by EventFeed and FeedSubscription for PR notification subscriptions
     EVENT_FEED_S3_PATH: str = ""
@@ -231,6 +233,7 @@ _USER_DEFINED_SETTINGS = [
     "AWS_REGION",
     "AWS_ACCOUNT_ID",
     "AWS_PROFILE",
+    "DISABLE_IMDS_LAMBDA_NAME",
     "S3_BUCKET_TO_HTTP_ENDPOINT",
     "TEXT_CONTENT_EXTENSIONS",
     "TEMP_DIR",
