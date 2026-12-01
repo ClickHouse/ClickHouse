@@ -38,8 +38,8 @@ SELECT count() = (SELECT uniqExact(a) FROM test_in_order_no_partition) FROM (SEL
 DROP TABLE test_in_order_no_partition;
 
 -- When every LIMIT BY key is a partition key column, each partition is one group: with one partition per stream,
--- a LIMIT BY without keys follows the per-partition merge. With two partitions per stream, and with one more key,
--- the sorted LIMIT BY does.
+-- a LIMIT BY without keys follows the per-partition merge. With two partitions per stream (also when asynchronous
+-- reading requests more streams than the read in order keeps), and with one more key, the sorted LIMIT BY does.
 DROP TABLE IF EXISTS test_partition_column_in_order;
 CREATE TABLE test_partition_column_in_order (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY (a, b) PARTITION BY a;
 SYSTEM STOP MERGES test_partition_column_in_order;
@@ -48,6 +48,7 @@ INSERT INTO test_partition_column_in_order SELECT number % 4, number+1000 FROM n
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%Limit%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
 SELECT (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 0, max_threads = 4)) = (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 4));
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 2) WHERE explain LIKE '%Limit%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 2, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 16) WHERE explain LIKE '%Limit%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b FROM test_partition_column_in_order LIMIT 1 BY a, b SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Limit%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
 SELECT (SELECT count() FROM (SELECT a, b FROM test_partition_column_in_order LIMIT 1 BY a, b SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 0, max_threads = 16)) = (SELECT count() FROM (SELECT a, b FROM test_partition_column_in_order LIMIT 1 BY a, b SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16));
 DROP TABLE test_partition_column_in_order;
