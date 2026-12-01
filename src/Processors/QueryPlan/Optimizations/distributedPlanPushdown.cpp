@@ -1,3 +1,4 @@
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -140,6 +141,12 @@ static void tryEnableDistributedLazyMaterialization(
     ReadFromRemotePlanStep & placeholder,
     const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The coordination waits for the candidates of all shards and needs asynchronous remote reading,
+    /// which is disabled in builds where async tasks cannot be resumed on another thread (AArch64 with MemorySanitizer).
+    /// The ordinary sorting and limit pushdown is used instead.
+    if (!can_resume_async_tasks_on_another_thread)
+        return;
+
     if (!optimization_settings.optimize_distributed_lazy_materialization
         || !optimization_settings.serialize_query_plan
         || !optimization_settings.optimize_lazy_materialization
