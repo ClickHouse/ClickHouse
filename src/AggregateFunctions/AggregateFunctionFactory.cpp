@@ -173,12 +173,13 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
             /// only `NULL`. These functions accept any arguments, so build them from the original arguments, as it is
             /// done when the state type `AggregateFunction(nothingNull, Variant(...), ...)` is parsed, e.g. in the
             /// header received from a remote shard. Otherwise the functions of the same state type differ.
+            /// Construct them directly, as the `Null` combinator does, because they inherit the parameters of the
+            /// original function (e.g. `quantilesArgMax(0.5)`), which their registered creators do not accept.
             const String & nested_name = nested_function->getName();
-            if (nested_name == NameAggregateFunctionNothingNull::name || nested_name == NameAggregateFunctionNothingUInt64::name)
-            {
-                AggregateFunctionProperties nothing_properties;
-                return get(nested_name, action, types_without_low_cardinality, parameters, nothing_properties);
-            }
+            if (nested_name == NameAggregateFunctionNothingUInt64::name)
+                return std::make_shared<AggregateFunctionNothingUInt64>(types_without_low_cardinality, nested_function->getParameters());
+            if (nested_name == NameAggregateFunctionNothingNull::name)
+                return std::make_shared<AggregateFunctionNothingNull>(types_without_low_cardinality, nested_function->getParameters());
 
             return std::make_shared<AggregateFunctionVariantAdapter>(nested_function, types_without_low_cardinality, nested_types, parameters);
         }

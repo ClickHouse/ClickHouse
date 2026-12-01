@@ -13,4 +13,8 @@ SELECT uniq(v, NULL), toTypeName(uniq(v, NULL)), sumIf(v, NULL), avgArgMaxIf(v, 
 SELECT avgArgMax(v, materialize(NULL)), sumOrNullDistinct(v), sumOrNull(v), min(v) IGNORE NULLS FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing);
 SELECT finalizeAggregation(s) FROM (SELECT avgArgMaxState(v, NULL) AS s FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing));
 
+-- Parameterized functions keep their parameters in the placeholder.
+SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quantileArgMax(0.5)(v, materialize(NULL)) FROM t_variant_nothing;
+SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quantileArgMax(0.5)(v, materialize(NULL)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing);
+
 DROP TABLE t_variant_nothing;
