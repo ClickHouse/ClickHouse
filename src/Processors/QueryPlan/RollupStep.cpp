@@ -126,6 +126,10 @@ void RollupStep::serialize(Serialization & ctx) const
         flags |= 2;
     if (use_nulls)
         flags |= 4;
+    /// Old peers ignore the new bit and would not honor the suppression flag in a
+    /// deserialized plan; ClickHouse is a rolling release, so that window is fine.
+    if (params.empty_result_for_aggregation_by_empty_set)
+        flags |= 8;
     writeIntBinary(flags, ctx.out);
 
     writeVarUInt(params.keys.size(), ctx.out);
@@ -156,6 +160,7 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     const bool final = bool(flags & 1);
     const bool overflow_row = bool(flags & 2);
     const bool use_nulls = bool(flags & 4);
+    const bool empty_result_for_aggregation_by_empty_set = bool(flags & 8);
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
@@ -185,6 +190,7 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
+    params.empty_result_for_aggregation_by_empty_set = empty_result_for_aggregation_by_empty_set;
 
     return std::make_unique<RollupStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
 }

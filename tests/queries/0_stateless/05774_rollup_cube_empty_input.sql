@@ -40,3 +40,33 @@ SELECT c0, grouping(c0), count() FROM t_empty_rollup GROUP BY CUBE(c0) ORDER BY 
 
 DROP TABLE t_empty_rollup;
 DROP TABLE t_empty_rollup_nonull;
+
+-- Regression: in-order aggregation produces a zero-row chunk, the grand-total row
+-- must still be emitted (k takes its default 0).
+DROP TABLE IF EXISTS t_in_order;
+CREATE TABLE t_in_order (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_in_order VALUES (1, 1);
+SELECT k, grouping(k), count() FROM t_in_order WHERE v > 10 GROUP BY ROLLUP(k) SETTINGS optimize_aggregation_in_order = 1;
+DROP TABLE t_in_order;
+
+-- Regression: enum keys must read back the smallest member, not value 0.
+DROP TABLE IF EXISTS t_rollup_enum;
+CREATE TABLE t_rollup_enum (k Enum8('a' = 1)) ENGINE = Memory;
+SELECT k, count() FROM t_rollup_enum GROUP BY ROLLUP(k);
+DROP TABLE t_rollup_enum;
+
+-- Regression: serialized distributed plans must honor empty_result_for_aggregation_by_empty_set.
+DROP TABLE IF EXISTS t_dist_empty;
+CREATE TABLE t_dist_empty (k UInt64) ENGINE = MergeTree ORDER BY k;
+SELECT k, count() FROM t_dist_empty GROUP BY CUBE(k)
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_empty_set = 1;
+DROP TABLE t_dist_empty;
+
+-- Regression: constant-only grouping keys honor the constant-keys suppression setting.
+SELECT count() FROM
+(
+    SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant')
+    SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+);

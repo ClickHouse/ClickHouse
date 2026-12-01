@@ -23,7 +23,6 @@ Chunk CubeTransform::generate()
     if (!consumed_chunks.empty())
     {
         mergeConsumed();
-        saw_input = true;
 
         auto num_rows = current_chunk.getNumRows();
         mask = (static_cast<UInt64>(1) << keys.size()) - 1;
@@ -38,7 +37,12 @@ Chunk CubeTransform::generate()
 
     auto gen_chunk = std::move(current_chunk);
 
-    if (mask)
+    const bool all_keys_const = std::all_of(keys.begin(), keys.end(), [&](size_t key)
+    {
+        return isColumnConst(*intermediate_header.getByPosition(key).column);
+    });
+
+    if (mask && !gen_chunk.empty())
     {
         --mask;
 
@@ -55,7 +59,8 @@ Chunk CubeTransform::generate()
     }
 
     else if (gen_chunk.empty() && !saw_input && !keys.empty() && !generated_grand_total
-             && !params->params.empty_result_for_aggregation_by_empty_set)
+             && !params->params.empty_result_for_aggregation_by_empty_set
+             && !all_keys_const)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS` with an empty set still reports the grand-total row (the Aggregator
