@@ -1,5 +1,10 @@
 #include <Interpreters/HashJoin/FindKeys.h>
 
+namespace DB::ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace DB::JoinProbe
 {
 
