@@ -204,7 +204,8 @@ enum class SystemQueryTargetType : uint8_t
         }
         else if (!database && ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
         {
-            parseDatabaseAndTableAsAST(pos, expected, res->database, res->table);
+            if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+                return false;
         }
         else if (ParserKeyword{Keyword::ZKPATH}.ignore(pos, expected))
         {
@@ -818,8 +819,12 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         {
             ParserLiteral tag_parser;
             ASTPtr ast;
-            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected) && tag_parser.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected))
+            {
+                if (!tag_parser.parse(pos, ast, expected))
+                    return false;
                 res->query_result_cache_tag = std::make_optional<String>(ast->as<ASTLiteral>()->value.safeGet<String>());
+            }
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
             break;
@@ -846,11 +851,20 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             if (path_parser.parse(pos, ast, expected))
             {
                 res->filesystem_cache_name = ast->as<ASTLiteral>()->value.safeGet<String>();
-                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected) && ParserIdentifier().parse(pos, ast, expected))
+                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected))
                 {
+                    /// An empty cache name means "all caches", which would silently ignore `KEY` and `OFFSET`.
+                    if (res->filesystem_cache_name.empty())
+                        return false;
+                    if (!ParserIdentifier().parse(pos, ast, expected))
+                        return false;
                     res->key_to_drop = ast->as<ASTIdentifier>()->name();
-                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected) && ParserLiteral().parse(pos, ast, expected))
+                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected))
+                    {
+                        if (!ParserLiteral().parse(pos, ast, expected))
+                            return false;
                         res->offset_to_drop = ast->as<ASTLiteral>()->value.safeGet<UInt64>();
+                    }
                 }
             }
             if (!parseQueryWithOnCluster(res, pos, expected))
@@ -943,8 +957,10 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             else
                 return false;
 
-            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected) && ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected))
             {
+                if (!ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+                    return false;
                 ast->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
                 res->backup_source = ast;
                 res->children.push_back(res->backup_source);
@@ -1447,7 +1463,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 Introduced in: v21.6.0
 
-Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. Parts removed from the storage are not detected. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
+Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. The parts removed from the storage are removed from the table. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name

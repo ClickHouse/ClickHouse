@@ -198,19 +198,19 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 
 ## Catalogs {#catalogs}
 
-The [`DataLakeCatalog`](/reference/engines/database-engines/datalake) database engine connects to Iceberg catalogs. Writes through a catalog require `allow_insert_into_iceberg = 1` in addition to the setting that enables the catalog type.
+The [`DataLakeCatalog`](/reference/engines/database-engines/datalake) database engine connects to Iceberg catalogs. These catalogs are enabled by default, except Hive Metastore, which is experimental (`enable_database_hms_catalog`). Writes through a catalog require `allow_insert_into_iceberg = 1`.
 
 | Catalog | `catalog_type` | Read | Create, insert, alter, drop | Notes |
 |---|---|:-:|:-:|---|
-| [Iceberg REST](/guides/use-cases/data-warehousing/rest-catalog) | `rest` | ✅ | ✅ | Beta (`allow_database_iceberg`). Works with [Polaris](/guides/use-cases/data-warehousing/polaris-catalog), [Lakekeeper](/guides/use-cases/data-warehousing/lakekeeper-catalog), [Nessie](/guides/use-cases/data-warehousing/nessie-catalog) and other implementations of the REST specification. |
-| [AWS Glue](/guides/use-cases/data-warehousing/glue-catalog) | `glue` | ✅ | ✅ | Beta (`allow_database_glue_catalog`). |
-| [Databricks Unity Catalog](/guides/use-cases/data-warehousing/unity-catalog) | `unity` | ✅ | ✅ | Beta (`allow_database_unity_catalog`). Serves Delta Lake and Iceberg tables. |
-| [Microsoft OneLake](/guides/use-cases/data-warehousing/onelake-catalog) | `onelake` | ✅ | ✅ | Beta (`allow_database_iceberg`). |
-| [BigLake Metastore](/guides/use-cases/data-warehousing/biglake-catalog) | `biglake` | ✅ | ✅ | Beta (`allow_database_iceberg`). |
-| [Snowflake Horizon](/guides/use-cases/data-warehousing/horizon-catalog) | `horizon` | ✅ | ✅ | Beta (`allow_database_iceberg`). Snowflake-managed Iceberg tables. |
-| Amazon S3 Tables | `s3tables` | ✅ | ✅ | Beta (`allow_database_iceberg`). Authenticates with AWS SigV4. |
+| [Iceberg REST](/guides/use-cases/data-warehousing/rest-catalog) | `rest` | ✅ | ✅ | GA. Works with [Polaris](/guides/use-cases/data-warehousing/polaris-catalog), [Lakekeeper](/guides/use-cases/data-warehousing/lakekeeper-catalog), [Nessie](/guides/use-cases/data-warehousing/nessie-catalog) and other implementations of the REST specification. |
+| [AWS Glue](/guides/use-cases/data-warehousing/glue-catalog) | `glue` | ✅ | ✅ | GA. |
+| [Databricks Unity Catalog](/guides/use-cases/data-warehousing/unity-catalog) | `unity` | ✅ | ✅ | GA. Serves Delta Lake and Iceberg tables. |
+| [Microsoft OneLake](/guides/use-cases/data-warehousing/onelake-catalog) | `onelake` | ✅ | ✅ | GA. |
+| [BigLake Metastore](/guides/use-cases/data-warehousing/biglake-catalog) | `biglake` | ✅ | ✅ | GA. |
+| [Snowflake Horizon](/guides/use-cases/data-warehousing/horizon-catalog) | `horizon` | ✅ | ✅ | GA. Snowflake-managed Iceberg tables. |
+| Amazon S3 Tables | `s3tables` | ✅ | ✅ | GA. Authenticates with AWS SigV4. |
 | [SeaweedFS](/guides/use-cases/data-warehousing/seaweedfs-catalog) | `rest` | ✅ | ✅ | S3 Table Buckets through the built-in REST catalog of SeaweedFS. |
-| Delta Sharing | `delta_sharing` | ✅ | ❌ | Beta (`allow_database_iceberg`). Iceberg tables in flat namespaces. |
+| Delta Sharing | `delta_sharing` | ✅ | ❌ | GA. Iceberg tables in flat namespaces. |
 | Hive Metastore | `hive` | ✅ | ❌ | Experimental (`enable_database_hms_catalog`). |
 
 | REST catalog feature | Supported | Notes |
