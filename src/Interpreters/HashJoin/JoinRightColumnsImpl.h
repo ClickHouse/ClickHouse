@@ -896,6 +896,43 @@ struct InactiveSerialLookup
     }
 };
 
+/// Indexed buckets have a different stride from an array of ordinary buckets. Probe the ordinary base of each real
+/// bucket and use the owning map's original global offsets for right-side match flags.
+template <typename Map, typename Bucket>
+struct InactivePartitionedCells
+{
+    using key_type = typename Map::key_type;
+    using value_type = typename Map::value_type;
+    using mapped_type = typename Map::mapped_type;
+
+    const Map & map;
+
+    [[nodiscard]] auto find(const key_type & key) const { return map.findInBase(key); }
+    [[nodiscard]] size_t offsetInternal(typename Map::ConstLookupResult cell) const { return map.offsetInternal(cell); }
+    [[nodiscard]] size_t getBufferSizeInBytes() const { return map.getBufferSizeInCells() * sizeof(typename Map::cell_type); }
+    void prefetch(const key_type & key) const
+    {
+        const size_t hash = map.hash(key);
+        const Bucket & bucket = map.impls[Map::getBucketFromHash(hash)];
+        bucket.prefetchByHash(hash);
+    }
+};
+
+struct InactivePartitionedLookup
+{
+    static constexpr bool retires_rows_in_order = true;
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
+    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    {
+        using enum HashJoin::Type;
+        constexpr auto ordinary = TYPE == two_level_fingerprint_key32 ? two_level_key32 : two_level_key64;
+        using Bucket = typename JoinMapOf<ordinary, Maps>::Impl;
+        const InactivePartitionedCells<JoinMapOf<TYPE, Maps>, Bucket> cells{args.table.mapOf<TYPE, Maps>()};
+        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
+    }
+};
+
 template <typename Handling, bool fast_path>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table)
 {
@@ -913,10 +950,16 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoin
             {
                 if (!table.activeFingerprintBuckets())
                 {
-                    if (key_type == HashJoin::Type::fingerprint_key32 || key_type == HashJoin::Type::scalar_fingerprint_key32)
-                        return &findKeysAndAddMatches<HashJoin::Type::key32, fast_path, Handling, InactiveSerialLookup>;
-                    if (key_type == HashJoin::Type::fingerprint_key64 || key_type == HashJoin::Type::scalar_fingerprint_key64)
-                        return &findKeysAndAddMatches<HashJoin::Type::key64, fast_path, Handling, InactiveSerialLookup>;
+                    using enum HashJoin::Type;
+                    if (key_type == fingerprint_key32 || key_type == scalar_fingerprint_key32)
+                        return &findKeysAndAddMatches<key32, fast_path, Handling, InactiveSerialLookup>;
+                    if (key_type == fingerprint_key64 || key_type == scalar_fingerprint_key64)
+                        return &findKeysAndAddMatches<key64, fast_path, Handling, InactiveSerialLookup>;
+                    /// Only automatic SIMD selection retires individual buckets in a partitioned table.
+                    if (key_type == two_level_fingerprint_key32)
+                        return &findKeysAndAddMatches<two_level_fingerprint_key32, fast_path, Handling, InactivePartitionedLookup>;
+                    if (key_type == two_level_fingerprint_key64)
+                        return &findKeysAndAddMatches<two_level_fingerprint_key64, fast_path, Handling, InactivePartitionedLookup>;
                 }
                 return &findKeysAndAddMatches<HashJoin::shared_fingerprint_probe, fast_path, Handling, FingerprintLookup>;
             }

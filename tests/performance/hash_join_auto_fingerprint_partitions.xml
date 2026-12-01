@@ -1,0 +1,43 @@
+<test>
+    <settings>
+        <join_algorithm>hash</join_algorithm>
+        <hash_join_layout>parallel</hash_join_layout>
+        <max_threads>1</max_threads>
+        <max_block_size>65536</max_block_size>
+        <preferred_block_size_bytes>0</preferred_block_size_bytes>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <query_plan_optimize_join_order_limit>1</query_plan_optimize_join_order_limit>
+        <query_plan_optimize_join_order_randomize>0</query_plan_optimize_join_order_randomize>
+        <query_plan_convert_join_to_in>0</query_plan_convert_join_to_in>
+        <query_plan_join_shard_by_pk_ranges>0</query_plan_join_shard_by_pk_ranges>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <enable_join_fixed_hash_table_conversion>0</enable_join_fixed_hash_table_conversion>
+        <max_bytes_before_external_join>0</max_bytes_before_external_join>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+    <create_query>CREATE TABLE fp_partition_build (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp_partition_keys (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp_partition_probe (repeated UInt64, mixed UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp_partition_build SELECT number, number + 1 FROM numbers(131072)</fill_query>
+    <!-- Constrain four CRC32C bits so the first block probes sixteen buckets. All keys miss. -->
+    <fill_query>
+        INSERT INTO fp_partition_keys WITH number + 1048576 AS k
+        SELECT k FROM numbers(1048576)
+        WHERE arrayAll(mask -> bitCount(bitAnd(k, mask)) % 2 = 0, [0x6386f2c2, 0xc70de584, 0x8e1bcb09, 0x1c379612])
+    </fill_query>
+    <fill_query>INSERT INTO fp_partition_probe SELECT k, k FROM fp_partition_keys ORDER BY k</fill_query>
+    <!-- The repeated stream revisits 128 keys. The mixed stream keeps probes dispersed in eight of the sixteen buckets. -->
+    <fill_query>
+        INSERT INTO fp_partition_probe
+        WITH (SELECT groupArray(k) FROM (SELECT k FROM fp_partition_keys ORDER BY k LIMIT 128)) AS cycle,
+             (SELECT groupArray(k) FROM (SELECT k FROM fp_partition_keys WHERE bitCount(bitAnd(k, 0xb1c37961)) % 2 = 0 ORDER BY k)) AS dispersed,
+             cycle[1 + number % length(cycle)] AS hot
+        SELECT hot, if(bitCount(bitAnd(hot, 0xb1c37961)) % 2, hot, dispersed[1 + number % length(dispersed)])
+        FROM numbers(16777216)
+    </fill_query>
+    <drop_query>DROP TABLE IF EXISTS fp_partition_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fp_partition_keys</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fp_partition_build</drop_query>
+    <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.repeated = b.k</query>
+    <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.mixed = b.k</query>
+</test>
