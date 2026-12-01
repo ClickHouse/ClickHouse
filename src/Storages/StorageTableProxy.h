@@ -312,6 +312,18 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & /*metadata_snapshot*/,
+        ContextPtr context,
+        bool async_insert) override
+    {
+        /// The same metadata as in `write`.
+        auto storage = getNested();
+        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
+        return storage->beginWrite(query, nested_metadata, context, async_insert);
+    }
+
     /// `RENAME` calls this, `checkTableCanBeRenamed` and `storesDataOnDisk` with the database mutex held, while loading
     /// the table holds `nested_mutex` and can take the database mutex (a constraint with a scalar subquery looks up
     /// a table in the same database). So these take only `resolved_nested_mutex`.
