@@ -77,6 +77,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -266,12 +267,14 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
     params.bucket_top_k = 0;
+    params.result_bucket_top_k = 0;
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
     params.top_k.reset();
     /// The in-order pipeline has no two-level conversion to run the bucket-local Top-K in.
     params.bucket_top_k = 0;
+    params.result_bucket_top_k = 0;
 }
 
 bool AggregatingStep::supportsDataflowStatisticsCollection() const
@@ -450,9 +453,6 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     if (!params.enable_adaptive_aggregator)
         return "disabled by the setting";
 
-    if (pipeline.getNumStreams() <= 1 || params.max_threads <= 1)
-        return "the aggregation is single-stream";
-
     if (params.only_merge)
         return "the step only merges";
 
@@ -490,8 +490,8 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     if (skip_merging)
         return "the merge phase is skipped";
 
-    if (params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0)
-        return "two-level aggregation is disabled";
+    if (!final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0)
+        return "two-level aggregation is disabled for a partial aggregation";
 
     /// The verdict of a prior run found the staged streams repeat-dominated (see
     /// `Aggregator::adaptiveStagingVerdict`): freezing cannot pay for this query, so do not engage it again.
@@ -499,11 +499,13 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     /// statistics-driven initialization, exactly as if the feature were off. A run that may not thaw does not
     /// ask: the verdict is the thaw's. A run with the top-K pruning asks for the verdict of its own runs,
     /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
-    /// `setAggregationHashTableCacheKeys`).
+    /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
+    /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
+    /// `AggregationEntry`).
     if (params.stats_collecting_params.isCollectionAndUseEnabled() && params.adaptiveMayThaw())
     {
         const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
-        if (hint && hint->adaptive_staging_repeat_dominated)
+        if (hint && hint->adaptiveStagingRepeatDominated(/*lone_producer=*/pipeline.getNumStreams() == 1))
             return "a prior run measured the staged streams as repeat-dominated";
     }
 
@@ -529,7 +531,12 @@ bool AggregatingStep::canUseRadixUniqExact() const
         return false;
 
     const auto & aggregate = params.aggregates[0];
-    return aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.argument_names.size() == 1
+    const bool has_internal_nulls = std::any_of(
+        aggregate.function->getArgumentTypes().begin(),
+        aggregate.function->getArgumentTypes().end(),
+        [](const auto & type) { return canContainNull(*type) && !type->isNullable(); });
+    return !has_internal_nulls
+        && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.argument_names.size() == 1
         && WhichDataType(aggregate.function->getResultType()).isUInt64();
 }
 
@@ -670,6 +677,7 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
     chassert(final || !params.bucket_top_k);
+    chassert(final || !params.result_bucket_top_k);
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
 
     if (use_uniq_exact_in_order)
@@ -963,8 +971,9 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// step (and to the whole pipeline execution) without any parallelism to gain.
     const size_t streams_after_aggregation = (should_produce_results_in_order_of_bucket_number || params.keys.empty()) ? 1 : max_threads;
 
-    /// If there are several sources, then we perform parallel aggregation
-    if (pipeline.getNumStreams() > 1)
+    /// If there are several sources, then we perform parallel aggregation. A single source takes this branch
+    /// too when the adaptive aggregator engages, because only this branch creates the adaptive session.
+    if (pipeline.getNumStreams() > 1 || use_adaptive_aggregator)
     {
         /// Add resize transform to uniformly distribute data between aggregating streams.
         /// But not if we execute aggregation over partitioned data in which case data streams shouldn't be mixed.
@@ -1064,6 +1073,10 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (params.bucket_top_k_ascending ? " ascending" : " descending")
                      << '\n';
 
+    if (params.result_bucket_top_k)
+        settings.out << prefix << "Bucket top-K by result: " << params.result_bucket_top_k
+                     << (params.result_bucket_top_k_direction == -1 ? " descending" : " ascending") << '\n';
+
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
                      << params.having_prefilter_threshold << '\n';
@@ -1085,6 +1098,13 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         bucket_top_k_map->add("Limit", params.bucket_top_k);
         bucket_top_k_map->add("Ascending", params.bucket_top_k_ascending);
         map.add("Bucket Top-K", std::move(bucket_top_k_map));
+    }
+    if (params.result_bucket_top_k)
+    {
+        auto result_bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        result_bucket_top_k_map->add("Limit", params.result_bucket_top_k);
+        result_bucket_top_k_map->add("Ascending", params.result_bucket_top_k_direction != -1);
+        map.add("Bucket Top-K By Result", std::move(result_bucket_top_k_map));
     }
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
@@ -1372,6 +1392,12 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
         settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index]
             = params.enable_parallel_single_level_merge_by_index;
 
+    /// The same for a name of a later version. A peer that predates it stages every missed row, which changes
+    /// only the speed and the memory of the aggregation.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
+            = params.adaptive_aggregator_combine_arg_min_max;
+
     /// A peer predating the name keeps its own two-level decision: writing an unknown name would make it throw
     /// while reading the step settings (before version 21 the reader threw on an unknown name), which would break every distributed `GROUP BY` of a query that
     /// sets `use_aggregation_memory_tracker` or a `compatibility` below the release that fixes the regression.
@@ -1614,6 +1640,44 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+    const auto & input_header = *ctx.input_headers.front();
+    if (only_merge)
+    {
+        /// The step merges the states only for an aggregate projection, which is never combined with grouping sets
+        /// (see `canUseProjection`), and the per-set aggregation would not see the layout checked below.
+        if (has_grouping_sets)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The merge-only aggregation with grouping sets in a serialized query plan");
+        /// `AggregatingInOrderTransform` addresses the whole input with a mask built for the keys and the states only.
+        checkDeserializedMergeOnlyInput(keys, aggregates, input_header);
+    }
+    else
+    {
+        checkDeserializedAggregateOutputNames(keys, aggregates);
+        checkDeserializedAggregateArguments(aggregates, input_header);
+    }
+
+    /// `AggregatingInOrderTransform` takes the first columns of `group_by_sort_description` as the ones the input
+    /// is sorted by and looks them up among the keys of its output, and `less` compares the key columns at those positions.
+    if (sort_description_for_merging.size() > group_by_sort_description.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The sort description for merging of a deserialized in-order aggregation has {} columns, "
+            "more than the {} columns of the `GROUP BY` sort description",
+            sort_description_for_merging.size(), group_by_sort_description.size());
+    for (size_t i = 0; i < sort_description_for_merging.size(); ++i)
+        if (sort_description_for_merging[i] != group_by_sort_description[i])
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The sort description for merging of a deserialized in-order aggregation is not a prefix of "
+                "the `GROUP BY` sort description: {} at position {} instead of {}",
+                sort_description_for_merging[i].column_name, i, group_by_sort_description[i].column_name);
+    if (!group_by_sort_description.empty())
+    {
+        NameSet key_names(keys.begin(), keys.end());
+        for (const auto & column : group_by_sort_description)
+            if (!key_names.contains(column.column_name))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The `GROUP BY` sort description of a deserialized in-order aggregation refers to {}, which is not a key",
+                    column.column_name);
+    }
 
     UInt64 stats_key = 0;
     if (has_stats_key)
@@ -1703,6 +1767,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
+        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max],
         ctx.version >=DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER
             ? bool(ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker])
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
@@ -1764,7 +1829,10 @@ void AggregatingStep::setFinal(bool new_value)
     /// A partial aggregation has no final conversion to run the bucket-local Top-K in, and the adaptive merge prunes by
     /// the counts that conversion produces.
     if (!final)
+    {
         params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
     updateOutputHeader();
