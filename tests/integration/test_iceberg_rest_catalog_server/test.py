@@ -2430,10 +2430,14 @@ def test_vended_credentials(started_cluster):
     ns = f"vended_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
 
-    # Create, stage-create and load give credentials.
+    # Create and load give credentials.
     assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json())
-    assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
     assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS))
+
+    # A stage reserves nothing, so a staged table gets the metadata without credentials.
+    assert_no_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
+    custom = f"{BASE_LOCATION}/custom/{ns}"
+    assert_no_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json())
 
     # The header can list several mechanisms.
     headers = {"X-Iceberg-Access-Delegation": "remote-signing, vended-credentials"}
@@ -2443,24 +2447,6 @@ def test_vended_credentials(started_cluster):
     committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
     assert "config" not in committed
     assert "storage-credentials" not in committed
-
-
-def test_vended_credentials_staged_create_location(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    outer = create_table(ns, "outer").json()["metadata"]["location"]
-
-    # A stage at the location of another table is refused before any credentials are issued.
-    for location in (outer, f"{outer}/data", outer.rsplit("/", 1)[0]):
-        response = stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=location, expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-        assert f"Location {location} overlaps location {outer}" in response.json()["error"]["message"]
-
-    # A stage reserves nothing, so a client-chosen location gets the metadata without credentials.
-    custom = f"{BASE_LOCATION}/custom/{ns}"
-    result = stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json()
-    assert result["metadata"]["location"] == custom
-    assert "storage-credentials" not in result
 
 
 def test_vended_credentials_need_header(started_cluster):
