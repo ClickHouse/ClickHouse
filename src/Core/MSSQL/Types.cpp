@@ -203,7 +203,7 @@ void TypeInfo::read(ReadBuffer & in)
 
         case TypeId::INT_N:
         {
-            UInt8 byte_size;
+            UInt8 byte_size = 0;
             readBinaryLittleEndian(byte_size, in);
             size = byte_size;
             check_size({1, 2, 4, 8});
@@ -211,7 +211,7 @@ void TypeInfo::read(ReadBuffer & in)
         }
         case TypeId::BIT_N:
         {
-            UInt8 byte_size;
+            UInt8 byte_size = 0;
             readBinaryLittleEndian(byte_size, in);
             size = byte_size;
             check_size({1});
@@ -221,7 +221,7 @@ void TypeInfo::read(ReadBuffer & in)
         case TypeId::MONEY_N:
         case TypeId::DATETIME_N:
         {
-            UInt8 byte_size;
+            UInt8 byte_size = 0;
             readBinaryLittleEndian(byte_size, in);
             size = byte_size;
             check_size({4, 8});
@@ -229,7 +229,7 @@ void TypeInfo::read(ReadBuffer & in)
         }
         case TypeId::GUID:
         {
-            UInt8 byte_size;
+            UInt8 byte_size = 0;
             readBinaryLittleEndian(byte_size, in);
             size = byte_size;
             check_size({16});
@@ -238,7 +238,7 @@ void TypeInfo::read(ReadBuffer & in)
         case TypeId::DECIMAL_N:
         case TypeId::NUMERIC_N:
         {
-            UInt8 byte_size;
+            UInt8 byte_size = 0;
             readBinaryLittleEndian(byte_size, in);
             readBinaryLittleEndian(precision, in);
             readBinaryLittleEndian(scale, in);
@@ -267,7 +267,7 @@ void TypeInfo::read(ReadBuffer & in)
         case TypeId::BIG_VARBINARY:
         case TypeId::BIG_BINARY:
         {
-            UInt16 short_size;
+            UInt16 short_size = 0;
             readBinaryLittleEndian(short_size, in);
             size = short_size;
             break;
@@ -277,7 +277,7 @@ void TypeInfo::read(ReadBuffer & in)
         case TypeId::NVARCHAR:
         case TypeId::NCHAR:
         {
-            UInt16 short_size;
+            UInt16 short_size = 0;
             readBinaryLittleEndian(short_size, in);
             size = short_size;
             read_collation();
@@ -296,18 +296,18 @@ void TypeInfo::read(ReadBuffer & in)
 
         case TypeId::XML:
         {
-            UInt8 schema_present;
+            UInt8 schema_present = 0;
             readBinaryLittleEndian(schema_present, in);
             if (schema_present)
             {
-                UInt8 length;
+                UInt8 length = 0;
                 /// The database and the schema of the XML schema collection.
                 readBinaryLittleEndian(length, in);
                 skipUTF16String(in, length);
                 readBinaryLittleEndian(length, in);
                 skipUTF16String(in, length);
 
-                UInt16 collection_length;
+                UInt16 collection_length = 0;
                 readBinaryLittleEndian(collection_length, in);
                 skipUTF16String(in, collection_length);
             }
@@ -316,19 +316,19 @@ void TypeInfo::read(ReadBuffer & in)
         }
         case TypeId::UDT:
         {
-            UInt16 short_size;
+            UInt16 short_size = 0;
             readBinaryLittleEndian(short_size, in);
             size = PLP_MARKER;
 
             /// The database, the schema and the name of the type.
             for (size_t i = 0; i < 3; ++i)
             {
-                UInt8 length;
+                UInt8 length = 0;
                 readBinaryLittleEndian(length, in);
                 skipUTF16String(in, length);
             }
 
-            UInt16 assembly_name_length;
+            UInt16 assembly_name_length = 0;
             readBinaryLittleEndian(assembly_name_length, in);
             skipUTF16String(in, assembly_name_length);
             break;
@@ -458,17 +458,17 @@ void ColumnInfo::read(ReadBuffer & in)
     /// The legacy large object types carry the name of their table.
     if (type.id == TypeId::TEXT || type.id == TypeId::NTEXT || type.id == TypeId::IMAGE)
     {
-        UInt8 num_parts;
+        UInt8 num_parts = 0;
         readBinaryLittleEndian(num_parts, in);
         for (size_t i = 0; i < num_parts; ++i)
         {
-            UInt16 length;
+            UInt16 length = 0;
             readBinaryLittleEndian(length, in);
             skipUTF16String(in, length);
         }
     }
 
-    UInt8 name_length;
+    UInt8 name_length = 0;
     readBinaryLittleEndian(name_length, in);
     name = readUTF16String(in, name_length);
 }
@@ -716,7 +716,7 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
         }
         case Layout::ByteLength:
         {
-            UInt8 size;
+            UInt8 size = 0;
             readBinaryLittleEndian(size, in);
             if (size == 0)
                 return false;
@@ -733,7 +733,7 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
         }
         case Layout::ShortLength:
         {
-            UInt16 size;
+            UInt16 size = 0;
             readBinaryLittleEndian(size, in);
             if (size == 0xFFFF)
                 return false;
@@ -743,7 +743,7 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
         }
         case Layout::LongLength:
         {
-            UInt8 text_pointer_size;
+            UInt8 text_pointer_size = 0;
             readBinaryLittleEndian(text_pointer_size, in);
             if (text_pointer_size == 0)
                 return false;
@@ -751,7 +751,7 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
             /// The text pointer and the timestamp of the value are of no use.
             in.ignore(static_cast<size_t>(text_pointer_size) + 8);
 
-            UInt32 size;
+            UInt32 size = 0;
             readBinaryLittleEndian(size, in);
             if (size > MAX_VALUE_SIZE)
                 throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
@@ -762,7 +762,7 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
         }
         case Layout::Chunked:
         {
-            UInt64 total_size;
+            UInt64 total_size = 0;
             readBinaryLittleEndian(total_size, in);
             if (total_size == PLP_NULL)
                 return false;
@@ -1019,7 +1019,7 @@ void ValueReader::readChunkedString(ReadBuffer & in, IColumn & column)
 
     while (true)
     {
-        UInt32 chunk_size;
+        UInt32 chunk_size = 0;
         readBinaryLittleEndian(chunk_size, in);
         if (chunk_size == 0)
             break;
@@ -1279,8 +1279,8 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
             const Int64 fraction = value - seconds * scale_multiplier;
 
             /// The date and the second of the day: local in the time zone, or in UTC for a point in time.
-            Int64 days;
-            Int64 seconds_of_day;
+            Int64 days = 0;
+            Int64 seconds_of_day = 0;
             if (kind == Kind::DateTimeOffset || time_zone_is_utc)
             {
                 days = floorDivide(seconds, SECONDS_PER_DAY);
@@ -1349,7 +1349,8 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
         case Kind::Decimal128:
         {
             const Int128 value = assert_cast<const ColumnDecimal<Decimal128> &>(column).getData()[row].value;
-            write_decimal(value < 0, value < 0 ? static_cast<UInt128>(0) - static_cast<UInt128>(value) : static_cast<UInt128>(value));
+            /// The absolute value is taken so that the least value does not overflow.
+            write_decimal(value < 0, value < 0 ? static_cast<UInt128>(-(value + 1)) + 1 : static_cast<UInt128>(value));
             break;
         }
 

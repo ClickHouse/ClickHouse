@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the login to SQL Server needs TLS and the double-byte code pages need ICU, and the build of the fast test has neither OpenSSL nor ICU.
 
 # Reading with the `mssql` table function and the `MSSQL` table engine from a fake SQL Server:
 # the data types, the conditions that are sent to the server, and the answers that a real server never gives.

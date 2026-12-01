@@ -265,6 +265,7 @@ bool isDoubleByteCodePage(UInt32 code_page)
     return code_page == 932 || code_page == 936 || code_page == 949 || code_page == 950;
 }
 
+#if USE_ICU
 /// Whether the byte begins a character of two bytes.
 inline bool isLeadByte(UInt32 code_page, UInt8 byte)
 {
@@ -278,6 +279,7 @@ inline bool isTrailByte(UInt8 byte)
 {
     return byte >= 0x80 || (byte >= 0x40 && byte <= 0x7E);
 }
+#endif
 
 /// Writes a code point of the Basic Multilingual Plane, returns the position after it.
 inline UInt8 * writeBMPCodePoint(UInt32 code_point, UInt8 * dst)

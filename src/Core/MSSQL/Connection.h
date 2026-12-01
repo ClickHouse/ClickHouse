@@ -15,8 +15,10 @@
 
 #include "config.h"
 
+#if USE_SSL
 using SSL = struct ssl_st;
 using BIO = struct bio_st;
+#endif
 
 namespace DB
 {
@@ -204,9 +206,11 @@ private:
     std::unique_ptr<ReadBufferFromPocoSocket> socket_in;
     std::unique_ptr<WriteBufferFromPocoSocket> socket_out;
 
+#if USE_SSL
     SSL * ssl = nullptr;
     BIO * tls_read_bio = nullptr;
     BIO * tls_write_bio = nullptr;
+#endif
     bool encryption_is_on = false;
 
     std::unique_ptr<MessageReadBuffer> in;

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 
 # Inserting with the `mssql` table function and the `MSSQL` table engine into a fake SQL Server,
 # which logs the bulk load that it receives.

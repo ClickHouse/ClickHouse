@@ -211,7 +211,7 @@ private:
     {
         while (size)
         {
-            size_t part;
+            size_t part = 0;
             if (connection.encryption_is_on)
             {
                 part = connection.readEncrypted(to, size);
@@ -963,7 +963,7 @@ Connection::Event Connection::readEvent()
                 return Event::Done;
             }
 
-            UInt8 token;
+            UInt8 token = 0;
             readBinaryLittleEndian(token, *in);
 
             switch (token)
@@ -1002,7 +1002,7 @@ Connection::Event Connection::readEvent()
 
                 case Token::LOGIN_ACK:
                 {
-                    UInt16 size;
+                    UInt16 size = 0;
                     readBinaryLittleEndian(size, *in);
                     in->ignore(size);
                     login_acknowledged = true;
@@ -1013,12 +1013,12 @@ Connection::Event Connection::readEvent()
                 {
                     while (true)
                     {
-                        UInt8 feature;
+                        UInt8 feature = 0;
                         readBinaryLittleEndian(feature, *in);
                         if (feature == FEATURE_TERMINATOR)
                             break;
 
-                        UInt32 size;
+                        UInt32 size = 0;
                         readBinaryLittleEndian(size, *in);
                         in->ignore(size);
                     }
@@ -1030,7 +1030,7 @@ Connection::Event Connection::readEvent()
                 case Token::COLINFO:
                 case Token::SSPI:
                 {
-                    UInt16 size;
+                    UInt16 size = 0;
                     readBinaryLittleEndian(size, *in);
                     in->ignore(size);
                     break;
@@ -1039,7 +1039,7 @@ Connection::Event Connection::readEvent()
                 case Token::SESSION_STATE:
                 case Token::FED_AUTH_INFO:
                 {
-                    UInt32 size;
+                    UInt32 size = 0;
                     readBinaryLittleEndian(size, *in);
                     in->ignore(size);
                     break;
@@ -1066,7 +1066,7 @@ Connection::Event Connection::readEvent()
 
 void Connection::readColumnMetadata()
 {
-    UInt16 count;
+    UInt16 count = 0;
     readBinaryLittleEndian(count, *in);
 
     /// A marker of "no metadata".
@@ -1093,9 +1093,9 @@ void Connection::readColumnMetadata()
 
 void Connection::readDone(UInt8)
 {
-    UInt16 status;
-    UInt16 current_command;
-    UInt64 row_count;
+    UInt16 status = 0;
+    UInt16 current_command = 0;
+    UInt64 row_count = 0;
     readBinaryLittleEndian(status, *in);
     readBinaryLittleEndian(current_command, *in);
     readBinaryLittleEndian(row_count, *in);
@@ -1106,7 +1106,7 @@ void Connection::readDone(UInt8)
 
 void Connection::readServerMessage(bool is_error)
 {
-    UInt16 size;
+    UInt16 size = 0;
     readBinaryLittleEndian(size, *in);
 
     String body;
@@ -1120,11 +1120,11 @@ void Connection::readServerMessage(bool is_error)
     readBinaryLittleEndian(error.state, buf);
     readBinaryLittleEndian(error.severity, buf);
 
-    UInt16 message_length;
+    UInt16 message_length = 0;
     readBinaryLittleEndian(message_length, buf);
     error.message = readUTF16String(buf, message_length);
 
-    UInt8 name_length;
+    UInt8 name_length = 0;
     readBinaryLittleEndian(name_length, buf);
     buf.ignore(static_cast<size_t>(name_length) * 2);
 
@@ -1157,7 +1157,7 @@ void Connection::throwServerError(const ServerError & error) const
 
 void Connection::readEnvironmentChange()
 {
-    UInt16 size;
+    UInt16 size = 0;
     readBinaryLittleEndian(size, *in);
 
     String body;
@@ -1169,14 +1169,14 @@ void Connection::readEnvironmentChange()
 
     ReadBufferFromMemory buf(body.data(), body.size());
 
-    UInt8 type;
+    UInt8 type = 0;
     readBinaryLittleEndian(type, buf);
 
     switch (type)
     {
         case EnvChange::PACKET_SIZE:
         {
-            UInt8 length;
+            UInt8 length = 0;
             readBinaryLittleEndian(length, buf);
             const String value = readUTF16String(buf, length);
 
@@ -1196,7 +1196,7 @@ void Connection::readEnvironmentChange()
         }
         case EnvChange::COLLATION:
         {
-            UInt8 length;
+            UInt8 length = 0;
             readBinaryLittleEndian(length, buf);
             if (length == 5)
             {
@@ -1207,7 +1207,7 @@ void Connection::readEnvironmentChange()
         }
         case EnvChange::BEGIN_TRANSACTION:
         {
-            UInt8 length;
+            UInt8 length = 0;
             readBinaryLittleEndian(length, buf);
             if (length != sizeof(transaction_descriptor))
                 throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
@@ -1222,10 +1222,10 @@ void Connection::readEnvironmentChange()
             break;
         case EnvChange::ROUTING:
         {
-            UInt16 value_size;
-            UInt8 protocol;
-            UInt16 port;
-            UInt16 name_length;
+            UInt16 value_size = 0;
+            UInt8 protocol = 0;
+            UInt16 port = 0;
+            UInt16 name_length = 0;
             readBinaryLittleEndian(value_size, buf);
             readBinaryLittleEndian(protocol, buf);
             readBinaryLittleEndian(port, buf);

@@ -1,5 +1,8 @@
 services:
     mssql1:
+        # Mirror of mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04 (see compose/mirror-images.sh).
+        # Pulled via the dockerhub-proxy cache; mcr.microsoft.com is not behind the proxy and rate-limits CI.
+        # The image exists only for amd64.
         image: clickhouse/mssql-server:2022-CU28-ubuntu-22.04
         restart: always
         environment:
