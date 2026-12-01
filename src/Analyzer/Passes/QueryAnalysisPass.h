@@ -78,8 +78,7 @@ public:
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true,
-        bool keep_root_group_by_keys_as_written_ = false);
+        bool allow_compound_table_identifier_qualification_ = true);
 
     /** Construct query analysis pass for expression or list of expressions analysis.
       * Available expression columns are extracted from table expression.
@@ -111,7 +110,6 @@ private:
     const StoragePtr replaced_storage;
     const bool view_source_in_subqueries = false;
     const bool allow_compound_table_identifier_qualification = true;
-    const bool keep_root_group_by_keys_as_written = false;
 };
 
 }

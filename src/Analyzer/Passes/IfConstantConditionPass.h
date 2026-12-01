@@ -28,9 +28,8 @@ public:
 
 };
 
-/// Whether `IfConstantConditionPass` leaves the expressions of `query_node` unfolded, except in FROM, PREWHERE and WHERE,
-/// because folding them would merge ROLLUP, CUBE or GROUPING SETS keys of different grouping sets, or turn one of these
-/// keys, or a GROUP BY key that `grouping` takes, into a `tuple` call.
-bool ifConstantConditionFoldingChangesGroupingKeys(const QueryNode & query_node, const ContextPtr & context);
+/// Whether `IfConstantConditionPass` leaves the expressions of `query_node` unfolded, because folding them would merge
+/// ROLLUP, CUBE or GROUPING SETS keys of different grouping sets.
+bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, const ContextPtr & context);
 
 }

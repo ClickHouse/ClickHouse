@@ -208,9 +208,6 @@ QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_ty
 /// node is returned unchanged.
 QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node);
 
-/// Replace each `tuple` in a list of GROUP BY keys by its arguments, at every level, as the analysis of GROUP BY does.
-void expandTuplesInList(QueryTreeNodes & key_list);
-
 /// If `node` is `__getScalar('<hash>')` and the query context holds that scalar, returns it as a constant column
 /// of one row, the value `resolveFunction` folds with. Otherwise returns nullptr.
 ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const ContextPtr & context);

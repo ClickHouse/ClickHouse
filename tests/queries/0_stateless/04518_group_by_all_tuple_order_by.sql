@@ -28,4 +28,4 @@ SELECT (c0, sum(c1)) FROM (SELECT number % 3 AS c0, number AS c1 FROM numbers(10
 
 -- Nested tuple with ROLLUP: the inner tuple is unwrapped too, so `c0`, `c1` and `c2` roll up separately.
 SELECT ((c0, c1), c2), count() FROM (SELECT number % 2 AS c0, number % 3 AS c1, number % 4 AS c2 FROM numbers(12)) GROUP BY ALL WITH ROLLUP ORDER BY ALL
-    SETTINGS optimize_injective_functions_in_group_by = 0;
+    SETTINGS optimize_injective_functions_in_group_by = 0, group_by_use_nulls = 0;

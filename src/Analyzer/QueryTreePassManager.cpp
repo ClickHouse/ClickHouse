@@ -289,16 +289,14 @@ void addQueryTreePasses(
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
     bool view_source_in_subqueries,
-    bool allow_compound_table_identifier_qualification,
-    bool keep_root_group_by_keys_as_written)
+    bool allow_compound_table_identifier_qualification)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
         only_analyze,
         positional_arguments_already_resolved,
         std::move(replaced_storage),
         view_source_in_subqueries,
-        allow_compound_table_identifier_qualification,
-        keep_root_group_by_keys_as_written));
+        allow_compound_table_identifier_qualification));
     manager.addPass(std::make_unique<GroupingFunctionsResolvePass>());
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries

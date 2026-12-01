@@ -125,15 +125,26 @@ QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const Storag
     /// `system.one` which has to be replaced with the table expression providing the input columns.
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(source, context);
 
+    /** The Analyzer unwraps a `tuple` at the top level of `GROUP BY` into separate keys, while a
+      * projection stores such a key as a single column named after the whole tuple. Wrap the key into
+      * one more `tuple` so that unwrapping gives back the key the projection stores.
+      */
+    if (query_node.hasGroupBy() && !query_node.isGroupByWithGroupingSets())
+    {
+        for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
+        {
+            const auto * function_node = group_by_key_node->as<FunctionNode>();
+            if (!function_node || function_node->getFunctionName() != "tuple")
+                continue;
+
+            auto wrapped_key_node = std::make_shared<FunctionNode>("tuple");
+            wrapped_key_node->getArguments().getNodes().push_back(group_by_key_node);
+            group_by_key_node = std::move(wrapped_key_node);
+        }
+    }
+
     QueryTreePassManager query_tree_pass_manager(context);
-    addQueryTreePasses(
-        query_tree_pass_manager,
-        /*only_analyze=*/true,
-        /*positional_arguments_already_resolved=*/false,
-        /*replaced_storage=*/nullptr,
-        /*view_source_in_subqueries=*/false,
-        /*allow_compound_table_identifier_qualification=*/true,
-        /*keep_root_group_by_keys_as_written=*/true);
+    addQueryTreePasses(query_tree_pass_manager, /*only_analyze=*/true);
     /// Optimization passes are not applied because some of them are invalid for projections.
     /// Example: 'SELECT min(c0), max(c0), count() GROUP BY -c0' for minmax_count projection can be rewritten to
     /// 'SELECT min(c0), max(c0), count() GROUP BY c0' which is incorrect cause we store a column '-c0' in projection.

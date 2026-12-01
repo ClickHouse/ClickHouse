@@ -126,8 +126,7 @@ public:
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true,
-        bool keep_root_group_by_keys_as_written_ = false);
+        bool allow_compound_table_identifier_qualification_ = true);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -424,10 +423,6 @@ private:
     const bool view_source_in_subqueries;
     /// False for stored SQL: table names in it are read as written.
     const bool allow_compound_table_identifier_qualification;
-    /// A projection part stores its GROUP BY keys as written.
-    const bool keep_root_group_by_keys_as_written;
-    /// The node passed to `resolve`.
-    const IQueryTreeNode * root_node = nullptr;
 
     /// True while resolving a cloned AND/OR expression to infer its real result type and detect
     /// semantic carriers. Scalar subqueries are analyzed without execution, and the regular early
