@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T16:25:18.191Z",
+          "updatedAt": "2026-12-01T16:28:26.829Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T16:25:18.363Z",
+          "updatedAt": "2026-12-01T16:28:26.997Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T16:25:18.518Z",
+          "updatedAt": "2026-12-01T16:28:27.170Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T16:25:18.441Z",
+          "updatedAt": "2026-12-01T16:28:27.082Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T16:25:18.109Z",
+          "updatedAt": "2026-12-01T16:28:26.751Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T16:25:18.281Z",
+          "updatedAt": "2026-12-01T16:28:26.910Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T16:25:17.930Z",
+          "updatedAt": "2026-12-01T16:28:26.587Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T16:25:18.012Z",
+          "updatedAt": "2026-12-01T16:28:26.670Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -69788,47 +69788,47 @@
     },
     {
       "fileId": "9b0a82027e114adff97fb0384a487b661f0fd99382c9ae76b3d5aa0affb7942e",
-      "versionId": "9db1a8b0f3eb39884ffe9604dfb1b3c03228373d9c0bc3de97e4561a19f84ea2",
+      "versionId": "10b2aed4b52a70967b72fc1bc624df4e95e71aa69449be5c39a58af08c0c1f67",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.765Z",
-          "fileName": "fr/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "d96925745804bffcdbbb20d84541d3246125fc2b98bbec1012169ce4fbb58775"
-        },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.796Z",
+          "updatedAt": "2026-12-01T16:28:29.590Z",
           "fileName": "ru/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "4a17b0370534d4cf5ce52b9914cc8068926532d21637d74b1f7b985ce0e43bd3"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.817Z",
-          "fileName": "es/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "a56d31a9d27821fce5da3191f991a6fa223cfeb1b0f9fbcd7818ce68cf6db19b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.825Z",
-          "fileName": "pt-BR/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "e36bc346facac243afbfe5a932ba736a2b457b10196ebe54edf692afcc3c0c3a"
+          "postProcessHash": "cb32cb34715641a0904d0ac4aefd81b607218c7afa5bf1c802af48c81e4aee6f"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.826Z",
+          "updatedAt": "2026-12-01T16:28:29.594Z",
           "fileName": "zh/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "5aa81386893021e526b6e12968b68863312923248fd324940c4b8fcdd83bf5ad"
+          "postProcessHash": "343a28ee6aaea6a04afbc9ccc01e280e6af62cd7e5a9c0d65246c63a0497d8b5"
         },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.827Z",
-          "fileName": "ko/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "6a94ba0d773fd5b8147b20bb33ceaf82a884c1c1aacbac07e2f0e9dcff89f586"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.861Z",
-          "fileName": "ja/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "62a283fb994fc1cc548ee3c1970f768e628dff8a00b7d6eb562cfda6787c915d"
+        "fr": {
+          "updatedAt": "2026-12-01T16:28:29.596Z",
+          "fileName": "fr/resources/develop-contribute/contribute/continuous-integration.mdx",
+          "postProcessHash": "d7da919ccf741d82c11e94fe21a5da15b583cbd4b935a88063ecdd7af748bd78"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.863Z",
+          "updatedAt": "2026-12-01T16:28:29.596Z",
           "fileName": "ar/resources/develop-contribute/contribute/continuous-integration.mdx",
-          "postProcessHash": "c33e2f5fef56acf9158ed4b6fe0d8bf2e9f330f73813590aeea8675dd4f4ad5e"
+          "postProcessHash": "3efcee8af5e8fa41bd3ab9d1faf9f61f4a9c4348d70ef1d29b568a05fc67ba41"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T16:28:29.599Z",
+          "fileName": "es/resources/develop-contribute/contribute/continuous-integration.mdx",
+          "postProcessHash": "16b61ecc4db593d6426d12f2e686500e36b3c2651f5433aafabde47e826a5dfc"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T16:28:29.600Z",
+          "fileName": "ja/resources/develop-contribute/contribute/continuous-integration.mdx",
+          "postProcessHash": "e843ace19a28265987288be3cfab69104c751e0c109bf00499db2b888625ea72"
+        },
+        "ko": {
+          "updatedAt": "2026-12-01T16:28:29.600Z",
+          "fileName": "ko/resources/develop-contribute/contribute/continuous-integration.mdx",
+          "postProcessHash": "e263dcfb89a713df8c4b9c2d92cd803f7fffe20870e7c3f5e5d7996562421ea0"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T16:28:29.601Z",
+          "fileName": "pt-BR/resources/develop-contribute/contribute/continuous-integration.mdx",
+          "postProcessHash": "683b726a4749e4f8b024cb75ef4e37587c62f2bc56928cd037931ecbb54bbbe5"
         }
       },
       "fileName": "resources/develop-contribute/contribute/continuous-integration.mdx"
