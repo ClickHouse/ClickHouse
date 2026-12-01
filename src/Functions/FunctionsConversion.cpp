@@ -4019,21 +4019,23 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         }
         catch (const Exception &)
         {
-            /// 0 is not a value of an Enum without a 0 element, the first element of the Enum is.
-            const auto is_enum_without_zero = [](const IDataType & type)
+            /// 0 is not a value of an Enum without a 0 element, so every value of it is probed instead.
+            ColumnPtr enum_values;
+            auto collect_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
             {
-                if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(&type))
-                    return !enum8->hasValue(0);
-                if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(&type))
-                    return !enum16->hasValue(0);
-                return false;
+                if (!enum_type || enum_type->hasValue(0))
+                    return;
+                auto column = ColumnVector<T>::create();
+                for (const auto & [_, value] : enum_type->getValues())
+                    column->getData().push_back(value);
+                enum_values = std::move(column);
             };
-            if (!anyInTypeTree(*from, is_enum_without_zero))
+            collect_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            collect_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
+            if (!enum_values)
                 throw;
-            auto type_default_col = from->createColumn();
-            from->insertDefaultInto(*type_default_col);
-            column_from = {{type_default_col->getPtr(), from, ""}};
-            wrapper(column_from, to, nullptr, 1);
+            column_from = {{enum_values, from, ""}};
+            wrapper(column_from, to, nullptr, enum_values->size());
         }
         return wrapper;
     }

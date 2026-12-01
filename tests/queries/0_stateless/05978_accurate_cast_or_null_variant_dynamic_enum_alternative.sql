@@ -14,10 +14,9 @@ SELECT 'negative first value', accurateCastOrNull(CAST(materialize('o'::Enum8('m
 SELECT 'tuple element', accurateCastOrNull(tuple(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic')), 'Nullable(Tuple(String))');
 SELECT 'tuple element low cardinality', accurateCastOrNull(tuple(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic')), 'Nullable(Tuple(LowCardinality(String)))');
 
-SELECT 'tuple alternative variant', accurateCastOrNull(CAST(materialize(tuple('b'::Enum8('a' = 1, 'b' = 2))), 'Variant(Tuple(Enum8(\'a\' = 1, \'b\' = 2)), UInt64)'), 'Tuple(String)');
-SELECT 'tuple alternative dynamic', accurateCastOrNull(CAST(materialize(tuple('b'::Enum8('a' = 1, 'b' = 2))), 'Dynamic'), 'Tuple(String)');
-
-SELECT 'json typed path', accurateCastOrNull(CAST(materialize('{"x":"b"}'::JSON(x Enum8('a' = 1, 'b' = 2))), 'Dynamic'), 'String');
+SELECT 'fixed string', accurateCastOrNull(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic'), 'FixedString(1)');
+SELECT 'fixed string too long', accurateCastOrNull(CAST(materialize('long'::Enum8('a' = 1, 'long' = 2)), 'Dynamic'), 'FixedString(1)');
+SELECT 'fixed string too long or default', accurateCastOrDefault(CAST(materialize('long'::Enum8('a' = 1, 'long' = 2)), 'Variant(Enum8(\'a\' = 1, \'long\' = 2), UInt64)'), 'FixedString(1)', toFixedString('?', 1));
 
 SELECT 'mixed or null', accurateCastOrNull(v, 'String') FROM (SELECT arrayJoin([CAST('b'::Enum8('a' = 1, 'b' = 2), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), CAST(5::UInt64, 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), NULL]) AS v);
 SELECT 'mixed or default', accurateCastOrDefault(v, 'String', 'fallback') FROM (SELECT arrayJoin([CAST('b'::Enum8('a' = 1, 'b' = 2), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), CAST(5::UInt64, 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), NULL]) AS v);

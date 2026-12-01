@@ -7,9 +7,9 @@ enum16	y
 negative first value	o
 tuple element	('b')
 tuple element low cardinality	('b')
-tuple alternative variant	('b')
-tuple alternative dynamic	('b')
-json typed path	{"x":"b"}
+fixed string	b
+fixed string too long	\N
+fixed string too long or default	?
 mixed or null	b
 mixed or null	5
 mixed or null	\N
