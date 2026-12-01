@@ -13,14 +13,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLIENT="$CLICKHOUSE_CLIENT --receive_timeout 1 --interactive_delay 1000000000"
 
 echo "SET"
-$CLIENT --query "SET receive_timeout = 60; SELECT sleep(3)"
+$CLIENT --query "SET receive_timeout = 60; SELECT sleep(1.5)"
 
 echo "SETTINGS"
-$CLIENT --query "SELECT sleep(3) SETTINGS receive_timeout = 60"
+$CLIENT --query "SELECT sleep(1.5) SETTINGS receive_timeout = 60"
 
 # The value from the `SETTINGS` clause applies only to its query, then the client waits for 1 second again.
 echo "SETTINGS then default"
-$CLIENT --query "SELECT sleep(3) SETTINGS receive_timeout = 60; SELECT sleep(3)" 2>&1 | grep -o -m1 "Timeout exceeded while receiving data from server"
+$CLIENT --query "SELECT sleep(1.5) SETTINGS receive_timeout = 60; SELECT sleep(2)" 2>&1 | grep -o -m1 "Timeout exceeded while receiving data from server"
 
 # Zero means no limit, as for the socket timeouts.
 echo "zero"
@@ -29,9 +29,9 @@ $CLIENT --query "SET receive_timeout = 0; SELECT sleep(1.5)"
 
 # The fractional part of the timeout is not truncated.
 echo "fractional"
-$CLIENT --query "SELECT sleep(2.4) SETTINGS receive_timeout = 2.9"
+$CLIENT --query "SELECT sleep(1.4) SETTINGS receive_timeout = 1.9"
 
 # A smaller value does not shorten the client's own timeout: it is often meant only for the connections
 # the server opens for the query, e.g. in `remote`.
 echo "smaller"
-$CLICKHOUSE_CLIENT --receive_timeout 60 --interactive_delay 1000000000 --query "SET receive_timeout = 1; SELECT sleep(2)"
+$CLICKHOUSE_CLIENT --receive_timeout 60 --interactive_delay 1000000000 --query "SET receive_timeout = 1; SELECT sleep(1.5)"
