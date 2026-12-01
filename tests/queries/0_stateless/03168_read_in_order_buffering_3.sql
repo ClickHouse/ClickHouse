@@ -5,6 +5,10 @@
 -- `ARRAY JOIN` builds, and the merge is still busy with the other three partitions when the port
 -- finishes.
 
+-- CI may inject `force_primary_key_reverse_order = 1` with `optimize_read_in_reverse_order_final = 0`: `ORDER BY k` is
+-- then a reverse read of the key, which `FINAL` refuses, so nothing is read in order and there is no buffering.
+SET optimize_read_in_reverse_order_final = 1;
+
 DROP TABLE IF EXISTS t_read_in_order_3;
 
 CREATE TABLE t_read_in_order_3 (p UInt8, k UInt32, v UInt32, vals Array(UInt32))
