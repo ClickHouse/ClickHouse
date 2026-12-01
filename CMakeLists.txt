@@ -633,6 +633,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 # Code that the compiler considers unreachable is compiled into a trap instead of nothing, so that reaching it stops the
 # program instead of running into the code that follows, as with https://github.com/llvm/llvm-project/issues/247718.
 # No trap is added after a call to a `noreturn` function.
+# Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
+# (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
+# return, and stopping there is better than continuing with wrong results.
 set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
 set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
 set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
