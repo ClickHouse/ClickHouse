@@ -152,7 +152,8 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     /// allocator exception. Threshold is half of `max_bytes_before_external_join` so that after
     /// the switch the live buffer (already at half) plus the conversion peak still fit under the
     /// configured cap.
-    const auto reaches_threshold = [this](size_t bytes) { return reachesSpillThreshold(bytes, max_bytes_before_external_join); };
+    const auto reaches_threshold
+        = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
     if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold))
         switchToExternalJoin(context);
 

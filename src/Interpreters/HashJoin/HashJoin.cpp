@@ -130,7 +130,7 @@ size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cel
 
     if (!keys || !max_reserve_bytes)
         return keys;
-    return std::min(keys, max_reserve_bytes / (SPILL_THRESHOLD_DIVISOR * max_cells_per_key * cell_size));
+    return std::min(keys, max_reserve_bytes / (JoinGrowthBudget::SPILL_THRESHOLD_DIVISOR * max_cells_per_key * cell_size));
 }
 
 RobinHoodMode robinHoodMode(const TableJoin & table_join)
@@ -493,13 +493,7 @@ HashJoin::HashJoin(
         }
     }
     data->growth_budget.configure(
-        data->total_bytes,
-        data->allocated_size,
-        data->rows_to_join,
-        expected_right_rows,
-        data->tables.front()->cellSize(),
-        NUM_HASH_TABLE_BUCKETS,
-        build_layout.num_slots);
+        data->total_bytes, expected_right_rows, data->tables.front()->cellSize(), NUM_HASH_TABLE_BUCKETS, build_layout.num_slots);
     const size_t keys_to_reserve
         = capReserveAtSpillBudget(size_hint, table_join->maxBytesBeforeExternalJoin(), data->tables.front()->cellSize());
     for (auto & table : data->tables)
@@ -1128,6 +1122,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         stored_columns->block_no = data->stored_columns_index->add(stored_columns);
         data->addBytes(data->allocated_size, data_allocated_bytes);
         data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
+        data->growth_budget.addStoredBlock(rows, data_allocated_bytes);
         build_stream.columns.splice(build_stream.columns.end(), new_block);
         doDebugAsserts();
 
@@ -1249,6 +1244,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 /// rows did take part in the join and must stay counted.
                 if (maps_kind != JoinMapsKind::Set)
                     data->rows_to_join.fetch_sub(rows, std::memory_order_relaxed);
+                data->growth_budget.removeStoredBlock(maps_kind != JoinMapsKind::Set ? rows : 0, data_allocated_bytes);
                 /// Nothing was inserted, so no refs to this block exist; null the index entry so
                 /// that a stale ref trips the chassert in `StoredColumnsIndex::at` in debug builds
                 /// (and dereferences nullptr deterministically in release builds) instead of

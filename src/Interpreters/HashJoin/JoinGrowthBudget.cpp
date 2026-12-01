@@ -5,7 +5,6 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
-#include <algorithm>
 #include <bit>
 
 namespace ProfileEvents
@@ -17,29 +16,41 @@ namespace DB
 {
 
 void JoinGrowthBudget::configure(
-    const std::atomic<size_t> & total_bytes_,
-    const std::atomic<size_t> & stored_bytes_,
-    const std::atomic<size_t> & stored_rows_,
-    size_t expected_rows_,
-    size_t cell_size_,
-    size_t buckets_,
-    size_t num_slots_)
+    const std::atomic<size_t> & total_bytes_, size_t expected_rows_, size_t cell_size_, size_t buckets_, size_t num_slots_)
 {
     total_bytes = &total_bytes_;
-    stored_bytes = &stored_bytes_;
-    stored_rows = &stored_rows_;
     expected_rows = expected_rows_;
     cell_size = cell_size_;
     buckets = buckets_;
     num_slots = num_slots_;
 }
 
+void JoinGrowthBudget::addStoredBlock(size_t rows, size_t bytes)
+{
+    if (!expected_rows)
+        return;
+    std::lock_guard lock(stored_mutex);
+    stored_rows += rows;
+    stored_bytes += bytes;
+}
+
+void JoinGrowthBudget::removeStoredBlock(size_t rows, size_t bytes)
+{
+    if (!expected_rows)
+        return;
+    std::lock_guard lock(stored_mutex);
+    stored_rows -= rows;
+    stored_bytes -= bytes;
+}
+
 size_t JoinGrowthBudget::futureStoredBytes() const
 {
-    const size_t rows = stored_rows->load(std::memory_order_relaxed);
-    if (!expected_rows || !rows || rows >= expected_rows)
+    if (!expected_rows)
         return 0;
-    return stored_bytes->load(std::memory_order_relaxed) / rows * (expected_rows - rows);
+    std::lock_guard lock(stored_mutex);
+    if (!stored_rows || stored_rows >= expected_rows)
+        return 0;
+    return stored_bytes / stored_rows * (expected_rows - stored_rows);
 }
 
 namespace
@@ -59,8 +70,14 @@ size_t JoinGrowthBudget::bucketsToGrowFrom(size_t size_degree) const
 {
     size_t result = 0;
     for (const auto & table : tables)
-        if (table.largest_size_degree.load(std::memory_order_relaxed) >= size_degree)
-            result += buckets - std::min(buckets, table.grown_from_size[size_degree].load(std::memory_order_relaxed));
+    {
+        if (table.largest_size_degree.load(std::memory_order_relaxed) < size_degree)
+            continue;
+        /// A bucket is told to grow from a size at most once: it outgrows the size, and in the Robin Hood mode it never asks.
+        const size_t grown = table.grown_from_size[size_degree].load(std::memory_order_relaxed);
+        chassert(grown <= buckets);
+        result += buckets - grown;
+    }
     return result;
 }
 

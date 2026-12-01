@@ -955,6 +955,14 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_TRUE(robin_hood_sized.isRobinHood());
     ASSERT_FALSE(robin_hood_sized.overflow(600));
 
+    /// 1000 elements need 2048 cells in both modes, so the plain mode is kept without asking.
+    Grower same_size;
+    same_size.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &yes);
+    same_size.set(1000);
+    ASSERT_EQ(yes.asked, 1);
+    ASSERT_EQ(same_size.bufSize(), 2048);
+    ASSERT_FALSE(same_size.isRobinHood());
+
     /// The modes `Always` and `Never` need no budget.
     Grower always;
     always.setRobinHoodMode(RobinHoodMode::Always, nullptr);
