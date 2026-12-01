@@ -3041,12 +3041,20 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
         auto & create_query = query->as<ASTCreateQuery &>();
         table->ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
         if (table->database->isTableExist(create_query.getTable(), context))
+        {
+            if (create_query.if_not_exists)
+            {
+                table->ddl_guard.reset();
+                return false;
+            }
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} was created while its centroids were trained",
                 backQuoteIfNeed(create_query.getDatabase()), backQuoteIfNeed(create_query.getTable()));
+        }
         if (table->clear_caches)
             context->clearCaches();
         table->database->createTable(context, create_query.getTable(), table->storage, query);
         table->published = true;
+        return true;
     };
     auto start_table = [table, query = query_ptr, context = getContext()]
     {

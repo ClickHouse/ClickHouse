@@ -410,7 +410,7 @@ public:
         internal_context->makeQueryContext();
         internal_context->setCurrentQueryId({});
         /// The cluster ids are not the result of the user's query, whose limits must not cut them short or reject them.
-        removeResultLimitsForIvfInternalQuery(internal_context);
+        removeResultSettingsForIvfInternalQuery(internal_context);
         subquery_node->setIsSubquery(false);
         Array cluster_ids;
         {

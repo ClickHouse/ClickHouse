@@ -97,10 +97,11 @@ constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoc
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
-/// Removes the limits on the result of the user's query (max_result_rows, max_result_bytes, limit, offset) from the context of an internal
-/// query whose rows are used by the server rather than returned to the user, e.g. the centroids written by training or the nearest
-/// clusters found for a search. With result_overflow_mode = 'break' the limits would cut such a result short without an error.
-void removeResultLimitsForIvfInternalQuery(ContextMutablePtr context);
+/// Removes the settings which limit or reshape the result of the user's query (max_result_rows, max_result_bytes, limit, offset, and the
+/// query-construction settings select, filter, order, sort, page) from the context of an internal query whose rows are used by the server
+/// rather than returned to the user, e.g. the centroids written by training or the nearest clusters found for a search. They would cut
+/// such a result short or change it without an error.
+void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context);
 
 /// Observes the rows written by a merge of a table organized by IVF with a `target_cluster_size`, and reports the clusters of the new
 /// part which exceed it. The merged rows are sorted by the cluster id, so each cluster of the part arrives as one contiguous run of
@@ -169,10 +170,11 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
 UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context);
 
 /// The pipeline of CREATE TABLE ... ENGINE = ClusteredVectorMergeTree: trains the centroids, then calls `add_table`, which adds the already
-/// built table to its database, and `start_table`, and returns a status row per phase once the table exists. The hidden objects must
-/// exist; they are dropped again unless the table was added (training or adding failed, or the query was cancelled).
+/// built table to its database (and returns false if, with IF NOT EXISTS, another query created the table meanwhile), and `start_table`,
+/// and returns a status row per phase once the table exists. The hidden objects must exist; they are dropped again unless the table was
+/// added (training or adding failed, the table existed, or the query was cancelled).
 QueryPipeline makeIvfCreatePipeline(
-    IvfTraining training, std::function<void()> add_table, std::function<void()> start_table, ContextPtr context);
+    IvfTraining training, std::function<bool()> add_table, std::function<void()> start_table, ContextPtr context);
 
 /// Drops the hidden objects of an IVF table.
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context);

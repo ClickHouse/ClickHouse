@@ -610,7 +610,7 @@ UInt64 executeInternalInsertSelect(
     select_query_context->makeQueryContext();
     select_query_context->setCurrentQueryId({});
     /// The rows go to a table: a part of the centroids must not be written as if training had completed.
-    removeResultLimitsForIvfInternalQuery(select_query_context);
+    removeResultSettingsForIvfInternalQuery(select_query_context);
     auto insert_query_context = Context::createCopy(insert_context);
     insert_query_context->makeQueryContext();
     insert_query_context->setCurrentQueryId({});
@@ -949,7 +949,7 @@ namespace
 class IvfCreateSource final : public ISource
 {
 public:
-    IvfCreateSource(IvfTraining training_, std::function<void()> add_table_, std::function<void()> start_table_, ContextPtr context_)
+    IvfCreateSource(IvfTraining training_, std::function<bool()> add_table_, std::function<void()> start_table_, ContextPtr context_)
         : ISource(std::make_shared<const Block>(getHeader()), /*enable_auto_progress=*/ false)
         , training(std::move(training_))
         , add_table(std::move(add_table_))
@@ -999,25 +999,32 @@ protected:
             training_details += fmt::format(", {} coarse centroids", rows - training.num_clusters);
 
         Stopwatch create_watch;
-        add_table();
-        /// From here on the table owns its hidden objects, even if starting it fails (the table stays, as with any CREATE).
-        added = true;
-        start_table();
+        /// With IF NOT EXISTS, another query may have created the table while the centroids were trained: then this one stops, and
+        /// its own hidden objects are dropped.
+        const bool table_added = add_table();
+        if (table_added)
+        {
+            /// From here on the table owns its hidden objects, even if starting it fails (the table stays, as with any CREATE).
+            added = true;
+            start_table();
+        }
         const Float64 create_seconds = create_watch.elapsedSeconds();
 
         MutableColumns columns = getHeader().cloneEmptyColumns();
         columns[0]->insert("training");
         columns[1]->insert(training_seconds);
         columns[2]->insert(training_details);
-        columns[0]->insert("created");
+        columns[0]->insert(table_added ? "created" : "exists");
         columns[1]->insert(create_seconds);
-        columns[2]->insert(fmt::format("table {} is ready", training.table_id.getFullTableName()));
+        columns[2]->insert(table_added
+            ? fmt::format("table {} is ready", training.table_id.getFullTableName())
+            : fmt::format("table {} was created by another query; this one is discarded", training.table_id.getFullTableName()));
         return Chunk(std::move(columns), 2);
     }
 
 private:
     IvfTraining training;
-    std::function<void()> add_table;
+    std::function<bool()> add_table;
     std::function<void()> start_table;
     ContextPtr context;
     bool done = false;
@@ -1036,7 +1043,7 @@ ASTPtr makeIvfOrganization(const ASTCreateQuery & create)
 }
 
 QueryPipeline makeIvfCreatePipeline(
-    IvfTraining training, std::function<void()> add_table, std::function<void()> start_table, ContextPtr context)
+    IvfTraining training, std::function<bool()> add_table, std::function<void()> start_table, ContextPtr context)
 {
     return QueryPipeline(std::make_shared<IvfCreateSource>(
         std::move(training), std::move(add_table), std::move(start_table), std::move(context)));
@@ -1149,12 +1156,15 @@ void IvfMergeObserver::finish()
         part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
 }
 
-void removeResultLimitsForIvfInternalQuery(ContextMutablePtr context)
+void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
 {
     context->setSetting("max_result_rows", Field(UInt64(0)));
     context->setSetting("max_result_bytes", Field(UInt64(0)));
     context->setSetting("limit", Field(UInt64(0)));
     context->setSetting("offset", Field(UInt64(0)));
+    for (const char * setting : {"select", "filter", "order", "sort"})
+        context->setSetting(setting, Field(String()));
+    context->setSetting("page", Field(Float64(0)));
 }
 
 }

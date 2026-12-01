@@ -1,5 +1,5 @@
 -- Tests that CREATE TABLE of a ClusteredVectorMergeTree table creates the table or leaves nothing behind: limits on the result of the
--- query neither stop it before the table exists nor cut the training short, and when the hidden objects can not all be created (the limit on the number of tables
+-- query (and the settings which reshape it, like filter) neither stop it before the table exists nor cut the training short, and when the hidden objects can not all be created (the limit on the number of tables
 -- of the database), none of them is left.
 
 SET allow_experimental_clustered_vector_merge_tree = 1;
@@ -14,6 +14,14 @@ SETTINGS max_block_size = 1, max_result_rows = 1, max_result_bytes = 1, result_o
 EXISTS TABLE tab;
 INSERT INTO tab (id, vec) VALUES (1, [1, 1]);
 SELECT count() FROM tab;
+
+SELECT 'Query-construction settings';
+CREATE TABLE tab_filter (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id
+SETTINGS filter = '0', select = 'phase', order = 'phase', page = 1 FORMAT Null;
+INSERT INTO tab_filter (id, vec) VALUES (1, [0, 0]), (2, [100, 100]);
+SELECT id FROM tab_filter ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS filter = 'id = 1';
+SELECT id FROM tab_filter ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS select = 'id', order = 'id';
 
 SELECT 'Limit on the number of tables';
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS max_tables = 2;
