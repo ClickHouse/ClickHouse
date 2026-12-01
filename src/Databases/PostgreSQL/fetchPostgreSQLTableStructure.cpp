@@ -29,6 +29,7 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_TABLE;
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -486,12 +487,27 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
 
     if (check_generated)
     {
+        /// Only the fetched columns, other columns of the table may have their own defaults.
+        std::string attnums;
+        for (const auto & column_attrs : table.physical_columns->attributes)
+        {
+            if (!attnums.empty())
+                attnums += ", ";
+            attnums += std::to_string(column_attrs.second.attnum);
+        }
+
         std::string attrdef_query = fmt::format(
             "SELECT adnum, pg_get_expr(adbin, adrelid) as generated_expression "
             "FROM pg_attrdef "
-            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {});", where);
+            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {}) AND adnum IN ({});", where, attnums);
 
         pqxx::result result{tx.exec(attrdef_query)};
+        if (static_cast<uint64_t>(result.size()) > table.physical_columns->names.size())
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Received {} attrdef, but currently fetched columns list has {} columns",
+                            result.size(), table.physical_columns->attributes.size());
+        }
 
         for (const auto & column_attrs : table.physical_columns->attributes)
         {
