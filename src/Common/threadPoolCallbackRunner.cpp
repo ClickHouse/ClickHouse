@@ -56,7 +56,7 @@ void ThreadPoolCallbackRunnerFast::startMoreThreadsIfNeeded(size_t active_tasks_
 {
     while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
     {
-        pool->scheduleOrThrow([this] { threadFunction(); });
+        pool->scheduleOrThrow(NamedJob{thread_name, [this] { threadFunction(); }});
         ++threads; // only if scheduleOrThrow didn't throw
     }
 }
