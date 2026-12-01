@@ -83,6 +83,35 @@ VectorWithMemoryTracking<TableNode *> collectTableNodesWithTemporaryTableName(co
     return result;
 }
 
+/// The recursive member is rebuilt and executed once per iteration against refreshed contents of the
+/// working table (and of `<cte_name>_settled` with `USING KEY`), but the names of these tables, and
+/// so the tree hashes of the subqueries reading them, stay the same. A `PreparedSetsCache` inherited
+/// from the caller (a mutation installs one with `enable_sharing_sets_for_mutations`) would therefore
+/// hand the set built in the first iteration to every later one. Detach the cache from the contexts of
+/// every query in the recursive member, including nested subqueries, so each iteration builds its own sets.
+void disablePreparedSetsCache(IQueryTreeNode * root)
+{
+    VectorWithMemoryTracking<IQueryTreeNode *> nodes_to_process;
+    nodes_to_process.push_back(root);
+
+    while (!nodes_to_process.empty())
+    {
+        auto * subtree_node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (auto * query_node = subtree_node->as<QueryNode>())
+            query_node->getMutableContext()->setPreparedSetsCache(nullptr);
+        else if (auto * union_node = subtree_node->as<UnionNode>())
+            union_node->getMutableContext()->setPreparedSetsCache(nullptr);
+
+        for (auto & child : subtree_node->getChildren())
+        {
+            if (child)
+                nodes_to_process.push_back(child.get());
+        }
+    }
+}
+
 }
 
 class RecursiveCTEChunkGenerator
@@ -126,6 +155,7 @@ public:
 
         recursive_query_context = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getMutableContext() :
             recursive_query->as<UnionNode &>().getMutableContext();
+        disablePreparedSetsCache(recursive_query.get());
 
         const auto & recursive_query_projection_columns = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getProjectionColumns() :
             recursive_query->as<UnionNode &>().computeProjectionColumns();
