@@ -121,6 +121,7 @@ public:
     void execute(const String & query);
 
     /// Runs a batch and returns the description of its first result set. The rows are discarded.
+    /// It is called where a query cannot be cancelled yet, so the whole exchange has to fit into `read_write_timeout`.
     ColumnsInfo describe(const String & query);
 
     /// Runs the `INSERT BULK` statement and begins the stream of rows described by `bulk_columns`.
@@ -229,6 +230,8 @@ private:
 
     std::optional<ServerError> pending_error;
     UInt64 last_row_count = 0;
+    /// The number of the messages of the server in the current response that went to the log.
+    size_t logged_server_messages = 0;
 
     Stopwatch idle_watch;
 };

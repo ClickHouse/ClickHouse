@@ -25,6 +25,8 @@ bulk load into sink: 10 rows
 5
 1
 (UNEXPECTED_PACKET_FROM_SERVER)
+--- A redirect that comes outside of the encrypted channel is not followed
+(NETWORK_ERROR)
 --- Nobody listens
 (NETWORK_ERROR)
 --- A named collection

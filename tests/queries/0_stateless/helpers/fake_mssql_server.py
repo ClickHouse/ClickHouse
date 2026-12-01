@@ -521,6 +521,12 @@ def add_hostile_tables():
     TABLES["hostile_time"] = table(time_n(0), bytes([0xD1, 3]) + (90000).to_bytes(3, "little") + token_done())
     # A token that does not exist.
     TABLES["hostile_token"] = table(int_n(4), bytes([0x01, 0x02, 0x03]))
+    # A description of nine columns, then a description of no columns, and a row with a bitmap of `NULL` values,
+    # which is empty then.
+    columns = [("v%d" % i, int_n(4), NULLABLE) for i in range(9)]
+    TABLES["hostile_bitmap"] = Table(
+        columns, [], raw_response=token_metadata(columns) + bytes([0x81]) + struct.pack("<H", 0) + bytes([0xD2]) + token_done()
+    )
     # A row before any description of the columns.
     TABLES["hostile_row"] = Table([("v", int_n(4), NULLABLE)], [], raw_response=bytes([0xD1, 4, 1, 0, 0, 0]) + token_done())
 

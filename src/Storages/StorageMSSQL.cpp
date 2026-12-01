@@ -534,8 +534,16 @@ public:
     ~MSSQLSink() override
     {
         /// An unfinished bulk load holds locks in SQL Server until the connection is closed.
+        std::lock_guard lock(connection_mutex);
         if (connection)
             (*connection)->disconnect();
+    }
+
+    void onCancel() noexcept override
+    {
+        std::lock_guard lock(connection_mutex);
+        if (connection)
+            (*connection)->cancel();
     }
 
     String getName() const override { return "MSSQLSink"; }
@@ -594,7 +602,10 @@ public:
             return;
 
         const UInt64 inserted_rows = (*connection)->finishBulkLoad();
-        connection.reset();
+        {
+            std::lock_guard lock(connection_mutex);
+            connection.reset();
+        }
 
         LOG_TRACE(log, "Sent {} rows to {}, SQL Server inserted {}", total_rows, table_name, inserted_rows);
     }
@@ -611,7 +622,15 @@ private:
 
     void start(const Block & header)
     {
-        connection.emplace(pool->get());
+        /// Connecting may take time, so it is done without the mutex.
+        auto entry = pool->get();
+        {
+            std::lock_guard lock(connection_mutex);
+            connection.emplace(std::move(entry));
+            if (isCancelled())
+                (*connection)->cancel();
+        }
+
         auto & session = **connection;
 
         WriteBufferFromOwnString select;
@@ -672,6 +691,8 @@ private:
     const bool keep_identity;
     LoggerPtr log;
 
+    /// The connection is interrupted by `onCancel` from another thread.
+    std::mutex connection_mutex;
     std::optional<MSSQL::ConnectionPool::Entry> connection;
     VectorWithMemoryTracking<ColumnWriter> writers;
     UInt64 total_rows = 0;

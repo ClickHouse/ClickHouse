@@ -60,6 +60,26 @@ constexpr size_t LOGIN_FIXED_PART_SIZE = 94;
 constexpr UInt8 FEATURE_UTF8_SUPPORT = 0x0A;
 constexpr UInt8 FEATURE_TERMINATOR = 0xFF;
 
+/// The server decides how many messages it sends and how long they are: only so many of them go to the log.
+constexpr size_t MAX_LOGGED_SERVER_MESSAGES = 100;
+constexpr size_t MAX_LOGGED_SERVER_MESSAGE_SIZE = 1000;
+
+/// A name of a host is at most 253 characters.
+constexpr size_t MAX_HOST_NAME_SIZE = 255;
+
+String truncateForLog(const String & text)
+{
+    if (text.size() <= MAX_LOGGED_SERVER_MESSAGE_SIZE)
+        return text;
+
+    /// Not in the middle of a character.
+    size_t size = MAX_LOGGED_SERVER_MESSAGE_SIZE;
+    while (size > 0 && (static_cast<UInt8>(text[size]) & 0xC0) == 0x80)
+        --size;
+
+    return text.substr(0, size) + "...";
+}
+
 void writePacketHeader(char * header, PacketType type, UInt8 status, size_t packet_size, UInt8 packet_id)
 {
     header[0] = static_cast<char>(type);
@@ -327,6 +347,10 @@ void Connection::connect()
 
     for (size_t redirects = 0;; ++redirects)
     {
+        /// An empty name would switch off the check of the name in the certificate of the server.
+        if (host.empty() || host.contains('\0'))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of the host of SQL Server is empty or contains a zero byte");
+
         if (host_checker)
             host_checker(host, port);
 
@@ -386,7 +410,6 @@ void Connection::connectTo(const String & host, UInt16 port)
 
     new_socket.setNoDelay(true);
     new_socket.setKeepAlive(true);
-    /// The login has to fit into the timeout of the connection.
     new_socket.setReceiveTimeout(parameters.connect_timeout);
     new_socket.setSendTimeout(parameters.connect_timeout);
 
@@ -400,6 +423,11 @@ void Connection::connectTo(const String & host, UInt16 port)
 
     socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
     socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
+
+    /// The whole login has to fit into the timeout of the connection, also if the server
+    /// keeps sending something: a timeout of the socket alone limits only the silence.
+    socket_in->setHandshakeTimeout(static_cast<size_t>(parameters.connect_timeout.totalMilliseconds()));
+
     in = std::make_unique<MessageReadBuffer>(*this);
     out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
 
@@ -428,8 +456,17 @@ void Connection::connectTo(const String & host, UInt16 port)
 
     receiveLoginResponse();
 
+    /// What comes outside of the encrypted channel can be forged by anyone in the path of the network,
+    /// and the login would then be sent to the address that they name.
+    if (routing && !encrypt_everything)
+        throw Exception(ErrorCodes::NETWORK_ERROR,
+            "SQL Server at {}:{} redirected the connection to another address. A redirect is followed only "
+            "if the whole connection is encrypted, and this server agreed to encrypt only the login "
+            "(the setting `encrypt` is 'optional')", host, port);
+
     if (!routing)
     {
+        socket_in->clearHandshakeTimeout();
         socket.setReceiveTimeout(parameters.read_write_timeout);
         socket.setSendTimeout(parameters.read_write_timeout);
         LOG_TRACE(log, "Connected to SQL Server at {}:{}, {}, packet size {}",
@@ -518,6 +555,12 @@ bool Connection::isUsable()
 {
     if (state != State::Idle)
         return false;
+
+#if USE_SSL
+    /// What the server sent after the end of the last response and what is already inside the TLS session.
+    if (ssl && (SSL_has_pending(ssl) || BIO_ctrl_pending(tls_read_bio) > 0))
+        return false;
+#endif
 
     std::lock_guard lock(socket_mutex);
     if (cancelled || !socket_is_open)
@@ -888,6 +931,7 @@ void Connection::receiveLoginResponse()
     state = State::Response;
     in->startMessage();
     pending_error.reset();
+    logged_server_messages = 0;
 
     while (true)
     {
@@ -909,6 +953,7 @@ void Connection::beginRequest(PacketType type)
     pending_error.reset();
     columns.clear();
     last_row_count = 0;
+    logged_server_messages = 0;
     out->startMessage(type);
 }
 
@@ -975,12 +1020,16 @@ Connection::Event Connection::readEvent()
                     break;
 
                 case Token::ROW:
-                    row_has_null_bitmap = false;
-                    return Event::Row;
-
                 case Token::NBC_ROW:
-                    in->readStrict(reinterpret_cast<char *>(null_bitmap.data()), null_bitmap.size());
-                    row_has_null_bitmap = true;
+                    /// The caller reads a row by the last description of the columns that it got,
+                    /// and it does not get an empty one.
+                    if (columns.empty())
+                        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                            "SQL Server at {} sent a row without a description of its columns", getDescription());
+
+                    row_has_null_bitmap = token == Token::NBC_ROW;
+                    if (row_has_null_bitmap)
+                        in->readStrict(reinterpret_cast<char *>(null_bitmap.data()), null_bitmap.size());
                     return Event::Row;
 
                 case Token::DONE:
@@ -1071,10 +1120,7 @@ void Connection::readColumnMetadata()
 
     /// A marker of "no metadata".
     if (count == 0xFFFF)
-    {
-        columns.clear();
-        return;
-    }
+        count = 0;
 
     if (count > MAX_COLUMNS)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent a result set with {} columns", getDescription(), count);
@@ -1133,16 +1179,24 @@ void Connection::readServerMessage(bool is_error)
 
     readBinaryLittleEndian(error.line, buf);
 
-    if (is_error)
+    /// The first error is the cause, the following ones are usually its consequences.
+    if (is_error && !pending_error)
     {
-        /// The first error is the cause, the following ones are usually its consequences.
-        if (!pending_error)
-            pending_error = std::move(error);
-        else
-            LOG_DEBUG(log, "One more error from SQL Server at {}: {}: {}", getDescription(), error.number, error.message);
+        pending_error = std::move(error);
+        return;
     }
+
+    if (logged_server_messages >= MAX_LOGGED_SERVER_MESSAGES)
+        return;
+
+    if (is_error)
+        LOG_DEBUG(log, "One more error from SQL Server at {}: {}: {}", getDescription(), error.number, truncateForLog(error.message));
     else
-        LOG_TRACE(log, "Message from SQL Server at {}: {}: {}", getDescription(), error.number, error.message);
+        LOG_TRACE(log, "Message from SQL Server at {}: {}: {}", getDescription(), error.number, truncateForLog(error.message));
+
+    ++logged_server_messages;
+    if (logged_server_messages == MAX_LOGGED_SERVER_MESSAGES)
+        LOG_DEBUG(log, "The following messages of this response of SQL Server at {} are not logged", getDescription());
 }
 
 void Connection::throwServerError(const ServerError & error) const
@@ -1233,7 +1287,7 @@ void Connection::readEnvironmentChange()
             String name = readUTF16String(buf, name_length);
 
             /// The only protocol is TCP.
-            if (protocol != 0 || port == 0 || name.empty())
+            if (protocol != 0 || port == 0 || name.empty() || name.size() > MAX_HOST_NAME_SIZE || name.contains('\0'))
                 throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent an invalid redirect", getDescription());
 
             routing = Routing{.host = std::move(name), .port = port};
@@ -1267,31 +1321,48 @@ void Connection::execute(const String & query)
 
 ColumnsInfo Connection::describe(const String & query)
 {
-    sendQuery(query);
+    checkState(State::Idle, "send a query");
+
+    /// A timeout of the socket limits only the silence of the server, and here nobody can interrupt
+    /// a server that keeps sending something: limit the whole exchange.
+    socket_in->setHandshakeTimeout(static_cast<size_t>(parameters.read_write_timeout.totalMilliseconds()));
 
     ColumnsInfo res;
     bool has_result = false;
 
-    RowSkipper skipper;
-    while (true)
+    try
     {
-        const Event event = readEvent();
-        if (event == Event::Done)
-            break;
+        sendQuery(query);
 
-        if (event == Event::Metadata)
+        RowSkipper skipper;
+        while (true)
         {
-            if (!has_result)
+            const Event event = readEvent();
+            if (event == Event::Done)
+                break;
+
+            if (event == Event::Metadata)
             {
-                res = columns;
-                has_result = true;
+                if (!has_result)
+                {
+                    res = columns;
+                    has_result = true;
+                }
+                skipper.reset(columns);
             }
-            skipper.reset(columns);
+            else
+                skipper.skip(*this);
         }
-        else
-            skipper.skip(*this);
+    }
+    catch (...)
+    {
+        /// After an error that the server reported, the connection is ready for the next request.
+        if (state == State::Idle)
+            socket_in->clearHandshakeTimeout();
+        throw;
     }
 
+    socket_in->clearHandshakeTimeout();
     return res;
 }
 

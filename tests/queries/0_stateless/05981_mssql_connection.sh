@@ -84,6 +84,9 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_PORT', 'te
 grep -c 'redirected' "$MSSQL_TEST_DIR/redirect/log"
 errors "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_TWICE_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
 
+echo "--- A redirect that comes outside of the encrypted channel is not followed"
+errors "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS, encrypt = 'optional')"
+
 echo "--- Nobody listens"
 errors "SELECT count() FROM mssql('127.0.0.1:$STOPPED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
 

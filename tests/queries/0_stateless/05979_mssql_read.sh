@@ -110,7 +110,7 @@ errors "
 
 echo "--- Answers that a real server never gives"
 QUERIES=""
-for name in chunk text string decimal int time token row columns type scale precision packet
+for name in chunk text string decimal int time token bitmap row columns type scale precision packet
 do
     QUERIES+="SELECT * FROM mssql($SOURCE, 'hostile_$name', $LOGIN, $OPTIONS) SETTINGS max_memory_usage = '100M';"
 done
