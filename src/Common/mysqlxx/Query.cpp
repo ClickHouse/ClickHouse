@@ -52,6 +52,10 @@ void Query::executeImpl()
 {
     MYSQL* mysql_driver = conn->getDriver();
 
+    /// See `Connection::connect`: the session reports `NO_BACKSLASH_ESCAPES` if something turned it on again.
+    if (mysql_driver->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES)
+        throw Exception("The MySQL session has NO_BACKSLASH_ESCAPES in sql_mode, which is not supported");
+
     LOG_TRACE(getLogger("mysqlxx::Query"), "Running MySQL query using connection {}", mysql_thread_id(mysql_driver));
     if (mysql_real_query(mysql_driver, query.data(), query.size()))
     {
