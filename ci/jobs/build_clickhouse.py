@@ -505,14 +505,12 @@ def main():
         is_private=is_private,
     )
 
-    # Only the jobs that publish the fuzzers keep their debug sections.
-    provides = (info.job_config or {}).get("provides")
-    if (
-        build_type == BuildTypes.ARM_FUZZERS
-        and isinstance(provides, list)
-        and ArtifactNames.ARM_FUZZERS not in provides
-    ):
-        cmake_cmd += " -DSTRIP_FUZZERS_DEBUG_INFO=1"
+    # Only the jobs that publish the fuzzers keep their debug sections. Passed either
+    # way: a reused build directory would keep the cached value.
+    if build_type == BuildTypes.ARM_FUZZERS:
+        provides = (info.job_config or {}).get("provides")
+        strip = isinstance(provides, list) and ArtifactNames.ARM_FUZZERS not in provides
+        cmake_cmd += f" -DSTRIP_FUZZERS_DEBUG_INFO={int(strip)}"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
