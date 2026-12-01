@@ -1,6 +1,7 @@
 import json
 import os
 import typing
+import uuid
 
 import pytest
 
@@ -179,15 +180,15 @@ def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluste
 def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
     """The client rejects the first response to this user, which has too many interim responses,
     and the retry of the request gets the final response."""
+    # A new name for every run: the server rejects the first request per name.
+    user = f"{RETRY_USER}_{uuid.uuid4().hex}"
     instance.query(
-        f"CREATE USER {RETRY_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+        f"CREATE USER {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
     )
     try:
         assert (
-            instance.query(
-                "SELECT currentUser()", user=RETRY_USER, password=GOOD_PASSWORD
-            )
-            == f"{RETRY_USER}\n"
+            instance.query("SELECT currentUser()", user=user, password=GOOD_PASSWORD)
+            == f"{user}\n"
         )
     finally:
-        instance.query(f"DROP USER {RETRY_USER}")
+        instance.query(f"DROP USER {user}")

@@ -1,7 +1,6 @@
 import base64
 import http.server
 import json
-import time
 from typing import List
 
 GOOD_PASSWORD = "good_password"
@@ -13,7 +12,7 @@ USER_RESPONSES = {
 }
 # The responses to this user start with an interim `103 Early Hints` response.
 EARLY_HINTS_USER = "early_hints_user"
-# The client rejects the first response to this user and retries the request.
+# The client rejects the first response to each user with this prefix.
 RETRY_USER = "retry_user"
 # One more than the client accepts before the final response.
 TOO_MANY_INTERIM_RESPONSES = 101
@@ -22,7 +21,7 @@ TOO_MANY_INTERIM_RESPONSES = 101
 class RequestHandler(http.server.BaseHTTPRequestHandler):
     # Keeps the connections alive, so that the client reuses them.
     protocol_version = "HTTP/1.1"
-    retry_user_requests = 0
+    retry_users_seen = set()
 
     @classmethod
     def decode_basic(cls, data: bytes) -> List[str]:
@@ -74,9 +73,9 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             user_name, password = self.decode_basic(data)
-            if user_name == RETRY_USER:
-                RequestHandler.retry_user_requests += 1
-                if RequestHandler.retry_user_requests == 1:
+            if user_name.startswith(RETRY_USER):
+                if user_name not in RequestHandler.retry_users_seen:
+                    RequestHandler.retry_users_seen.add(user_name)
                     self.wfile.write(
                         b"HTTP/1.1 103 Early Hints\r\n\r\n" * TOO_MANY_INTERIM_RESPONSES
                     )
@@ -88,8 +87,6 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                     b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
                 )
                 self.wfile.flush()
-                # The final response follows separately, as from a busy server.
-                time.sleep(0.1)
 
             if password == GOOD_PASSWORD:
                 self.do_ACCESS_GRANTED(user_name)
