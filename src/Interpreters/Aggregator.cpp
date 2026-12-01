@@ -212,8 +212,7 @@ void initDataVariantsWithSizeHint(
 }
 
 /// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one, and `adaptive_staged_records` the records its
-/// adaptive session staged, which an adaptive run with one producer adds to its table's keys.
+/// `Aggregator::adaptiveStagingVerdict`), if it measured one, and `adaptive_staged_records` the records its session staged.
 void updateStatistics(
     const DB::ManyAggregatedDataVariants & data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,

@@ -654,8 +654,7 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
     params.enable_adaptive_aggregator = use_adaptive_aggregator;
 
-    /// A lone producer whose previous adaptive run had at least the freeze threshold keys but fewer than twice as many
-    /// freezes at twice the threshold: its table, the result, is merged by its cell index in parallel.
+    /// A lone producer with [T, 2T) keys in its previous run freezes at 2T, so its table is merged by cell index in parallel.
     if (use_adaptive_aggregator && pipeline.getNumStreams() == 1 && params.enable_parallel_single_level_merge
         && params.enable_parallel_single_level_merge_by_index && params.stats_collecting_params.isCollectionAndUseEnabled())
     {

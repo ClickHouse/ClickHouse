@@ -161,9 +161,8 @@ struct RadixUniqExactEntry
     size_t num_streams = 0;
 };
 
-/// The keys of the last adaptive run with a lone producer, from above: its table, and a staged record for every
-/// key outside it (see `updateStatistics`). It sets that producer's freeze threshold (see
-/// `AggregatingStep::transformPipeline`).
+/// The keys of the last adaptive run with a lone producer, counted from above: its table plus its staged records.
+/// It sets that producer's freeze threshold (see `AggregatingStep::transformPipeline`).
 struct AdaptiveLoneProducerEntry
 {
     [[nodiscard]] bool shouldBeUpdated(const AdaptiveLoneProducerEntry & new_entry) const { return new_entry.keys != keys; }
