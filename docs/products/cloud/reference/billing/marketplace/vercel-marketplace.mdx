@@ -159,14 +159,15 @@ To open the console, select **Open in ClickHouse** on the resource page in Verce
 
 ## Change plan {#change-plan}
 
-The plan is fixed per installation. To move from one plan to another, for example from Basic to Scale, uninstall the integration and install it again:
+Change the plan in Vercel, under the integration's **Installation Settings** > **Update Billing Plan**. The change takes effect in place, without reinstalling.
 
-1. Uninstall the integration in Vercel. This deletes the resources of the installation, so back up the data you need first.
-2. ClickHouse reports a final invoice for the old installation. This takes up to 24 hours.
-3. Pay the final invoice.
-4. Install the integration again with the new plan.
+A downgrade can be refused while the organization uses features of the higher plan. In that case Vercel shows the reason, with a link to the plans page in the ClickHouse Cloud console.
 
-A pending deletion blocks a new installation. Vercel allows the reinstall only after the final invoice is reported and paid.
+## Uninstall and reinstall {#uninstall-and-reinstall}
+
+Uninstalling the integration deletes the resources of the installation, so back up the data you need first.
+
+Within 24 hours, ClickHouse reports the final invoice, if there is one, and tells Vercel that the deletion is complete. A new installation is blocked until then.
 
 ## Invoicing {#invoicing}
 
@@ -185,7 +186,7 @@ For a few minutes after you create a Postgres resource, connections can fail bec
 
 ### I can't install the integration again {#reinstall-blocked}
 
-A new installation is blocked while the old one is pending deletion. Wait for the final invoice, pay it, and install again. See [Change plan](#change-plan).
+A new installation is blocked while the old one is being deleted. This lasts up to 24 hours after you uninstall, until ClickHouse reports the final invoice, if there is one, and confirms the deletion to Vercel. Then install again. See [Uninstall and reinstall](#uninstall-and-reinstall).
 
 ### A project doesn't have the environment variables {#missing-environment-variables}
 
