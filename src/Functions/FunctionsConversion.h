@@ -3955,7 +3955,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -3989,6 +3989,8 @@ public:
     {
         return name;
     }
+
+    const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 

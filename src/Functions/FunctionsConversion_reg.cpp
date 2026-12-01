@@ -3,6 +3,64 @@
 namespace DB
 {
 
+namespace
+{
+
+class FunctionToStringWithTimeZone final : public detail::FunctionToString
+{
+public:
+    FunctionToStringWithTimeZone(const FunctionConvertSettings & conversion_settings, const ColumnPtr & time_zone)
+        : detail::FunctionToString(conversion_settings)
+    {
+        if (const auto * constant = checkAndGetColumn<ColumnConst>(time_zone.get()))
+        {
+            const Field value = constant->getField();
+            if (value.getType() == Field::Types::String)
+            {
+                const auto & zone_name = value.safeGet<String>();
+                /// An invalid zone is reported by execution only for rows that are formatted.
+                if (DateLUTImpl::isSupportedTimeZoneName(zone_name))
+                    formatted_type = std::make_shared<DataTypeDateTime>(zone_name);
+            }
+        }
+    }
+
+    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    {
+        if (formatted_type && isDateTime(removeNullable(removeLowCardinality(type))))
+            return detail::ToStringMonotonicity::get(*formatted_type, left, right);
+        return {};
+    }
+
+private:
+    DataTypePtr formatted_type;
+};
+
+class ToStringOverloadResolver final : public FunctionToOverloadResolverAdaptor
+{
+public:
+    static constexpr auto name = detail::FunctionToString::name;
+    using FunctionToOverloadResolverAdaptor::FunctionToOverloadResolverAdaptor;
+
+    static FunctionOverloadResolverPtr create(ContextPtr context)
+    {
+        return std::make_unique<ToStringOverloadResolver>(detail::FunctionToString::create(context));
+    }
+
+    FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    {
+        if (arguments.size() != 2)
+            return FunctionToOverloadResolverAdaptor::buildImpl(arguments, result_type);
+
+        /// The formatting zone belongs to this call and may differ from the first argument's zone.
+        auto bound = std::make_shared<FunctionToStringWithTimeZone>(
+            assert_cast<const detail::FunctionToString &>(*getFunction()).getSettings(), arguments[1].column);
+        return FunctionToOverloadResolverAdaptor(std::move(bound)).buildImpl(arguments, result_type);
+    }
+};
+
+}
+
 REGISTER_FUNCTION(Conversion)
 {
     /// toUInt8 documentation
@@ -1592,7 +1650,7 @@ LIMIT 10
     FunctionDocumentation::Category toString_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation toString_documentation = {toString_description, toString_syntax, toString_arguments, {}, toString_returned_value, toString_examples, toString_introduced_in, toString_category};
 
-    factory.registerFunction<detail::FunctionToString>(toString_documentation);
+    factory.registerFunction<ToStringOverloadResolver>(toString_documentation);
 
     /// toUnixTimestamp documentation
     FunctionDocumentation::Description description_to_unix_timestamp = R"(
