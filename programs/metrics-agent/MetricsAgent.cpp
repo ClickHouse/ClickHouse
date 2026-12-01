@@ -313,12 +313,13 @@ public:
     {
         {
             std::lock_guard lock(mutex);
+            /// Count dropped batches as well: a retry after a failed send waits for the next batch,
+            /// and it must happen even when the pending data is at the limit.
+            ++batches;
             if (pending.size() + rows.size() > options.max_pending_bytes)
-            {
                 LOG_WARNING(log, "Dropping {} bytes of metrics: {} bytes are already pending to be sent", rows.size(), pending.size());
-                return;
-            }
-            pending += rows;
+            else
+                pending += rows;
         }
         cv.notify_all();
     }
@@ -359,8 +360,9 @@ private:
                     pending.insert(0, data);
                 else
                     LOG_WARNING(log, "Dropping {} bytes of metrics that could not be sent", data.size());
-                /// Retry on the next batch instead of in a tight loop.
-                cv.wait(lock, [&] { return quit || pending.size() > data.size(); });
+                /// Retry on the next batch (even if it was dropped) instead of in a tight loop.
+                const UInt64 batches_before_retry = batches;
+                cv.wait(lock, [&] { return quit || batches != batches_before_retry; });
             }
             if (stopping)
                 return;
@@ -418,6 +420,12 @@ private:
             throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
                 "The server returned HTTP {} {}: {}", static_cast<int>(response.getStatus()), response.getReason(), body);
 
+        /// The server may send the status `200` before the query is finished (e.g. with `send_progress_in_http_headers`),
+        /// and then report an exception in the `X-ClickHouse-Exception-Code` header and the body.
+        if (response.has("X-ClickHouse-Exception-Code") || body.contains("__exception__"))
+            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The server returned an exception (code {}): {}", response.get("X-ClickHouse-Exception-Code", "unknown"), body);
+
         LOG_DEBUG(log, "Sent {} bytes ({} compressed) in {:.3f} sec", data.size(), compressed.size(), watch.elapsedSeconds());
     }
 
@@ -430,6 +438,7 @@ private:
     std::mutex mutex;
     std::condition_variable cv;
     std::string pending;
+    UInt64 batches = 0;
     bool quit = false;
     std::thread thread;
 };
