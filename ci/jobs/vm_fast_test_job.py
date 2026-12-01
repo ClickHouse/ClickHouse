@@ -27,6 +27,12 @@ LOOKUP_MONITOR = (
     "echo \"$(date +%T) getfqdn $s\"; sleep 3; done ) > ci/tmp/getfqdn.log 2>&1 & MON=$!"
 )
 
+RESOLVER_DIAG = (
+    "echo '=== TEMP-DIAG resolver'; cat /etc/hosts; scutil --dns | head -40; "
+    "for c in 'dscacheutil -q host -a ip_address 127.0.0.1' 'dscacheutil -q host -a name localhost' 'host -W 5 127.0.0.1'; do "
+    "s=$(date +%s); timeout 60 $c; echo \"$c: $(( $(date +%s) - s )) s\"; done"
+)
+
 
 def sanitize(result):
     ci_tmp = (REPO / "ci" / "tmp").resolve()
@@ -54,7 +60,7 @@ def main():
     vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     macos_vm.log("copying the checkout and job inputs into the VM")
     vm.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*", "ci/tmp/job.log"])
-    rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n{LOOKUP_MONITOR}\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\nrc=$?\nkill $MON\necho '=== TEMP-DIAG slowest getfqdn(127.0.0.1) lookups'; sort -k3 -rn ci/tmp/getfqdn.log | head -5; echo \"lookups: $(wc -l < ci/tmp/getfqdn.log)\"\nexit $rc\n", check=False)
+    rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n{RESOLVER_DIAG}\n{LOOKUP_MONITOR}\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\nrc=$?\nkill $MON\necho '=== TEMP-DIAG slowest getfqdn(127.0.0.1) lookups'; sort -k3 -rn ci/tmp/getfqdn.log | head -5; echo \"lookups: $(wc -l < ci/tmp/getfqdn.log)\"\nexit $rc\n", check=False)
     macos_vm.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
     vm.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "job.log", "clickhouse_test_group_pid.*", "var/lib/clickhouse"])
     vm.rsync(f"{DIAGNOSTIC_REPORTS}/", f"{REPO}/ci/tmp/diagnostic_reports", to_guest=False, includes=["*.ips"], excludes=["*"])
