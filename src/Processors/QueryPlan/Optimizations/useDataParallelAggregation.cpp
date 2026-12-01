@@ -85,6 +85,20 @@ bool keysArePartitionColumns(const ActionsDAG & dag, const Names & keys, const K
     return true;
 }
 
+/// Whether all selected rows of `reading` reach the step above `node`: no filter, sample, deleted rows or ARRAY JOIN.
+bool selectedRowsReachStep(const QueryPlan::Node & node, const ReadFromMergeTree & reading)
+{
+    for (const auto * child = &node; child->step.get() != &reading; child = child->children.front())
+    {
+        const auto * expression = typeid_cast<const ExpressionStep *>(child->step.get());
+        if (!expression || expression->getExpression().hasArrayJoin())
+            return false;
+    }
+
+    return !reading.getFilterActionsDAG() && !reading.getPrewhereInfo() && !reading.getRowLevelFilter() && !reading.isQueryWithSampling()
+        && reading.getMergeTreeData().supportsTrivialCountOptimization(reading.getStorageSnapshot(), reading.getContext());
+}
+
 }
 
 namespace DB::QueryPlanOptimizations
@@ -244,8 +258,12 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
             const size_t streams = std::max<size_t>(1, reading->getNumOutputStreams());
             if (rows.partitions > 0 && rows.partitions < streams)
             {
-                /// One group per partition, so a `LimitByTransform` per stream leaves at most streams x partitions x (n + m) rows.
-                if (limit_by_step->getGroupLimitEnd() < rows.max_rows / streams / rows.partitions)
+                /// One group per partition, so a `LimitByTransform` per stream leaves at most streams x partitions x (n + m) rows for
+                /// the final one; when not all selected rows reach the step, the prefilters may keep them all, so that must fit a block.
+                const UInt64 limit_end = limit_by_step->getGroupLimitEnd();
+                if (limit_end < rows.max_rows / streams / rows.partitions
+                    && (limit_end <= reading->getMaxBlockSize() / streams / rows.partitions
+                        || selectedRowsReachStep(*node.children.front(), *reading)))
                 {
                     limit_by_step->prefilterEachStream();
                     return;
