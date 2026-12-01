@@ -199,6 +199,18 @@ public:
     [[nodiscard]] bool wasProcessingResetWithoutFailure() const { return processing_reset_without_failure; }
     /// Whether the file was given up on for good (see `permanently_failed`).
     [[nodiscard]] bool wasPermanentlyFailed() const { return permanently_failed; }
+    /// Message recorded when a file is failed because it was overtaken by the processed pointer before its
+    /// commit, while its reader had no destination (no materialized views), so its rows were not persisted.
+    static inline const std::string OvertakenWithoutPersistenceMessage =
+        "File was overtaken by the processed pointer before its commit while its reader had no destination "
+        "(no materialized views): its rows were not persisted anywhere";
+    /// Whether the file must be finalized as Failed due to OvertakenWithoutPersistence (the reader had no
+    /// destination, so its rows were discarded instead of being inserted into views).
+    [[nodiscard]] bool wasOvertakenWithoutPersistence() const { return overtaken_without_persistence.load(); }
+    void markOvertakenWithoutPersistence() { overtaken_without_persistence = true; }
+    /// Whether the rows of the current commit batch were persisted by their reader (views or query output).
+    /// Set per batch before the processed requests are prepared; read by the ordered overtaken check.
+    void setCommitRowsPersisted(bool rows_persisted) { commit_rows_persisted = rows_persisted; }
     /// Do some work after prepared requests to set file as Processing succeeded.
     /// `file_state` is a file state,
     /// which we find out after unsuccessfully attempting to set file as processing.
@@ -268,6 +280,11 @@ protected:
     /// Whether prepareFailedRequests just reset processing without actually
     /// marking the file as failed (when reduce_retry_count was false).
     bool processing_reset_without_failure = false;
+    /// Whether the file was overtaken by the processed pointer before its commit while its reader had no
+    /// destination (no views), so it must be finalized as Failed instead of Processed.
+    std::atomic<bool> overtaken_without_persistence{false};
+    /// Rows of the current commit batch were persisted by the reader (see setCommitRowsPersisted).
+    bool commit_rows_persisted = true;
     /// Whether prepareFailedRequests gave up on the file for good, i.e. created
     /// the terminal /failed node rather than a retriable one (retries exhausted,
     /// or retries are disabled altogether).

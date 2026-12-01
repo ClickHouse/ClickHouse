@@ -1540,7 +1540,8 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     PartitionLastProcessedFileInfoMap & file_map,
     LastProcessedFileInfoMapPtr created_nodes,
     const std::string & exception_message,
-    int error_code)
+    int error_code,
+    bool rows_persisted)
 {
     if (processed_files.empty())
         return;
@@ -1605,6 +1606,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     for (size_t i = 0; i < processed_files.size(); ++i)
     {
         const auto & [file_state, file_metadata, exception_during_read, exception_during_read_code, last_modified_] = processed_files[i];
+        file_metadata->setCommitRowsPersisted(rows_persisted);
         switch (file_state)
         {
             case FileState::Processed:
@@ -1624,7 +1626,19 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                         }
                         else
                         {
-                            file_metadata->prepareResetProcessingRequests(requests);
+                            /// A destination-less batch whose max file was overtaken lost every file's rows:
+                            /// mark them Failed (the pointer is past the batch, so none will be reprocessed).
+                            const auto & max_metadata = processed_files[last_processed_file_idx_per_bucket[bucket]].metadata;
+                            if (!rows_persisted && max_metadata->wasOvertakenWithoutPersistence())
+                            {
+                                file_metadata->markOvertakenWithoutPersistence();
+                                file_metadata->prepareFailedRequests(
+                                    requests,
+                                    ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage,
+                                    /* reduce_retry_count */true);
+                            }
+                            else
+                                file_metadata->prepareResetProcessingRequests(requests);
                         }
                         if (has_partitioning)
                             file_metadata->preparePartitionProcessedMap(file_map);
@@ -1755,6 +1769,12 @@ void ObjectStorageQueueSource::finalizeCommit(
                             /// this object, so do not record it as processed.
                             file_metadata->finalizeFailed("The after_processing action did not complete");
                         }
+                        else if (file_metadata->wasOvertakenWithoutPersistence())
+                        {
+                            /// The rows were consumed by a destination-less reader and the file was overtaken
+                            /// before its commit: mark it Failed; the pointer is past it, so it will not be reprocessed.
+                            file_metadata->finalizeFailed(ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage);
+                        }
                         else
                         {
                             file_metadata->finalizeProcessed();
@@ -1867,6 +1887,7 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
     PartitionLastProcessedFileInfoMap last_processed_file_per_partition;
     // `created_nodes` is nullptr here, because it is required only in mutithread case,
     // when `requests` is filled with several `prepareCommitRequests` calls.
+    // The query result is the reader's output, so the rows are persisted by definition.
     prepareCommitRequests(
         requests,
         insert_succeeded,
@@ -1874,7 +1895,8 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
         last_processed_file_per_partition,
         /* created_nodes */ nullptr,
         exception_message,
-        error_code);
+        error_code,
+        /* rows_persisted */ true);
     preparePartitionProcessedRequests(requests, last_processed_file_per_partition);
 
     const auto after_processing = files_metadata->getTableMetadata().after_processing.load();

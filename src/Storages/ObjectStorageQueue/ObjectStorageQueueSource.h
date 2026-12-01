@@ -221,6 +221,8 @@ public:
 
     /// Commit files after insertion into storage finished.
     /// `success` defines whether insertion was successful or not.
+    /// `rows_persisted` defines whether the reader's output was durable (views, or the query result returned
+    /// to the client); a false batch that is overtaken before commit must end Failed, not Processed.
     void prepareCommitRequests(
         Coordination::Requests & requests,
         bool insert_succeeded,
@@ -228,7 +230,8 @@ public:
         PartitionLastProcessedFileInfoMap & file_map,
         LastProcessedFileInfoMapPtr created_nodes = nullptr,
         const std::string & exception_message = {},
-        int error_code = 0);
+        int error_code = 0,
+        bool rows_persisted = true);
 
     static void preparePartitionProcessedRequests(
         Coordination::Requests & requests,

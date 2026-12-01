@@ -866,13 +866,26 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
         {
             if (path < *state.last_processed_path)
             {
-                /// The processed pointer moved strictly past this file after it was claimed: the data was already
-                /// inserted by the other committer, so treat the file as processed without moving the pointer.
+                if (commit_rows_persisted)
+                {
+                    /// The other committer's rows were durable (e.g. in a materialized view): the data is not
+                    /// lost, so treat the file as processed without moving the pointer.
+                    LOG_WARNING(
+                        log,
+                        "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "
+                        "the data was already inserted and the file is treated as processed without moving the pointer",
+                        path, *state.last_processed_path);
+                    return;
+                }
+                /// The reader had no destination (no views): its rows were consumed and discarded, so mark the
+                /// file Failed to make the loss visible; the pointer is past it, so it will not be reprocessed.
                 LOG_WARNING(
                     log,
-                    "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "
-                    "the data was already inserted and the file is treated as processed without moving the pointer",
+                    "File {} was strictly overtaken by the processed pointer (current max processed file: {}) while "
+                    "its reader had no destination: the rows were not persisted anywhere, marking the file Failed",
                     path, *state.last_processed_path);
+                markOvertakenWithoutPersistence();
+                prepareFailedRequests(requests, OvertakenWithoutPersistenceMessage, /* reduce_retry_count */true);
                 return;
             }
 

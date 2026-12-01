@@ -765,8 +765,8 @@ public:
     static bool isLocked(const ObjectStorageQueueMetadata * metadata);
 
     /// Wait until no committing SELECT locks the queue, so a background commit cannot move the processed pointer
-    /// past a file a SELECT still reads. Throws TABLE_IS_DROPPED if `shutdown_called` is set while waiting.
-    static void waitUnlocked(const ObjectStorageQueueMetadata * metadata, bool shutdown_called);
+    /// past a file a SELECT still reads. `shutdown_called` is polled by reference: a later shutdown aborts the wait.
+    static void waitUnlocked(const ObjectStorageQueueMetadata * metadata, const std::atomic<bool> & shutdown_called);
 
 private:
     class Reading;
@@ -1506,9 +1506,11 @@ void StorageObjectStorageQueue::commit(
     auto created_nodes = std::make_shared<LastProcessedFileInfoMap>();
     for (auto & source : sources)
     {
+        // A background batch's rows are persisted only if views exist (the pipeline is destination-less otherwise).
         source->prepareCommitRequests(
             requests, insert_succeeded, successful_objects,
-            last_processed_file_per_partition, created_nodes, exception_message, error_code);
+            last_processed_file_per_partition, created_nodes, exception_message, error_code,
+            getDependencies() > 0);
     }
 
     // Use partition-based processing for both HIVE and REGEX modes
@@ -2410,7 +2412,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::isLocked(const ObjectStor
     return locked_queues.contains(metadata);
 }
 
-void StorageObjectStorageQueue::CommittingSelectLocks::waitUnlocked(const ObjectStorageQueueMetadata * metadata, bool shutdown_called)
+void StorageObjectStorageQueue::CommittingSelectLocks::waitUnlocked(const ObjectStorageQueueMetadata * metadata, const std::atomic<bool> & shutdown_called)
 {
     /// Blocks while a committing SELECT holds the queue's locks; returns once released (or the table is dropped).
     std::unique_lock guard(mutex);
