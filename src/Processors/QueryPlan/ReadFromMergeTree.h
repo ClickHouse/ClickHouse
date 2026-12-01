@@ -1046,8 +1046,7 @@ private:
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
     std::optional<MergeTreeReadTaskCallback> read_task_callback;
     bool enable_vertical_final = false;
-    /// An aggregation reads this read's output till the end, so vertical FINAL gains nothing from emitting early
-    /// (set by `markFinalReadingConsumedByAggregation`).
+    /// An aggregation reads the output till the end (set by `markFinalReadingConsumedByAggregation`).
     bool output_read_till_end = false;
     bool allow_query_condition_cache = true;
     bool allow_top_k_prewhere_query_condition_cache = true;
