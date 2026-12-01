@@ -473,7 +473,9 @@ static constexpr size_t MAX_LIST_OBJECT_PARALLELISM = 1000;
 /// feeds the buffered-key cap (`page_size * parallelism * 2`) and the a-priori page byte bound, so an absurd
 /// value (e.g. set by a fuzzer) would overflow them. Listing services never return pages this large
 /// (`ListObjectsV2` returns at most 1000 keys, and the request narrows `MaxKeys` to `int`), so clamping
-/// both the requested page size and the derived caps loses nothing.
+/// both the requested page size and the derived caps loses nothing. The requests that the parallel listing
+/// shares with the serial one (the pages it starts with) are not clamped: they are sent as the serial
+/// listing sends them, so that they are allowed wherever the serial listing is.
 static constexpr size_t MAX_LIST_OBJECT_KEYS_SIZE = 10000;
 
 static void logIcebergFileStats(const ObjectInfoPtr & object_info, const LoggerPtr & log)
@@ -3337,14 +3339,19 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 if (auto bound = leastKeyAfterPrefixRegion(key_prefix))
                     root_range_end = std::move(*bound);
 
-            /// The serial listing requests only the fixed prefix of the glob, without a delimiter and with
-            /// `page_size` keys per page. So a failure of any other request (e.g. under a bucket policy that
+            /// The serial listing requests only the fixed prefix of the glob, without a delimiter, and passes
+            /// the page size to the storage as it is set (zero stands for the default of the storage), while
+            /// `page_size`, which the budgets of the walk are derived from, is capped.
+            const size_t serial_max_keys = list_object_keys_size;
+            const size_t serial_page_size = list_object_keys_size ? list_object_keys_size : object_storage->getListObjectsDefaultPageSize();
+
+            /// A failure of a request that the serial listing would not send (e.g. under a bucket policy that
             /// allows listing only that exact prefix, only without a delimiter, or only with a certain
             /// `max-keys`) is specific to the parallel listing. The error is not worked around, but it says so.
-            auto add_note_about_serial_listing = [fixed_prefix = key_prefix, page_size, parallelism]
+            auto add_note_about_serial_listing = [fixed_prefix = key_prefix, serial_page_size, parallelism]
                 (Exception & e, const std::string & prefix, const std::string & delimiter, size_t max_keys)
             {
-                if (prefix == fixed_prefix && delimiter.empty() && max_keys == page_size)
+                if (prefix == fixed_prefix && delimiter.empty() && max_keys == serial_page_size)
                     return;
                 e.addMessage(
                     "(the parallel listing requests the prefix '{}' {}, {} keys per page, "
@@ -3354,21 +3361,28 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                     delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
                     max_keys,
                     fixed_prefix,
-                    page_size,
+                    serial_page_size,
                     parallelism);
             };
 
             /// Capture the object storage by shared_ptr so it outlives the iterator's worker threads.
-            auto list_level = [storage = object_storage, page_size, with_tags, add_note_about_serial_listing]
+            auto list_level = [storage = object_storage, page_size, serial_max_keys, serial_page_size, with_tags,
+                               fixed_prefix = key_prefix, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
+                /// A recursive page of the fixed prefix that does not start after a key is a request of the
+                /// serial listing: one of the pages that the listing starts with, or one that goes on from
+                /// them by a continuation token. It is sent exactly as the serial listing sends it, with the
+                /// page size as it is set, so that it is allowed wherever the serial listing is.
+                const bool is_serial_request = prefix == fixed_prefix && delimiter.empty() && start_after.empty();
                 try
                 {
-                    return storage->listObjectsSingleLevel(prefix, delimiter, page_size, with_tags, start_after, continuation_token);
+                    return storage->listObjectsSingleLevel(
+                        prefix, delimiter, is_serial_request ? serial_max_keys : page_size, with_tags, start_after, continuation_token);
                 }
                 catch (Exception & e)
                 {
-                    add_note_about_serial_listing(e, prefix, delimiter, page_size);
+                    add_note_about_serial_listing(e, prefix, delimiter, is_serial_request ? serial_page_size : page_size);
                     throw;
                 }
             };

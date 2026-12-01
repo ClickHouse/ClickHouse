@@ -45,3 +45,8 @@ Access Denied
 the parallel listing requests the prefix 'flat/' with the delimiter '/', 1 keys per page
 the serial listing requests only the prefix 'flat/' without a delimiter, 2 keys per page
 to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
+maxkeys10001/flat/*.csv
+one page, serial
+7	1111111
+one page, parallel
+7	1111111

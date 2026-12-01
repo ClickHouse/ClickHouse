@@ -11,8 +11,9 @@
 # a listing that fits in them is done with these requests alone, and then the policy does not matter.
 # A listing of more pages fails, and the error says which setting helps.
 #
-# The server below mimics three S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=`
-# only, `nodelimiter` lists any prefix, but only without a delimiter, and `maxkeys` lists only two keys per page.
+# The server below mimics S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=` only,
+# `nodelimiter` lists any prefix, but only without a delimiter, `maxkeys` lists only two keys per page, and
+# `maxkeys10001` only 10001 keys per page, which is more than the parallel listing asks for by itself.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -57,13 +58,14 @@ BUCKETS = {
         'flat/a6.csv': b'1000000\n',
     },
 }
+BUCKETS['maxkeys10001'] = BUCKETS['maxkeys']
 
 def allowed(bucket, query):
     if bucket == 'exactprefix':
         return query.get('prefix', [''])[0] == 'projects/year='
     if bucket == 'nodelimiter':
         return 'delimiter' not in query
-    return query.get('max-keys', [''])[0] == '2'
+    return query.get('max-keys', [''])[0] == ('10001' if bucket == 'maxkeys10001' else '2')
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -226,3 +228,11 @@ echo "four pages, serial"
 list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
 echo "four pages, parallel"
 list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"
+
+# This bucket lists only 10001 keys per page. The requests that the parallel listing shares with the serial one
+# ask for the number of keys that is set, as the serial listing does, although the other ones ask for 10000 at most.
+echo "maxkeys10001/flat/*.csv"
+echo "one page, serial"
+list 'maxkeys10001/flat/*.csv' "s3_list_object_keys_size = 10001, s3_list_object_parallelism = 1"
+echo "one page, parallel"
+list 'maxkeys10001/flat/*.csv' "s3_list_object_keys_size = 10001, s3_list_object_parallelism = 16"
