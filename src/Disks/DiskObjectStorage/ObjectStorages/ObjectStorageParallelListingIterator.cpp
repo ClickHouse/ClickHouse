@@ -73,7 +73,8 @@ ObjectStorageParallelListingIterator::ObjectStorageParallelListingIterator(
     std::function<bool(const std::string & common_prefix)> is_marker_only_prefix_,
     size_t max_page_bytes_bound_,
     bool listing_is_ordered_,
-    bool allow_recursive_listing_)
+    bool allow_recursive_listing_,
+    bool try_single_recursive_page_)
     : num_threads(std::max<size_t>(num_threads_, 1))
     , max_buffered_objects(std::max<size_t>(max_buffered_keys_, 1))
     , max_buffered_object_bytes(std::max<size_t>(max_buffered_object_bytes_, 1))
@@ -124,6 +125,9 @@ ObjectStorageParallelListingIterator::ObjectStorageParallelListingIterator(
     /// slice once its keys pass the slice's upper bound.
     root.split_budget = allow_keyspace_split_ && allow_start_after_ && listing_is_ordered_ ? FLAT_SPLIT_BUDGET : 0;
     root.use_delimiter = true;
+    /// A bounded root range starts from a prefix wider than the keys of interest, so a recursive page of it
+    /// could be filled with keys the walk never lists.
+    root.try_single_recursive_page = try_single_recursive_page_ && allow_recursive_listing_ && listing_is_ordered_ && root.end.empty();
     pending_range_bytes = rangeBytes(root);
     peak_pending_range_bytes = pending_range_bytes;
     ranges_to_list.push_back(std::move(root));
@@ -598,7 +602,7 @@ bool ObjectStorageParallelListingIterator::splitWouldHelp(
 }
 
 std::optional<ObjectStorageListResult> ObjectStorageParallelListingIterator::probeRecursiveListing(
-    const ListRange & range, const ObjectStorageListResult & delimited_page) const
+    const ListRange & range, const ObjectStorageListResult & delimited_page, std::optional<ObjectStorageListResult> & known_recursive_page) const
 {
     /// The delimited walk issues at least one request per descended sub-"directory". When the directories
     /// are sparse (e.g. `root/p=*/data.csv` with one file per `p=...`) and the glob prunes none of them, that
@@ -618,7 +622,9 @@ std::optional<ObjectStorageListResult> ObjectStorageParallelListingIterator::pro
         return {};
 
     /// Measure the density with one recursive page over the same interval as the delimited page.
-    auto page = list_level(range.prefix, /* delimiter */ "", range.start_after, /* continuation_token */ {});
+    auto page = known_recursive_page
+        ? std::move(*known_recursive_page)
+        : list_level(range.prefix, /* delimiter */ "", range.start_after, /* continuation_token */ {});
     /// The whole range fits in one recursive page: nothing can be cheaper.
     if (!page.is_truncated)
         return page;
@@ -672,6 +678,10 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
     /// only). The recursive listing relies on the order of the keys to stop at `range.end`.
     bool may_list_recursively = allow_recursive_listing && listing_is_ordered && range.use_delimiter && first && !range.marker_only
         && !range.skip_prefixes_not_after && !range.resume_by_relisting;
+    /// Whether the first request of this range is one recursive page of the whole prefix; see
+    /// `try_single_recursive_page` in the constructor comment. Only the fresh root range qualifies: its
+    /// continuation carries a token, and the ranges derived from it do not carry the flag.
+    bool try_single_recursive_page = range.try_single_recursive_page && first && range.start_after.empty();
     /// Whether this worker holds a `listings_in_flight` reservation that must be released.
     bool reserved = false;
 
@@ -691,20 +701,53 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
             /// A `resume_by_relisting` range must not send `start_after` at all (the storage rejects it): it
             /// re-lists `prefix` from the beginning and filters everything not after `start_after` below.
             const bool send_start_after = first && !range.resume_by_relisting;
-            auto result = list_level(range.prefix, delimiter, send_start_after ? range.start_after : std::string{}, continuation_token);
+            ObjectStorageListResult result;
+            /// The recursive page the range started with, if it turned out to be truncated.
+            std::optional<ObjectStorageListResult> truncated_recursive_page;
+            bool whole_range_listed = false;
+            if (try_single_recursive_page)
+            {
+                try_single_recursive_page = false;
+                auto page = list_level(range.prefix, /* delimiter */ "", /* start_after */ {}, /* continuation_token */ {});
+                if (page.is_truncated)
+                {
+                    truncated_recursive_page = std::move(page);
+                }
+                else
+                {
+                    result = std::move(page);
+                    whole_range_listed = true;
+                }
+            }
+            if (whole_range_listed)
+            {
+                /// The page holds every key of the range, so there is nothing left to walk. Its keys are
+                /// handled below as the keys of a recursive listing: all of them are objects of this range.
+                delimiter.clear();
+                may_list_recursively = false;
+            }
+            else
+            {
+                /// Either the range does not start with a recursive page, or that page was truncated: the
+                /// range takes several requests anyway, and the walk starts here, from the beginning.
+                result = list_level(range.prefix, delimiter, send_start_after ? range.start_after : std::string{}, continuation_token);
+            }
             first = false;
 
             if (may_list_recursively)
             {
                 may_list_recursively = false;
                 /// Replace the delimited page with the recursive one covering the same interval: the rest of
-                /// the range is then paginated (or keyspace-split) without the delimiter.
-                if (auto recursive_page = probeRecursiveListing(range, result))
+                /// the range is then paginated (or keyspace-split) without the delimiter. A truncated
+                /// recursive page that the range started with is that very page, so it is not listed again.
+                if (auto recursive_page = probeRecursiveListing(range, result, truncated_recursive_page))
                 {
                     result = std::move(*recursive_page);
                     delimiter.clear();
                 }
             }
+            /// A truncated page that the probe did not take is of no use: the walk lists its keys again.
+            truncated_recursive_page.reset();
 
             /// Whether the storage returned no entries at all. `ListObjectsV2` may return an empty page with
             /// `IsTruncated` set and a continuation token, so an empty page proves nothing by itself.

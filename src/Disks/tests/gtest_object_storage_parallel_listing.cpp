@@ -2189,6 +2189,181 @@ TEST(ObjectStorageParallelListing, PrunedSparseDirectoriesKeepDelimitedWalk)
         s3, "root/*/data.csv", expected, /* max_requests */ num_directories, /* max_recursive_requests */ 0, should_descend);
 }
 
+/// Lists `root/` the way `GlobIterator` does it for a walk that starts from the glob's fixed prefix: the
+/// listing may start with one recursive page (`try_single_recursive_page`).
+std::vector<std::string> listRootWithSingleRecursivePage(
+    FakeS3 & s3,
+    size_t threads,
+    bool try_single_recursive_page,
+    bool allow_recursive_listing = true,
+    bool listing_is_ordered = true,
+    const std::string & root_range_end = {})
+{
+    s3.requests.store(0);
+    s3.requests_with_empty_delimiter.store(0);
+    ObjectStorageParallelListingIterator iterator(
+        "root/", threads, /* max_buffered_keys */ 4096, makeListLevel(s3), makeProbeLevel(s3), descendAll,
+        /* allow_keyspace_split */ listing_is_ordered, /* check_cancellation */ {},
+        /* max_pending_range_bytes */ ObjectStorageParallelListingIterator::DEFAULT_MAX_PENDING_RANGE_BYTES,
+        /* max_buffered_object_bytes */ ObjectStorageParallelListingIterator::DEFAULT_MAX_BUFFERED_OBJECT_BYTES,
+        /* allow_start_after */ listing_is_ordered,
+        root_range_end,
+        /* is_marker_only_prefix */ {},
+        /* max_page_bytes_bound */ 0,
+        listing_is_ordered,
+        allow_recursive_listing,
+        try_single_recursive_page);
+    return drain(iterator);
+}
+
+TEST(ObjectStorageParallelListing, ListingOfOnePageTakesOneRequest)
+{
+    /// A deep layout with a single populated branch: the walk has to discover one level per request, one
+    /// after another, with nothing to run in parallel, while the serial listing takes one request. With
+    /// `try_single_recursive_page` the listing starts with that request and never walks.
+    FakeS3 s3;
+    s3.page_size = 1000;
+    s3.add("root/year=2026/month=12/day=01/data.csv");
+    s3.finalize();
+    const auto expected = expectedUnder(s3, "root/");
+
+    for (size_t threads : {1, 2, 16})
+    {
+        EXPECT_EQ(listRootWithSingleRecursivePage(s3, threads, /* try_single_recursive_page */ true), expected);
+        EXPECT_EQ(s3.requests.load(), 1u) << "threads=" << threads;
+        EXPECT_EQ(s3.requests_with_empty_delimiter.load(), 1u) << "threads=" << threads;
+
+        /// Without it, every level is a request.
+        EXPECT_EQ(listRootWithSingleRecursivePage(s3, threads, /* try_single_recursive_page */ false), expected);
+        EXPECT_EQ(s3.requests.load(), 4u) << "threads=" << threads;
+        EXPECT_EQ(s3.requests_with_empty_delimiter.load(), 0u) << "threads=" << threads;
+    }
+}
+
+TEST(ObjectStorageParallelListing, ListingOfOnePageKeepsTheOrderOfTheSerialListing)
+{
+    /// The walk emits loose objects of a level before the keys of its sub-"directories", and the
+    /// sub-"directories" in the order the workers get to them. A listing that fits in one page is emitted
+    /// as the storage returned it, which is the order of the serial listing. A page that is exactly full
+    /// is still the whole listing.
+    FakeS3 s3;
+    s3.page_size = 1000;
+    for (size_t d = 0; d < 33; ++d)
+        for (size_t f = 0; f < 30; ++f)
+            s3.add(fmt::format("root/d{:02}/{:02}.csv", d, f));
+    for (size_t f = 0; f < 10; ++f)
+        s3.add(fmt::format("root/loose-{}.csv", f));
+    s3.finalize();
+    const auto expected = expectedUnder(s3, "root/");
+    ASSERT_EQ(expected.size(), s3.page_size);
+    ASSERT_EQ(paginateSerially(s3, "root/", /* delimiter */ "").first, expected);
+
+    for (size_t threads : {1, 2, 4, 16, 64})
+    {
+        /// Not sorted: the order is a part of the check.
+        EXPECT_EQ(listRootWithSingleRecursivePage(s3, threads, /* try_single_recursive_page */ true), expected) << "threads=" << threads;
+        EXPECT_EQ(s3.requests.load(), 1u) << "threads=" << threads;
+    }
+}
+
+TEST(ObjectStorageParallelListing, EmptyListingTakesOneRequest)
+{
+    FakeS3 s3;
+    s3.add("other/data.csv");
+    s3.finalize();
+
+    EXPECT_TRUE(listRootWithSingleRecursivePage(s3, 16, /* try_single_recursive_page */ true).empty());
+    EXPECT_EQ(s3.requests.load(), 1u);
+}
+
+TEST(ObjectStorageParallelListing, TruncatedFirstRecursivePageStartsTheWalk)
+{
+    /// A listing that does not fit in one page: the walk lists everything from the beginning, so every key
+    /// is produced exactly once. The recursive page costs one request more than the walk alone, unless the
+    /// walk probes the recursive listing of the root by itself: the page is then the one of that probe.
+    /// A hierarchical layout and a mixed one (both probed), and a flat one (keyspace-split, not probed).
+    auto fill_hierarchical = [](FakeS3 & s3)
+    {
+        for (size_t d = 0; d < 3; ++d)
+            for (size_t f = 0; f < 700; ++f)
+                s3.add(fmt::format("root/d{}/{:04}.csv", d, f));
+    };
+    auto fill_flat = [](FakeS3 & s3)
+    {
+        for (size_t f = 0; f < 5000; ++f)
+            s3.add("root/" + hexName(f) + ".csv");
+    };
+    auto fill_mixed = [](FakeS3 & s3)
+    {
+        for (size_t f = 0; f < 1500; ++f)
+            s3.add("root/" + hexName(f) + ".csv");
+        for (size_t d = 0; d < 40; ++d)
+            for (size_t f = 0; f < 60; ++f)
+                s3.add(fmt::format("root/{}/{:02}.csv", hexName(d, 4), f));
+    };
+
+    const std::vector<std::pair<std::function<void(FakeS3 &)>, size_t>> layouts{{fill_hierarchical, 0}, {fill_flat, 1}, {fill_mixed, 0}};
+    for (const auto & [fill, extra_requests] : layouts)
+    {
+        FakeS3 s3;
+        s3.page_size = 1000;
+        fill(s3);
+        s3.finalize();
+        const auto expected = expectedUnder(s3, "root/");
+        ASSERT_GT(expected.size(), s3.page_size);
+
+        for (size_t threads : {1, 2, 4, 16})
+        {
+            auto walked = listRootWithSingleRecursivePage(s3, threads, /* try_single_recursive_page */ false);
+            const size_t walk_requests = s3.requests.load();
+            const size_t walk_recursive_requests = s3.requests_with_empty_delimiter.load();
+            /// Sorting keeps duplicates, so this also checks that every key is listed exactly once.
+            std::sort(walked.begin(), walked.end());
+            EXPECT_EQ(walked, expected) << "threads=" << threads;
+
+            auto listed = listRootWithSingleRecursivePage(s3, threads, /* try_single_recursive_page */ true);
+            std::sort(listed.begin(), listed.end());
+            EXPECT_EQ(listed, expected) << "threads=" << threads;
+            EXPECT_EQ(s3.requests.load(), walk_requests + extra_requests) << "threads=" << threads;
+            EXPECT_EQ(s3.requests_with_empty_delimiter.load(), walk_recursive_requests + extra_requests) << "threads=" << threads;
+        }
+    }
+}
+
+TEST(ObjectStorageParallelListing, SingleRecursivePageIsNotListedWhereRecursiveListingIsNot)
+{
+    /// The recursive page is not listed for a listing that must not be recursive (a `_tags` scan fetches
+    /// the tags of every listed object), on an unordered storage, and for a bounded root range, whose
+    /// prefix is wider than the keys of interest. A single populated branch, so that the walk has no reason
+    /// to probe a recursive listing by itself.
+    FakeS3 s3;
+    s3.page_size = 1000;
+    s3.add("root/year=2026/month=12/day=01/data.csv");
+    s3.finalize();
+    const auto expected = expectedUnder(s3, "root/");
+
+    EXPECT_EQ(listRootWithSingleRecursivePage(s3, 4, /* try_single_recursive_page */ true, /* allow_recursive_listing */ false), expected);
+    EXPECT_EQ(s3.requests_with_empty_delimiter.load(), 0u);
+    EXPECT_EQ(s3.requests.load(), 4u);
+
+    EXPECT_EQ(
+        listRootWithSingleRecursivePage(
+            s3, 4, /* try_single_recursive_page */ true, /* allow_recursive_listing */ true, /* listing_is_ordered */ true,
+            /* root_range_end */ "root/z"),
+        expected);
+    EXPECT_EQ(s3.requests_with_empty_delimiter.load(), 0u);
+    EXPECT_EQ(s3.requests.load(), 4u);
+
+    s3.reject_start_after = true;
+    s3.unordered = true;
+    EXPECT_EQ(
+        listRootWithSingleRecursivePage(
+            s3, 4, /* try_single_recursive_page */ true, /* allow_recursive_listing */ true, /* listing_is_ordered */ false),
+        expected);
+    EXPECT_EQ(s3.requests_with_empty_delimiter.load(), 0u);
+    EXPECT_EQ(s3.requests.load(), 4u);
+}
+
 TEST(ObjectStorageParallelListing, ExceptionPropagates)
 {
     auto list_level = [](const std::string & prefix, const std::string &, const std::string &, const std::string &) -> ObjectStorageListResult

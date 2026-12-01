@@ -758,9 +758,13 @@ Maximum number of files that could be returned in batch by ListObject request
     DECLARE(UInt64, s3_list_object_parallelism, 16, R"(
 Number of concurrent `ListObjects` requests used to list files when the path contains globs, for reads from S3-compatible object storage: the `s3` table function, the `S3` table engine, the `s3Cluster` table function, and the `gcs`, `cosn`, `oss` aliases of them.
 
-When greater than `1`, the matching files are listed by walking the "directory" tree (the common prefixes formed by the `/` delimiter) with up to this many threads in parallel, instead of paginating the whole prefix in a single serial stream. This can dramatically speed up queries over buckets with millions of objects, especially for hierarchically partitioned layouts (e.g. `year=*/month=*/`), where whole non-matching subtrees are pruned during the walk. The threads are started on demand, so a listing that fits into a single request still uses a single thread.
+When greater than `1`, the matching files are listed by walking the "directory" tree (the common prefixes formed by the `/` delimiter) with up to this many threads in parallel, instead of paginating the whole prefix in a single serial stream. This can dramatically speed up queries over buckets with millions of objects, especially for hierarchically partitioned layouts (e.g. `year=*/month=*/`), where whole non-matching subtrees are pruned during the walk.
 
-With the parallel listing, the order in which the files are listed, and therefore read, is unspecified, while the serial listing returns them in the lexicographic order of their keys. Schema inference and the detection of hive partitioning always use the serial listing, so their results do not depend on this setting.
+The listing starts with the same request as the serial listing: one page (see `s3_list_object_keys_size`) of the keys under the fixed prefix of the path. If all keys fit in that page, the listing is the same as the serial one: a single request, and the files in the lexicographic order of their keys. Only a truncated first page starts the walk, and its threads are started on demand. The exceptions are a query that reads the `_tags` virtual column and an S3 Express directory bucket: there the walk starts right away.
+
+The walk lists the files in an unspecified order, so they are read in an unspecified order too. It also lists every "directory" with a request of its own, so the credentials must allow listing the prefixes below the fixed prefix of the path. A bucket policy that allows `s3:ListBucket` only for that exact prefix is enough for the serial listing, but not for the walk: use `s3_list_object_parallelism = 1` with such a policy.
+
+Schema inference and the detection of hive partitioning always use the serial listing, so their results do not depend on this setting.
 
 A value of `0` or `1` keeps the serial listing, as in the versions before 26.12. Recursive globs (`**`) always use serial listing.
 )", 0, \

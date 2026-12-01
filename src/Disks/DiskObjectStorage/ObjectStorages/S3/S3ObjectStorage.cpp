@@ -487,7 +487,10 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     S3::ListObjectsV2Request request;
     request.SetBucket(uri.bucket);
     request.SetPrefix(path_prefix);
-    request.SetDelimiter(delimiter);
+    /// A recursive listing is the request without the `delimiter` parameter, the same one `iterate` sends,
+    /// rather than a request with an empty `delimiter`: a bucket policy can depend on the parameter.
+    if (!delimiter.empty())
+        request.SetDelimiter(delimiter);
     if (max_keys)
         request.SetMaxKeys(static_cast<int>(max_keys));
     else

@@ -1,0 +1,12 @@
+one page, serial
+3	111
+one page, parallel
+3	111
+several pages, serial
+3	111
+several pages, parallel
+S3_ERROR
+Access Denied
+with a request of its own
+the serial listing requests only the prefix 'projects/year='
+s3_list_object_parallelism = 1 instead of 16

@@ -3338,10 +3338,26 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                     root_range_end = std::move(*bound);
 
             /// Capture the object storage by shared_ptr so it outlives the iterator's worker threads.
-            auto list_level = [storage = object_storage, page_size, with_tags]
+            auto list_level = [storage = object_storage, page_size, with_tags, fixed_prefix = key_prefix, parallelism]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, page_size, with_tags, start_after, continuation_token);
+                try
+                {
+                    return storage->listObjectsSingleLevel(prefix, delimiter, page_size, with_tags, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    /// The serial listing sends requests for the fixed prefix of the glob only, so a failure
+                    /// to list another prefix (e.g. a bucket policy that allows listing only that exact
+                    /// prefix) is specific to the walk. The error is not worked around, but it says so.
+                    if (prefix != fixed_prefix)
+                        e.addMessage(
+                            "(the parallel listing lists the prefix '{}' with a request of its own, "
+                            "while the serial listing requests only the prefix '{}': "
+                            "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
+                            prefix, fixed_prefix, parallelism);
+                    throw;
+                }
             };
 
             /// The flat keyspace-split probe only checks whether any key exists past a boundary, so it lists a
@@ -3369,6 +3385,7 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
             /// more tags) cannot overshoot it once per concurrent listing.
             const size_t max_page_bytes_bound = ObjectStorageParallelListingIterator::pageBytesUpperBound(
                 page_size, object_storage->getListedObjectPayloadBytesUpperBound(with_tags));
+            const bool walk_starts_from_fixed_prefix = *listing_start_prefix == key_prefix;
             object_storage_iterator = std::make_shared<ObjectStorageParallelListingIterator>(
                 *listing_start_prefix,
                 parallelism,
@@ -3393,7 +3410,14 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// A range of sparse, unpruned sub-"directories" is listed recursively rather than with one
                 /// request per sub-"directory". Not for a `_tags` scan: it fetches the tags of every listed
                 /// object, including those under sub-"directories" the glob does not match.
-                /* allow_recursive_listing */ !with_tags);
+                /* allow_recursive_listing */ !with_tags,
+                /// Start with the request the serial listing starts with, one recursive page of the glob's
+                /// fixed prefix. A listing that fits in that page is then the same as the serial one: one
+                /// request, no listing of a sub-"directory" on its own (which a bucket policy restricting
+                /// the listing to this very prefix would refuse), and the keys in the order the storage
+                /// returns them. The walk starts only if the page is truncated. Not for a walk that starts
+                /// from a prefix wider than the fixed one: the serial listing does not list that prefix.
+                /* try_single_recursive_page */ walk_starts_from_fixed_prefix);
         }
         else
         {
