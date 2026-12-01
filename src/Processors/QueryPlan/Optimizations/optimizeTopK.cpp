@@ -13,6 +13,9 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#if CLICKHOUSE_CLOUD
+#include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
+#endif
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
@@ -126,17 +129,166 @@ static size_t tryTopKForFormatSource(
     return 0;
 }
 
+namespace
+{
+
+/// What the top-K rules need to know about a `MergeTree` read: a `ReadFromMergeTree`, or the read of a stateless worker.
+struct TopKReadFacts
+{
+    bool is_final = false;
+    /// The read returns the sort column as a stored column.
+    bool returns_sort_column = false;
+    /// A `minmax` index on the sort column that the read can use for the top-K.
+    bool has_minmax_index = false;
+    /// The index can also skip granules by the running threshold while reading, which needs the tracker.
+    bool can_skip_granules_while_reading = false;
+    /// The read is expected to be in the order of the sort column.
+    bool expects_read_in_sort_order = false;
+    PrewhereInfoPtr prewhere_info;
+    FilterDAGInfoPtr row_level_filter;
+};
+
+struct TopKForRead
+{
+    TopKFilterInfo info;
+    bool use_index = false;
+    bool use_dynamic_filter = false;
+};
+
+}
+
+/// Decides whether the `minmax` index and the `__topKFilter` serve the top-K of a `MergeTree` read. `has_filter_step` and
+/// `steps_depend_on_block` describe the steps between the sort and the read. The tracker is created only for a read
+/// in this process: neither it nor the filter can be serialized.
+static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
+    const ColumnWithTypeAndName & sort_column,
+    const SortColumnDescription & sort_col_desc,
+    size_t num_sort_columns,
+    size_t limit,
+    bool has_filter_step,
+    bool steps_depend_on_block,
+    bool plan_will_be_shipped,
+    const TopKReadFacts & facts,
+    const Optimization::ExtraSettings & settings)
+{
+    /// FINAL queries deduplicate overlapping parts via merging sorted transforms
+    /// (e.g. `ReplacingSortedTransform`, `CollapsingSortedTransform`) which require
+    /// reading all matching rows in primary-key order to determine the winning row
+    /// per key. Both the dynamic prewhere filter and minmax-based granule skipping
+    /// can drop rows that are needed for correct deduplication, producing wrong
+    /// results when these rows are duplicates of a row that survives the top-K.
+    if (facts.is_final || !facts.returns_sort_column)
+        return {};
+
+    /// A row-level policy filter restricts the rows inside the reader just like a `WHERE` / `PREWHERE`,
+    /// so it must count as a `where_clause` as well. Otherwise a query filtered only by a row policy leaves
+    /// `where_clause == false`, `MergeTreeDataSelectExecutor` enables `perform_top_k_optimization` and narrows
+    /// the read to the top-K marks before the policy runs: the policy then discards the rows in those marks
+    /// and the query returns fewer rows than the `LIMIT` - or none at all - even though later marks hold rows
+    /// the policy keeps.
+    const bool where_clause = has_filter_step || facts.prewhere_info || facts.row_level_filter;
+
+    /// The skip-index top-k path ranks granules via raw Field comparison
+    /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
+    /// or collation. Restrict it to types where raw Field ordering matches
+    /// ORDER BY semantics: a float only under ASC NULLS LAST, where NaN ranks last as in Field.
+    /// ReadFromMergeTree::buildIndexes repeats the check for a read published by dynamic filtering alone.
+    const bool skip_index_type_eligible = sort_column.type->isValueRepresentedByNumber()
+        && !sort_column.type->isNullable()
+        && !sort_col_desc.collator
+        && (!hasTypeThatCanContainFloat(sort_column.type) || (sort_col_desc.direction == 1 && sort_col_desc.nulls_direction == 1));
+
+    const bool use_index = settings.use_skip_indexes_for_top_k && skip_index_type_eligible && facts.has_minmax_index;
+
+    /// A Field threshold loses the runtime type of a Dynamic, Variant or JSON value anywhere in the
+    /// type, which their columns compare first. Comparison functions also reject zero-sized tuples
+    /// even though ORDER BY supports them. Skip the optimization for these types.
+    ///
+    /// For variable-length types (e.g. String, Array, Map, Tuple containing variable-length
+    /// elements), the per-row threshold comparison cost can exceed its savings — most notably
+    /// when the column's lex-min value dominates and few granules can be skipped. Gate that
+    /// path behind an explicit opt-in. Nullable and Tuple of fixed-length types are still
+    /// considered fixed-length (haveMaximumSizeOfValue forwards through them).
+    const bool sort_column_is_variable_length = !sort_column.type->haveMaximumSizeOfValue();
+    const bool single_string_sort_column = num_sort_columns == 1 && settings.use_top_k_dynamic_filtering_for_single_string_sort_column
+        && isString(removeNullable(sort_column.type));
+    const auto * sort_column_tuple_type = typeid_cast<const DataTypeTuple *>(sort_column.type.get());
+    bool use_dynamic_filter = settings.use_top_k_dynamic_filtering && !plan_will_be_shipped
+        && !hasRuntimeTypedType(sort_column.type)
+        && (!sort_column_tuple_type || !sort_column_tuple_type->getElements().empty())
+        && (!sort_column_is_variable_length || settings.use_top_k_dynamic_filtering_for_variable_length_types || single_string_sort_column);
+
+    /// Refused before stamping: `applyParallelReplicas` keeps a stamped read local even if no filter is added later.
+    if (use_dynamic_filter
+        && (steps_depend_on_block || (facts.prewhere_info && dependsOnItsBlock(facts.prewhere_info->prewhere_actions))))
+        use_dynamic_filter = false;
+
+    /// When read-in-order optimization is enabled and the sort column is a prefix
+    /// of the storage's sorting key, the engine will read data in sorted order.
+    /// TopK dynamic filtering is counterproductive in this case: once the threshold
+    /// is established, the prewhere rejects all subsequent rows (they are beyond
+    /// the threshold in sorted order), preventing the LIMIT from triggering early
+    /// pipeline cancellation, and causing a full table scan instead.
+    if (use_dynamic_filter && facts.expects_read_in_sort_order)
+        use_dynamic_filter = false;
+
+    if (!use_index && !use_dynamic_filter)
+        return {};
+
+    /// The threshold tracker is needed for dynamic mark skipping during reads
+    /// (use_skip_indexes_on_data_read) or for the prewhere dynamic filter.
+    /// Initial top-k mark selection (getTopKMarks) does not require it.
+    TopKThresholdTrackerPtr threshold_tracker;
+    if ((use_index && facts.can_skip_granules_while_reading && !plan_will_be_shipped) || use_dynamic_filter)
+        threshold_tracker = createTopKThresholdTracker(sort_col_desc, *sort_column.type);
+
+    ///TopKThresholdTracker acts as a link between 3 components
+    ///                                MergeTreeReaderIndex::canSkipMark() (skip whole granule using minmax index)
+    ///                                  /
+    ///         PartialSortingTransform/MergeSortingTransform --> ("publish" threshold value as sorting progresses)
+    ///                                  \
+    ///                                __topKFilter() (Prewhere filtering)
+
+    TopKFilterInfo info{sort_column.name, sort_column.type, num_sort_columns, limit, sort_col_desc.direction, where_clause, threshold_tracker, /*condition_hash=*/ 0, /*dynamic_filter_pending=*/ use_dynamic_filter};
+    if (use_dynamic_filter && single_string_sort_column)
+        info.rows_equal_to_threshold_dropped = std::make_shared<std::atomic<bool>>(false);
+
+    /// Used by `updateQueryConditionCache` to partition QCC entries by TopK plan.
+    info.condition_hash = topKPlanHash(info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc);
+
+    return TopKForRead{std::move(info), use_index, use_dynamic_filter};
+}
+
+/// `buildTopKDynamicFilterPrewhere` for a read that produces `header`; null if a new name clashes with a column of the read.
+static PrewhereInfoPtr buildTopKDynamicFilterPrewhereForRead(
+    const PrewhereInfoPtr & existing_prewhere_info, const TopKFilterInfo & top_k_filter_info, const Block & header)
+{
+    auto prewhere_info = buildTopKDynamicFilterPrewhere(existing_prewhere_info, top_k_filter_info);
+    if (!prewhere_info)
+        return nullptr;
+
+    /// The reader resolves the prewhere column by name and then removes it, so the name must not be one the read produces.
+    if (header.has(prewhere_info->prewhere_column_name))
+        return nullptr;
+
+    /// Nor the threshold filter's: the reader does not read a column after PREWHERE when a PREWHERE step
+    /// computes a node of the same name.
+    for (const auto & dag_node : prewhere_info->prewhere_actions.getNodes())
+        if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
+            && dag_node.function_base->getName() == "__topKFilter" && header.has(dag_node.result_name))
+            return nullptr;
+
+    return prewhere_info;
+}
+
 size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & settings)
 {
     /// The dynamic-filtering path injects an internal `__topKFilter` function that
     /// is created on demand with a runtime threshold tracker and is not registered
     /// in `FunctionFactory`. The skip-index-on-data-read path likewise relies on a
     /// `TopKThresholdTracker` shared between `SortingStep` and `ReadFromMergeTree`.
-    /// None of this can be transmitted to remote workers, so when the plan is
-    /// going to be distributed, the remote node would fail to deserialize the
-    /// plan with `Unknown function __topKFilter` (or run with stale state).
-    if (settings.make_distributed_plan)
-        return 0;
+    /// Under make_distributed_plan, only select the skip index; each worker adds the rest.
+    const bool plan_will_be_shipped = settings.make_distributed_plan;
 
     QueryPlan::Node * node = parent_node;
 
@@ -197,15 +349,6 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     if (read_from_mergetree_step && read_from_mergetree_step->isSelectedForTopKFilterOptimization())
         return 0;
 
-    /// FINAL queries deduplicate overlapping parts via merging sorted transforms
-    /// (e.g. `ReplacingSortedTransform`, `CollapsingSortedTransform`) which require
-    /// reading all matching rows in primary-key order to determine the winning row
-    /// per key. Both the dynamic prewhere filter and minmax-based granule skipping
-    /// can drop rows that are needed for correct deduplication, producing wrong
-    /// results when these rows are duplicates of a row that survives the top-K.
-    if (read_from_mergetree_step && read_from_mergetree_step->isQueryWithFinal())
-        return 0;
-
     size_t n = limit_step ? limit_step->getLimitForSorting() : sorting_step->getLimit();
     if (!n || (settings.max_limit_for_top_k_optimization && n > settings.max_limit_for_top_k_optimization))
         return 0;
@@ -249,116 +392,93 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
 
     const auto & sort_col_desc = sort_description.front();
 
-    const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(node->step.get());
-    const auto prewhere_info = source_step ? source_step->getPrewhereInfo() : nullptr;
-    const bool actions_depend_on_block = (prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
-        || (filter_step && dependsOnItsBlock(filter_step->getExpression()))
+    const ColumnWithTypeAndName read_sort_column{sort_column.type, sort_column_name};
+
+    /// The steps between the sort and the read. The filters of the read itself are checked with the read.
+    const bool steps_depend_on_block = (filter_step && dependsOnItsBlock(filter_step->getExpression()))
         || (expression_step && dependsOnItsBlock(expression_step->getExpression()));
+
+#if CLICKHOUSE_CLOUD
+    if (auto * worker_read = typeid_cast<ReadFromMergeTreeAtWorker *>(node->step.get()))
+    {
+        /// Only on the worker, which optimizes its fragment again: the coordinator still serializes the step. Read in
+        /// order, the filter rejects every later row, so the LIMIT cannot stop the read early.
+        const auto & query_info = worker_read->getQueryInfo();
+        if (!worker_read->getWorkerPartsInfo() || worker_read->isSelectedForTopKFilterOptimization() || query_info.input_order_info)
+            return 0;
+
+        /// The coordinator checked the index for this sort before it sent it.
+        const TopKReadFacts facts{
+            .is_final = query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasFinal(),
+            .returns_sort_column = worker_read->returnsStoredColumn(read_sort_column),
+            .has_minmax_index = settings.use_skip_indexes_on_data_read && worker_read->hasTopKIndexFor(sort_column_name),
+            .can_skip_granules_while_reading = true,
+            .prewhere_info = query_info.prewhere_info,
+            .row_level_filter = query_info.row_level_filter};
+        auto top_k = prepareTopKForMergeTreeRead(
+            read_sort_column, sort_col_desc, num_sort_columns, n, filter_step != nullptr, steps_depend_on_block, plan_will_be_shipped, facts, settings);
+        if (!top_k)
+            return 0;
+
+        PrewhereInfoPtr worker_prewhere_info;
+        if (top_k->use_dynamic_filter)
+            worker_prewhere_info = buildTopKDynamicFilterPrewhereForRead(query_info.prewhere_info, top_k->info, *worker_read->getOutputHeader());
+        if (worker_prewhere_info || top_k->use_index)
+        {
+            LOG_TRACE(getLogger("optimizeTopK"), "Top-K on {} (LIMIT {}) of a worker read: dynamic filter {}, skip index {}",
+                sort_column_name, n, worker_prewhere_info != nullptr, top_k->use_index);
+            sorting_step->setTopKThresholdTracker(top_k->info.threshold_tracker);
+            worker_read->setTopKThreshold(top_k->info.threshold_tracker, std::move(worker_prewhere_info), top_k->use_index);
+        }
+        return 0;
+    }
+#endif
 
     if (!read_from_mergetree_step)
     {
+        if (plan_will_be_shipped)
+            return 0;
         /// Formats apply the row-level filter after the threshold filter.
+        const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(node->step.get());
+        const auto prewhere_info = source_step ? source_step->getPrewhereInfo() : nullptr;
         const auto row_level_filter = source_step ? source_step->getRowLevelFilter() : nullptr;
-        if (actions_depend_on_block || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
+        if (steps_depend_on_block || (prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
+            || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
             return 0;
         return tryTopKForFormatSource(
             node->step.get(), sorting_step, sort_column, sort_column_name, sort_col_desc, num_sort_columns, n, settings);
     }
 
-    /// A row-level policy filter restricts the rows inside the reader just like a `WHERE` / `PREWHERE`,
-    /// so it must count as a `where_clause` as well. Otherwise a query filtered only by a row policy leaves
-    /// `where_clause == false`, `MergeTreeDataSelectExecutor` enables `perform_top_k_optimization` and narrows
-    /// the read to the top-K marks before the policy runs: the policy then discards the rows in those marks
-    /// and the query returns fewer rows than the `LIMIT` - or none at all - even though later marks hold rows
-    /// the policy keeps.
-    const bool where_clause
-        = filter_step || read_from_mergetree_step->getPrewhereInfo() || read_from_mergetree_step->getRowLevelFilter();
-
     const auto & read_columns = read_from_mergetree_step->getAllColumnNames();
-    if (std::find(read_columns.begin(), read_columns.end(), sort_column_name) == read_columns.end())
-    {
+    const bool returns_sort_column = std::find(read_columns.begin(), read_columns.end(), sort_column_name) != read_columns.end();
+    if (!returns_sort_column)
         LOG_DEBUG(getLogger("optimizeTopK"), "Could not find column {} in ReadFromMergeTreeStep", sort_column_name);
-        return 0;
-    }
 
-    TopKThresholdTrackerPtr threshold_tracker = nullptr;
-
-    /// The skip-index top-k path ranks granules via raw Field comparison
-    /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
-    /// or collation. Restrict it to types where raw Field ordering matches
-    /// ORDER BY semantics: a float only under ASC NULLS LAST, where NaN ranks last as in Field.
-    /// ReadFromMergeTree::buildIndexes repeats the check for a read published by dynamic filtering alone.
-    bool skip_index_type_eligible = sort_column.type->isValueRepresentedByNumber()
-        && !sort_column.type->isNullable()
-        && !sort_col_desc.collator
-        && (!hasTypeThatCanContainFloat(sort_column.type) || (sort_col_desc.direction == 1 && sort_col_desc.nulls_direction == 1));
-
-    bool use_skip_index = settings.use_skip_indexes_for_top_k
-        && skip_index_type_eligible
-        && read_from_mergetree_step->isSkipIndexAvailableForTopK(sort_column_name);
-
-    /// A Field threshold loses the runtime type of a Dynamic, Variant or JSON value anywhere in the
-    /// type, which their columns compare first. Comparison functions also reject zero-sized tuples
-    /// even though ORDER BY supports them. Skip the optimization for these types.
-    ///
-    /// For variable-length types (e.g. String, Array, Map, Tuple containing variable-length
-    /// elements), the per-row threshold comparison cost can exceed its savings — most notably
-    /// when the column's lex-min value dominates and few granules can be skipped. Gate that
-    /// path behind an explicit opt-in. Nullable and Tuple of fixed-length types are still
-    /// considered fixed-length (haveMaximumSizeOfValue forwards through them).
-    const bool sort_column_is_variable_length = !sort_column.type->haveMaximumSizeOfValue();
-    const bool single_string_sort_column = num_sort_columns == 1 && settings.use_top_k_dynamic_filtering_for_single_string_sort_column
-        && isString(removeNullable(sort_column.type));
-    const auto * sort_column_tuple_type = typeid_cast<const DataTypeTuple *>(sort_column.type.get());
-    bool use_dynamic_filtering = settings.use_top_k_dynamic_filtering
-        && !hasRuntimeTypedType(sort_column.type)
-        && (!sort_column_tuple_type || !sort_column_tuple_type->getElements().empty())
-        && (!sort_column_is_variable_length || settings.use_top_k_dynamic_filtering_for_variable_length_types || single_string_sort_column);
-
-    /// Refused before stamping: `applyParallelReplicas` keeps a stamped read local even if no filter is added later.
-    if (use_dynamic_filtering && actions_depend_on_block)
-        use_dynamic_filtering = false;
-
-    /// When read-in-order optimization is enabled and the sort column is a prefix
-    /// of the storage's sorting key, the engine will read data in sorted order.
-    /// TopK dynamic filtering is counterproductive in this case: once the threshold
-    /// is established, the prewhere rejects all subsequent rows (they are beyond
-    /// the threshold in sorted order), preventing the LIMIT from triggering early
-    /// pipeline cancellation, and causing a full table scan instead.
-    if (use_dynamic_filtering && settings.read_in_order)
+    /// `optimizeReadInOrder` decides later; expect it when the sort column is the first of the sorting key.
+    bool expects_read_in_sort_order = false;
+    if (settings.read_in_order)
     {
         const auto & sorting_key = read_from_mergetree_step->getStorageMetadata()->getSortingKey();
-        if (!sorting_key.column_names.empty() && sorting_key.column_names[0] == sort_column_name)
-            use_dynamic_filtering = false;
+        expects_read_in_sort_order = !sorting_key.column_names.empty() && sorting_key.column_names[0] == sort_column_name;
     }
 
-    /// The threshold tracker is needed for dynamic mark skipping during reads
-    /// (use_skip_indexes_on_data_read) or for the prewhere dynamic filter.
-    /// Initial top-k mark selection (getTopKMarks) does not require it.
-    if ((use_skip_index && settings.use_skip_indexes_on_data_read) || use_dynamic_filtering)
-    {
-        threshold_tracker = createTopKThresholdTracker(sort_col_desc, *sort_column.type);
-        sorting_step->setTopKThresholdTracker(threshold_tracker);
-    }
+    const TopKReadFacts facts{
+        .is_final = read_from_mergetree_step->isQueryWithFinal(),
+        .returns_sort_column = returns_sort_column,
+        .has_minmax_index = read_from_mergetree_step->isSkipIndexAvailableForTopK(sort_column_name),
+        .can_skip_granules_while_reading = settings.use_skip_indexes_on_data_read,
+        .expects_read_in_sort_order = expects_read_in_sort_order,
+        .prewhere_info = read_from_mergetree_step->getPrewhereInfo(),
+        .row_level_filter = read_from_mergetree_step->getRowLevelFilter()};
+    auto top_k = prepareTopKForMergeTreeRead(
+        read_sort_column, sort_col_desc, num_sort_columns, n, filter_step != nullptr, steps_depend_on_block, plan_will_be_shipped, facts, settings);
+    if (!top_k)
+        return 0;
 
-    ///TopKThresholdTracker acts as a link between 3 components
-    ///                                MergeTreeReaderIndex::canSkipMark() (skip whole granule using minmax index)
-    ///                                  /
-    ///         PartialSortingTransform/MergeSortingTransform --> ("publish" threshold value as sorting progresses)
-    ///                                  \
-    ///                                __topKFilter() (Prewhere filtering)
-
-    if (use_skip_index || use_dynamic_filtering)
-    {
-        TopKFilterInfo info{sort_column_name, sort_column.type, num_sort_columns, n, sort_col_desc.direction, where_clause, threshold_tracker, /*condition_hash=*/ 0, /*dynamic_filter_pending=*/ use_dynamic_filtering};
-        if (use_dynamic_filtering && single_string_sort_column)
-            info.rows_equal_to_threshold_dropped = std::make_shared<std::atomic<bool>>(false);
-
-        /// Used by `updateQueryConditionCache` to partition QCC entries by TopK plan.
-        info.condition_hash = topKPlanHash(info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc);
-
-        read_from_mergetree_step->setTopKColumn(info);
-    }
+    /// `installTopKDynamicFilter` adds the `__topKFilter` to the PREWHERE later, after `optimizePrewhere`.
+    if (top_k->info.threshold_tracker)
+        sorting_step->setTopKThresholdTracker(top_k->info.threshold_tracker);
+    read_from_mergetree_step->setTopKColumn(top_k->info);
 
     return 0;
 }
@@ -491,20 +611,9 @@ void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     auto initial_header = read_from_mergetree_step->getOutputHeader();
 
-    auto prewhere_info = buildTopKDynamicFilterPrewhere(read_from_mergetree_step->getPrewhereInfo(), top_k_filter_info);
+    auto prewhere_info = buildTopKDynamicFilterPrewhereForRead(read_from_mergetree_step->getPrewhereInfo(), top_k_filter_info, *initial_header);
     if (!prewhere_info)
         return;
-
-    /// The reader resolves the prewhere column by name and then removes it, so the name must not be one the read produces.
-    if (initial_header->has(prewhere_info->prewhere_column_name))
-        return;
-
-    /// Nor the threshold filter's: the reader does not read a column after PREWHERE when a PREWHERE step
-    /// computes a node of the same name.
-    for (const auto & dag_node : prewhere_info->prewhere_actions.getNodes())
-        if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
-            && dag_node.function_base->getName() == "__topKFilter" && initial_header->has(dag_node.result_name))
-            return;
 
     read_from_mergetree_step->updatePrewhereInfo(prewhere_info);
     auto updated_header = read_from_mergetree_step->getOutputHeader();

@@ -8193,11 +8193,12 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// `top_k_filter_info` nor the TopK query-condition-cache gate
     /// (`allow_top_k_prewhere_query_condition_cache`) is carried in the wire format. A worker would
     /// therefore rebuild the read as an apparent plain read and lose the TopK/cache contract. Two
-    /// upstream guards already keep such reads local -- `tryOptimizeTopK` bails out under
+    /// upstream guards already keep such reads local -- `tryOptimizeTopK` adds neither under
     /// `make_distributed_plan`, and `mergeTreeReadCanBeShipped` rejects
     /// `isSelectedForTopKFilterOptimization` reads in `applyParallelReplicas` -- so this is defense in
     /// depth at the boundary: fail closed rather than ship a read whose contract the peer cannot honour.
-    if (top_k_filter_info)
+    /// A read stamped only with the skip index already narrowed its marks here, and the worker stamps it again.
+    if (top_k_filter_info && (top_k_filter_info->threshold_tracker || top_k_filter_info->dynamic_filter_pending))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "A ReadFromMergeTree step selected for the TopK filter optimization cannot be serialized");
 
