@@ -239,6 +239,14 @@ std::pair<const BucketsView::Side &, size_t> BucketsView::sideAndPair(size_t pos
     return {positive, position - num_negative - has_zero_bucket};
 }
 
+Float64 BucketsView::countAt(size_t position) const
+{
+    if (has_zero_bucket && (position == num_negative))
+        return zero_count;
+    const auto [side, pair] = sideAndPair(position);
+    return is_float ? side.float_pairs.counts[pair] : static_cast<Float64>(side.int_pairs.counts[pair]);
+}
+
 TimeSeriesHistogramBucket BucketsView::bucketAt(size_t position) const
 {
     TimeSeriesHistogramBucket bucket;

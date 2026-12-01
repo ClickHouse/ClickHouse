@@ -71,6 +71,11 @@ struct TimeSeriesColumnNames
     static constexpr const char * JoinPresence = "join_presence";
     static constexpr const char * Values = "values";
     static constexpr const char * ValuesAndHistograms = "values_and_histograms";
+    static constexpr const char * NativeQuantiles = "native_quantiles";
+    static constexpr const char * ClassicValues = "classic_values";
+    static constexpr const char * NativeValues = "native_values";
+    static constexpr const char * GroupAndValues = "group_and_values";
+    static constexpr const char * BucketUpperBound = "bucket_upper_bound";
     static constexpr const char * ValueCounts = "value_counts";
     static constexpr const char * SelectedGroups = "selected_groups";
     static constexpr const char * StepsMask = "steps_mask";

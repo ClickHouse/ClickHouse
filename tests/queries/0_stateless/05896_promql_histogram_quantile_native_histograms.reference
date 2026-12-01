@@ -1,0 +1,44 @@
+-- the quantiles of native histograms, the metric name dropped
+{'case':'custom'}	7.5
+{'case':'negative'}	-1.587401
+{'case':'positive'}	1.587401
+-- a level out of range gives +Inf for a native histogram too
+{'case':'positive'}	inf
+-- custom buckets interpolate as the classic histogram they come from, up to rounding
+{'start':'negative'}	-0.2
+{'start':'positive'}	0.048
+{'start':'negative'}	-0.2
+{'start':'positive'}	0.048
+{'start':'negative'}	-0.15
+{'start':'positive'}	0.15
+{'start':'negative'}	-0.15
+{'start':'positive'}	0.15
+{'start':'negative'}	0.3
+{'start':'positive'}	0.72
+{'start':'negative'}	0.3
+{'start':'positive'}	0.72
+-- a classic and a native histogram with the same tags: each alone has a quantile, together nothing
+{'host':'a'}	640
+{'host':'a'}	1.2311444
+-- only the steps with both kinds give nothing: the classic quantile at 100 and 200, nothing at 300, the native one at 400
+{}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:03:20.000',1),('1970-01-01 00:06:40.000',1.4142135)]
+-- a series with an `le` tag and both kinds is a bucket of the classic histogram at 100 and a native histogram at 110
+{'job':'w'}	[('1970-01-01 00:01:40.000',0.5),('1970-01-01 00:01:50.000',nan)]
+{'job':'w','le':'0.5'}	[('1970-01-01 00:01:50.000',0.70710677)]
+-- a native histogram with an `le` tag keeps it and is not a bucket of the classic histogram without `le`
+{}	nan
+{'le':'0.5'}	1.4142135
+-- over the histograms computed by rate, increase and irate
+{'job':'api'}	1.122462
+{'job':'api'}	1.7817974
+{'job':'api'}	1.7817974
+{'job':'api'}	[('1970-01-01 00:02:10.000',1.122462),('1970-01-01 00:02:20.000',1.122462),('1970-01-01 00:02:30.000',1.122462)]
+-- offset and @ modifiers
+{'case':'positive'}	1.587401
+{'case':'positive'}	1.587401
+-- a stale marker is absence
+{}	1.4142135
+-- series with the same tags without the metric name
+-- under an aggregation: the quantile of the sum of the native histograms, and of the classic buckets summed by le
+{}	0.15
+{}	0.15

@@ -50,7 +50,13 @@ namespace TimeSeriesHistogramBuckets
 
         [[nodiscard]] size_t size() const { return num_buckets; }
 
+        /// The count of bucket `position`, without the bounds `bucketAt` computes.
+        [[nodiscard]] Float64 countAt(size_t position) const;
         [[nodiscard]] TimeSeriesHistogramBucket bucketAt(size_t position) const;
+
+        /// The number of the stored buckets of a side, empty ones included.
+        [[nodiscard]] size_t numNegativeBuckets() const { return num_negative; }
+        [[nodiscard]] size_t numPositiveBuckets() const { return num_buckets - num_negative - has_zero_bucket; }
 
     private:
         using View = TimeSeriesHistogramPayloadColumnsView;

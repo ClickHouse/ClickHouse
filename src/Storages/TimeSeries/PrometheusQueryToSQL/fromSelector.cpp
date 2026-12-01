@@ -11,6 +11,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyNativeHistogramFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -67,10 +68,14 @@ namespace
 
         if (consumer->node_type == NodeType::Function)
         {
-            const std::string_view function_name = static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name;
+            const auto * function = static_cast<const PrometheusQueryTree::Function *>(consumer);
+            const std::string_view function_name = function->function_name;
             /// A function over histograms gives floats, which any consumer handles.
             if (isNativeHistogramFunction(function_name))
                 return true;
+            /// So does `histogram_quantile`, whose first argument is the level, a scalar.
+            if (isHistogramQuantile(function_name))
+                return (function->getArguments().size() == 2) && (function->getArguments()[1] == expression);
             /// A range function with the histogram form passes the histograms it computes on to its own consumers.
             return isFunctionOverRangeWithHistograms(function_name) && consumersHandleHistograms(consumer, context);
         }

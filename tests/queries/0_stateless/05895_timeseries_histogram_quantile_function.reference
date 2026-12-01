@@ -1,0 +1,96 @@
+-- the quantiles of every histogram for its levels
+01_positive	0	0
+01_positive	0.08333333333333333	0.0005
+01_positive	0.1	0.0006
+01_positive	0.5	1.587401
+01_positive	0.6	4.5947933
+01_positive	0.6320802083934297	6
+01_positive	0.9	12.996038
+01_positive	0.99	15.670725
+01_positive	1	16
+01_positive	nan	nan
+02_negative	0	-16
+02_negative	0.1	-12.996038
+02_negative	0.5	-1.587401
+02_negative	0.9	-0.0006
+02_negative	0.99	-0.00006
+02_negative	1	0
+03_both	0	-16
+03_both	0.01	-15.348226
+03_both	0.1	-10.556064
+03_both	0.3	-1.203025
+03_both	0.45	-0.0006
+03_both	0.5	0
+03_both	0.55	0.0006
+03_both	0.7	1.203025
+03_both	0.9	10.556064
+03_both	0.99	15.348226
+03_both	1	16
+04_schema_min	0.5	256
+05_schema_minus_1	0.5	2
+06_schema_1	0.5	1.1892071
+07_schema_1_negative	0.5	-1.6817929
+08_schema_max	0.25	1.3096308
+08_schema_max	0.5	1.3115529
+08_schema_max	0.75	1.3130335
+09_custom	0	0
+09_custom	0.1	2
+09_custom	0.25	5
+09_custom	0.5	7.5
+09_custom	0.75	10
+09_custom	0.9	10
+09_custom	1	10
+10_custom_negative_bound	0	-0.2
+10_custom_negative_bound	0.2	-0.2
+10_custom_negative_bound	0.5	-0.15
+10_custom_negative_bound	0.8	0.3
+10_custom_negative_bound	1	0.3
+11_custom_only_inf	0.25	inf
+11_custom_only_inf	0.5	inf
+12_zero_bucket_only	0.25	-0.25
+12_zero_bucket_only	0.5	0
+12_zero_bucket_only	0.75	0.25
+13_zero_threshold_zero	0.25	0
+13_zero_threshold_zero	0.5	0
+14_bucket_in_zero_bucket	0.1	0.28
+14_bucket_in_zero_bucket	0.4	0.7790559
+14_bucket_in_zero_bucket	0.5	0.83666
+14_bucket_in_zero_bucket	0.9	1.5157166
+15_bucket_in_zero_bucket_negative	0.1	-1.5157166
+15_bucket_in_zero_bucket_negative	0.4	-0.89852345
+15_bucket_in_zero_bucket_negative	0.6	-0.7790559
+15_bucket_in_zero_bucket_negative	0.9	-0.28
+16_no_observations	-1	-inf
+16_no_observations	0	nan
+16_no_observations	0.5	nan
+16_no_observations	1	nan
+16_no_observations	2	inf
+16_no_observations	nan	nan
+17_balanced	0.5	0.5
+18_nan_sum	0.4	0.70710677
+18_nan_sum	0.8	1
+18_nan_sum	0.81	nan
+18_nan_sum	1	nan
+19_nan_sum_no_buckets	0.4	nan
+19_nan_sum_no_buckets	0.8	nan
+19_nan_sum_no_buckets	1	nan
+20_nan_sum_lower_bucket	0.1	0.70710677
+20_nan_sum_lower_bucket	0.3	1.4142135
+20_nan_sum_lower_bucket	0.5	2.828427
+20_nan_sum_lower_bucket	0.6	4
+21_count_above_buckets	0.1	1
+21_count_above_buckets	0.4	4
+21_count_above_buckets	0.9	1.4142135
+22_negative_counts	0.25	2
+22_negative_counts	0.75	1
+-- a grid: NULL where no histogram is present
+[1.4142135,NULL,7.5]	Array(Nullable(Float64))
+[]
+-- a constant grid with a level per row, and levels of other number types
+0	[0.5]
+0.25	[1]
+0.5	[1.4142135]
+0.75	[2]
+1	[4]
+[4]	[1.4142135]	[0.659754]
+-- errors
