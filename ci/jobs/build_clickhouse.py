@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from ci.defs.defs import BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
@@ -364,7 +365,8 @@ def records_access_time(directory):
     return recorded
 
 
-def restore_thinlto_cache(info, release_type, official):
+def download_thinlto_cache(info, release_type, official):
+    """Downloads the archive of the nearest cache of this build's master history. Returns its path, or None."""
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
@@ -376,7 +378,7 @@ def restore_thinlto_cache(info, release_type, official):
     )
     if publishes and not atime:
         # The build could not tell which restored entries it used, so it publishes only its own.
-        return
+        return None
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
     # lld keys a module's entry on the modules it imports, so the archive of the
     # nearest commit of this build's master history misses the fewest entries.
@@ -389,10 +391,12 @@ def restore_thinlto_cache(info, release_type, official):
             anonymous=anonymous,
         ):
             print(f"ThinLTO cache: restoring [{name}]")
-            break
-    else:
-        print(f"NOTE: no ThinLTO cache for [{cache_name}], the links optimize every module")
-        return
+            return archive
+    print(f"NOTE: no ThinLTO cache for [{cache_name}], the links optimize every module")
+    return None
+
+
+def unpack_thinlto_cache(info, archive):
     if not Shell.check(
         f"set -o pipefail; zstd -d {archive} --stdout | tar -xf - -C {THINLTO_CACHE_DIR}",
         verbose=True,
@@ -402,7 +406,7 @@ def restore_thinlto_cache(info, release_type, official):
         Shell.check(f"rm -rf {THINLTO_CACHE_DIR} && mkdir -p {THINLTO_CACHE_DIR}")
     Shell.check(f"rm -f {archive}")
     print(f"ThinLTO cache: {len(os.listdir(THINLTO_CACHE_DIR))} entries restored")
-    if publishes:
+    if info.pr_number == 0:
         # lld reads only the entries the links use, which updates their access time; see publish_thinlto_cache.
         Shell.check(f"touch {THINLTO_CACHE_MARKER}")
         restored = os.stat(THINLTO_CACHE_MARKER).st_mtime_ns - 60 * 10**9
@@ -513,8 +517,11 @@ def main():
     use_bolt = not without_thinlto and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
 
     thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official)
+    thinlto_cache_download = thinlto_cache_unpack = None
     if thinlto_cache:
-        restore_thinlto_cache(info, release_type, official)
+        # Only the links read the cache: it is downloaded during the checkout and unpacked during cmake.
+        thinlto_cache_executor = ThreadPoolExecutor(max_workers=1)
+        thinlto_cache_download = thinlto_cache_executor.submit(download_thinlto_cache, info, release_type, official)
         cmake_cmd += f" -DTHINLTO_CACHE_DIR={THINLTO_CACHE_DIR}"
     elif not info.is_local_run and "-DENABLE_THINLTO=1" in cmake_cmd:
         # Any other CI build links once in a fresh build directory, so it would never reuse a cache.
@@ -596,6 +603,14 @@ def main():
                 )
             )
             res = results[-1].is_ok()
+
+    if thinlto_cache_download:
+        # Before the steps that change the working directory: praktika records each S3 transfer in a file
+        # under a relative path.
+        archive = thinlto_cache_download.result()
+        if archive:
+            thinlto_cache_unpack = thinlto_cache_executor.submit(unpack_thinlto_cache, info, archive)
+        thinlto_cache_executor.shutdown(wait=False)
 
     version = None
     if not info.is_local_run:
@@ -680,6 +695,9 @@ def main():
                 shutil.copy2(ninja_log_seed, f"{build_dir}/.ninja_log")
                 print(f"Pre-seeded .ninja_log from {ninja_log_seed}")
             Shell.check("ninja --version", verbose=True)
+
+    if thinlto_cache_unpack:
+        thinlto_cache_unpack.result()
 
     # Activate FIPS-permissive config for OpenSSL
     os.environ["OPENSSL_CONF"] = "/etc/ssl/openssl.cnf"
