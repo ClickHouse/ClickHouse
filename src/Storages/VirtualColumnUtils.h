@@ -9,11 +9,12 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/IPartitionStrategy.h>
+#include <Formats/FormatSettings.h>
 
 namespace DB
 {
 
-struct FormatSettings;
+struct Map;
 class Block;
 class Chunk;
 class NamesAndTypesList;
@@ -57,7 +58,7 @@ bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context);
 
 /// The same, but a set built from a subquery keeps its explicit elements when
 /// `use_index_for_in_with_subqueries` allows it (the way `buildOrderedSetsForDAG` builds it), so a
-/// condition on the set can still be read back afterwards - `extractConstantValuesForColumn`
+/// condition on the set can still be read back afterwards - `extractConstantStringValuesForColumn`
 /// finds nothing in a set built without them. When the setting forbids that, the sets are built
 /// the plain way and stay ready for the filter to run.
 void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & context);
@@ -83,7 +84,6 @@ bool isDeterministic(const ActionsDAG::Node * node);
 /// of the threshold's exact trajectory through the run — such granules may be recorded in the
 /// query condition cache, provided the cache key is salted with the TopK plan parameters
 /// (`TopKFilterInfo::condition_hash`) so the entries are only reused under the same TopK plan.
-/// A read whose filter drops the rows equal to the threshold records nothing from then on.
 /// All query condition cache write and read sites for TopK reads must use this same gate,
 /// otherwise their keys diverge.
 bool isDeterministicAllowingTopKFilter(const ActionsDAG::Node * node);
@@ -122,11 +122,9 @@ NameSet getVirtualNamesForFileLikeStorage();
 VirtualColumnsDescription getVirtualsForFileLikeStorage(
     ColumnsDescription & storage_columns,
     ContextPtr context,
-    const std::optional<FormatSettings> & format_settings,
+    const std::optional<FormatSettings> & format_settings = std::nullopt,
     std::optional<PartitionStrategyFactory::StrategyType> partition_strategy = std::nullopt,
     const std::string & path = "");
-/// The overloads without format settings exist so that this header does not need the definition of FormatSettings.
-VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, ContextPtr context);
 
 std::optional<ActionsDAG> createPathAndFileFilterDAG(
     const ActionsDAG::Node * predicate,
@@ -134,7 +132,7 @@ std::optional<ActionsDAG> createPathAndFileFilterDAG(
     const ContextPtr & context,
     const NamesAndTypesList & hive_columns = {});
 
-/// If `predicate` pins the `T` column read through `column_node` down to a finite set of
+/// If `predicate` pins the String column read through `column_node` down to a finite set of
 /// constant values, return that set. This covers `col = 'x'`, `col IN ('x', 'y')`, `IN` over a
 /// prepared set, and conjunctions and disjunctions of those; it gives up (returns `nullopt`)
 /// when the column is left open-ended - no predicate on it, a range comparison, a `LIKE`, a
@@ -145,13 +143,11 @@ std::optional<ActionsDAG> createPathAndFileFilterDAG(
 /// good for pruning an enumeration - looking the candidates up directly instead of walking
 /// everything - and the caller must still apply the real filter to what it enumerated. An
 /// empty set means the predicate cannot be satisfied at all.
-template <typename T>
-std::optional<std::vector<T>> extractConstantValues(
+std::optional<Strings> extractConstantStringValues(
     const ActionsDAG::Node * predicate, const ActionsDAG::Node * column_node, const ContextPtr & context, size_t limit);
 
 /// Same, for the column read through the `predicate`'s input named `column_name`.
-template <typename T>
-std::optional<std::vector<T>> extractConstantValuesForColumn(
+std::optional<Strings> extractConstantStringValuesForColumn(
     const ActionsDAG::Node * predicate, const String & column_name, const ContextPtr & context, size_t limit);
 
 /// Extracts constant values expected for `_path` input from the query filter DAG.
@@ -166,18 +162,21 @@ ColumnPtr getFilterByPathAndFileIndexes(
     const NamesAndTypesList & virtual_columns,
     const NamesAndTypesList & hive_columns,
     const ContextPtr & context,
-    const std::optional<FormatSettings> & format_settings,
+    const std::optional<FormatSettings> & format_settings = std::nullopt,
     const std::vector<String> * file_names = nullptr);
-ColumnPtr getFilterByPathAndFileIndexes(
+
+template <typename T>
+void filterByPathOrFile(
+    std::vector<T> & sources,
     const std::vector<String> & paths,
     const ExpressionActionsPtr & actions,
     const NamesAndTypesList & virtual_columns,
     const NamesAndTypesList & hive_columns,
-    const ContextPtr & context);
-
-template <typename T>
-void filterSourcesByIndexes(std::vector<T> & sources, const ColumnPtr & indexes_column)
+    const ContextPtr & context,
+    const std::optional<FormatSettings> & format_settings = std::nullopt,
+    const std::vector<String> * file_names = nullptr)
 {
+    auto indexes_column = getFilterByPathAndFileIndexes(paths, actions, virtual_columns, hive_columns, context, format_settings, file_names);
     const auto & indexes = typeid_cast<const ColumnUInt64 &>(*indexes_column).getData();
     if (indexes.size() == sources.size())
         return;
@@ -187,18 +186,6 @@ void filterSourcesByIndexes(std::vector<T> & sources, const ColumnPtr & indexes_
     for (auto index : indexes)
         filtered_sources.emplace_back(std::move(sources[index]));
     sources = std::move(filtered_sources);
-}
-
-template <typename T>
-void filterByPathOrFile(
-    std::vector<T> & sources,
-    const std::vector<String> & paths,
-    const ExpressionActionsPtr & actions,
-    const NamesAndTypesList & virtual_columns,
-    const NamesAndTypesList & hive_columns,
-    const ContextPtr & context)
-{
-    filterSourcesByIndexes(sources, getFilterByPathAndFileIndexes(paths, actions, virtual_columns, hive_columns, context));
 }
 
 struct VirtualsForFileLikeStorage
@@ -218,15 +205,14 @@ struct VirtualsForFileLikeStorage
     std::optional<UInt64> first_row_id = std::nullopt;
     ColumnPtr materialized_row_ids = {};
     ColumnPtr materialized_last_updated_sequence_numbers = {};
+    /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
+    const Map * http_response_headers { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(
     Chunk & chunk, const NamesAndTypesList & requested_virtual_columns,
     VirtualsForFileLikeStorage virtual_values, ContextPtr context,
-    const std::optional<FormatSettings> & format_settings);
-void addRequestedFileLikeStorageVirtualsToChunk(
-    Chunk & chunk, const NamesAndTypesList & requested_virtual_columns,
-    VirtualsForFileLikeStorage virtual_values, ContextPtr context);
+    const std::optional<FormatSettings> & format_settings = std::nullopt);
 
 /// Returns true if the requested virtual columns contain columns that depend on
 /// per-row information (e.g. _row_number). Such columns are incompatible with
