@@ -409,7 +409,7 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
 
     /// It's important to set index after index granularity.
     if (auto computed_index = writer->releaseIndexColumns())
-        new_part->setIndex(std::move(*computed_index));
+        new_part->setIndex(std::move(*computed_index), /* server_owned */ true);
 
     /// Without a deletion mask, the written row count is exact even after a row-removing mutation.
     /// Otherwise keep the count calculated by `PartMergerWriter`, or leave it unknown.
