@@ -4898,6 +4898,9 @@ and every replica converges to this set:
 Every modification of the table is one atomic transaction in ClickHouse Keeper that modifies the common set of parts:
 
 - An `INSERT` adds the nodes of the new parts. An insert of a block into multiple partitions is atomic.
+  If the inserted block is a duplicate of a block that was inserted on another replica, and this replica does not have that part yet,
+  the replica stores the data as the same part instead of skipping it. So the replica that has acknowledged an `INSERT` has its data,
+  even if the replica that has inserted the data first has failed before it has stored the data.
 - A merge replaces the nodes of the source parts with the node of the result part. The node tells how to produce the part,
   so every replica that has the source parts merges them, and the other replicas fetch the result.
   The first replica that has finished the merge writes the checksums of the result, and the other replicas compare their results with it.
@@ -4942,6 +4945,9 @@ The following is not supported yet:
 - `select_sequential_consistency`.
 - The `system.replicas` and `system.replication_queue` tables do not show tables with this engine.
 - Coordinated backups of replicas: every replica is backed up as an independent table.
+
+`DROP PARTITION`, `DETACH PARTITION`, and `TRUNCATE` remove the nodes of all parts of a partition by one transaction in ClickHouse Keeper,
+so the number of parts in a partition that can be removed at once is limited by the maximum size of a request to ClickHouse Keeper.
 
 If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA 'replica' FROM ZKPATH '/path/to/table'`,
 otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that.

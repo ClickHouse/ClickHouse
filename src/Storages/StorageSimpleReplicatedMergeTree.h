@@ -88,6 +88,12 @@ namespace DB
   * - the transaction that assigns a merge removes the nodes of the source parts, so it fails if one of them is already replaced or removed;
   * - the transaction checks the version of the `mutations` node, so the replica knows all mutations
   *   that have to be applied to the source parts, and it does not merge the parts with different sets of applied mutations.
+  *
+  * A mutation of a part is assigned in the same way, and its transaction checks the version of the `mutations` node as well:
+  * the result part gets the version of the last mutation that the replica knows, so the replica must know all mutations before it.
+  * That version of the node is written to the entry of the part, and another replica produces the part only when it has loaded
+  * the mutations of that version or of a newer one. Then it applies the same mutations, except for the ones that were killed
+  * in the meantime (if the results differ because of it, the replica fetches the part from the replica that was the first).
   */
 class StorageSimpleReplicatedMergeTree final : public MergeTreeData
 {
@@ -229,6 +235,16 @@ private:
         bool is_processing = false;
         /// The result of a local merge or mutation differed from what another replica had produced.
         bool must_fetch = false;
+
+        /// The kind of the last task that was selected for the part. If there are no free threads for the tasks of some kind,
+        /// the parts that need such tasks are skipped, so they do not block the tasks of the other kind.
+        enum class TaskKind : uint8_t
+        {
+            Unknown,
+            Fetch,
+            MergeOrMutation,
+        };
+        TaskKind last_task_kind = TaskKind::Unknown;
     };
 
     /// What changed in Keeper since the last synchronization. It is updated by the watches.
@@ -279,6 +295,9 @@ private:
         Strings block_ids;
         /// The part is attached from the `detached` directory: its level and mutation version are not kept.
         bool reset_level = false;
+        /// If the part is a duplicate of a part that is already in the table, it is skipped and its data remains where it was
+        /// (in the `detached` directory), so there is no need to check that the data of the earlier part is not lost.
+        bool is_attach = false;
     };
 
     using PartsInPartition = std::map<MergeTreePartInfo, String>;
@@ -359,7 +378,7 @@ private:
     String last_sync_exception;
     /// The parts that are being added to the common set by the queries on this replica
     /// and are not added to the working set of the replica yet.
-    std::set<String> parts_being_committed;
+    std::multiset<String> parts_being_committed;
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
@@ -442,10 +461,13 @@ private:
     String getContainingCommonPart(const MergeTreePartInfo & info) const;
     bool isInRemovedRange(const MergeTreePartInfo & info) const;
     void addRemovedRange(const MergeTreePartInfo & marker_info);
+    void forgetRemovedRange(const MergeTreePartInfo & marker_info);
     /// Whether there are no parts of the common set between two parts of the same partition.
     bool areAdjacentInCommonSet(const MergeTreePartInfo & left, const MergeTreePartInfo & right) const;
 
     static bool isDropMarker(const MergeTreePartInfo & info);
+    /// Whether a part of the common set covers the part. A marker of a removed range covers the parts by their block numbers only.
+    static bool containsPart(const MergeTreePartInfo & common_info, const MergeTreePartInfo & info);
 
     /// --- Entries of parts in Keeper ---
 
@@ -458,6 +480,10 @@ private:
     /// If `header_to_check` is not empty: if nobody has produced the part yet, set its header; otherwise check that the header is the same (throws if not).
     bool registerReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check);
     void unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
+    /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
+    /// by one transaction. Returns false if the node of the part was changed in the meantime (`version` is its version).
+    bool removeLostInsertedPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);
 
     /// --- Block numbers ---
 
@@ -475,7 +501,7 @@ private:
 
     /// --- Obtaining the parts of the common set ---
 
-    std::optional<PartTask> selectPartTask(const zkutil::ZooKeeperPtr & zookeeper);
+    std::optional<PartTask> selectPartTask(const zkutil::ZooKeeperPtr & zookeeper, bool skip_fetches, bool skip_merges_and_mutations);
     bool schedulePartTask(BackgroundJobsAssignee & assignee, PartTask && task);
     void finishPartTask(const String & target_part_name, bool success, const String & exception_message, bool must_fetch = false);
 
@@ -509,16 +535,21 @@ private:
     /// Returns the version of the last mutation that does not have to be applied to a part with the data version, or 0. Requires `state_mutex`.
     Int64 getCurrentMutationVersion(Int64 data_version) const;
     /// The commands of the mutations with versions in (from_version, to_version].
-    MutationCommandsConstPtr getMutationCommands(Int64 from_version, Int64 to_version, Strings & mutation_ids, Int64 & max_alter_version) const;
+    /// `required_mutations_version` is the version of the `mutations` node that the replica must have loaded.
+    MutationCommandsConstPtr getMutationCommands(
+        Int64 from_version, Int64 to_version, Int32 required_mutations_version, Strings & mutation_ids, Int64 & max_alter_version) const;
 
     /// Returns the version of the created mutation.
     Int64 createMutation(const MutationCommands & commands);
-    void addCreatedMutation(MutationEntry && entry);
+    /// Loads the mutation that was just created by this replica.
+    void loadCreatedMutation(const zkutil::ZooKeeperPtr & zookeeper, Int64 version);
     void waitForMutation(Int64 version, size_t mutations_sync, ContextPtr query_context);
     /// Mark the mutations that are applied to all parts of the replica as done and update the pointer in Keeper.
     void updateMutationsState(const zkutil::ZooKeeperPtr & zookeeper);
+    /// `applied_mutation_ids` are the mutations that the task was applying to the part.
     void updateMutationEntriesErrors(
-        const String & part_name, Int64 from_version, Int64 to_version, bool is_successful, const String & exception_message, const String & error_code_name);
+        const String & part_name, Int64 from_version, Int64 to_version, const Strings & applied_mutation_ids,
+        bool is_successful, const String & exception_message, const String & error_code_name);
     /// Requires `state_mutex`.
     bool isMutationDoneOnReplica(Int64 version) const;
 
@@ -542,6 +573,16 @@ private:
     /// the parts are added only if nothing was dropped or renamed in the table since that version, see `incompatible_alter`.
     std::vector<Strings> commitNewParts(std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context);
     void waitForQuorum(const zkutil::ZooKeeperPtr & zookeeper, const Strings & part_names, size_t quorum, UInt64 timeout_ms, ContextPtr query_context);
+    /// The blocks `conflicts` of the new parts are already inserted. Makes sure that the data of those inserts is not lost,
+    /// so the new parts can be skipped as duplicates: the replica must have the parts that the blocks were inserted with
+    /// (if needed, it stores the new part under the name of the existing part or waits until the existing part is fetched).
+    /// Returns false if the blocks are not duplicates anymore, and the parts have to be committed again.
+    bool ensureDuplicatesAreNotLost(
+        const zkutil::ZooKeeperPtr & zookeeper,
+        std::vector<NewPart> & parts,
+        const std::vector<String> & headers,
+        const std::vector<Strings> & conflicts,
+        ContextPtr query_context);
 
     /// Replace all parts of the partitions in the common set with the markers of the removed ranges.
     /// If `detach` is set, the replicas copy the removed parts to the `detached` directory.

@@ -98,6 +98,8 @@ bool SimpleReplicatedMergeMutateTask::executeStep()
         /// An interrupted merge is not an error.
         if (code == ErrorCodes::ABORTED || code == ErrorCodes::PART_IS_TEMPORARILY_LOCKED)
             LOG_INFO(log, "Cannot produce part {}: {}", task.part_name, message);
+        else if (code == ErrorCodes::CHECKSUM_DOESNT_MATCH)
+            LOG_WARNING(log, "The result of producing part {} differs from the result of another replica, the part will be fetched: {}", task.part_name, message);
         else
             tryLogCurrentException(log, fmt::format("Cannot produce part {}", task.part_name));
 
@@ -113,11 +115,14 @@ bool SimpleReplicatedMergeMutateTask::executeStep()
             }
         }
 
-        if (!isMerge() && code != ErrorCodes::ABORTED)
+        /// If the result differs from the result of another replica, the part will be fetched: it is not a failure of the mutation.
+        /// It happens, for example, if a mutation was killed and the replicas have applied different sets of mutations to the part.
+        if (!isMerge() && code != ErrorCodes::ABORTED && code != ErrorCodes::CHECKSUM_DOESNT_MATCH)
         {
             Int64 from_version = task.source_parts.front()->info.getDataVersion();
             Int64 to_version = MergeTreePartInfo::fromPartName(task.part_name, storage.format_version).mutation;
-            storage.updateMutationEntriesErrors(task.source_parts.front()->name, from_version, to_version, false, message, String(ErrorCodes::getName(code)));
+            storage.updateMutationEntriesErrors(
+                task.source_parts.front()->name, from_version, to_version, mutation_ids, false, message, String(ErrorCodes::getName(code)));
         }
 
         state = State::FAILED;
@@ -277,7 +282,8 @@ void SimpleReplicatedMergeMutateTask::prepare()
         const auto & source_part = task.source_parts.front();
 
         Int64 max_alter_version = -1;
-        commands = storage.getMutationCommands(source_part->info.getDataVersion(), new_part_info.mutation, mutation_ids, max_alter_version);
+        commands = storage.getMutationCommands(
+            source_part->info.getDataVersion(), new_part_info.mutation, entry.mutations_version, mutation_ids, max_alter_version);
 
         /// The commands of a mutation that belongs to an ALTER can be executed only with the metadata of that ALTER.
         if (max_alter_version > metadata_snapshot->getMetadataVersion())
@@ -350,7 +356,7 @@ void SimpleReplicatedMergeMutateTask::finalize()
         {
             Int64 from_version = task.source_parts.front()->info.getDataVersion();
             Int64 to_version = new_part->info.mutation;
-            storage.updateMutationEntriesErrors(task.source_parts.front()->name, from_version, to_version, true, "", "");
+            storage.updateMutationEntriesErrors(task.source_parts.front()->name, from_version, to_version, mutation_ids, true, "", "");
         }
     }
 

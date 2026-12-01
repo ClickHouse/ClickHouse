@@ -81,6 +81,7 @@ String SimpleReplicatedPartEntry::toString() const
     out << "cleanup: " << cleanup << "\n"
         << "part type: " << part_type << "\n"
         << "storage type: " << storage_type << "\n"
+        << "mutations version: " << mutations_version << "\n"
         << "detach: " << detach << "\n";
 
     out << "block ids: ";
@@ -136,6 +137,7 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     in >> "cleanup: " >> res.cleanup >> "\n";
     in >> "part type: " >> res.part_type >> "\n";
     in >> "storage type: " >> res.storage_type >> "\n";
+    in >> "mutations version: " >> res.mutations_version >> "\n";
     in >> "detach: " >> res.detach >> "\n";
 
     in >> "block ids: ";

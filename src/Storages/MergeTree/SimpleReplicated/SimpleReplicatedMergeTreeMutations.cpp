@@ -57,6 +57,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int NOT_IMPLEMENTED;
@@ -178,40 +179,77 @@ void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::Zoo
         }
     }
 
-    std::lock_guard lock(state_mutex);
+    std::vector<Int64> killed_versions;
 
-    for (auto it = mutations.begin(); it != mutations.end();)
     {
-        if (versions_in_keeper.contains(it->first))
+        std::lock_guard lock(state_mutex);
+
+        for (auto it = mutations.begin(); it != mutations.end();)
         {
-            ++it;
-            continue;
+            if (versions_in_keeper.contains(it->first))
+            {
+                ++it;
+                continue;
+            }
+
+            if (!it->second.is_done)
+            {
+                /// The mutation was removed before it was done: it was killed.
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
+                killed_mutations.insert(it->first);
+                killed_versions.push_back(it->first);
+                LOG_INFO(log, "The mutation {} was removed before it was done", MutationEntry::znodeName(it->first));
+            }
+
+            it = mutations.erase(it);
         }
 
-        if (!it->second.is_done)
+        if (!killed_versions.empty())
         {
-            /// The mutation was removed before it was done: it was killed.
-            decrementMutationsCounters(mutation_counters, *it->second.commands);
-            killed_mutations.insert(it->first);
-            LOG_INFO(log, "The mutation {} was removed before it was done", MutationEntry::znodeName(it->first));
+            /// Several mutations are applied to a part by one task, so a failure that is recorded for another mutation
+            /// could be caused by the commands of the killed mutation. Forget the failures and try to produce the parts right away.
+            for (auto & [version, mutation] : mutations)
+            {
+                mutation.latest_failed_part.clear();
+                mutation.latest_fail_time = 0;
+                mutation.latest_fail_reason.clear();
+                mutation.latest_fail_error_code_name.clear();
+            }
+
+            for (auto & [part_name, missing_part] : missing_parts)
+            {
+                if (missing_part.info.getDataVersion() >= killed_versions.front())
+                {
+                    missing_part.num_tries = 0;
+                    missing_part.postpone_until_ms = 0;
+                    missing_part.last_exception.clear();
+                }
+            }
         }
 
-        it = mutations.erase(it);
+        for (auto & entry : new_entries)
+        {
+            Int64 version = entry.version;
+            if (mutations.contains(version))
+                continue;
+
+            LOG_INFO(log, "Loaded the mutation {}: {}", MutationEntry::znodeName(version), entry.commands->toString(false));
+            incrementMutationsCounters(mutation_counters, *entry.commands);
+            mutations.emplace(version, std::move(entry));
+        }
+
+        mutations_node_version = stat.version;
+        state_changed.notify_all();
     }
 
-    for (auto & entry : new_entries)
+    if (!killed_versions.empty())
     {
-        Int64 version = entry.version;
-        if (mutations.contains(version))
-            continue;
+        /// Cancel the tasks that apply the killed mutations to parts on this replica. The parts will be produced without these mutations.
+        for (Int64 version : killed_versions)
+            getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, version);
 
-        LOG_INFO(log, "Loaded the mutation {}: {}", MutationEntry::znodeName(version), entry.commands->toString(false));
-        incrementMutationsCounters(mutation_counters, *entry.commands);
-        mutations.emplace(version, std::move(entry));
+        background_operations_assignee.trigger();
     }
-
-    mutations_node_version = stat.version;
-    state_changed.notify_all();
 }
 
 void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKeeperPtr & zookeeper)
@@ -271,12 +309,17 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
 }
 
 MutationCommandsConstPtr StorageSimpleReplicatedMergeTree::getMutationCommands(
-    Int64 from_version, Int64 to_version, Strings & mutation_ids, Int64 & max_alter_version) const
+    Int64 from_version, Int64 to_version, Int32 required_mutations_version, Strings & mutation_ids, Int64 & max_alter_version) const
 {
     auto commands = std::make_shared<MutationCommands>();
     max_alter_version = -1;
 
     std::lock_guard lock(state_mutex);
+
+    if (mutations_node_version < required_mutations_version)
+        throw Exception(ErrorCodes::ABORTED,
+            "The mutations are not loaded from Keeper yet: the version {} of the list of mutations is required, the loaded version is {}",
+            required_mutations_version, mutations_node_version);
 
     for (auto it = mutations.upper_bound(from_version); it != mutations.end() && it->first <= to_version; ++it)
     {
@@ -287,15 +330,25 @@ MutationCommandsConstPtr StorageSimpleReplicatedMergeTree::getMutationCommands(
     }
 
     if (!mutations.contains(to_version))
-        LOG_WARNING(log, "There is no mutation with version {}, probably it was killed", to_version);
+        LOG_INFO(log, "There is no mutation with version {}, it was killed", to_version);
 
     return commands;
 }
 
 void StorageSimpleReplicatedMergeTree::updateMutationEntriesErrors(
-    const String & part_name, Int64 from_version, Int64 to_version, bool is_successful, const String & exception_message, const String & error_code_name)
+    const String & part_name, Int64 from_version, Int64 to_version, const Strings & applied_mutation_ids,
+    bool is_successful, const String & exception_message, const String & error_code_name)
 {
     std::lock_guard lock(state_mutex);
+
+    if (!is_successful)
+    {
+        /// If one of the mutations was removed (killed) while the task was applying it,
+        /// the failure could be caused by its commands, and it tells nothing about the remaining mutations.
+        for (const auto & mutation_id : applied_mutation_ids)
+            if (!mutations.contains(parse<Int64>(mutation_id)))
+                return;
+    }
 
     for (auto it = mutations.upper_bound(from_version); it != mutations.end() && it->first <= to_version; ++it)
     {
@@ -390,31 +443,30 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
     if (code != Coordination::Error::ZOK)
         throw Coordination::Exception::fromMessage(code, "Cannot create a mutation");
 
-    entry.version = version;
     LOG_INFO(log, "Created the mutation {}: {}", MutationEntry::znodeName(version), commands.toString(false));
 
-    addCreatedMutation(std::move(entry));
+    loadCreatedMutation(getZooKeeper(), version);
     return version;
 }
 
-void StorageSimpleReplicatedMergeTree::addCreatedMutation(MutationEntry && entry)
+void StorageSimpleReplicatedMergeTree::loadCreatedMutation(const zkutil::ZooKeeperPtr & zookeeper, Int64 version)
 {
+    /// The mutation is not added to the mutations in memory directly. They are changed only by the lists of mutations from Keeper,
+    /// which are applied one after another. Otherwise a list that was requested before the mutation was created could be applied
+    /// after the mutation is added, and the mutation would look like it was removed (killed).
+    {
+        std::lock_guard sync_lock(sync_mutex);
+        syncMutationsWithKeeper(zookeeper);
+    }
+
     {
         std::lock_guard lock(state_mutex);
-        Int64 version = entry.version;
+        /// The mutation was killed right after it was created.
         if (!mutations.contains(version))
-        {
-            incrementMutationsCounters(mutation_counters, *entry.commands);
-            mutations.emplace(version, std::move(entry));
-        }
+            killed_mutations.insert(version);
     }
 
-    /// The version of the `mutations` node has to be loaded.
-    {
-        std::lock_guard lock(changes_in_keeper->mutex);
-        changes_in_keeper->mutations = true;
-    }
-
+    /// The parts have to be listed again, see `MutationEntry::parts_are_synced`.
     sync_task->schedule();
     background_operations_assignee.trigger();
 }
@@ -434,6 +486,14 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
     const String mutation_id = MutationEntry::znodeName(version);
     LOG_INFO(log, "Waiting for the mutation {}", mutation_id);
 
+    /// Load the current list of mutations: an earlier mutation that has failed on this replica
+    /// could have been killed on another replica, and then its failure must not be reported.
+    {
+        std::lock_guard lock(changes_in_keeper->mutex);
+        changes_in_keeper->mutations = true;
+    }
+    syncWithKeeper(getZooKeeper());
+
     {
         std::unique_lock lock(state_mutex);
         while (true)
@@ -450,7 +510,10 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
             for (auto it = mutations.begin(); it != mutations.end() && it->first <= version; ++it)
             {
                 const auto & mutation = it->second;
-                if (!mutation.is_done && !mutation.latest_fail_reason.empty())
+
+                /// If the part is not active anymore, it was replaced by a part that was obtained in another way, e.g. it was fetched.
+                if (!mutation.is_done && !mutation.latest_fail_reason.empty() && !mutation.latest_failed_part.empty()
+                    && getPartIfExists(mutation.latest_failed_part, {DataPartState::Active}))
                     throw Exception(ErrorCodes::UNFINISHED,
                         "Exception happened during execution of mutation '{}' with part '{}' reason: '{}'. "
                         "This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query",
@@ -590,12 +653,8 @@ CancellationCode StorageSimpleReplicatedMergeTree::killMutation(const String & m
         std::lock_guard lock(changes_in_keeper->mutex);
         changes_in_keeper->mutations = true;
     }
+    /// The replica sees that the mutation is removed and cancels the tasks that apply it to parts. Other replicas will do the same.
     syncWithKeeper(zookeeper);
-
-    /// Cancel the running mutations of parts on this replica. Other replicas will see that the mutation is removed.
-    Int64 version = 0;
-    if (tryParse(version, mutation_id))
-        getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, version);
 
     return CancellationCode::CancelSent;
 }
@@ -1016,13 +1075,12 @@ void StorageSimpleReplicatedMergeTree::alter(
         if (code != Coordination::Error::ZOK)
             throw_if_metadata_changed(code, failed_request_index);
 
-        entry.version = version;
         mutation_version = version;
 
         LOG_INFO(log, "Created the mutation {} for the ALTER: {}", MutationEntry::znodeName(version), mutation_commands.toString(false));
 
         /// The mutation has to be known before the new metadata is applied.
-        addCreatedMutation(std::move(entry));
+        loadCreatedMutation(zookeeper, version);
     }
 
     LOG_INFO(log, "Updated the metadata of the table in Keeper to version {}", new_metadata_version);
@@ -1083,6 +1141,11 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
         changes_in_keeper->metadata = true;
         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER, "The metadata of the table was changed while it was being read from Keeper, will try again");
     }
+
+    /// The mutation that belongs to an ALTER of the metadata is created by the transaction that changes the metadata,
+    /// and it has to be known when the new metadata is applied, see `MutationsSnapshot`.
+    /// So the mutations are loaded after the metadata is read: then they contain the mutation of that ALTER.
+    syncMutationsWithKeeper(zookeeper);
 
     if (!applyMetadataFromKeeper(zookeeper, metadata_str, columns_str, stat.version, /*alter_lock_is_held=*/ false))
         return false;

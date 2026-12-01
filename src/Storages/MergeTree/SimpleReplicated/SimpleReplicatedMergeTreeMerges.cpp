@@ -378,12 +378,15 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
 
     DataPartPtr source_part;
     MergeTreePartInfo new_part_info;
+    Int32 mutations_version = -1;
 
     {
         std::lock_guard lock(state_mutex);
 
         if (mutations.empty() || mutations.rbegin()->second.is_done)
             return {};
+
+        mutations_version = mutations_node_version;
 
         size_t max_source_part_size = CompactionStatistics::getMaxSourcePartBytesForMutation(*this);
         if (max_source_part_size == 0)
@@ -469,22 +472,29 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     entry.source_parts.push_back(source_part->name);
     entry.part_type = source_part->getFormat().part_type.toString();
     entry.storage_type = source_part->getFormat().storage_type.toString();
+    entry.mutations_version = mutations_version;
 
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, source_part->name), -1));
     ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+    /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version
+    /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
+    /// have created a mutation without knowing about a mutation that was created by another replica just before it.
+    /// The version is written to the entry, so other replicas produce the part only when they know these mutations as well.
+    ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
 
     Coordination::Responses responses;
     auto code = zookeeper->tryMulti(ops, responses);
 
     if (code != Coordination::Error::ZOK)
     {
-        LOG_DEBUG(log, "Cannot assign the mutation of part {} to {}, because the common set of parts was changed concurrently: {}",
+        LOG_DEBUG(log, "Cannot assign the mutation of part {} to {}, because the common set of parts or the mutations were changed concurrently: {}",
             source_part->name, new_part_name, Coordination::errorMessage(code));
 
         {
             std::lock_guard lock(changes_in_keeper->mutex);
             changes_in_keeper->parts_in_partitions.insert(partition_id);
+            changes_in_keeper->mutations = true;
         }
         sync_task->schedule();
         return {};

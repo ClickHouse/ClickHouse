@@ -57,6 +57,12 @@ struct SimpleReplicatedPartEntry
     String part_type;
     String storage_type;
 
+    /// The version of the `mutations` node in Keeper at the moment when the mutation of the part was assigned (for `Mutate`).
+    /// The replica that has assigned it knew exactly the mutations that existed at that version, and the transaction has checked it.
+    /// Another replica produces the part only when it has loaded the mutations of that version or of a newer one,
+    /// so it knows all those mutations except for the ones that were killed in the meantime.
+    Int32 mutations_version = -1;
+
     /// The replicas have to copy the removed parts to the `detached` directory (for `Drop`).
     bool detach = false;
 

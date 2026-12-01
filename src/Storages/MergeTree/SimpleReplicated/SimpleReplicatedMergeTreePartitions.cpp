@@ -7,6 +7,7 @@
 #include <Parsers/ASTPartition.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/PartitionCommands.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/logger_useful.h>
@@ -25,16 +26,23 @@ namespace Setting
     extern const SettingsUInt64 alter_sync;
     extern const SettingsUInt64Auto insert_quorum;
     extern const SettingsMilliseconds insert_quorum_timeout;
+    extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsInt64 replication_wait_for_inactive_replica_timeout;
+}
+
+namespace FailPoints
+{
+    extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
 }
 
 namespace ErrorCodes
 {
     extern const int ABORTED;
-    extern const int LOGICAL_ERROR;
+    extern const int FAULT_INJECTED;
     extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_DATA_PART;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int TOO_FEW_LIVE_REPLICAS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_STATUS_OF_INSERT;
@@ -117,18 +125,23 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
             throw Exception(ErrorCodes::METADATA_MISMATCH,
                 "A column, an index or a projection was dropped or renamed while the data was being written. The INSERT has to be repeated");
 
+        /// It happens for a short time after the table is attached, if the structure of the table was changed while it was detached.
         if (incompatible_alter_node_version < 0)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The replica is not initialized");
+            throw Exception(ErrorCodes::METADATA_MISMATCH,
+                "The replica has not applied the latest structure of the table from Keeper yet. The INSERT has to be repeated");
 
         incompatible_alter_version_to_check = incompatible_alter_node_version;
     }
 
     /// The replica is registered in Keeper as having the parts before they are in its working set.
     /// The names of the parts are remembered, so that they are not considered lost in the meantime.
+    /// Several queries can have the same name at once: a name is chosen before the block number is allocated,
+    /// and the query that has failed to allocate it chooses another name. So the names are counted.
     SCOPE_EXIT({
         std::lock_guard lock(state_mutex);
         for (const auto & name : new_names)
-            parts_being_committed.erase(name);
+            if (auto it = parts_being_committed.find(name); it != parts_being_committed.end())
+                parts_being_committed.erase(it);
     });
 
     /// For every request: the index of the part and the index of the block identifier, or -1 if the request is not about a block identifier.
@@ -139,7 +152,8 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
         std::lock_guard lock(state_mutex);
 
         for (const auto & name : new_names)
-            parts_being_committed.erase(name);
+            if (auto it = parts_being_committed.find(name); it != parts_being_committed.end())
+                parts_being_committed.erase(it);
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
@@ -232,6 +246,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
             if (std::ranges::all_of(conflicts, [](const Strings & ids) { return ids.empty(); }))
                 return commitNewParts(parts, metadata_version_to_check, query_context);
 
+            /// The new parts are skipped as duplicates only if the data of the earlier inserts is not lost.
+            if (!ensureDuplicatesAreNotLost(zookeeper, parts, headers, conflicts, query_context))
+                return commitNewParts(parts, metadata_version_to_check, query_context);
+
             return conflicts;
         }
 
@@ -244,6 +262,13 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
 
         throw Coordination::Exception::fromMessage(code, "Cannot add parts to the common set of parts");
     }
+
+    /// As if the server was stopped right after the parts were committed to Keeper.
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_fail_after_commit,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED,
+            "Injected fault: the parts are committed to Keeper, but they are not added to the working set of the replica");
+    });
 
     /// The parts are in the common set of parts. Add them to the working set of the replica.
     Strings added_parts;
@@ -291,6 +316,179 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
     return {};
 }
 
+bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
+    const zkutil::ZooKeeperPtr & zookeeper,
+    std::vector<NewPart> & parts,
+    const std::vector<String> & headers,
+    const std::vector<Strings> & conflicts,
+    ContextPtr query_context)
+{
+    /// A replica registers itself for an inserted part by the transaction that creates the part in the common set,
+    /// before the part is in its working set. If the replica stops in between, nobody has the part,
+    /// and the part is removed from the common set along with its blocks when the replica finds it out.
+    /// An INSERT of the same data must not be skipped as a duplicate in the meantime: its data would be lost.
+    /// So a duplicate is skipped only if this replica has the part that the block was inserted with (or a part that covers it),
+    /// or if that part is already replaced by a merge or a mutation (they are assigned by a replica that has the part) or removed.
+
+    const UInt64 timeout_ms = query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
+    Stopwatch watch;
+    bool sync_is_requested = false;
+
+    while (true)
+    {
+        checkCanContinueWaiting(query_context);
+
+        /// The part that the replica has to obtain from another replica, and the replica that has created it.
+        String part_to_wait;
+        String creator_of_part_to_wait;
+        std::unordered_set<String> partitions_to_sync;
+
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            if (conflicts[i].empty() || parts[i].is_attach)
+                continue;
+
+            std::vector<String> block_paths;
+            for (const auto & block_id : conflicts[i])
+                block_paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+
+            /// The parts that the blocks were inserted with, and a block of every part.
+            std::map<String, String> existing_parts;
+            auto block_responses = zookeeper->tryGet(block_paths);
+            for (size_t j = 0; j < block_paths.size(); ++j)
+            {
+                /// The block was removed in the meantime, it is not a duplicate anymore.
+                if (block_responses[j].error == Coordination::Error::ZNONODE)
+                    return false;
+
+                if (block_responses[j].error != Coordination::Error::ZOK)
+                    throw Coordination::Exception::fromPath(block_responses[j].error, block_paths[j]);
+
+                existing_parts.emplace(block_responses[j].data, block_paths[j]);
+            }
+
+            for (const auto & [existing_part_name, block_path] : existing_parts)
+            {
+                const auto existing_info = MergeTreePartInfo::fromPartName(existing_part_name, format_version);
+                const String existing_part_path = getPartPath(existing_info, existing_part_name);
+
+                /// The usual case: the replica has the part.
+                if (getActiveContainingPart(existing_info))
+                    continue;
+
+                String data;
+                Coordination::Stat stat;
+                if (!zookeeper->tryGet(existing_part_path, data, &stat))
+                {
+                    /// The part is replaced by the result of a merge or a mutation, or it is removed along with its range of blocks.
+                    /// But if the part was lost and removed from the common set, its blocks were removed by the same transaction.
+                    if (!zookeeper->exists(block_path))
+                        return false;
+                    continue;
+                }
+
+                auto entry = PartEntry::parse(data);
+                if (entry.type != PartEntry::Type::Insert)
+                    continue;
+
+                /// The order is important: a query removes the name from `parts_being_committed` after it has added the part to the working set.
+                bool is_being_obtained = false;
+                {
+                    std::lock_guard lock(state_mutex);
+                    is_being_obtained = parts_being_committed.contains(existing_part_name) || currently_fetching_parts.contains(existing_part_name);
+                }
+
+                if (getActiveContainingPart(existing_info))
+                    continue;
+
+                if (!is_being_obtained)
+                {
+                    const bool nobody_else_is_registered = std::ranges::all_of(entry.replicas, [&](const String & replica) { return replica == replica_name; });
+
+                    if (entry.creator == replica_name && nobody_else_is_registered)
+                    {
+                        /// The part was inserted by this replica, but the replica does not have it, and nobody could fetch it.
+                        LOG_WARNING(log, "The part {} was inserted by this replica, but the replica does not have it and nobody else has it. "
+                            "Removing it from the common set of parts, the data will be inserted again", existing_part_name);
+
+                        removeLostInsertedPart(zookeeper, existing_info, existing_part_name, entry, stat.version);
+                        return false;
+                    }
+
+                    /// If the new part contains exactly the data of the existing part, it is stored on this replica under the name
+                    /// of the existing part. It does not require the replica that has inserted the data to be available.
+                    auto sorted_block_ids = [](Strings block_ids)
+                    {
+                        std::sort(block_ids.begin(), block_ids.end());
+                        return block_ids;
+                    };
+
+                    const bool is_the_same_part = existing_parts.size() == 1
+                        && sorted_block_ids(entry.block_ids) == sorted_block_ids(parts[i].block_ids)
+                        && entry.part_header == headers[i]
+                        && !getPartIfExists(existing_info, {DataPartState::PreActive, DataPartState::Outdated, DataPartState::Deleting});
+
+                    bool can_store = false;
+                    if (is_the_same_part)
+                    {
+                        std::lock_guard lock(state_mutex);
+                        can_store = currently_fetching_parts.insert(existing_part_name).second;
+                    }
+
+                    if (can_store)
+                    {
+                        SCOPE_EXIT({
+                            std::lock_guard lock(state_mutex);
+                            currently_fetching_parts.erase(existing_part_name);
+                        });
+
+                        auto & part = parts[i].part;
+                        part->info = existing_info;
+                        part->setName(existing_part_name);
+
+                        /// The replica registers itself for the part and adds the part to the working set.
+                        /// If the part is removed from the common set in the meantime, the block is not a duplicate anymore.
+                        Transaction transaction(*this, NO_TRANSACTION_RAW);
+                        if (!commitProducedPart(part, existing_part_name, transaction))
+                            return false;
+
+                        LOG_INFO(log, "The inserted data is a duplicate of the part {} that was inserted by replica {}. "
+                            "The replica did not have that part, so the data is stored as that part", existing_part_name, entry.creator);
+                        continue;
+                    }
+                }
+
+                part_to_wait = existing_part_name;
+                creator_of_part_to_wait = entry.creator;
+                partitions_to_sync.insert(existing_info.getPartitionId());
+            }
+        }
+
+        if (part_to_wait.empty())
+            return true;
+
+        if (watch.elapsedMilliseconds() >= timeout_ms)
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                "The inserted data is a duplicate of the data in part {} that was inserted by replica {}, but this replica "
+                "could not obtain that part in {} ms, so it cannot confirm that the data is not lost. The INSERT has to be repeated",
+                part_to_wait, creator_of_part_to_wait, timeout_ms);
+
+        /// The part will be fetched by a background task.
+        if (!sync_is_requested)
+        {
+            {
+                std::lock_guard lock(changes_in_keeper->mutex);
+                changes_in_keeper->parts_in_partitions.insert(partitions_to_sync.begin(), partitions_to_sync.end());
+            }
+            sync_task->schedule();
+            sync_is_requested = true;
+        }
+
+        std::unique_lock lock(state_mutex);
+        state_changed.wait_for(lock, std::chrono::milliseconds(100));
+    }
+}
+
 void StorageSimpleReplicatedMergeTree::waitForQuorum(
     const zkutil::ZooKeeperPtr & zookeeper, const Strings & part_names, size_t quorum, UInt64 timeout_ms, ContextPtr query_context)
 {
@@ -307,6 +505,9 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
 
         bool satisfied = true;
 
+        /// The replicas that were removed can remain in the entries of the parts.
+        const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+
         for (const auto & info : infos)
         {
             /// The part can be merged while we are waiting, then check the part that contains it.
@@ -320,7 +521,7 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
             for (const auto & name : names_in_partition)
             {
                 auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
-                if (common_info && common_info->contains(info))
+                if (common_info && containsPart(*common_info, info))
                 {
                     containing_part = name;
                     break;
@@ -342,7 +543,12 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
             if (entry.type == PartEntry::Type::Drop)
                 continue;
 
-            if (!entry.isProduced() || entry.replicas.size() < quorum)
+            size_t replicas_with_part = static_cast<size_t>(std::ranges::count_if(entry.replicas, [&](const String & replica)
+            {
+                return std::ranges::find(existing_replicas, replica) != existing_replicas.end();
+            }));
+
+            if (!entry.isProduced() || replicas_with_part < quorum)
                 satisfied = false;
         }
 
@@ -392,6 +598,7 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
         new_part.part = loaded_parts[i];
         new_part.block_ids.push_back(loaded_parts[i]->info.getPartitionId() + "_" + loaded_parts[i]->checksums.getTotalChecksumHex());
         new_part.reset_level = true;
+        new_part.is_attach = true;
         new_parts.push_back(std::move(new_part));
         indexes.push_back(i);
     }
@@ -498,7 +705,7 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
             if (!part_info)
                 continue;
 
-            bool is_removed = std::ranges::any_of(removed_ranges_infos, [&](const MergeTreePartInfo & range) { return range.contains(*part_info); });
+            bool is_removed = std::ranges::any_of(removed_ranges_infos, [&](const MergeTreePartInfo & range) { return containsPart(range, *part_info); });
             if (is_removed)
                 zookeeper->tryRemove(paths[i]);
         }
@@ -705,35 +912,49 @@ void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeepe
 
         auto entry = PartEntry::parse(data);
 
+        auto get_parts_inside_range = [&]
+        {
+            DataPartsVector res;
+            for (const auto & part : getDataPartsVectorInPartitionForInternalUsage(DataPartState::Active, marker_info.getPartitionId()))
+                if (containsPart(marker_info, part->info))
+                    res.push_back(part);
+            return res;
+        };
+
+        DataPartsVector parts_to_detach;
+        {
+            std::lock_guard lock(state_mutex);
+
+            /// After that, no part inside the range can be added to the working set:
+            /// new parts are added to the working set only while `state_mutex` is locked, and the range is checked.
+            addRemovedRange(marker_info);
+
+            /// If the replica is already registered in the marker, it has processed the marker before it was restarted,
+            /// and the parts are already copied. They are in the working set again, because they were not deleted from disk yet.
+            if (entry.detach && !entry.hasReplica(replica_name))
+                parts_to_detach = get_parts_inside_range();
+        }
+
+        /// The parts are copied without the mutex: it can take a long time, and the queries lock the mutex.
+        for (const auto & part : parts_to_detach)
+        {
+            String part_dir = part->getDataPartStorage().getPartDirectory();
+            LOG_INFO(log, "Detaching {}", part_dir);
+            auto holder = getTemporaryPartDirectoryHolder(String(DETACHED_DIR_NAME) + "/" + part_dir);
+            part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction=*/ {});
+        }
+
         DataPartsVector parts_to_remove;
         {
             std::lock_guard lock(state_mutex);
 
-            /// After that, no part inside the range can be added to the working set.
-            addRemovedRange(marker_info);
-
-            /// New parts are added to the working set only while `state_mutex` is locked,
-            /// so the set of the parts inside the range does not change until the parts are removed.
-            for (const auto & part : getDataPartsVectorInPartitionForInternalUsage(DataPartState::Active, marker_info.getPartitionId()))
-                if (marker_info.contains(part->info))
-                    parts_to_remove.push_back(part);
-
-            if (entry.detach)
-            {
-                for (const auto & part : parts_to_remove)
-                {
-                    String part_dir = part->getDataPartStorage().getPartDirectory();
-                    LOG_INFO(log, "Detaching {}", part_dir);
-                    auto holder = getTemporaryPartDirectoryHolder(String(DETACHED_DIR_NAME) + "/" + part_dir);
-                    part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction=*/ {});
-                }
-            }
-
+            /// No parts were added inside the range in the meantime, so all these parts are copied if it was needed.
+            parts_to_remove = get_parts_inside_range();
             removePartsFromWorkingSet(NO_TRANSACTION_RAW, parts_to_remove, /*clear_without_timeout=*/ true);
 
             for (auto it = missing_parts.begin(); it != missing_parts.end();)
             {
-                if (!it->second.is_processing && marker_info.contains(it->second.info))
+                if (!it->second.is_processing && containsPart(marker_info, it->second.info))
                     it = missing_parts.erase(it);
                 else
                     ++it;
