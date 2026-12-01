@@ -10,11 +10,13 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
+#include <charconv>
 
 namespace DB
 {
@@ -83,16 +85,30 @@ namespace
 
     /// `XMLConfiguration` accepts indexes, escapes and redundant dots in paths. Compare the
     /// underlying key names so these spellings cannot disguise an override as a new key.
-    String normalizeKey(std::string_view key)
+    /// `is_query_key`: the key comes from a query and is about to be stored, so only an element index is accepted
+    /// between brackets. The keys already stored in a collection are compared as they are.
+    String normalizeKey(std::string_view key, bool is_query_key)
     {
         String normalized;
         for (size_t i = 0; i < key.size(); ++i)
         {
             if (key[i] == '[')
             {
+                /// The key is not repeated in these messages: a key given in a query can be a secret typed in the wrong place.
                 auto end = key.find(']', i);
                 if (end == std::string_view::npos)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key '{}'", key);
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key: `[` without a matching `]`");
+                /// Only an element index that fits in `int` is accepted. `XMLConfiguration` parses anything else between
+                /// the brackets as an index or an attribute selector, and its exceptions quote the text or the whole key.
+                if (is_query_key)
+                {
+                    const auto index = key.substr(i + 1, end - i - 1);
+                    int index_value = 0;
+                    const auto [index_end, index_error] = std::from_chars(index.data(), index.data() + index.size(), index_value);
+                    if (index.empty() || !std::ranges::all_of(index, isNumericASCII) || index_error != std::errc{}
+                        || index_end != index.data() + index.size())
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key: `[...]` must contain an element index");
+                }
                 i = end;
             }
             else if (key[i] == '\\' && i + 1 < key.size())
@@ -198,10 +214,10 @@ namespace
     bool checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
     {
         bool overrides_stored_key = false;
-        const auto normalized_key = normalizeKey(key);
+        const auto normalized_key = normalizeKey(key, /* is_query_key= */ true);
         for (const auto & stored_key : collection.getKeys())
         {
-            if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key)))
+            if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key, /* is_query_key= */ false)))
                 continue;
 
             /// ClickHouse appends the inferred `format` and `structure` to the arguments and parses them again.
@@ -423,7 +439,7 @@ HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collecti
     return headers;
 }
 
-SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
+SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot, std::function<bool(std::string_view)> accepted_keys, bool is_engine)
 {
     return {
         .positional_secret_slots = {password_slot},
@@ -439,6 +455,8 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
                 if (index != 0)
                     finder.markSecretArgument(index);
         },
+        .accepted_keys = std::move(accepted_keys),
+        .hide_every_argument_if_override_hidden = is_engine,
     };
 }
 

@@ -236,7 +236,7 @@ ASTs::iterator getFirstKeyValueArgument(ASTs & args)
     return first_key_value_arg_it;
 }
 
-std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context)
+std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context, bool hide_keys_in_errors)
 {
     std::unordered_map<std::string, Field> key_value_args;
     for (const auto & arg : function_args)
@@ -266,13 +266,15 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
         auto arg_value = value_literal->as<ASTLiteral>()->value;
 
         auto inserted = key_value_args.emplace(arg_name, arg_value).second;
+        if (!inserted && hide_keys_in_errors)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key value argument: a key is given more than once");
         if (!inserted)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key value argument: {}", arg_name);
     }
     return key_value_args;
 }
 
-ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix)
+ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix, bool hide_keys_in_errors)
 {
     if (args.size() > 3 + with_structure)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -306,7 +308,7 @@ ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr con
         key_value_asts = ASTs(first_key_value_arg_it, args.end());
     }
 
-    auto key_value_args = parseKeyValueArguments(key_value_asts, context);
+    auto key_value_args = parseKeyValueArguments(key_value_asts, context, hide_keys_in_errors);
 
     ParseFromDiskResult result;
     if (auto path_value = getFromPositionOrKeyValue<String>("path", args, engine_args_to_idx, key_value_args);
