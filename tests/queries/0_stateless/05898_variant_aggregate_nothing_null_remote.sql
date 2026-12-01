@@ -16,5 +16,6 @@ SELECT finalizeAggregation(s) FROM (SELECT avgArgMaxState(v, NULL) AS s FROM rem
 -- Parameterized functions keep their parameters in the placeholder.
 SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quantileArgMax(0.5)(v, materialize(NULL)) FROM t_variant_nothing;
 SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quantileArgMax(0.5)(v, materialize(NULL)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing);
+SELECT quantilesArgMax(0.5)(toInt32(dummy), NULL), quantileArgMax(0.5)(toInt32(dummy), materialize(NULL)) FROM remote('127.0.0.{1,2}', system.one);
 
 DROP TABLE t_variant_nothing;
