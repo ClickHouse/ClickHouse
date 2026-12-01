@@ -96,3 +96,7 @@ SETTINGS max_block_size = 1;
 SELECT * FROM values('p Int64, a Int64, b Int64, c Int64, d Int64', (8, 0, 10, 5, 5), (8, 1, -3, 7, 1), (8, 1, 10, 3, 8), (9, 0, 10, 5, 5), (9, 1, -3, 7, 1), (9, 1, 10, 4, 7))
 ORDER BY p, a WITH FILL, b WITH FILL FROM 10, c WITH FILL, d WITH FILL FROM 5
 SETTINGS use_with_fill_by_sorting_prefix = 1;
+
+-- In a group of a non-finite first key nothing is filled, as without `FROM` on that key.
+SELECT * FROM values('a Float64, b Int64, c Float64, d Float64', (0, 0, 0, 0), (nan, 0, 0, 0), (nan, 0, 0, 0), (nan, 2, 0, 0))
+ORDER BY a WITH FILL FROM 4, b WITH FILL, c WITH FILL FROM 2 TO 2, d WITH FILL STALENESS 2;
