@@ -1,0 +1,3 @@
+error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
+Worker diagnostic reached the query with stderr_reaction=throw
+error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED

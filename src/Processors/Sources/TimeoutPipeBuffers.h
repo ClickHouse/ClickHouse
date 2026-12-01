@@ -24,6 +24,7 @@ namespace DB
 {
 
 class UDFProcessSubtreeSampler;
+class Exception;
 
 bool tryMakeFdNonBlocking(int fd);
 
@@ -63,6 +64,9 @@ public:
 
     /// Get accumulated stderr content (for THROW mode)
     [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
+
+    /// Include diagnostics already written by the command under `stderr_reaction = throw`.
+    void addPendingStderrToException(Exception & exception);
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor

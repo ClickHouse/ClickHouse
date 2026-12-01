@@ -80,7 +80,7 @@ def main():
 
     request = read_request(stdin)
     if args.die:
-        sys.exit(0 if request is None else 1)
+        sys.exit(0 if request is None else "Worker stopped before sending its response")
     if args.stall:
         stall()
 

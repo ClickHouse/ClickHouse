@@ -1035,7 +1035,15 @@ namespace
                 closeStdinIfNeeded(/*keep_stdin_open=*/ is_pooled);
                 return false;
             }
-            exchange(*input_size);
+            try
+            {
+                exchange(*input_size);
+            }
+            catch (Exception & e)
+            {
+                timeout_command_out->addPendingStderrToException(e);
+                throw;
+            }
             return true;
         }
 

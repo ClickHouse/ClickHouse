@@ -375,6 +375,28 @@ String TimeoutReadBufferFromFileDescriptor::consumePendingStderr()
     return result;
 }
 
+void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception)
+{
+    if (!stderrThrows())
+        return;
+
+    try
+    {
+        /// A failed write to stdin can precede the first poll of stderr. Read the bytes
+        /// already in the pipe, respecting the same limit as during a successful read.
+        const size_t collected = hasStderr() ? getStderr().size() : 0;
+        if (collected < MAX_STDERR_SIZE)
+            accumulateStderrForThrow(readWhatThePipeHolds(stderr_fd, MAX_STDERR_SIZE - collected));
+        if (hasStderr())
+            exception.addMessage("Executable generates stderr: {}", getStderr());
+    }
+    catch (...)
+    {
+        /// Preserve the original exchange error if collecting its diagnostic fails.
+        tryLogCurrentException("TimeoutReadBufferFromFileDescriptor");
+    }
+}
+
 void TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_milliseconds, bool with_reaction, size_t bytes_already_read)
 {
     const UInt64 deadline_ns = monotonicDeadlineNs(budget_milliseconds);
