@@ -130,6 +130,11 @@ private:
             live_consumers = pulsar_storage.created_consumers;
             pulsar_storage.active_direct_readers.fetch_add(live_consumers);
         }
+        if (live_consumers == 0 && getContext()->getMessageQueueDisableInsertion())
+            throw Exception(
+                ErrorCodes::QUERY_NOT_ALLOWED,
+                "Cannot read from a Pulsar table while the server setting `message_queue_disable_insertion` "
+                "or `disable_insertion_and_mutation` is enabled: the table does not subscribe to its topics");
         if (live_consumers == 0)
             throw Exception(
                 ErrorCodes::CANNOT_CONNECT_PULSAR,
@@ -357,18 +362,27 @@ StoragePulsar::StoragePulsar(
     /// and can not fail.
     consumers.reserve(num_consumers);
 
-    try
+    /// With `message_queue_disable_insertion` (or `disable_insertion_and_mutation`) the table stays idle, as in
+    /// the other message queue engines.
+    /// Subscribing is not a passive check: it creates the subscription on the broker, which fixes where the
+    /// subscription starts (`pulsar_subscription_initial_position`), and it makes the broker hand messages to
+    /// consumers that nothing reads. It would also fail `CREATE` while the broker is unreachable, although
+    /// the table is not going to consume anything.
+    if (!getContext()->getMessageQueueDisableInsertion())
     {
-        createConsumers();
-    }
-    catch (...)
-    {
-        /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
-        /// from loading an already existing table when the broker is temporarily unreachable.
-        /// The missing consumers are then recreated by `init_task` once the broker is back.
-        if (mode <= LoadingStrictnessLevel::CREATE)
-            throw;
-        tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
+        try
+        {
+            createConsumers();
+        }
+        catch (...)
+        {
+            /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
+            /// from loading an already existing table when the broker is temporarily unreachable.
+            /// The missing consumers are then recreated by `init_task` once the broker is back.
+            if (mode <= LoadingStrictnessLevel::CREATE)
+                throw;
+            tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
+        }
     }
     streamer = getContext()->getMessageBrokerSchedulePool()->createTask(getStorageID(), "PulsarStreamingTask", [this]() { streaming(); });
     streamer->deactivate();
@@ -378,16 +392,16 @@ StoragePulsar::StoragePulsar(
 
 void StoragePulsar::startup()
 {
-    /// `init_task` only (re)creates consumers and never inserts anything, so it stays active:
-    /// direct SELECTs still need it to replace consumers dropped after an error.
-    init_task->activateAndSchedule();
-
+    /// Neither task is started in this mode: `init_task` would subscribe (see the constructor).
     if (getContext()->getMessageQueueDisableInsertion())
     {
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
 
+    /// `init_task` only (re)creates consumers and never inserts anything. It serves direct SELECTs too:
+    /// they need it to replace the consumers that are dropped after an error.
+    init_task->activateAndSchedule();
     streamer->activateAndSchedule();
 }
 
@@ -1355,6 +1369,8 @@ ATTACH TABLE consumer;
 ```
 
 Detaching or dropping the materialized view does not wait for a poll in progress, however long `pulsar_poll_timeout_ms` is: the engine stops waiting for more messages, writes the messages it has already read, and releases the view.
+
+While the server setting `message_queue_disable_insertion` or `disable_insertion_and_mutation` is enabled, the table does not subscribe to its topics: nothing is streamed to materialized views, and a direct `SELECT` is rejected. `INSERT` works as usual.
 
 ## Virtual columns {#virtual-columns}
 
