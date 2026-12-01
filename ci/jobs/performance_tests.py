@@ -1538,6 +1538,9 @@ class CHServer:
             --keeper_server.storage_path {serever_path}/coordination --zookeeper.node.port {keeper_port} \
             --interserver_http_port {inter_server_port} \
             --jemalloc_profiler_sampling_rate {self.JEMALLOC_PROFILER_SAMPLING_RATE}"
+        if is_left:
+            # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+            self.start_cmd += " --skip_binary_checksum_checks 1"
         # Nightly Arrow Flight tests: a ticket is freed after its `DoGet`, tickets expire after 60 s (default 600 s).
         if nightly:
             self.start_cmd += (
