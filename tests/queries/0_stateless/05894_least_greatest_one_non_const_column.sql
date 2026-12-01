@@ -11,3 +11,7 @@ SELECT sum(cityHash64(least(toString(number), 'b', 'a', 'c'))), sum(cityHash64(g
 -- Arrays of fixed-size values are copied without temporary columns, so these fit in the memory limit.
 SELECT sum(length(greatest(arrayWithConstant(number % 2, toUInt8(0)), arrayWithConstant(64, toUInt8(1))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 16777216;
 SELECT sum(length(greatest(arrayWithConstant(number % 2, toNullable(toUInt8(0))), arrayWithConstant(64, toNullable(toUInt8(1)))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 25165824;
+
+-- Arrays of `Nullable` values with NULL elements, selected from both arguments.
+SELECT number, greatest(arrayWithConstant(number % 3, if(number % 2 = 1, NULL, toNullable(toUInt8(number)))), [toNullable(toUInt8(2)), NULL]), least(arrayWithConstant(number % 3, if(number % 2 = 1, NULL, toNullable(toUInt8(number)))), [toNullable(toUInt8(2)), NULL]) FROM numbers(8);
+SELECT number, greatest([toNullable(toUInt8(1)), if(number % 2 = 1, NULL, toNullable(toUInt8(number)))], [toNullable(toUInt8(1))]), least([toNullable(toUInt8(1)), if(number % 2 = 1, NULL, toNullable(toUInt8(number)))], [toNullable(toUInt8(1))]) FROM numbers(4);
