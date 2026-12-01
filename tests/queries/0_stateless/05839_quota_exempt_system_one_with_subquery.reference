@@ -9,6 +9,11 @@ correlated subquery	1	1
 UNION	1	1
 additional_table_filters	1	1
 additional_result_filter	1	1
+additional_table_filters, SQL UDF	1	1
+additional_result_filter, SQL UDF	1	1
+SQL UDF taking the set as an argument	0	0
+scalar subquery over system.one	0	0
+IN subquery over system.one	1	1
 -- exhausted quota
 1
 QUOTA_EXCEEDED

@@ -6,15 +6,19 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Quotas and users are server-global entities, so scope the names to this test's database.
+# Quotas, users and functions are server-global entities, so scope the names to this test's database.
 U="user_05839_${CLICKHOUSE_DATABASE}"
 Q="quota_05839_${CLICKHOUSE_DATABASE}"
+F="f_05839_${CLICKHOUSE_DATABASE}"
+FS="fs_05839_${CLICKHOUSE_DATABASE}"
 T="${CLICKHOUSE_DATABASE}.t_05839"
 
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}"
     ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}"
+    ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION IF EXISTS ${F}"
+    ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION IF EXISTS ${FS}"
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${T}"
 }
 cleanup
@@ -23,6 +27,8 @@ ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${T} (x UInt64) ENGINE = MergeTree ORDER BY x"
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${T} SELECT number FROM numbers(100)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${T} TO ${U}"
+${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${F} AS (v) -> v IN (SELECT x FROM ${T})"
+${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${FS} AS (v, s) -> v IN s"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000, SelectedRows = 1000000000 TO ${U}"
 
 usage() { ${CLICKHOUSE_CLIENT} -q "SELECT queries, profile_events['SelectedRows'] FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
@@ -49,6 +55,11 @@ check "correlated subquery" "SELECT (SELECT count() FROM ${T} WHERE x = dummy) F
 check "UNION" "SELECT dummy FROM system.one UNION ALL SELECT x FROM ${T}"
 check "additional_table_filters" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': 'dummy IN (SELECT x FROM ${T})'}"
 check "additional_result_filter" "SELECT dummy FROM system.one SETTINGS additional_result_filter = 'dummy IN (SELECT x FROM ${T})'"
+check "additional_table_filters, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${F}(dummy)'}"
+check "additional_result_filter, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_result_filter = '${F}(dummy)'"
+check "SQL UDF taking the set as an argument" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${FS}(dummy, [0])'}"
+check "scalar subquery over system.one" "SELECT (SELECT 1)"
+check "IN subquery over system.one" "SELECT 1 WHERE 1 IN (SELECT 1)"
 
 echo "-- exhausted quota"
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
