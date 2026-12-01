@@ -7,7 +7,6 @@ from collections import defaultdict, deque
 
 from ..mangle import _get_artifact_to_providing_job_map, _get_workflows
 from ..settings import Settings
-from ..utils import Shell
 from ..workflow import Workflow
 
 
@@ -1067,40 +1066,8 @@ def _make_local_patcher():
     return _patch
 
 
-def _disable_imds():
-    """Cache instance data and credentials in the environment, then disable the metadata endpoint."""
-    dmi = "/sys/devices/virtual/dmi/id/"
-    try:
-        instance_id = open(dmi + "board_asset_tag").read().strip()
-        instance_type = open(dmi + "product_name").read().strip()
-    except OSError:
-        return
-    if not instance_id.startswith("i-"):
-        return
-    os.environ.setdefault("INSTANCE_ID", instance_id)
-    os.environ.setdefault("INSTANCE_TYPE", instance_type)
-    region = Settings.AWS_REGION or os.environ.get("AWS_DEFAULT_REGION", "")
-    assert region, "AWS_REGION is not set"
-    os.environ.setdefault("AWS_DEFAULT_REGION", region)
-    os.environ.setdefault(
-        "INSTANCE_LIFE_CYCLE",
-        Shell.get_output(
-            f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text"
-        ).replace("None", "on-demand"),
-    )
-    if "AWS_ACCESS_KEY_ID" not in os.environ:
-        for line in Shell.get_output("aws configure export-credentials --format env").splitlines():
-            key, _, value = line.removeprefix("export ").partition("=")
-            os.environ[key] = value
-    Shell.check(
-        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled",
-        strict=True,
-    )
-
-
 def run(event_file=None, args=None):
     """CLI entry-point (``praktika orchestrate workflow [event.json]``)."""
-    _disable_imds()
     _apply_settings_overrides(getattr(args, "settings", None))
     if event_file:
         with open(event_file) as f:

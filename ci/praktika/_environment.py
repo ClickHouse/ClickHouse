@@ -10,6 +10,38 @@ from .settings import Settings
 from .utils import MetaClasses, Shell, T, Utils
 
 
+def _instance_data():
+    """Return (id, type, life cycle) of the EC2 host and disable its metadata endpoint."""
+    dmi = "/sys/devices/virtual/dmi/id/"
+    try:
+        instance_id = open(dmi + "board_asset_tag").read().strip()
+        instance_type = open(dmi + "product_name").read().strip()
+    except OSError:
+        return "", "", ""
+    if not instance_id.startswith("i-"):
+        return "", "", ""
+    cache = Path(Settings.TEMP_DIR) / "instance_life_cycle"
+    if cache.exists():
+        return instance_id, instance_type, cache.read_text()
+    region = Settings.AWS_REGION or os.environ.get("AWS_DEFAULT_REGION", "")
+    assert region, "AWS_REGION is not set"
+    os.environ["AWS_DEFAULT_REGION"] = region
+    if "AWS_ACCESS_KEY_ID" not in os.environ:
+        for line in Shell.get_output("aws configure export-credentials --format env").splitlines():
+            key, _, value = line.removeprefix("export ").partition("=")
+            os.environ[key] = value
+    life_cycle = Shell.get_output(
+        f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text"
+    ).replace("None", "on-demand")
+    Shell.check(
+        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled",
+        strict=True,
+    )
+    Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
+    cache.write_text(life_cycle)
+    return instance_id, instance_type, life_cycle
+
+
 @dataclasses.dataclass
 class _Environment(MetaClasses.Serializable):
     WORKFLOW_NAME: str
@@ -200,23 +232,7 @@ class _Environment(MetaClasses.Serializable):
             else:
                 assert False, "TODO: not supported"
 
-            INSTANCE_TYPE = (
-                os.getenv("INSTANCE_TYPE", None)
-                or Shell.get_output("ec2metadata --instance-type")
-                or ""
-            )
-            INSTANCE_ID = (
-                os.getenv("INSTANCE_ID", None)
-                or Shell.get_output("ec2metadata --instance-id")
-                or ""
-            )
-            INSTANCE_LIFE_CYCLE = (
-                os.getenv("INSTANCE_LIFE_CYCLE", None)
-                or Shell.get_output(
-                    "curl -s --fail http://169.254.169.254/latest/meta-data/instance-life-cycle"
-                )
-                or ""
-            )
+            INSTANCE_ID, INSTANCE_TYPE, INSTANCE_LIFE_CYCLE = _instance_data()
 
         else:
             print("WARNING: Local execution - dummy Environment will be generated")
@@ -333,23 +349,11 @@ class _Environment(MetaClasses.Serializable):
                 )
 
         # Reread instance metadata from the host
-        env_dict["INSTANCE_TYPE"] = (
-            os.getenv("INSTANCE_TYPE", None)
-            or Shell.get_output("ec2metadata --instance-type")
-            or ""
-        )
-        env_dict["INSTANCE_ID"] = (
-            os.getenv("INSTANCE_ID", None)
-            or Shell.get_output("ec2metadata --instance-id")
-            or ""
-        )
-        env_dict["INSTANCE_LIFE_CYCLE"] = (
-            os.getenv("INSTANCE_LIFE_CYCLE", None)
-            or Shell.get_output(
-                "curl -s --fail http://169.254.169.254/latest/meta-data/instance-life-cycle"
-            )
-            or ""
-        )
+        (
+            env_dict["INSTANCE_ID"],
+            env_dict["INSTANCE_TYPE"],
+            env_dict["INSTANCE_LIFE_CYCLE"],
+        ) = _instance_data()
 
         # Override WORKFLOW_JOB_DATA with the current job's data so that
         # check_run_id refers to this job rather than to the config job whose
