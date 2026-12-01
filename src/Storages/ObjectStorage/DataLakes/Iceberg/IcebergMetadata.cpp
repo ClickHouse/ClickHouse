@@ -93,7 +93,6 @@
 
 #include <Storages/IStorage.h>
 #include <Storages/PartitionCommands.h>
-#include <Common/FailPoint.h>
 #include <Common/FieldVisitorToString.h>
 
 #include <Common/ProfileEvents.h>

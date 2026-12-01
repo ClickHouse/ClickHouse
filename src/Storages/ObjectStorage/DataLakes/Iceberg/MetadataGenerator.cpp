@@ -352,7 +352,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     {
         /// Some writers, including the commits here that add no snapshot, log the metadata file they write,
         /// so the previous file may already be the last entry.
-        const String previous_metadata_file = previous_metadata_file_path.serialize();
+        const String & previous_metadata_file = previous_metadata_file_path.serialize();
         bool already_logged = false;
         if (metadata_object->has(Iceberg::f_metadata_log))
         {

@@ -71,6 +71,7 @@
 namespace DB::ErrorCodes
 {
     extern const int AMBIGUOUS_COLUMN_NAME;
+    extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
     extern const int ICEBERG_COMMIT_REJECTED;
     extern const int ICEBERG_COMMIT_STATE_UNKNOWN;

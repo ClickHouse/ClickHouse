@@ -75,7 +75,6 @@
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTSetQuery.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <base/EnumReflection.h>
@@ -148,7 +147,6 @@ namespace Setting
     extern const SettingsBool datalake_ignore_unsupported_table_properties;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
     extern const SettingsBool show_data_lake_catalogs_in_system_tables;
-    extern const SettingsString iceberg_metadata_compression_method;
 }
 
 namespace DataLakeStorageSetting

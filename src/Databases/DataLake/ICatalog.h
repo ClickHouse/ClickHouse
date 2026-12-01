@@ -105,12 +105,12 @@ public:
     [[nodiscard]] std::optional<DataLakeSpecificProperties> getDataLakeSpecificProperties() const;
 
     void setPartitionAndSortingKeys(DB::ASTPtr partition_by_, DB::ASTPtr order_by_, std::string unsupported_properties_);
-    const std::string & getUnsupportedProperties() const
+    [[nodiscard]] const std::string & getUnsupportedProperties() const
     {
         return unsupported_properties;
     }
-    DB::ASTPtr getPartitionBy() const;
-    DB::ASTPtr getOrderBy() const;
+    [[nodiscard]] DB::ASTPtr getPartitionBy() const;
+    [[nodiscard]] DB::ASTPtr getOrderBy() const;
 
     void setTableUUID(const std::string & uuid_) { table_uuid = uuid_; }
     [[nodiscard]] std::optional<std::string> getTableUUID() const { return table_uuid; }
