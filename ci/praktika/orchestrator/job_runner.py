@@ -24,6 +24,7 @@ import os
 import time
 from pathlib import Path
 
+from .._environment import _instance_data
 from ..mangle import _get_workflows
 from ..runner import Runner
 
@@ -291,6 +292,7 @@ def run_job(task, gh_token=None, local=False):
         print(f"Invalid task: missing workflow_name or job_name: {task}")
         return 1
 
+    os.environ["INSTANCE_ID"], os.environ["INSTANCE_TYPE"], os.environ["INSTANCE_LIFE_CYCLE"] = _instance_data()
     instance_id = _current_instance_id()
 
     # Pre-populate ci/tmp/environment.json BEFORE calling _get_workflows(), because

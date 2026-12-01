@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Type
@@ -27,7 +28,9 @@ def _instance_data():
     assert region, "AWS_REGION is not set"
     os.environ["AWS_DEFAULT_REGION"] = region
     if "AWS_ACCESS_KEY_ID" not in os.environ:
-        for line in Shell.get_output("aws configure export-credentials --format env").splitlines():
+        for line in Shell.get_output(
+            "aws configure export-credentials --format env", strict=True
+        ).splitlines():
             key, _, value = line.removeprefix("export ").partition("=")
             os.environ[key] = value
     life_cycle = Shell.get_output(
@@ -37,6 +40,14 @@ def _instance_data():
         f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled"
     ):
         print("WARNING: the instance metadata endpoint stays enabled")
+    else:
+        state = f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].MetadataOptions.State' --output text"
+        for _ in range(30):
+            if Shell.get_output(state) == "applied":
+                break
+            time.sleep(2)
+        else:
+            assert False, "metadata options are not applied after 60 s"
     Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
     cache.write_text(life_cycle)
     return instance_id, instance_type, life_cycle
