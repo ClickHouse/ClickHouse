@@ -12057,7 +12057,7 @@ The granule pruning is also skipped for a table with pending data or `ALTER` mut
         {"26.9", false, false, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.7", false, false, "New setting to enable join filtering using dynamic index analysis"}) \
     DECLARE(Bool, join_runtime_filter_size_from_hash_table_stats, true, R"(
-Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`.
+Use hash table size statistics collected from previous executions to size the JOIN runtime filter. Without such statistics, for example on the first run of a query, use the query planner's estimate of the number of rows of the build side instead. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`.
 )", 0, \
         {"26.7", false, true, "Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`."}) \
     DECLARE(Bool, rewrite_in_to_join, false, R"(
