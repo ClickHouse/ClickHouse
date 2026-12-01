@@ -15,7 +15,6 @@
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Core/ProtocolDefines.h>
@@ -57,11 +56,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
-}
-
 namespace FailPoints
 {
     extern const char dictionary_aggregation_low_backpressure_threshold[];
@@ -187,13 +181,27 @@ void ManyAggregatedData::DictionaryAggregationBackpressure::release(size_t bytes
     }
 }
 
+/// The strictest hard memory limit of the current thread's memory trackers (the query, the user, the server), if any.
+static std::optional<UInt64> getCurrentHardMemoryLimit()
+{
+    Int64 hard_limit = std::numeric_limits<Int64>::max();
+    for (MemoryTracker * memory_tracker = CurrentThread::getMemoryTracker(); memory_tracker; memory_tracker = memory_tracker->getParent())
+    {
+        if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
+            hard_limit = std::min(hard_limit, tracker_limit);
+    }
+    if (hard_limit == std::numeric_limits<Int64>::max())
+        return {};
+    return hard_limit;
+}
+
 bool ManyAggregatedData::DictionaryAggregationBackpressure::wait()
 {
     if (outstanding_bytes.load(std::memory_order_relaxed) == 0)
         return !cancelled.load(std::memory_order_relaxed);
 
     size_t watermark = high_watermark;
-    if (auto memory_limit = getCurrentQueryHardLimit())
+    if (auto memory_limit = getCurrentHardMemoryLimit())
     {
         const UInt64 memory_usage = std::max<Int64>(getCurrentQueryMemoryUsage(), 0);
         const UInt64 headroom = *memory_limit - std::min(*memory_limit, memory_usage);
@@ -2045,9 +2053,9 @@ AggregatingTransform::AggregatingTransform(
     }
 
     /// `getMemoryStats` and `spill` see only `variants`, not the shared dictionary shards and the
-    /// retired dictionary results. When the query may be spilled under memory pressure, by the
-    /// adaptive memory spill scheduler or for a workload memory reservation, keep every producer
-    /// on its own spillable table across dictionary switches.
+    /// retired dictionary results. When the query may be spilled under memory pressure for a
+    /// workload memory reservation, keep every producer on its own spillable table across
+    /// dictionary switches.
     if (params->params.tmp_data_scope)
     {
         if (auto thread_group = CurrentThread::getGroup())
@@ -2055,8 +2063,7 @@ AggregatingTransform::AggregatingTransform(
             if (auto query_context = thread_group->query_context.lock())
             {
                 const auto query_status = query_context->getProcessListElementSafe();
-                spilling_under_memory_pressure = query_context->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]
-                    || (query_status && query_status->getMemoryReservation());
+                spilling_under_memory_pressure = query_status && query_status->getMemoryReservation();
             }
         }
     }
