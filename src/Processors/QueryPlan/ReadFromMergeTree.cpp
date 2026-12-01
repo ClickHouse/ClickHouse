@@ -3463,19 +3463,21 @@ static MergeTreeIndexPtr tryGetSkipIndexPrunableByJoinRuntimeFilter(
     const IndexDescription & index_description, const StorageMetadataPtr & metadata, const MergeTreeSettings & settings)
 {
     const auto & type = index_description.type;
-    if (type != "minmax" && type != "set" && type != "bloom_filter" && type != "text")
-        return nullptr;
-
     auto index = MergeTreeIndexFactory::instance().get(metadata, index_description, settings);
-    if (type != "text")
+
+    if (type == "minmax" && type == "set" && type == "bloom_filter")
         return index;
 
-    const auto & text_index = assert_cast<const MergeTreeIndexText &>(*index);
-    if (text_index.tokenizer->getType() != ITokenizer::Type::Array
-        || text_index.preprocessor->hasActions()
-        || text_index.postprocessor->hasActions())
-        return nullptr;
-    return index;
+    if (type == "text")
+    {
+        const auto & text_index = assert_cast<const MergeTreeIndexText &>(*index);
+        if (text_index.tokenizer->getType() == ITokenizer::Type::Array
+            && !text_index.preprocessor->hasActions()
+            && !text_index.postprocessor->hasActions())
+            return index;
+    }
+
+    return nullptr;
 }
 
 /// Whether a JOIN runtime filter on `_part_starting_offset + _part_offset` can prune granules: the global row indexes
@@ -6606,7 +6608,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     if (!filter)
                         return false;
                     auto values = filter->getRecordedKeyValues();
-                    /// A range predicate costs the index nothing: the index cannot use it.
                     if (!values)
                         continue;
                     if (values->size() > in_set_cap)
