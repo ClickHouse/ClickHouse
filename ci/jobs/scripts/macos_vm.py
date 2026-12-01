@@ -21,7 +21,7 @@ from pathlib import Path
 
 BASE_IMAGE = os.environ.get("MACOS_VM_BASE_IMAGE", "ghcr.io/cirruslabs/macos-tahoe-base:latest")
 SLOTS = int(os.environ.get("MACOS_VM_SLOTS", "2"))
-VM_CPU = int(os.environ.get("MACOS_VM_CPU", "6"))
+VM_CPU = int(os.environ.get("MACOS_VM_CPU", os.cpu_count()))
 VM_MEMORY_MIB = int(os.environ.get("MACOS_VM_MEMORY_MIB", "14336"))
 GUEST_USER = "admin"
 RUNNER_URL = "https://github.com/ClickHouse"
@@ -37,6 +37,7 @@ brew cleanup --prune=all -s
 ~/venv/bin/pip install --upgrade pip
 ~/venv/bin/pip install --upgrade boto3 pygithub requests urllib3 unidiff dohq-artifactory pyjwt \
     numpy==2.3.2 pandas==2.3.3 Jinja2==3.1.6
+~/venv/bin/python3 -c "import http.server, socket, ssl"
 VERSION=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r '.tag_name | ltrimstr("v")')
 mkdir -p ~/actions-runner && cd ~/actions-runner
 curl -fsSL "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-osx-arm64-$VERSION.tar.gz" | tar xz
