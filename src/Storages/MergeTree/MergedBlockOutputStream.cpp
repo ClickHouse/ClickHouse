@@ -66,8 +66,12 @@ public:
         , finished(std::move(finished_))
     {
         if (index_)
+        {
+            /// Like the writer that built them, see `~IMergeTreeDataPartWriter`.
+            ServerOwnedMemoryScope index_columns_are_the_servers;
             for (auto & column : *index_)
                 index_columns.push_back(IColumn::mutate(std::move(column)));
+        }
         cached_marks = std::move(cached_marks_);
         cached_index_marks = std::move(cached_index_marks_);
     }
