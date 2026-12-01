@@ -415,7 +415,7 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
                     auto & last = ranges[stream->last_range];
                     if (last.file == *stream->file && last.begin <= begin && begin <= last.end)
                     {
-                        last.end = std::max(last.end, end);
+                        last.end = std::max<UInt64>(last.end, end);
                         continue;
                     }
                 }
