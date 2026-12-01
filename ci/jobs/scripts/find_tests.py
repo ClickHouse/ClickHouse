@@ -4,7 +4,6 @@ import os
 import re
 import sys
 from pathlib import Path
-from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import time
@@ -679,31 +678,13 @@ class Targeting:
             self.selection_diagnostics["cutoff"] = self._selection_cutoff
         return self._selection_cutoff
 
-    def _github_token(self):
-        """`GITHUB_TOKEN` when the job is given one, else the token `gh` is
-        authenticated with in a job that sets `Job.Config.enable_gh_auth`.
-        Any other job requests without a token."""
-        if not hasattr(self, "_github_token_value"):
-            token = os.environ.get("GITHUB_TOKEN", "")
-            config = self.info.job_config
-            gh_auth = (
-                config.get("enable_gh_auth")
-                if isinstance(config, Mapping)
-                else getattr(config, "enable_gh_auth", False)
-            )
-            if not token and gh_auth:
-                token = Shell.get_output("gh auth token", strict=True)
-                assert token, "`gh auth token` printed no token"
-            self._github_token_value = token
-        return self._github_token_value
-
     def _github_get(self, path, accept="application/vnd.github+json"):
         """GET `repos/<repo>/<path>` of the GitHub API. Failures that GitHub may not
         repeat are retried for `github_retry_sec`, then `GitHubUnavailableError`."""
         import requests
 
         headers = {"Accept": accept}
-        token = self._github_token()
+        token = os.environ.get("GITHUB_TOKEN", "")
         if token:
             headers["Authorization"] = f"Bearer {token}"
         repo = self.info.repo_name or "ClickHouse/ClickHouse"
