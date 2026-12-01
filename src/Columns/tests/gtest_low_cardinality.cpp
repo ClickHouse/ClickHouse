@@ -505,3 +505,54 @@ TEST(ColumnLowCardinality, ShortRangeFromDifferentDictionaryMatchesRangePath)
         EXPECT_EQ(assert_cast<const ColumnLowCardinality &>(*destination).getDictionary().size(), dictionary_size_before);
     }
 }
+
+/// A legacy dictionary can hold different `NaN` values. `compactPreservingEncodings` keeps them different
+/// (unlike `cutAndCompact`), keeps `NULL` and the default value, and drops the values that no row references.
+TEST(ColumnLowCardinality, CompactPreservingEncodings)
+{
+    auto check = []<typename Float, typename Bits>(bool nullable)
+    {
+        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        if (nullable)
+            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
+        SCOPED_TRACE(dictionary_type->getName());
+
+        /// Construct the dictionary directly: ordinary insertion canonicalizes `NaN` values.
+        const Bits nan = std::bit_cast<Bits>(std::numeric_limits<Float>::quiet_NaN());
+        std::vector<Float> values{Float{0}, Float{42}, std::bit_cast<Float>(Bits(nan | 1)), Float{1}, std::bit_cast<Float>(Bits(nan | 2))};
+        if (nullable)
+            values.insert(values.begin(), Float{0});
+        auto keys = ColumnVector<Float>::create();
+        keys->getData().assign(values.begin(), values.end());
+        MutableColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(*dictionary_type, std::move(keys));
+        const size_t first_value = nullable ? 1 : 0;
+        /// Every position except `42`, in reverse order and twice.
+        std::vector<UInt8> positions;
+        for (size_t repeat = 0; repeat < 2; ++repeat)
+            for (size_t i = values.size(); i-- > 0;)
+                if (values[i] != Float{42})
+                    positions.push_back(static_cast<UInt8>(i));
+        auto indexes = ColumnUInt8::create();
+        indexes->getData().assign(positions.begin(), positions.end());
+        auto source = ColumnLowCardinality::create(std::move(dictionary), std::move(indexes), /*is_shared=*/true);
+
+        auto compacted = source->compactPreservingEncodings();
+        EXPECT_FALSE(compacted->isSharedDictionary());
+        EXPECT_EQ(compacted->getDictionary().size(), values.size() - 1);
+        ASSERT_EQ(compacted->size(), positions.size());
+        for (size_t row = 0; row < positions.size(); ++row)
+        {
+            const bool is_null = nullable && positions[row] == 0;
+            ASSERT_EQ(compacted->isNullAt(row), is_null);
+            if (!is_null)
+                EXPECT_EQ(unalignedLoad<Bits>(compacted->getDataAt(row).data()), std::bit_cast<Bits>(values[positions[row]]));
+        }
+        EXPECT_EQ(compacted->getDictionary().getNestedTypeDefaultValueIndex(), first_value);
+    };
+
+    for (bool nullable : {false, true})
+    {
+        check.template operator()<Float32, UInt32>(nullable);
+        check.template operator()<Float64, UInt64>(nullable);
+    }
+}

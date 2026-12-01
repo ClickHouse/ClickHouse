@@ -465,7 +465,8 @@ Chunk convertToChunk(const Block & block)
 /// of the rows that did not reach the aggregation, e.g. of the rows that `WHERE` filtered out. The consumers of
 /// the result must not see them: a function over the key is evaluated on the whole dictionary, so it would also be
 /// evaluated on (and could throw for) values that are not in the result. Leave only the referenced values, as the
-/// aggregation by value does. If the result references every value, the dictionary is kept as is.
+/// aggregation by value does. If the result references every value, the dictionary is kept as is. The values keep
+/// their binary representation: different `NaN` values of a legacy dictionary are different groups.
 static void compactSharedDictionaries(Chunk & chunk)
 {
     auto references_whole_dictionary = [](const ColumnLowCardinality & column)
@@ -498,7 +499,7 @@ static void compactSharedDictionaries(Chunk & chunk)
     {
         const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get());
         if (low_cardinality && low_cardinality->isSharedDictionary() && !references_whole_dictionary(*low_cardinality))
-            column = low_cardinality->cutAndCompact(0, low_cardinality->size());
+            column = low_cardinality->compactPreservingEncodings();
     }
     chunk.setColumns(std::move(columns), rows);
 }

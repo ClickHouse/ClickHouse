@@ -1151,6 +1151,38 @@ ColumnLowCardinality::MutablePtr ColumnLowCardinality::cutAndCompact(size_t star
     return ColumnLowCardinality::create(std::move(new_column_unique), std::move(sub_indexes), /*is_shared=*/false);
 }
 
+ColumnLowCardinality::MutablePtr ColumnLowCardinality::compactPreservingEncodings() const
+{
+    const auto & unique = getDictionary();
+    MutableColumnPtr indexes = idx.getIndexes()->cloneResized(idx.size());
+    /// `indexes` become positions in `unique_indexes`, the used dictionary positions in the order of their first occurrence.
+    const auto unique_indexes = mapUniqueIndex(*indexes);
+
+    auto new_column_unique = unique.cloneEmpty();
+    auto & new_unique = static_cast<IColumnUnique &>(*new_column_unique);
+    const auto & nested = *unique.getNestedNotNullableColumn();
+    /// The new dictionary has no more values than the old one, so the positions fit in the type of the old indexes.
+    auto new_positions = indexes->cloneEmpty();
+    new_positions->reserve(unique_indexes->size());
+    for (size_t i = 0; i < unique_indexes->size(); ++i)
+    {
+        const UInt64 position = unique_indexes->getUInt(i);
+        UInt64 new_position;
+        if (unique.isNullAt(position))
+            new_position = new_unique.getNullValueIndex();
+        else
+        {
+            /// Unlike `uniqueInsertRangeFrom`, `uniqueInsertData` takes the value as it is.
+            const auto value = nested.getDataAt(position);
+            new_position = new_unique.uniqueInsertData(value.data(), value.size());
+        }
+        new_positions->insert(Field(new_position));
+    }
+
+    return ColumnLowCardinality::create(
+        std::move(new_column_unique), IColumn::mutate(new_positions->index(*indexes, 0)), /*is_shared=*/false);
+}
+
 void ColumnLowCardinality::compactInplace()
 {
     has_single_dictionary_for_part = false;

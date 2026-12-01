@@ -223,7 +223,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
     /// filtered out, e.g. by a row policy: a `MergeTree` part dictionary that the reader shares with the column, or
     /// a dictionary that `filter` left unchanged. The accumulated Arrow dictionary would otherwise disclose them.
     const auto & source_low_cardinality = assert_cast<const ColumnLowCardinality &>(*low_cardinality_column);
-    const auto compacted_column = source_low_cardinality.cutAndCompact(0, source_low_cardinality.size());
+    /// Keep the binary representation of the values: different `NaN` values of a legacy dictionary stay different.
+    const auto compacted_column = source_low_cardinality.compactPreservingEncodings();
     const auto & low_cardinality = *compacted_column;
     const ColumnPtr & batch_dictionary = low_cardinality.getDictionary().getNestedColumn();
     const size_t dict_size = batch_dictionary->size();

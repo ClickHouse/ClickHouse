@@ -398,6 +398,11 @@ public:
     /// Dictionary will have only keys that are mentioned in index.
     MutablePtr cutAndCompact(size_t start, size_t length) const;
 
+    /// Like `cutAndCompact(0, size())`, but keeps the binary representation of every value. Inserting a range
+    /// into a dictionary replaces every `NaN` by one canonical `NaN`, and so it would make one value of the
+    /// different `NaN` values that a legacy dictionary can hold.
+    MutablePtr compactPreservingEncodings() const;
+
     struct DictionaryEncodedColumn
     {
         ColumnPtr dictionary;
