@@ -34,6 +34,7 @@ set (str_contract_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/native_contracts.cmake"
     "${STR_SOURCE_DIR}/tst/test.c"
     "${STR_SOURCE_DIR}/tst/cached_bulk.c"
+    "${STR_SOURCE_DIR}/tst/large_copy.c"
     "${STR_SOURCE_DIR}/tst/dispatch_threads.c"
     "${STR_SOURCE_DIR}/tst/aarch64_selected.c")
 add_custom_target (str_native_contracts

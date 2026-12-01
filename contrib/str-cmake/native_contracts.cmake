@@ -48,6 +48,12 @@ if (STR_CONTRACT_ARCH STREQUAL "amd64")
     foreach (profile IN ITEMS evex512i evex512ri)
         run_contract (cached_bulk_${profile} 300 "${contract_dir}/cached-bulk" "${profile}")
     endforeach ()
+    run_contract (compile_large_copy 120 "${STR_CONTRACT_CC}" ${test_flags}
+        "${STR_CONTRACT_SOURCE}/tst/large_copy.c" "${STR_CONTRACT_ARCHIVE}"
+        -ldl -o "${contract_dir}/large-copy")
+    foreach (profile IN ITEMS evex evex512i evex512ri)
+        run_contract (large_copy_${profile} 300 "${contract_dir}/large-copy" "${profile}")
+    endforeach ()
     # Include large sizes, overlaps and random inputs for every executable
     # configuration, followed by all one-slot mixes.
     run_contract (api 1800 "${contract_dir}/api")
