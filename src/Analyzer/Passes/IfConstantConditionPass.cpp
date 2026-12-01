@@ -11,8 +11,6 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
-#include <Common/Concepts.h>
-
 #include <algorithm>
 #include <array>
 #include <ranges>
@@ -65,15 +63,12 @@ std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
     if (!constant_node)
         return {};
 
-    return Field::dispatch(
-        []<typename T>(const T & value) -> std::optional<bool>
-        {
-            if constexpr (is_any_of<T, Int64, UInt64>)
-                return value != 0;
-            else
-                return {};
-        },
-        constant_node->getValue());
+    const auto value = constant_node->getValue();
+    if (value.getType() == Field::Types::Int64)
+        return value.safeGet<Int64>() != 0;
+    if (value.getType() == Field::Types::UInt64)
+        return value.safeGet<UInt64>() != 0;
+    return {};
 }
 
 /// The arguments of `multiIf` that stay: a false condition drops its branch, and a true condition makes its branch the last one.
@@ -81,7 +76,7 @@ std::vector<size_t> getKeptArguments(const QueryTreeNodes & arguments)
 {
     std::vector<size_t> kept;
     size_t else_index = arguments.size() - 1;
-    for (const size_t i : std::views::iota(0uz, else_index) | std::views::stride(2))
+    for (size_t i = 0; i + 1 < arguments.size(); i += 2)
     {
         const auto condition = tryGetConstantCondition(arguments[i]);
         if (!condition)
