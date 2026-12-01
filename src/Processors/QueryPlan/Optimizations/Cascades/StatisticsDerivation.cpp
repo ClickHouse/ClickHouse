@@ -194,6 +194,11 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
                     auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
                     if (other_column == other.column_statistics.end())
                         continue;
+                    /// A distinct count estimated from metadata stays marked as such in the minimum, so that the estimate
+                    /// of an equi-join over this column still takes the row count of the other key, see `KeyDistinctValues`.
+                    if (other_column->second.num_distinct_values > 0
+                        && other_column->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata)
+                        output_column->second.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
                     output_column->second.num_distinct_values
                         = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
                 }
@@ -972,6 +977,7 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
         /// its distinct values. If no input has a distinct count, the output has none.
         Float64 distinct_values = 0;
         bool has_distinct_count = false;
+        bool distinct_count_estimated_from_metadata = false;
         Float64 bytes = 0;
         for (size_t input_index = 0; input_index < inputs_statistics.size(); ++input_index)
         {
@@ -987,6 +993,8 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
             {
                 has_distinct_count = true;
                 distinct_values += Float64(input_column_statistics->second.num_distinct_values);
+                if (input_column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata)
+                    distinct_count_estimated_from_metadata = true;
             }
             else
             {
@@ -1004,8 +1012,14 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
         auto & column_statistics = statistics.column_statistics[output_header.getByPosition(position).name];
         column_statistics.avg_bytes = bytes / statistics.estimated_row_count;
         if (has_distinct_count)
+        {
             column_statistics.num_distinct_values
                 = QueryPlanOptimizations::toUInt64Saturating(std::min(distinct_values, statistics.estimated_row_count));
+            /// The sum includes a distinct count estimated from metadata, so it gives no guarantee either, and the estimate
+            /// of an equi-join over this column still takes the row count of the other key, see `KeyDistinctValues`.
+            if (distinct_count_estimated_from_metadata)
+                column_statistics.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+        }
     }
 
     statistics.estimated_bytes_per_row = estimateRowWidth(output_header, statistics.column_statistics);
