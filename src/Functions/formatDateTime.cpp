@@ -1165,9 +1165,9 @@ public:
             : false;
 
         /// Dual instruction paths keep the hot UInt32 calendar lookup for common in-range values while
-        /// preserving correctness on the signed / oversized edges (clickhouse-gh perf notes on #135465):
-        /// - Int8/Int16/Int32: non-negative → UInt32, negative → Int64
-        /// - UInt64: ≤ UInt32::max → UInt32, larger → Int64 (with saturation above Int64::max)
+        /// preserving correctness on the signed / oversized edges:
+        /// - Int8/Int16/Int32: non-negative -> UInt32, negative -> Int64
+        /// - UInt64: <= UInt32::max -> UInt32, larger -> Int64 (with saturation above Int64::max)
         constexpr bool use_signed_unix_dual_path = support_integer == SupportInteger::Yes
             && (std::is_same_v<DataType, DataTypeInt8> || std::is_same_v<DataType, DataTypeInt16>
                 || std::is_same_v<DataType, DataTypeInt32>);

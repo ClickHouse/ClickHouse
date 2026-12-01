@@ -31,3 +31,11 @@ SELECT fromUnixTimestampInJodaSyntax(toUInt64(10413792000), 'yyyy-MM-dd HH:mm:ss
 SELECT 'UInt64 column mixes in-range and saturated rows';
 SELECT FROM_UNIXTIME(x, '%Y-%m-%d %R:%S', 'UTC')
 FROM (SELECT arrayJoin([toUInt64(0), toUInt64(18446744073709551615), toUInt64(5)]) AS x);
+
+SELECT 'Int32 column mixes negative and non-negative rows';
+SELECT FROM_UNIXTIME(x, '%Y-%m-%d %R:%S', 'UTC')
+FROM (SELECT arrayJoin([toInt32(-1), toInt32(5), toInt32(-86400), toInt32(0)]) AS x);
+
+SELECT 'Int32 mixed column with variable-width format';
+SELECT FROM_UNIXTIME(x, '%W %M %e', 'UTC')
+FROM (SELECT arrayJoin([toInt32(-1), toInt32(5), toInt32(-86400), toInt32(0)]) AS x);
