@@ -1808,9 +1808,9 @@ void Aggregator::mergeSourceStates(
         }
 
         /// The merges of one destination are contiguous in this order. A giant set of the merge is the state of a group
-        /// most producers hold, merged pairwise in one task: the tail of the whole merge. Merged together, the sets are
-        /// converted to two-level in parallel where they are large (`parallelizeMergePrepare`), and each of their
-        /// buckets is merged on the pool (`parallelizeMergeMulti`).
+        /// most producers hold, merged pairwise in one task: the tail of the whole merge. Merged together, the destination
+        /// is converted to two-level where the merged set is large (`parallelizeMergePrepare`), and the buckets are merged
+        /// on the pool (`parallelizeMergeMulti`).
         if (!ordered)
         {
             order.resize(merges);
