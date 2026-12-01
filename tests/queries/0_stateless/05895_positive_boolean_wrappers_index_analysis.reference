@@ -42,6 +42,7 @@ partition expr = 1	Parts: 1 | Granules: 4
 minmax expr bare	Parts: 1 | Granules: 4
 minmax expr = 1	Parts: 1 | Granules: 4
 expr values	4	4	4	4
+modulo partition values	[-6,4]	[-10,0]
 bloom_filter expr bare	Parts: 1 | Granules: 4
 bloom_filter expr = 1	Parts: 1 | Granules: 4
 bloom_filter expr IN (true)	Parts: 1 | Granules: 4
@@ -108,3 +109,10 @@ rollup where	Parts: 1 | Granules: 1
 rollup where alias	Parts: 1 | Granules: 1
 where alias	1	0	1
 where alias	2	0	1
+with fill	0	0
+with fill	1	0
+with fill = 1	0	0
+with fill = 1	1	0
+with fill where alias	0	0
+with fill where alias	1	1
+with fill where alias	2	0

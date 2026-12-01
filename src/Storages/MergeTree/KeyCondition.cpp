@@ -5494,8 +5494,8 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition)
-            && !findKeySubexpressionName(node, info.key_subexpr_names).empty())
+        /// Not through the `moduloLegacy` spelling of `modulo`: their values differ for negative operands.
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName()))
             extractBareColumnAtoms(node, info, group);
     }
     else

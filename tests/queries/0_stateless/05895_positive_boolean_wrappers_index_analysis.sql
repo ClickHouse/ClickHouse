@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS e_part;
 DROP TABLE IF EXISTS e_mm;
 DROP TABLE IF EXISTS e_bf;
 DROP TABLE IF EXISTS e_and;
+DROP TABLE IF EXISTS e_mod;
 
 CREATE TABLE t
 (
@@ -117,6 +118,10 @@ SELECT 'partition expr = 1', trimBoth(replaceAll(explain, '│', '')) FROM (EXPL
 SELECT 'minmax expr bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT arr FROM e_mm WHERE has(arr, 'x')) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'minmax expr = 1', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT arr FROM e_mm WHERE has(arr, 'x') = 1) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'expr values', (SELECT count() FROM e_pk WHERE startsWith(url, 'https')), (SELECT count() FROM e_pk2 WHERE startsWith(url, 'https')), (SELECT count() FROM e_part WHERE has(arr, 'x')), (SELECT count() FROM e_mm WHERE has(arr, 'x'));
+-- A partition key stores `modulo` as `moduloLegacy`, which differs for negative operands, so it does not answer a bare `modulo`.
+CREATE TABLE e_mod (a Int32, b UInt32) ENGINE = MergeTree PARTITION BY modulo(a, b) ORDER BY tuple();
+INSERT INTO e_mod VALUES (-6, 10), (-10, 10), (4, 10), (0, 10);
+SELECT 'modulo partition values', (SELECT arraySort(groupArray(a)) FROM e_mod WHERE modulo(a, b)), (SELECT arraySort(groupArray(a)) FROM e_mod WHERE NOT modulo(a, b));
 -- A 0/1 function that is a `bloom_filter` index expression; `toUInt8(length(arr))` (1 or 2) is not read as `= 1`.
 CREATE TABLE e_bf (arr Array(String), INDEX i_bf has(arr, 'x') TYPE bloom_filter GRANULARITY 1, INDEX i_len toUInt8(length(arr)) TYPE bloom_filter GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
@@ -133,7 +138,7 @@ SELECT 'and expr GLOBAL IN (true)', trimBoth(replaceAll(explain, '│', '')) FRO
 SELECT 'and expr null_in', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr != true', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) != true) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr values', (SELECT count() FROM e_and WHERE (a AND b) GLOBAL IN (true)), (SELECT count() FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1), (SELECT count() FROM e_and WHERE (a AND b) != true), (SELECT count() FROM e_and WHERE (a AND b) IS TRUE);
--- With ROLLUP, CUBE, GROUPING SETS or WITH TOTALS the wrappers outside WHERE are kept: a key and its wrapped spelling stay
+-- With ROLLUP, CUBE, GROUPING SETS, WITH TOTALS or WITH FILL the wrappers outside WHERE are kept: a key and its wrapped spelling stay
 -- two keys, and an expression does not become equal to a key whose value is filled in.
 SELECT 'grouping sets', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 SELECT 'grouping sets no nulls', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
@@ -153,6 +158,9 @@ SELECT 'totals', number, (number = 0) IS TRUE AS k, number = 0 FROM numbers(2) G
 SELECT 'rollup where', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT hasToken(s, 'w5') IS TRUE AS w FROM t WHERE hasToken(s, 'w5') = true GROUP BY ROLLUP(w)) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'rollup where alias', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT hasToken(s, 'w5') = true AS w FROM t WHERE w GROUP BY ROLLUP(w)) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'where alias', number, (number != 0) IS TRUE AS k, count() FROM numbers(3) WHERE k OR number = 0 GROUP BY GROUPING SETS ((number), (k)) HAVING number != 0 ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'with fill', a, b FROM (SELECT startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b FROM numbers(1) ORDER BY a WITH FILL FROM 0 TO 2 STEP 1) ORDER BY ALL;
+SELECT 'with fill = 1', a, b FROM (SELECT number = 5 AS a, (number = 5) = 1 AS b FROM numbers(1) ORDER BY a WITH FILL FROM 0 TO 2 STEP 1) ORDER BY ALL;
+SELECT 'with fill where alias', a, b FROM (SELECT startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b FROM numbers(3) WHERE b OR number = 0 ORDER BY a WITH FILL FROM 0 TO 3 STEP 1) ORDER BY ALL;
 
 DROP TABLE t;
 DROP TABLE m;
@@ -162,3 +170,4 @@ DROP TABLE e_part;
 DROP TABLE e_mm;
 DROP TABLE e_bf;
 DROP TABLE e_and;
+DROP TABLE e_mod;

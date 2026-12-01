@@ -9,6 +9,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
@@ -122,13 +123,14 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(Vecto
     return nodes;
 }
 
-/// ROLLUP, CUBE, GROUPING SETS and WITH TOTALS fill in the keys a row omits, and an expression equal to a key reads the
+/// ROLLUP, CUBE, GROUPING SETS, WITH TOTALS and WITH FILL fill in key values, and an expression equal to a key reads the
 /// filled-in value: for such a query, returns the nodes of the clauses other than FROM, PREWHERE and WHERE, and copies
 /// PREWHERE or WHERE when it shares a node with those clauses.
 static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadingFilledInKeys(QueryNode & query_node)
 {
+    const auto with_fill = [](const QueryTreeNodePtr & sort_node) { return sort_node->as<const SortNode &>().withFill(); };
     if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets()
-        && !query_node.isGroupByWithTotals())
+        && !query_node.isGroupByWithTotals() && !std::ranges::any_of(query_node.getOrderBy().getNodes(), with_fill))
         return {};
 
     VectorWithMemoryTracking<const IQueryTreeNode *> roots;
