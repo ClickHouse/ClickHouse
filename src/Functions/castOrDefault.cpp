@@ -584,7 +584,7 @@ If no `default` value is passed then `0` is returned in case of an error.
         toUInt256OrDefault_documentation);
 
     FunctionDocumentation::Description toUInt512OrDefault_description = R"(
-Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](../data-types/int-uint.md) but returns the default value in case of an error.
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](/reference/data-types/int-uint) but returns the default value in case of an error.
 If no `default` value is passed then `0` is returned in case of an error.
     )";
     FunctionDocumentation::Syntax toUInt512OrDefault_syntax = "toUInt512OrDefault(expr[, default])";
@@ -733,7 +733,7 @@ If no `default` value is passed then `0` is returned in case of an error.
         toInt256OrDefault_documentation);
 
     FunctionDocumentation::Description toInt512OrDefault_description = R"(
-Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](../data-types/int-uint.md) but returns the default value in case of an error.
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns the default value in case of an error.
 If no `default` value is passed then `0` is returned in case of an error.
     )";
     FunctionDocumentation::Syntax toInt512OrDefault_syntax = "toInt512OrDefault(expr[, default])";
@@ -974,7 +974,7 @@ Like [`toDecimal256`](#toDecimal256), this function converts an input value to a
         toDecimal256OrDefault_documentation);
 
     FunctionDocumentation::Description toDecimal512OrDefault_description = R"(
-Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal512](../data-types/decimal.md) but returns the default value in case of an error.
+Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns the default value in case of an error.
 If no `default` value is passed then `0` is returned in case of an error.
     )";
     FunctionDocumentation::Syntax toDecimal512OrDefault_syntax = "toDecimal512OrDefault(expr, S[, default])";

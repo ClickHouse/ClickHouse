@@ -15,14 +15,12 @@ enum class TypeIndex : uint8_t
     UInt64,
     UInt128,
     UInt256,
-    UInt512,
     Int8,
     Int16,
     Int32,
     Int64,
     Int128,
     Int256,
-    Int512,
     BFloat16,
     Float32,
     Float64,
@@ -40,7 +38,6 @@ enum class TypeIndex : uint8_t
     Decimal64,
     Decimal128,
     Decimal256,
-    Decimal512,
     UUID,
     Array,
     Tuple,
@@ -57,7 +54,12 @@ enum class TypeIndex : uint8_t
     IPv6,
     JSONPaths,
     Variant,
-    Dynamic
+    Dynamic,
+    /// The 512-bit types are at the end, so that the numbers of the other types stay as they were:
+    /// hashes of data types depend on the numbers, and so does the order of whatever is ordered by these hashes.
+    UInt512,
+    Int512,
+    Decimal512
 };
 
 /**

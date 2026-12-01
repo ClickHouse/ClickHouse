@@ -157,7 +157,7 @@ Int512 exp10_i512(int x)
 
     struct Table
     {
-        Int512 values[max_power + 1];
+        Int512 values[max_power + 1]{};
 
         Table()
         {
