@@ -48,8 +48,11 @@
 #include <Processors/Formats/Impl/Parquet/FooterMetadata.h>
 #include <Common/FieldVisitorToString.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <charconv>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -360,6 +363,15 @@ std::optional<String> updateDefaultNameMapping(Poco::JSON::Object::Ptr metadata,
     return value;
 }
 
+/// A local path has many spellings (`a//b`, `a/./b`, `a/c/../b`), so the duplicate check needs the lexically normal one.
+/// A path with a scheme is left as it is: object storage keys are compared exactly.
+String normalizeLocalPath(const String & path)
+{
+    if (path.contains("://"))
+        return path;
+    return std::filesystem::path(path).lexically_normal().generic_string();
+}
+
 /// Expand trailing-slash paths into concrete *.parquet files below them.
 std::vector<String> expandPaths(
     const std::vector<String> & raw_paths,
@@ -368,8 +380,9 @@ std::vector<String> expandPaths(
     LoggerPtr log)
 {
     std::vector<String> result;
-    for (const auto & raw : raw_paths)
+    for (const auto & raw_path : raw_paths)
     {
+        const String raw = normalizeLocalPath(raw_path);
         checkPathUnderTableLocation(raw, resolver.getTableLocation());
         if (!raw.ends_with('/'))
         {
@@ -395,6 +408,20 @@ std::vector<String> expandPaths(
         LOG_DEBUG(log, "add_files: path {} expanded to {} parquet file(s)", raw, result.size() - files_before);
     }
     return result;
+}
+
+/// Iceberg `truncate[width]` of an integer: `value - (value mod width)` with the remainder taken as non-negative.
+/// The subtraction wraps within the width of the source type, as in iceberg-java, because the truncated value of
+/// the smallest integers is below the range of the type.
+Int64 truncateInteger(Int64 value, Int64 width, bool is_32bit)
+{
+    Int64 remainder = value % width;
+    if (remainder < 0)
+        remainder += width;
+    const UInt64 truncated = static_cast<UInt64>(value) - static_cast<UInt64>(remainder);
+    if (is_32bit)
+        return static_cast<Int64>(static_cast<Int32>(static_cast<UInt32>(truncated)));
+    return static_cast<Int64>(truncated);
 }
 
 Int64 floorDiv(Int64 a, Int64 b)
@@ -471,7 +498,64 @@ struct AnalyzedFile
     std::unordered_map<Int32, Int64> complete_null_counts;
     /// Field ids whose parquet column cannot hold nulls (it and all its parents are `REQUIRED`).
     std::unordered_set<Int32> non_nullable_field_ids;
+    /// The top-level columns of the file, and whether each is a group (a struct, list or map) rather than a leaf.
+    std::unordered_map<String, bool> top_level_is_group;
 };
+
+/// The parts of the parquet schema that `Parquet::FooterMetadata` does not expose.
+struct ParquetSchemaInfo
+{
+    /// The field id of every leaf column, in the order of `FooterMetadata::columns`.
+    std::vector<std::optional<Int32>> leaf_field_ids;
+    std::unordered_map<String, bool> top_level_is_group;
+};
+
+ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metadata, const String & registration_path)
+{
+    ParquetSchemaInfo info;
+    const auto & schema = metadata.schema;
+    if (schema.empty())
+        return info;
+
+    size_t pos = 1;
+    /// Returns whether the node is a group.
+    std::function<bool()> walk = [&]() -> bool
+    {
+        if (pos >= schema.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
+        const auto & element = schema[pos++];
+        const Int32 children = element.__isset.num_children ? element.num_children : 0;
+        if (children > 0)
+        {
+            for (Int32 i = 0; i < children; ++i)
+                walk();
+            return true;
+        }
+        info.leaf_field_ids.push_back(element.__isset.field_id ? std::optional<Int32>(element.field_id) : std::nullopt);
+        return false;
+    };
+
+    const Int32 top_level_count = schema[0].__isset.num_children ? schema[0].num_children : 0;
+    for (Int32 i = 0; i < top_level_count; ++i)
+    {
+        if (pos >= schema.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
+        const String name = schema[pos].name;
+        info.top_level_is_group[name] = walk();
+    }
+    return info;
+}
+
+/// Adds a count read from a parquet footer, which is untrusted, so it must be non-negative and must not overflow.
+void addFooterCount(Int64 & accumulator, Int64 value, const char * what, const String & registration_path)
+{
+    Int64 sum = 0;
+    if (value < 0 || common::addOverflow(accumulator, value, sum))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: the parquet footer of {} has an invalid {} ({}): it is negative or overflows the total",
+            registration_path, what, value);
+    accumulator = sum;
+}
 
 /// Check that the parquet column has exactly the representation that the Iceberg type requires,
 /// so that its statistics can be used as Iceberg bounds and partition values as they are.
@@ -622,17 +706,30 @@ AnalyzedFile analyzeFile(
             registration_path, result.storage_path, getCurrentExceptionMessage(false));
     }
 
-    result.stats.record_count = footer->metadata().num_rows;
+    addFooterCount(result.stats.record_count, footer->metadata().num_rows, "row count", registration_path);
 
     /// Validate the type of every table column present in the file. Columns whose Iceberg type is not
     /// known here (leaves of lists and maps) are registered without bounds.
     std::unordered_set<Int32> columns_with_bounds;
     const auto & leaf_columns = footer->columns();
-    for (const auto & descriptor : leaf_columns)
+    const auto schema_info = inspectParquetSchema(footer->metadata(), registration_path);
+    if (schema_info.leaf_field_ids.size() != leaf_columns.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is inconsistent", registration_path);
+    result.top_level_is_group = schema_info.top_level_is_group;
+    for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
+        const auto & descriptor = leaf_columns[leaf];
         auto field_it = column_path_to_field_id.find(descriptor.path);
         if (field_it == column_path_to_field_id.end())
             continue;
+        /// A reader resolves the columns of a file that carries field ids by id, not by name, so a column that
+        /// carries another id than the table column of its name would be read, and pruned, as a different column.
+        if (const auto & parquet_field_id = schema_info.leaf_field_ids[leaf];
+            parquet_field_id && static_cast<Int64>(*parquet_field_id) != static_cast<Int64>(field_it->second))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that name has the "
+                "Iceberg field id {}",
+                descriptor.path, registration_path, *parquet_field_id, static_cast<Int64>(field_it->second));
         auto type_it = iceberg_type_by_field_id.find(field_it->second);
         if (type_it == iceberg_type_by_field_id.end())
             continue;
@@ -658,11 +755,11 @@ AnalyzedFile analyzeFile(
                 continue;
             Int32 field_id = static_cast<Int32>(field_it->second);
 
-            column_sizes[field_id] += column.total_compressed_size;
-            value_counts[field_id] += column.num_values;
+            addFooterCount(column_sizes[field_id], column.total_compressed_size, "column size", registration_path);
+            addFooterCount(value_counts[field_id], column.num_values, "value count", registration_path);
             const auto stats = footer->statistics(rg, col);
             if (stats && stats->null_count)
-                null_value_counts[field_id] += *stats->null_count;
+                addFooterCount(null_value_counts[field_id], *stats->null_count, "null count", registration_path);
             else
                 incomplete_null_counts.insert(field_id);
 
@@ -809,6 +906,22 @@ PartitionFieldValue derivePartitionField(
     }
     const ColumnBounds & bounds = bounds_it->second;
 
+    /// The bounds cover only the non-null values. A file that also has nulls spans the null partition and the
+    /// partition of its values, and a file that may have nulls cannot be proven to span one partition.
+    if (!file.non_nullable_field_ids.contains(static_cast<Int32>(source_id)))
+    {
+        auto null_count_it = file.complete_null_counts.find(static_cast<Int32>(source_id));
+        if (null_count_it == file.complete_null_counts.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: cannot derive the partition value of file {}: the parquet footer has no complete null counts "
+                "for the partition source column '{}'",
+                file.registration_path, source_column.name);
+        if (null_count_it->second != 0)
+            throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "add_files: file {} spans more than one partition: column '{}' has {} null(s) and non-null values",
+                file.registration_path, source_column.name, null_count_it->second);
+    }
+
     auto iceberg_type_it = iceberg_type_by_field_id.find(source_id);
     const String iceberg_type = iceberg_type_it != iceberg_type_by_field_id.end() ? iceberg_type_it->second : "";
     bool is_timestamp = iceberg_type.starts_with("timestamp");
@@ -918,8 +1031,8 @@ PartitionFieldValue derivePartitionField(
             result.type = source_column.type;
             return result;
         }
-        lo_transformed = lo - ((lo % transform_argument + transform_argument) % transform_argument);
-        hi_transformed = hi - ((hi % transform_argument + transform_argument) % transform_argument);
+        lo_transformed = truncateInteger(lo, transform_argument, bounds.int_is_32bit);
+        hi_transformed = truncateInteger(hi, transform_argument, bounds.int_is_32bit);
     }
     else
     {
@@ -942,7 +1055,13 @@ String partitionKeyToString(const std::vector<Field> & values)
 {
     WriteBufferFromOwnString buf;
     for (const auto & value : values)
-        writeString(applyVisitor(FieldVisitorToString(), value), buf);
+    {
+        /// Length-prefixed, so that the tuples (1, 23) and (12, 3) never share a key.
+        const String text = applyVisitor(FieldVisitorToString(), value);
+        writeString(std::to_string(text.size()), buf);
+        writeChar(':', buf);
+        writeString(text, buf);
+    }
     return buf.str();
 }
 
@@ -968,8 +1087,10 @@ std::unordered_set<String> listLiveDataFiles(
     auto manifest_list_reader = read_avro(manifest_list);
     for (size_t i = 0; i < manifest_list_reader.rows(); ++i)
     {
-        /// Only data manifests (content == 0) hold data files.
-        if (manifest_list_reader.getValueFromRowByName(i, Iceberg::f_content, TypeIndex::Int32).safeGet<Int32>() != 0)
+        /// Only data manifests (content == 0) hold data files. The manifest list of format version 1 has no
+        /// `content`, and all its manifests are data manifests.
+        if (manifest_list_reader.hasPath(Iceberg::f_content)
+            && manifest_list_reader.getValueFromRowByName(i, Iceberg::f_content, TypeIndex::Int32).safeGet<Int32>() != 0)
             continue;
         String manifest_path = manifest_list_reader.getValueFromRowByName(i, Iceberg::f_manifest_path).safeGet<String>();
         auto manifest_reader = read_avro(manifest_path);
@@ -1173,6 +1294,42 @@ AddFilesResult addFiles(
         }
     }
 
+    /// Lists and maps are not leaf fields of `iceberg_type_by_field_id`, so the loop above does not see them:
+    /// a file must have each of them as a group, or be missing it where the table allows that.
+    for (const auto & file : analyzed_files)
+    {
+        for (const auto & field_var : *schema_fields)
+        {
+            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+            auto type_var = field->get(Iceberg::f_type);
+            if (type_var.isString())
+                continue;
+            const String kind = type_var.extract<Poco::JSON::Object::Ptr>()->getValue<String>(Iceberg::f_type);
+            if (kind == "struct")
+                continue;
+            const String name = field->getValue<String>(Iceberg::f_name);
+            const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
+            auto top_level_it = file.top_level_is_group.find(name);
+            if (top_level_it == file.top_level_is_group.end())
+            {
+                if (required)
+                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "add_files: file {} lacks column '{}', which is required in the table schema", file.registration_path, name);
+                if (!allow_missing_columns)
+                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "add_files: file {} lacks column '{}' present in the table schema; "
+                        "pass allow_missing_columns = 1 to register it anyway (its values will read as NULL)",
+                        file.registration_path, name);
+            }
+            else if (!top_level_it->second)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "add_files: column '{}' of file {} is a scalar in the file, but a {} in the table schema",
+                    name, file.registration_path, kind);
+            }
+        }
+    }
+
     /// Derive (and validate) the partition tuple of every file, then group files by tuple.
     struct PartitionGroup
     {
@@ -1243,8 +1400,8 @@ AddFilesResult addFiles(
     for (const auto & file : analyzed_files)
     {
         ++total_files;
-        total_rows += file.stats.record_count;
-        total_bytes += file.stats.file_size_in_bytes;
+        addFooterCount(total_rows, file.stats.record_count, "row count", file.registration_path);
+        addFooterCount(total_bytes, file.stats.file_size_in_bytes, "size", file.registration_path);
     }
 
     size_t retry = 0;

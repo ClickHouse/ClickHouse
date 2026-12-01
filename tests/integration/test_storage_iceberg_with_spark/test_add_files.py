@@ -620,3 +620,100 @@ def test_add_files_nulls_in_required_column(started_cluster_iceberg_with_spark, 
     counts = env.add_files(env.table_path("data/import", "required.parquet"))
     assert counts["files_registered"] == 1, f"got {counts}"
     assert env.count() == 2
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_distinct_partitions_with_equal_concatenation(started_cluster_iceberg_with_spark, storage_type):
+    """The partitions (1, 23) and (12, 3) must not be grouped into one manifest partition: filtered reads would
+    prune the file of the second one."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_partition_key",
+        schema="(a Int32, b Int32)",
+        partition_by="(identity(a), identity(b))",
+    )
+    env.write_parquet("data/import", "p1.parquet", "SELECT toInt32(1) AS a, toInt32(23) AS b")
+    env.write_parquet("data/import", "p2.parquet", "SELECT toInt32(12) AS a, toInt32(3) AS b")
+    counts = env.add_files([env.table_path("data/import", "p1.parquet"), env.table_path("data/import", "p2.parquet")])
+    assert counts["partitions_touched"] == 2, f"got {counts}"
+    assert env.instance.query(
+        f"SELECT a, b FROM {env.table_name} WHERE a = 12 AND b = 3", settings={"use_iceberg_partition_pruning": 1}
+    ) == "12\t3\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_nulls_with_partition_value(started_cluster_iceberg_with_spark, storage_type):
+    """Parquet bounds cover only the non-null values, so a file with nulls and a value spans two partitions."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_partition_nulls",
+        schema="(x Nullable(Int32))",
+        partition_by="identity(x)",
+    )
+    env.write_parquet_arrow("data/import", "mixed.parquet", pa.table({"x": pa.array([None, 7], type=pa.int32())}))
+    error = env.add_files_error(env.table_path("data/import", "mixed.parquet"))
+    assert "spans more than one partition" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_twice_into_format_version_1(started_cluster_iceberg_with_spark, storage_type):
+    """The manifest list of format version 1 has no `content`, which the duplicate check of the second registration reads."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_v1_twice", format_version=1)
+    env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x")
+    env.write_parquet("data/import", "f2.parquet", "SELECT toInt32(2) AS x")
+    env.add_files(env.table_path("data/import", "f1.parquet"))
+    counts = env.add_files(env.table_path("data/import", "f2.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
+    assert env.query(f"SELECT * FROM {env.table_name} ORDER BY x") == "1\n2\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_duplicate_detection_normalizes_local_paths(started_cluster_iceberg_with_spark, storage_type):
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_dup_spelling")
+    env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x")
+    env.add_files(env.table_path("data/import", "f1.parquet"))
+    respelled = f"{TABLE_PREFIX}/{env.table_name}/data//import/./f1.parquet"
+    error = env.add_files_error(respelled)
+    assert "already registered in the current snapshot" in error, f"got {error}"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_missing_collection_column(started_cluster_iceberg_with_spark, storage_type):
+    """A list or a map is not a leaf of the type check, but a file without it must still be rejected."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_missing_list",
+        schema="(id Int32, items Array(Int32))",
+    )
+    env.write_parquet("data/import", "id_only.parquet", "SELECT toInt32(1) AS id")
+    error = env.add_files_error(env.table_path("data/import", "id_only.parquet"))
+    assert "lacks column 'items'" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_conflicting_field_ids(started_cluster_iceberg_with_spark, storage_type):
+    """A reader resolves the columns of a file with field ids by id, so ids that disagree with the table are rejected."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_field_ids", schema="(a Int32, b Int32)")
+    schema = pa.schema([
+        pa.field("a", pa.int32(), metadata={b"PARQUET:field_id": b"2"}),
+        pa.field("b", pa.int32(), metadata={b"PARQUET:field_id": b"1"}),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "swapped.parquet",
+        pa.table({"a": pa.array([10], type=pa.int32()), "b": pa.array([20], type=pa.int32())}, schema=schema))
+    error = env.add_files_error(env.table_path("data/import", "swapped.parquet"))
+    assert "field id" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_truncate_of_the_smallest_integer(started_cluster_iceberg_with_spark, storage_type):
+    """The truncated value of the smallest Int64 is below the range of the type, and must wrap instead of overflowing."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_truncate_min",
+        schema="(x Nullable(Int64))",
+        partition_by="icebergTruncate(3, x)",
+    )
+    env.write_parquet_arrow(
+        "data/import", "min.parquet", pa.table({"x": pa.array([-(2 ** 63)], type=pa.int64())}))
+    counts = env.add_files(env.table_path("data/import", "min.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
