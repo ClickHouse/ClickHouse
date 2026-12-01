@@ -29,6 +29,10 @@ for db in "${long_databases[@]}"; do q+="CREATE DATABASE $db; "; done
 run "$q"
 $CLICKHOUSE_CLIENT --user "${D}_short" --dump-schema --dump-schema-exclude="default,${D}_b" > "$WORK/short.sql" 2>/dev/null
 echo "rc=$? long-named databases: $(grep -c "^CREATE DATABASE ${D}_${long}_" "$WORK/short.sql")"
+# Excluding them too names the dumped databases instead.
+excluded=$(IFS=,; echo "${long_databases[*]}")
+$CLICKHOUSE_CLIENT --user "${D}_short" --dump-schema --dump-schema-exclude="default,${D}_b,$excluded" > "$WORK/short.sql" 2>/dev/null
+echo "rc=$? long-named databases: $(grep -c "^CREATE DATABASE ${D}_${long}_" "$WORK/short.sql") d_a: $(grep -c "^CREATE DATABASE ${D}_a$" "$WORK/short.sql")"
 
 drop "${long_databases[@]}"
 run "DROP USER ${D}_short"

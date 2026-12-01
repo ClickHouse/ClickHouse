@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# Tag no-parallel: creates SQL user-defined functions named like an engine, a codec, an index type and a table function,
-# which the server would also apply to those names in concurrent queries.
+# Tag no-parallel: creates SQL user-defined functions named like an engine, a codec, an index type, a table function and
+# the `REGEXP` marker of `merge`, which the server would also apply to those names in concurrent queries.
 # `clickhouse-client --dump-schema` names a SQL user-defined function only where a stored CREATE calls it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,19 +11,24 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
-functions="Memory ZSTD minmax zeros"
+# Rarely used names, and an index type arity that no test uses, limit what the functions break in concurrent tests.
+functions="GenerateRandom GCD minmax zeros REGEXP"
 drop_functions() { local q=""; for f in $functions; do q+="DROP FUNCTION IF EXISTS $f; "; done; run "$q"; }
+trap drop_functions EXIT
 
 drop_functions
 run "
 CREATE DATABASE ${D}_a;
-CREATE TABLE ${D}_a.m (x UInt64) ENGINE = Memory;
-CREATE TABLE ${D}_a.t (x UInt64 CODEC(ZSTD(3)), INDEX i x TYPE minmax) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE ${D}_a.m (x UInt64) ENGINE = GenerateRandom;
+CREATE TABLE ${D}_a.t (x UInt64 CODEC(GCD, LZ4), INDEX i x TYPE minmax) ENGINE = MergeTree ORDER BY x;
 CREATE VIEW ${D}_a.v AS SELECT zero FROM zeros(3);
-CREATE FUNCTION Memory AS () -> 1;
-CREATE FUNCTION ZSTD AS (x) -> x;
-CREATE FUNCTION minmax AS () -> 1;
+CREATE TABLE ${D}_a.mr (x UInt64) ENGINE = Merge(REGEXP('^${D}_a\$'), '^t\$');
+CREATE VIEW ${D}_a.vr AS SELECT x FROM merge(REGEXP('^${D}_a\$'), '^t\$');
+CREATE FUNCTION GenerateRandom AS () -> 1;
+CREATE FUNCTION GCD AS (x) -> x;
+CREATE FUNCTION minmax AS (a, b, c, d, e, f, g) -> 1;
 CREATE FUNCTION zeros AS (x) -> x;
+CREATE FUNCTION REGEXP AS (x) -> x;
 "
 $CLICKHOUSE_CLIENT --dump-schema="${D}_a" > /dev/null 2> "$WORK/dump.err"
 echo "dump rc=$?"

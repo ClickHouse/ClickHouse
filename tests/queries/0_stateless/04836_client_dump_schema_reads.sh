@@ -34,6 +34,15 @@ CREATE MATERIALIZED VIEW zzz_mv ENGINE = Memory AS SELECT id FROM base;
 CREATE MATERIALIZED VIEW aah_inner ENGINE = Memory AS SELECT s.id AS id FROM base AS s INNER JOIN merge('${D}_s', '^[.]inner_id[.]') AS t ON s.id = t.id;
 CREATE DICTIONARY aai_condition (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM merge(''${D}_s'', ''^zzz_src\$'') WHERE {condition}')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
 "
+# A string in a string in a string is not read: `aaj_nested` comes after `zzz_src` but before `zzz_view`. An attribute
+# expression binds a name without a database to `default`, so `aak_expression` comes before `zzz_view`, and
+# `aal_expression` gets no warning.
+run "
+USE ${D}_s;
+CREATE DICTIONARY aaj_nested (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT * FROM eval(''SELECT id, v FROM ${D}_s.zzz_src WHERE id IN (SELECT id FROM eval(''''SELECT id FROM ${D}_s.zzz_view''''))'')')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY aak_expression (id UInt64, v UInt64 EXPRESSION (SELECT max(id) FROM zzz_view)) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'base')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY aal_expression (id UInt64, v UInt64 EXPRESSION (SELECT max(id) FROM zzz_missing)) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'base')) LAYOUT(FLAT()) LIFETIME(0);
+"
 
 echo '--- order'
 round_trip "${D}_s" --enable_xgboost=1 --enable_eval_table_function=1
@@ -47,13 +56,15 @@ CREATE DATABASE ${D}_b;
 CREATE DATABASE ${D}_c1;
 CREATE DATABASE ${D}_c2;
 CREATE DATABASE ${D}_c3;
+CREATE DATABASE ${D}_c4;
 CREATE TABLE ${D}_b.t (x UInt64) ENGINE = Memory;
 CREATE VIEW ${D}_w.merge_db (x UInt64) AS SELECT x FROM merge('${D}_b', '^t\$');
-CREATE VIEW ${D}_w.merge_regexp (x UInt64) AS SELECT x FROM merge(REGEXP('^${D}_[bc]'), '^t\$');
+CREATE VIEW ${D}_w.merge_regexp (x UInt64) AS SELECT x FROM merge(REGEXP('^${D}_(b|c[123])\$'), '^t\$');
+CREATE VIEW ${D}_w.merge_regexp_wide (x UInt64) AS SELECT x FROM merge(REGEXP('^${D}_[bc]'), '^t\$');
 CREATE VIEW ${D}_w.merge_computed (x UInt64) AS SELECT x FROM merge(concat('${D}', '_b'), '^t\$');
 CREATE TABLE ${D}_w.dist (x UInt64) ENGINE = Distributed(default, ${D}_b, t, x);
 "
 $CLICKHOUSE_CLIENT --dump-schema="${D}_w" 2>&1 >/dev/null | normalize
 
-drop "${D}_s" "${D}_w" "${D}_b" "${D}_c1" "${D}_c2" "${D}_c3"
+drop "${D}_s" "${D}_w" "${D}_b" "${D}_c1" "${D}_c2" "${D}_c3" "${D}_c4"
 rm -rf "$WORK"
