@@ -110,6 +110,7 @@
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <numeric>
@@ -188,9 +189,6 @@ namespace ErrorCodes
     extern const int TOO_DEEP_RECURSION;
     extern const int TOO_MANY_ROWS;
     extern const int FILE_CHANGED_DURING_READ;
-    extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int QUERY_WAS_CANCELLED;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
 namespace FailPoints
@@ -3965,10 +3963,7 @@ void ReadFromFile::orderFilesByTopKBound(
                     }
                     catch (Exception & e)
                     {
-                        /// Errors of the query itself, not of the file.
-                        if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::TIMEOUT_EXCEEDED
-                            || e.code() == ErrorCodes::QUERY_WAS_CANCELLED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
-                            || e.code() == ErrorCodes::LOGICAL_ERROR)
+                        if (isQueryOuterGuardError(e.code()))
                         {
                             e.addMessage(fmt::format("(in file/uri {})", path));
                             state->stop = true;
