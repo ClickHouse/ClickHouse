@@ -135,6 +135,10 @@ public:
     /// so concurrent readers of a shared cache entry don't repeat the work.
     [[nodiscard]] std::shared_ptr<MarksInCompressedFile> tryConvertToPacked() const;
 
+    /// Releases the claim taken by a successful `tryConvertToPacked` when the converted marks could not be
+    /// published to the cache, so that a later reader of the same cache entry retries the conversion.
+    void releaseConversionClaim() const;
+
     [[nodiscard]] size_t approximateMemoryUsage() const;
 
     [[nodiscard]] size_t getNumberOfMarks() const { return num_marks; }

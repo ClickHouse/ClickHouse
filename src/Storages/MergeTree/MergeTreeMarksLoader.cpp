@@ -151,7 +151,16 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
         ServerOwnedMemoryScope temporarily_disable_memory_tracker;
         if (auto packed_marks = marks->tryConvertToPacked())
         {
-            mark_cache->replaceIfMatches(getCacheKey(), marks, packed_marks);
+            try
+            {
+                mark_cache->replaceIfMatches(getCacheKey(), marks, packed_marks);
+            }
+            catch (...)
+            {
+                /// The resident compressed entry stays in the cache: let a later reader retry the conversion.
+                marks->releaseConversionClaim();
+                throw;
+            }
             marks = std::move(packed_marks);
         }
     }
