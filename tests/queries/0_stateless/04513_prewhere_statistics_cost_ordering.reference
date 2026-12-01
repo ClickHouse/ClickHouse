@@ -68,3 +68,8 @@ Wide	1	1000
 0
 0
 0
+-- the default of a column that the read Compact part stores is not built
+508
+-- nor that of a column the part stores under a pending DROP of `n` or a pending RENAME
+100
+100

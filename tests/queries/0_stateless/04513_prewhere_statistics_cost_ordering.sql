@@ -334,4 +334,31 @@ SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTe
 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0);
 SELECT count() FROM t_prewhere_cost_missing_default WHERE ucomputed = 512 AND bitTest(a, 0);
 
+SET allow_introspection_functions = 1;
+ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN udemangled String DEFAULT demangle(toString(p));
+INSERT INTO t_prewhere_cost_missing_default (p, a, payload)
+SELECT 16, cityHash64(number), concat(sipHash128(number, 1), sipHash128(number, 2))::FixedString(32) FROM numbers(999);
+SET allow_introspection_functions = 0;
+
+SELECT '-- the default of a column that the read Compact part stores is not built';
+SELECT count() FROM t_prewhere_cost_missing_default WHERE p = 16 AND bitTest(a, 0) AND udemangled != 'absent'
+SETTINGS min_marks_per_part_to_load_statistics = 0;
+
 DROP TABLE t_prewhere_cost_missing_default;
+
+DROP TABLE IF EXISTS t_prewhere_cost_pending_alter;
+SET allow_introspection_functions = 1;
+CREATE TABLE t_prewhere_cost_pending_alter (a UInt64, n String, `n.s` String DEFAULT demangle(toString(a)), u String DEFAULT demangle(toString(a)))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, share_nested_offsets = 0, auto_statistics_types = 'basic';
+INSERT INTO t_prewhere_cost_pending_alter SELECT number, 'x', 'stored', 'stored' FROM numbers(2000);
+SYSTEM STOP MERGES t_prewhere_cost_pending_alter;
+SET mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_prewhere_cost_pending_alter DROP COLUMN n, RENAME COLUMN u TO w;
+SET allow_introspection_functions = 0;
+
+SELECT '-- nor that of a column the part stores under a pending DROP of `n` or a pending RENAME';
+SELECT count() FROM t_prewhere_cost_pending_alter WHERE `n.s` != 'absent' AND a < 100 SETTINGS min_marks_per_part_to_load_statistics = 0;
+SELECT count() FROM t_prewhere_cost_pending_alter WHERE w != 'absent' AND a < 100 SETTINGS min_marks_per_part_to_load_statistics = 0;
+
+DROP TABLE t_prewhere_cost_pending_alter;

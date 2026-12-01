@@ -215,6 +215,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes_,
     UInt64 column_sizes_rows_,
+    NameSet columns_stored_in_no_part_,
     const StorageSnapshotPtr & storage_snapshot,
     ConditionSelectivityEstimatorPtr estimator_,
     const Names & queried_columns_,
@@ -233,6 +234,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , column_sizes{std::move(column_sizes_)}
     , column_decoded_sizes{std::move(column_decoded_sizes_)}
     , column_sizes_rows{column_sizes_rows_}
+    , columns_stored_in_no_part{std::move(columns_stored_in_no_part_)}
 {
     for (const auto & name : queried_columns)
     {
@@ -1095,23 +1097,21 @@ double MergeTreeWhereOptimizer::approximateBytesPerRow(
 double MergeTreeWhereOptimizer::approximateBytesPerRowOfMissingDefaults(
     const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns, const ContextPtr & context) const
 {
-    /// `sizes` has the columns that the defaults read too. A column without a default is stored, one with a default
-    /// only if a part reports its size.
+    /// `sizes` has the columns that the defaults read too.
     const auto & columns_description = storage_metadata->getColumns();
+    NamesAndTypesList missing;
+    for (const auto & name : columns)
+        if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            column && columns_stored_in_no_part.contains(column->getNameInStorage()))
+            missing.emplace_back(column->getNameInStorage(), column->getTypeInStorage());
+    if (missing.empty())
+        return 0;
+
     Block stored;
     for (const auto & [name, size] : sizes)
         if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-            column && (size != 0 || !columns_description.getDefault(column->getNameInStorage())))
+            column && !columns_stored_in_no_part.contains(column->getNameInStorage()))
             stored.insert({column->type, name});
-
-    NamesAndTypesList missing;
-    for (const auto & name : columns)
-        if (!stored.has(name))
-            if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-                column && columns_description.getDefault(column->getNameInStorage()))
-                missing.emplace_back(column->getNameInStorage(), column->getTypeInStorage());
-    if (missing.empty())
-        return 0;
 
     /// Computed as the reader computes a column that no part stores, see `IMergeTreeReader::evaluateMissingDefaults`.
     auto context_for_defaults = Context::createCopy(context);

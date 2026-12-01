@@ -20,6 +20,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
@@ -36,6 +37,11 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool vector_search_with_rescoring;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace QueryPlanOptimizations
@@ -202,6 +208,33 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
     });
 }
 
+/// Like the reader, find the column in the part, following pending renames and drops.
+static std::optional<NameAndTypePair> tryGetColumnInPart(
+    const String & name_in_storage,
+    const RangesInDataPart & part,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context)
+{
+    String name_in_part = name_in_storage;
+    if (mutations_snapshot)
+    {
+        /// Only renames and drops matter here, and data mutations may throw if they cannot be applied on fly.
+        MutationCommands metadata_commands;
+        for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part))
+            if (AlterConversions::isSupportedMetadataMutation(command.type))
+                metadata_commands.push_back(command);
+
+        AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
+        if (conversions.isColumnRenamed(name_in_storage))
+            name_in_part = conversions.getColumnOldName(name_in_storage);
+        const bool share_nested = (*part.data_part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+        if (conversions.isColumnDropped(name_in_part, share_nested) || conversions.isColumnDropped(name_in_storage, share_nested))
+            return {};
+    }
+
+    return part.data_part->getColumnsDescription().tryGetPhysical(name_in_part);
+}
+
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
 static bool hasStatefulDefaultOfMissingColumn(
     const String & column_name,
@@ -225,26 +258,9 @@ static bool hasStatefulDefaultOfMissingColumn(
 
     auto current_column = columns.tryGetPhysical(name_in_storage);
 
-    /// Like the reader, find the column in the part, following pending renames and drops.
     auto is_read_without_default = [&](const auto & part)
     {
-        String name_in_part = name_in_storage;
-        if (mutations_snapshot)
-        {
-            /// Only renames and drops matter here, and data mutations may throw if they cannot be applied on fly.
-            MutationCommands metadata_commands;
-            for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part))
-                if (AlterConversions::isSupportedMetadataMutation(command.type))
-                    metadata_commands.push_back(command);
-
-            AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
-            if (conversions.isColumnRenamed(name_in_storage))
-                name_in_part = conversions.getColumnOldName(name_in_storage);
-            if (conversions.isColumnDropped(name_in_part) || conversions.isColumnDropped(name_in_storage))
-                return false;
-        }
-
-        auto column_in_part = part.data_part->getColumnsDescription().tryGetPhysical(name_in_part);
+        auto column_in_part = tryGetColumnInPart(name_in_storage, part, mutations_snapshot, context);
         if (!column_in_part)
             return false;
 
@@ -297,6 +313,28 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
             column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
             visited_columns);
     });
+}
+
+/// The columns with a default that no part stores, so that the reader computes them from it.
+static NameSet getColumnsStoredInNoPart(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
+{
+    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    NameSet result;
+    for (const auto & name : columns)
+    {
+        auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || !columns_description.getDefault(column->getNameInStorage()))
+            continue;
+
+        const String name_in_storage = column->getNameInStorage();
+        auto is_stored = [&](const auto & part)
+        {
+            return tryGetColumnInPart(name_in_storage, part, reading.getMutationsSnapshot(), reading.getContext()).has_value();
+        };
+        if (std::ranges::none_of(parts, is_stored))
+            result.insert(name_in_storage);
+    }
+    return result;
 }
 
 void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
@@ -381,9 +419,13 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
                 columns_to_measure.push_back(input);
 
     ReadFromMergeTree::ColumnSizesForPrewhere column_sizes;
+    NameSet columns_stored_in_no_part;
     if (read_from_merge_tree_step)
-        column_sizes = read_from_merge_tree_step->getColumnSizesForPrewhere(
-            columns_to_measure, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts());
+    {
+        const auto & parts = use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts();
+        column_sizes = read_from_merge_tree_step->getColumnSizesForPrewhere(columns_to_measure, parts);
+        columns_stored_in_no_part = getColumnsStoredInNoPart(*read_from_merge_tree_step, parts, columns_to_measure);
+    }
     else
         column_sizes.sizes = storage.getColumnSizes(columns_to_measure, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
     if (column_sizes.sizes.empty())
@@ -420,6 +462,7 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         std::move(column_compressed_sizes),
         std::move(column_decoded_sizes),
         column_sizes.rows,
+        std::move(columns_stored_in_no_part),
         storage_snapshot,
         std::move(selectivity_estimator),
         queried_columns,
