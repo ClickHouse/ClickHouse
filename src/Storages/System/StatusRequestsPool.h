@@ -213,7 +213,7 @@ public:
                 requests_to_schedule.pop_front();
             }
 
-            auto get_status_task = attachedJob(get_thread_name(), [this, req]() mutable
+            auto get_status_task = [this, req]() mutable
             {
                 try
                 {
@@ -258,12 +258,12 @@ public:
                 }
 
                 completeRequest(req.holder_id);
-            });
+            };
 
 
             try
             {
-                thread_pool.scheduleOrThrowOnError(std::move(get_status_task));
+                thread_pool.scheduleOrThrowOnError(attachedJob(get_thread_name(), std::move(get_status_task)));
             }
             catch (...)
             {
