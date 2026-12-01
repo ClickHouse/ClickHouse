@@ -1,0 +1,193 @@
+#include <Processors/Sources/MSSQLSource.h>
+
+#include <Columns/ColumnNullable.h>
+#include <Common/DateLUT.h>
+#include <Common/assert_cast.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <IO/ReadBuffer.h>
+#include <Interpreters/castColumn.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
+}
+
+namespace
+{
+
+/// A block is cut when it has this much data from the server, whatever the number of rows is:
+/// a value of a `max` type can be as large as 2 GiB.
+constexpr size_t MAX_BLOCK_BYTES = 64 * 1024 * 1024;
+
+/// The time zone in which the local times of SQL Server are read into a column:
+/// the one of the type of the column if it has one, otherwise the time zone of the session.
+const DateLUTImpl & getTimeZone(const DataTypePtr & type)
+{
+    const auto nested = removeLowCardinalityAndNullable(type);
+    if (const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(nested.get()); with_time_zone && with_time_zone->hasExplicitTimeZone())
+        return with_time_zone->getTimeZone();
+    return DateLUT::instance();
+}
+
+}
+
+MSSQLSource::MSSQLSource(MSSQL::ConnectionPoolPtr pool_, const String & query_, SharedHeader header, UInt64 max_block_size_)
+    : ISource(std::move(header))
+    , pool(std::move(pool_))
+    , query(query_)
+    , max_block_size(max_block_size_)
+{
+}
+
+MSSQLSource::~MSSQLSource()
+{
+    /// If the result was not read to the end, SQL Server goes on with the query, and keeps its locks,
+    /// until the connection is closed.
+    std::lock_guard lock(connection_mutex);
+    if (connection)
+        (*connection)->disconnect();
+}
+
+void MSSQLSource::onCancel() noexcept
+{
+    std::lock_guard lock(connection_mutex);
+    if (connection)
+        (*connection)->cancel();
+}
+
+void MSSQLSource::releaseConnection()
+{
+    std::lock_guard lock(connection_mutex);
+    connection.reset();
+}
+
+void MSSQLSource::start()
+{
+    started = true;
+
+    /// Connecting may take time, so it is done without the mutex.
+    auto entry = pool->get();
+    {
+        std::lock_guard lock(connection_mutex);
+        connection.emplace(std::move(entry));
+        if (isCancelled())
+            (*connection)->cancel();
+    }
+
+    auto & session = **connection;
+    session.sendQuery(query);
+
+    if (session.readEvent() != MSSQL::Connection::Event::Metadata)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "The query to SQL Server returned no result set: {}", query);
+
+    const auto & remote_columns = session.getColumns();
+    const auto & header = getPort().getHeader();
+
+    if (remote_columns.size() != header.columns())
+        throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
+            "The query to SQL Server returned {} columns instead of {}: {}", remote_columns.size(), header.columns(), query);
+
+    readers.reserve(remote_columns.size());
+    for (size_t i = 0; i < remote_columns.size(); ++i)
+    {
+        const auto & remote_column = remote_columns[i];
+        const auto & target = header.getByPosition(i);
+
+        ColumnReader reader;
+        reader.reader = std::make_unique<MSSQL::ValueReader>(remote_column.type, target.name, getTimeZone(target.type));
+        reader.is_nullable = removeLowCardinality(target.type)->isNullable();
+        reader.type = MSSQL::getNaturalDataType(remote_column.type, target.name);
+        if (reader.is_nullable)
+            reader.type = makeNullable(reader.type);
+        reader.needs_conversion = !reader.type->equals(*target.type);
+
+        readers.push_back(std::move(reader));
+    }
+}
+
+Chunk MSSQLSource::generate()
+{
+    if (result_is_read)
+        return {};
+
+    if (!started)
+        start();
+
+    const size_t num_columns = readers.size();
+
+    MutableColumns columns(num_columns);
+    for (size_t i = 0; i < num_columns; ++i)
+        columns[i] = readers[i].type->createColumn();
+
+    auto & session = **connection;
+    ReadBuffer & in = session.getIn();
+    const size_t bytes_before = in.count();
+    size_t num_rows = 0;
+
+    while (true)
+    {
+        const auto event = session.readEvent();
+
+        if (event == MSSQL::Connection::Event::Done)
+        {
+            result_is_read = true;
+            releaseConnection();
+            break;
+        }
+
+        if (event == MSSQL::Connection::Event::Metadata)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "The query to SQL Server returned more than one result set: {}", query);
+
+        for (size_t i = 0; i < num_columns; ++i)
+        {
+            auto & reader = readers[i];
+
+            if (reader.is_nullable)
+            {
+                auto & column = assert_cast<ColumnNullable &>(*columns[i]);
+                const bool has_value = !session.isNullInRow(i) && reader.reader->read(in, column.getNestedColumn());
+                if (!has_value)
+                    column.getNestedColumn().insertDefault();
+                column.getNullMapData().push_back(!has_value);
+            }
+            else
+            {
+                const bool has_value = !session.isNullInRow(i) && reader.reader->read(in, *columns[i]);
+                if (!has_value)
+                    columns[i]->insertDefault();
+            }
+        }
+
+        ++num_rows;
+        if (num_rows >= max_block_size || in.count() - bytes_before >= MAX_BLOCK_BYTES)
+            break;
+    }
+
+    if (num_rows == 0)
+        return {};
+
+    const auto & header = getPort().getHeader();
+
+    Columns result(num_columns);
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        ColumnPtr column = std::move(columns[i]);
+        if (readers[i].needs_conversion)
+        {
+            const auto & target = header.getByPosition(i);
+            column = castColumn(ColumnWithTypeAndName(column, readers[i].type, target.name), target.type);
+        }
+        result[i] = std::move(column);
+    }
+
+    return Chunk(std::move(result), num_rows);
+}
+
+}

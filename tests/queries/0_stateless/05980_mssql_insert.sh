@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+
+# Inserting with the `mssql` table function and the `MSSQL` table engine into a fake SQL Server,
+# which logs the bulk load that it receives.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./mssql.lib
+. "$CUR_DIR"/mssql.lib
+
+start_fake_mssql_server main
+
+SOURCE="'127.0.0.1:$MSSQL_PORT', 'testdb'"
+LOGIN="'tester', 'Pass word 😀'"
+OPTIONS="SETTINGS trust_server_certificate = 1"
+CLIENT="$CLICKHOUSE_CLIENT --session_timezone UTC"
+
+# Runs queries that fail and prints the names of the errors.
+function errors()
+{
+    $CLIENT --ignore-error -q "$1" 2>&1 | grep -E "^Code: " | grep -o -E "\([A-Z_]+\)$"
+}
+
+echo "--- All the types, NULL values, the least values"
+$CLIENT -q "
+    INSERT INTO TABLE FUNCTION mssql($SOURCE, 'sink', $LOGIN, $OPTIONS) VALUES
+    (1, 255, -9223372036854775808, true, 1.5, -2.25, -214748.3648, 922337203685477.5807, -1234567890123456789012345678.0123456789,
+        '2024-02-29', '23:59:59.9999999', '2024-02-29 12:34:56.1234567', '2024-02-29 18:00:00.123', '2024-02-29 12:34:56.997', '2024-02-29 12:34:00',
+        '01234567-89ab-cdef-0123-456789abcdef', 'café', 'Ünïcödé 😀', 'bin', 7),
+    (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+    (3, 0, 0, false, 0, 0, 0, 0, 0, '0001-01-01', '00:00:00', '0001-01-01 00:00:00', '1970-01-01 00:00:00', '1753-01-01 00:00:00', '1900-01-01 00:00:00',
+        '00000000-0000-0000-0000-000000000000', '', '', '', 0)"
+mssql_new_log_lines main '^query: INSERT|^bulk'
+
+echo "--- Values of other types are converted; a time is rounded the way SQL Server does it"
+$CLIENT -q "
+    CREATE TABLE mssql_sink (id UInt64, c_bigint Nullable(String), c_decimal Float64, c_datetime Nullable(DateTime64(6, 'Asia/Tokyo')), c_smalldatetime Nullable(DateTime), c_nvarchar LowCardinality(Nullable(String)), c_guid Nullable(String))
+    ENGINE = MSSQL($SOURCE, 'sink', $LOGIN, 'dbo') $OPTIONS;
+    INSERT INTO mssql_sink VALUES
+        (1, '-5', 0.5, '2024-02-29 12:34:56.998999', '2024-02-29 12:34:29', 'a', 'fedcba98-7654-3210-fedc-ba9876543210'),
+        (2, '7', -2, '2024-02-29 23:59:59.999000', '2024-02-29 23:59:30', NULL, '00000000-0000-0000-0000-000000000001');"
+mssql_new_log_lines main '^query: INSERT|^bulk'
+
+echo "--- Several blocks are one bulk load"
+$CLIENT --max_insert_block_size 1000 --min_insert_block_size_rows 0 --min_insert_block_size_bytes 0 -q "
+    INSERT INTO mssql_sink (id, c_nvarchar) SELECT number, toString(number) FROM numbers(3500) SETTINGS max_block_size = 1000"
+mssql_new_log_lines main '^query: INSERT|^bulk load' 60
+
+echo "--- The values of an identity column"
+$CLIENT -q "
+    CREATE TABLE mssql_sink_identity (id Int32) ENGINE = MSSQL($SOURCE, 'sink', $LOGIN) $OPTIONS, keep_identity = 1;
+    INSERT INTO mssql_sink_identity VALUES (5);
+    DROP TABLE mssql_sink_identity;"
+mssql_new_log_lines main '^query: INSERT'
+
+echo "--- Values that do not fit"
+errors "
+    INSERT INTO mssql_sink (id) VALUES (3000000000);
+    INSERT INTO mssql_sink (id, c_bigint) VALUES (1, 'not a number');
+    INSERT INTO mssql_sink (id, c_nvarchar) SELECT 1, unhex('FF');
+    INSERT INTO mssql_sink (id, c_datetime) VALUES (1, '1700-01-01 00:00:00');
+    INSERT INTO mssql_sink (id, c_smalldatetime) VALUES (1, '2100-01-01 00:00:00');
+    INSERT INTO mssql_sink (id, c_guid) VALUES (1, 'not a uuid');"
+mssql_new_log_lines main '^bulk load'
+
+echo "--- A query is read-only"
+errors "INSERT INTO TABLE FUNCTION mssql($SOURCE, query('SELECT 1 AS x'), $LOGIN, $OPTIONS) VALUES (1)"
+
+$CLIENT -q "DROP TABLE mssql_sink"

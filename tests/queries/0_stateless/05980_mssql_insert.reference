@@ -1,0 +1,51 @@
+--- All the types, NULL values, the least values
+query: INSERT BULK "sink" ("id" int, "c_tinyint" tinyint, "c_bigint" bigint, "c_bit" bit, "c_real" real, "c_float" float, "c_smallmoney" smallmoney, "c_money" money, "c_decimal" decimal(38, 10), "c_date" date, "c_time" time(7), "c_datetime2" datetime2(7), "c_datetimeoffset" datetimeoffset(3), "c_datetime" datetime, "c_smalldatetime" smalldatetime, "c_guid" uniqueidentifier, "c_varchar" nvarchar(max), "c_nvarchar" nvarchar(max), "c_varbinary" varbinary(max)) WITH (CHECK_CONSTRAINTS, FIRE_TRIGGERS, KEEP_NULLS)
+bulk column: id intn(4) flags 0x08
+bulk column: c_tinyint intn(1) flags 0x09
+bulk column: c_bigint intn(8) flags 0x09
+bulk column: c_bit bitn flags 0x09
+bulk column: c_real fltn(4) flags 0x09
+bulk column: c_float fltn(8) flags 0x09
+bulk column: c_smallmoney moneyn(4) flags 0x09
+bulk column: c_money moneyn(8) flags 0x09
+bulk column: c_decimal decimal(38,10) flags 0x09
+bulk column: c_date date flags 0x09
+bulk column: c_time time(7) flags 0x09
+bulk column: c_datetime2 datetime2(7) flags 0x09
+bulk column: c_datetimeoffset datetimeoffset(3) flags 0x09
+bulk column: c_datetime datetimn(8) flags 0x09
+bulk column: c_smalldatetime datetimn(4) flags 0x09
+bulk column: c_guid guid flags 0x09
+bulk column: c_varchar nvarchar(max) flags 0x09
+bulk column: c_nvarchar nvarchar(max) flags 0x09
+bulk column: c_varbinary varbinary(max) flags 0x09
+bulk row: 1, 255, -9223372036854775808, 1, 1.5, -2.25, -214748.3648, 922337203685477.5807, -1234567890123456789012345678.0123456789, 2024-02-29, 23:59:59.9999999, 2024-02-29 12:34:56.1234567, 2024-02-29 18:00:00.123 offset 0, (45349, 13589099), (45349, 754), 01234567-89ab-cdef-0123-456789abcdef, 'café', 'Ünïcödé 😀', 62696e
+bulk row: 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+bulk row: 3, 0, 0, 0, 0.0, 0.0, 0.0000, 0.0000, 0.0000000000, 0001-01-01, 00:00:00.0000000, 0001-01-01 00:00:00.0000000, 1970-01-01 00:00:00.000 offset 0, (-53690, 0), (0, 0), 00000000-0000-0000-0000-000000000000, '', '', 
+bulk load into sink: 3 rows
+--- Values of other types are converted; a time is rounded the way SQL Server does it
+query: INSERT BULK "dbo"."sink" ("id" int, "c_bigint" bigint, "c_decimal" decimal(38, 10), "c_datetime" datetime, "c_smalldatetime" smalldatetime, "c_nvarchar" nvarchar(max), "c_guid" uniqueidentifier) WITH (CHECK_CONSTRAINTS, FIRE_TRIGGERS, KEEP_NULLS)
+bulk column: id intn(4) flags 0x08
+bulk column: c_bigint intn(8) flags 0x09
+bulk column: c_decimal decimal(38,10) flags 0x09
+bulk column: c_datetime datetimn(8) flags 0x09
+bulk column: c_smalldatetime datetimn(4) flags 0x09
+bulk column: c_nvarchar nvarchar(max) flags 0x09
+bulk column: c_guid guid flags 0x09
+bulk row: 1, -5, 0.5000000000, (45349, 13589100), (45349, 754), 'a', fedcba98-7654-3210-fedc-ba9876543210
+bulk row: 2, 7, -2.0000000000, (45350, 0), (45350, 0), NULL, 00000000-0000-0000-0000-000000000001
+bulk load into sink: 2 rows
+--- Several blocks are one bulk load
+query: INSERT BULK "dbo"."sink" ("id" int, "c_bigint" bigint
+bulk load into sink: 3500 rows
+--- The values of an identity column
+query: INSERT BULK "sink" ("id" int) WITH (CHECK_CONSTRAINTS, FIRE_TRIGGERS, KEEP_NULLS, KEEP_IDENTITY)
+--- Values that do not fit
+(CANNOT_CONVERT_TYPE)
+(CANNOT_PARSE_TEXT)
+(CANNOT_CONVERT_CHARSET)
+(VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+(VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+(CANNOT_PARSE_UUID)
+--- A query is read-only
+(INCORRECT_QUERY)

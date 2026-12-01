@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+
+# Connecting with the `mssql` table function to fake SQL Servers: encryption, the verification of the certificate,
+# the login, redirects, named collections and settings.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./mssql.lib
+. "$CUR_DIR"/mssql.lib
+
+LOGIN="'tester', 'Pass word 😀'"
+OPTIONS="SETTINGS trust_server_certificate = 1"
+
+# Runs queries that fail and prints what identifies every error: the number of the error of SQL Server, if it has one, and the name.
+function errors()
+{
+    $CLICKHOUSE_CLIENT --ignore-error -q "$1" 2>&1 | grep -E "^Code: " | grep -o -E "reported the error [0-9]+|\([A-Z_]+\)$" | sed -E "N; s/\n\(MSSQL_ERROR\)/ (MSSQL_ERROR)/; P; D"
+}
+
+start_fake_mssql_server main
+MAIN_PORT=$MSSQL_PORT
+MAIN="'127.0.0.1:$MAIN_PORT', 'testdb', 'numbers'"
+
+start_fake_mssql_server encrypted --encryption on
+ENCRYPTED_PORT=$MSSQL_PORT
+
+start_fake_mssql_server plain --encryption not_supported
+PLAIN_PORT=$MSSQL_PORT
+
+start_fake_mssql_server small_packets --packet-size 512
+SMALL_PACKETS_PORT=$MSSQL_PORT
+
+start_fake_mssql_server redirect --redirect-to "$MAIN_PORT"
+REDIRECT_PORT=$MSSQL_PORT
+
+start_fake_mssql_server redirect_twice --redirect-to "$REDIRECT_PORT"
+REDIRECT_TWICE_PORT=$MSSQL_PORT
+
+# A server that is not there anymore.
+start_fake_mssql_server stopped
+STOPPED_PORT=$MSSQL_PORT
+kill "${MSSQL_SERVER_PIDS[-1]}"
+wait "${MSSQL_SERVER_PIDS[-1]}" 2>/dev/null
+
+echo "--- Everything is encrypted by default, also if the server would encrypt only the login"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mssql($MAIN, $LOGIN, $OPTIONS)"
+mssql_new_log_lines main '^pre-login|^login'
+
+echo "--- Only the login is encrypted on request; a server that requires encryption encrypts everything anyway"
+$CLICKHOUSE_CLIENT -q "
+    SELECT count() FROM mssql($MAIN, $LOGIN, $OPTIONS, encrypt = 'optional');
+    SELECT count() FROM mssql('127.0.0.1:$ENCRYPTED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS, encrypt = 'optional');"
+mssql_new_log_lines main '^pre-login'
+
+echo "--- The certificate of the server is verified by default"
+errors "
+    SELECT count() FROM mssql($MAIN, $LOGIN);
+    SELECT count() FROM mssql($MAIN, $LOGIN, SETTINGS encrypt = 'optional');"
+
+echo "--- A server without encryption: the login is not sent"
+errors "
+    SELECT count() FROM mssql('127.0.0.1:$PLAIN_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS);
+    SELECT count() FROM mssql('127.0.0.1:$PLAIN_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS, encrypt = 'optional');"
+grep -c '^login' "$MSSQL_TEST_DIR/plain/log"
+
+echo "--- The login: a wrong password, an unknown user, an unknown database, a name that is too long"
+errors "
+    SELECT count() FROM mssql($MAIN, 'tester', 'wrong', $OPTIONS);
+    SELECT count() FROM mssql($MAIN, 'nobody', 'Pass word 😀', $OPTIONS);
+    SELECT count() FROM mssql('127.0.0.1:$MAIN_PORT', 'no_such_database', 'numbers', $LOGIN, $OPTIONS);
+    SELECT count() FROM mssql($MAIN, '$(printf 'u%.0s' {1..129})', '', $OPTIONS);"
+
+echo "--- A small packet size chosen by the server"
+$CLICKHOUSE_CLIENT -q "
+    SELECT count(), sum(length(payload)) FROM mssql('127.0.0.1:$SMALL_PACKETS_PORT', 'testdb', 'big', $LOGIN, $OPTIONS);
+    INSERT INTO TABLE FUNCTION mssql('127.0.0.1:$SMALL_PACKETS_PORT', 'testdb', 'sink', $LOGIN, $OPTIONS) (id, c_nvarchar) SELECT number, repeat('ю', 1000) FROM numbers(10);"
+grep -E '^bulk load' "$MSSQL_TEST_DIR/small_packets/log"
+
+echo "--- A redirect, as the gateway of Azure SQL does it, is followed once"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
+grep -c 'redirected' "$MSSQL_TEST_DIR/redirect/log"
+errors "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_TWICE_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
+
+echo "--- Nobody listens"
+errors "SELECT count() FROM mssql('127.0.0.1:$STOPPED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
+
+echo "--- A named collection"
+COLLECTION="mssql_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+$CLICKHOUSE_CLIENT -q "
+    CREATE NAMED COLLECTION $COLLECTION AS host = '127.0.0.1', port = $MAIN_PORT, user = 'tester', password = 'Pass word 😀', database = 'testdb', trust_server_certificate = 1;
+    SELECT count() FROM mssql($COLLECTION, table = 'numbers');
+    SELECT count() FROM mssql($COLLECTION, query = 'SELECT TOP 2 * FROM numbers');
+    CREATE TABLE mssql_collection ENGINE = MSSQL($COLLECTION, table = 'numbers', schema = 'dbo');
+    SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'mssql_collection' ORDER BY position;
+    DROP TABLE mssql_collection;"
+errors "
+    SELECT count() FROM mssql($COLLECTION, table = 'numbers', query = 'SELECT 1');
+    SELECT count() FROM mssql($COLLECTION, table = 'numbers', no_such_key = 1);
+    SELECT count() FROM mssql($COLLECTION);"
+$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION $COLLECTION"
+
+echo "--- Arguments and settings"
+errors "
+    SELECT count() FROM mssql('127.0.0.1:$MAIN_PORT', 'testdb', 'numbers', 'tester');
+    SELECT count() FROM mssql($MAIN, $LOGIN, 'dbo', 'extra', $OPTIONS);
+    SELECT count() FROM mssql($MAIN, $LOGIN, SETTINGS encrypt = 'strict');
+    SELECT count() FROM mssql($MAIN, $LOGIN, $OPTIONS, connection_pool_size = 0);
+    SELECT count() FROM mssql($MAIN, $LOGIN, SETTINGS no_such_setting = 1);"
+
+echo "--- The other settings; the password is hidden"
+$CLICKHOUSE_CLIENT -q "
+    SELECT count() FROM mssql($MAIN, $LOGIN, $OPTIONS, connect_timeout = 5, read_write_timeout = 60, connection_pool_size = 2, connection_wait_timeout = 1);
+    CREATE TABLE mssql_secret (id Int32) ENGINE = MSSQL($MAIN, $LOGIN) $OPTIONS;
+    SELECT replaceRegexpOne(engine_full, ':[0-9]+', ':PORT') FROM system.tables WHERE database = currentDatabase() AND name = 'mssql_secret';
+    DROP TABLE mssql_secret;"

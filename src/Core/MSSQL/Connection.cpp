@@ -1,0 +1,1330 @@
+#include <Core/MSSQL/Connection.h>
+
+#include <Common/DNSResolver.h>
+#include <Common/DateLUT.h>
+#include <Common/Exception.h>
+#include <Common/NetException.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <Common/config_version.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadBufferFromPocoSocket.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromPocoSocket.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <base/getFQDNOrHostName.h>
+#include <base/unaligned.h>
+
+#include <Poco/Net/IPAddress.h>
+#include <Poco/Net/NetException.h>
+
+#if USE_SSL
+#    include <Poco/Net/Context.h>
+#    include <Poco/Net/SSLManager.h>
+#    include <openssl/err.h>
+#    include <openssl/ssl.h>
+#    include <openssl/x509v3.h>
+#endif
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
+    extern const int MSSQL_ERROR;
+    extern const int NETWORK_ERROR;
+    extern const int OPENSSL_ERROR;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int SUPPORT_IS_DISABLED;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
+}
+
+namespace MSSQL
+{
+
+namespace
+{
+
+/// The size of packets that is asked for at login. The server answers with the size it has chosen.
+constexpr UInt32 REQUESTED_PACKET_SIZE = 8000;
+
+/// The limit of the lengths of the names in the login request.
+constexpr size_t MAX_LOGIN_NAME_LENGTH = 128;
+
+constexpr size_t LOGIN_FIXED_PART_SIZE = 94;
+
+constexpr UInt8 FEATURE_UTF8_SUPPORT = 0x0A;
+constexpr UInt8 FEATURE_TERMINATOR = 0xFF;
+
+void writePacketHeader(char * header, PacketType type, UInt8 status, size_t packet_size, UInt8 packet_id)
+{
+    header[0] = static_cast<char>(type);
+    header[1] = static_cast<char>(status);
+    unalignedStoreBigEndian<UInt16>(header + 2, static_cast<UInt16>(packet_size));
+    /// The server process identifier: not known to the client.
+    header[4] = 0;
+    header[5] = 0;
+    header[6] = static_cast<char>(packet_id);
+    /// The window: not used.
+    header[7] = 0;
+}
+
+#if USE_SSL
+String getOpenSSLErrors()
+{
+    String res;
+    while (unsigned long error = ERR_get_error()) // NOLINT(google-runtime-int)
+    {
+        char buf[256];
+        ERR_error_string_n(error, buf, sizeof(buf));
+        if (!res.empty())
+            res += "; ";
+        res += buf;
+    }
+    return res.empty() ? "unknown error" : res;
+}
+
+int verifyCallback(int preverify_ok, X509_STORE_CTX *)
+{
+    return preverify_ok;
+}
+
+int trustingVerifyCallback(int, X509_STORE_CTX *)
+{
+    return 1;
+}
+#endif
+
+/// Reads the values of the rows that nobody needs.
+struct RowSkipper
+{
+    std::vector<std::unique_ptr<ValueReader>> readers;
+    MutableColumns scratch;
+
+    void reset(const ColumnsInfo & columns)
+    {
+        readers.clear();
+        scratch.clear();
+        for (const auto & column : columns)
+        {
+            readers.push_back(std::make_unique<ValueReader>(column.type, column.name, DateLUT::instance("UTC")));
+            scratch.push_back(getNaturalDataType(column.type, column.name)->createColumn());
+        }
+    }
+
+    void skip(Connection & connection)
+    {
+        for (size_t i = 0; i < readers.size(); ++i)
+        {
+            if (!connection.isNullInRow(i))
+                readers[i]->read(connection.getIn(), *scratch[i]);
+
+            if (scratch[i]->size() >= 1024)
+                scratch[i] = scratch[i]->cloneEmpty();
+        }
+    }
+};
+
+}
+
+
+/// The stream of the payloads of the packets of one message from the server.
+class Connection::MessageReadBuffer final : public ReadBuffer
+{
+public:
+    explicit MessageReadBuffer(Connection & connection_)
+        : ReadBuffer(nullptr, 0)
+        , connection(connection_)
+        , decrypted(DBMS_DEFAULT_BUFFER_SIZE)
+    {
+    }
+
+    void startMessage()
+    {
+        packet_remaining = 0;
+        is_last_packet = false;
+        BufferBase::set(nullptr, 0, 0);
+    }
+
+    /// Reads a packet as a whole: for the messages before the login, which are not streams of tokens.
+    String readPacket(bool & is_last)
+    {
+        readHeader();
+        String payload;
+        payload.resize(packet_remaining);
+        readStrictRaw(payload.data(), payload.size());
+        packet_remaining = 0;
+        is_last = is_last_packet;
+        return payload;
+    }
+
+private:
+    bool nextImpl() override
+    {
+        while (packet_remaining == 0)
+        {
+            if (is_last_packet)
+                return false;
+            readHeader();
+        }
+
+        if (connection.encryption_is_on)
+        {
+            const size_t size = connection.readEncrypted(decrypted.data(), std::min(packet_remaining, decrypted.size()));
+            working_buffer = Buffer(decrypted.data(), decrypted.data() + size);
+            packet_remaining -= size;
+        }
+        else
+        {
+            /// The data is used right from the buffer of the socket.
+            auto & raw_in = *connection.socket_in;
+            if (raw_in.eof())
+                throwConnectionClosed();
+
+            const size_t size = std::min(packet_remaining, raw_in.available());
+            working_buffer = Buffer(raw_in.position(), raw_in.position() + size);
+            raw_in.position() += size;
+            packet_remaining -= size;
+        }
+
+        return true;
+    }
+
+    void readHeader()
+    {
+        char header[PACKET_HEADER_SIZE];
+        readStrictRaw(header, sizeof(header));
+
+        const size_t size = unalignedLoadBigEndian<UInt16>(header + 2);
+        if (size < PACKET_HEADER_SIZE)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server sent a packet with the invalid size {}", size);
+
+        packet_remaining = size - PACKET_HEADER_SIZE;
+        is_last_packet = (static_cast<UInt8>(header[1]) & PacketStatus::END_OF_MESSAGE) != 0;
+    }
+
+    void readStrictRaw(char * to, size_t size)
+    {
+        while (size)
+        {
+            size_t part;
+            if (connection.encryption_is_on)
+            {
+                part = connection.readEncrypted(to, size);
+            }
+            else
+            {
+                auto & raw_in = *connection.socket_in;
+                if (raw_in.eof())
+                    throwConnectionClosed();
+                part = std::min(size, raw_in.available());
+                memcpy(to, raw_in.position(), part);
+                raw_in.position() += part;
+            }
+            to += part;
+            size -= part;
+        }
+    }
+
+    [[noreturn]] void throwConnectionClosed() const
+    {
+        throw NetException(ErrorCodes::NETWORK_ERROR, "SQL Server at {} closed the connection", connection.getDescription());
+    }
+
+    Connection & connection;
+    Memory<> decrypted;
+    size_t packet_remaining = 0;
+    bool is_last_packet = false;
+};
+
+
+/// Splits a message to the server into packets.
+class Connection::MessageWriteBuffer final : public WriteBuffer
+{
+public:
+    MessageWriteBuffer(Connection & connection_, size_t packet_size_)
+        : WriteBuffer(nullptr, 0)
+        , connection(connection_)
+        , memory(packet_size_)
+    {
+        set(memory.data() + PACKET_HEADER_SIZE, memory.size() - PACKET_HEADER_SIZE);
+    }
+
+    void startMessage(PacketType type_)
+    {
+        type = type_;
+        packet_id = 1;
+        pos = working_buffer.begin();
+    }
+
+    void finishMessage()
+    {
+        sendPacket(PacketStatus::END_OF_MESSAGE);
+        pos = working_buffer.begin();
+        connection.transportFlush();
+    }
+
+private:
+    void nextImpl() override
+    {
+        sendPacket(PacketStatus::NORMAL);
+    }
+
+    void sendPacket(UInt8 status)
+    {
+        const size_t size = PACKET_HEADER_SIZE + offset();
+        writePacketHeader(memory.data(), type, status, size, packet_id);
+        ++packet_id;
+        connection.transportWrite(memory.data(), size);
+    }
+
+    Connection & connection;
+    Memory<> memory;
+    PacketType type = PacketType::SQLBatch;
+    UInt8 packet_id = 1;
+};
+
+
+Connection::Connection(ConnectionParameters parameters_, HostChecker host_checker_)
+    : parameters(std::move(parameters_))
+    , host_checker(std::move(host_checker_))
+    , log(getLogger("MSSQLConnection"))
+{
+    if (parameters.user.size() > MAX_LOGIN_NAME_LENGTH || parameters.password.size() > MAX_LOGIN_NAME_LENGTH
+        || parameters.database.size() > MAX_LOGIN_NAME_LENGTH)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The user name, the password and the database name for SQL Server cannot be longer than {} characters", MAX_LOGIN_NAME_LENGTH);
+}
+
+Connection::~Connection()
+{
+    disconnect();
+}
+
+String Connection::getDescription() const
+{
+    return fmt::format("{}:{}", parameters.host, parameters.port);
+}
+
+void Connection::checkState(State expected, const char * action) const
+{
+    if (state != expected)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot {} in the connection to SQL Server at {}: its state is {}", action, getDescription(), static_cast<int>(state));
+}
+
+void Connection::connect()
+{
+    if (state != State::Disconnected)
+        return;
+
+    String host = parameters.host;
+    UInt16 port = parameters.port;
+
+    for (size_t redirects = 0;; ++redirects)
+    {
+        if (host_checker)
+            host_checker(host, port);
+
+        try
+        {
+            connectTo(host, port);
+        }
+        catch (...)
+        {
+            disconnect();
+            throw;
+        }
+
+        if (!routing)
+            break;
+
+        /// Azure SQL answers a login at its gateway with the address of the node to connect to.
+        Routing target = *routing;
+        disconnect();
+
+        if (redirects >= 1)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "SQL Server at {} redirected the connection more than once, the last time to {}:{}", getDescription(), target.host, target.port);
+
+        LOG_DEBUG(log, "SQL Server at {} redirected the connection to {}:{}", getDescription(), target.host, target.port);
+        host = target.host;
+        port = target.port;
+    }
+}
+
+void Connection::connectTo(const String & host, UInt16 port)
+{
+    {
+        std::lock_guard lock(socket_mutex);
+        if (cancelled)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
+    }
+
+    const auto addresses = DNSResolver::instance().resolveAddressList(host, port);
+
+    Poco::Net::StreamSocket new_socket;
+    for (size_t i = 0; i < addresses.size(); ++i)
+    {
+        try
+        {
+            new_socket = Poco::Net::StreamSocket();
+            new_socket.connect(addresses[i], parameters.connect_timeout);
+            break;
+        }
+        catch (const Poco::Exception & e)
+        {
+            if (i + 1 == addresses.size())
+                throw NetException(ErrorCodes::NETWORK_ERROR,
+                    "Cannot connect to SQL Server at {}:{} ({}): {}", host, port, addresses[i].toString(), e.displayText());
+        }
+    }
+
+    new_socket.setNoDelay(true);
+    new_socket.setKeepAlive(true);
+    /// The login has to fit into the timeout of the connection.
+    new_socket.setReceiveTimeout(parameters.connect_timeout);
+    new_socket.setSendTimeout(parameters.connect_timeout);
+
+    {
+        std::lock_guard lock(socket_mutex);
+        socket = new_socket;
+        socket_is_open = true;
+        if (cancelled)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
+    }
+
+    socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
+    socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
+    in = std::make_unique<MessageReadBuffer>(*this);
+    out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
+
+    sendPreLogin();
+    const UInt8 server_encryption = receivePreLogin();
+
+    if (server_encryption == PreLoginEncryption::NOT_SUPPORTED)
+        throw Exception(ErrorCodes::NETWORK_ERROR,
+            "SQL Server at {}:{} does not support encryption, and the login is not sent without it", host, port);
+
+    const bool encrypt_everything = server_encryption == PreLoginEncryption::ON || server_encryption == PreLoginEncryption::REQUIRED;
+    if (!encrypt_everything && server_encryption != PreLoginEncryption::OFF)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "SQL Server at {}:{} sent an unknown encryption option {}", host, port, static_cast<UInt32>(server_encryption));
+
+    if (!encrypt_everything && parameters.encryption == EncryptionMode::Mandatory)
+        throw Exception(ErrorCodes::NETWORK_ERROR,
+            "SQL Server at {}:{} did not agree to encrypt the connection", host, port);
+
+    startTLS(host);
+    sendLogin(host);
+
+    /// Without the encryption of everything, only the login request goes through TLS.
+    if (!encrypt_everything)
+        encryption_is_on = false;
+
+    receiveLoginResponse();
+
+    if (!routing)
+    {
+        socket.setReceiveTimeout(parameters.read_write_timeout);
+        socket.setSendTimeout(parameters.read_write_timeout);
+        LOG_TRACE(log, "Connected to SQL Server at {}:{}, {}, packet size {}",
+            host, port, encrypt_everything ? "encrypted" : "only the login is encrypted", packet_size);
+    }
+}
+
+void Connection::closeSocket()
+{
+    std::lock_guard lock(socket_mutex);
+    if (socket_is_open)
+    {
+        socket.close();
+        socket_is_open = false;
+    }
+}
+
+void Connection::disconnect()
+{
+    if (out)
+    {
+        out->cancel();
+        out.reset();
+    }
+    in.reset();
+
+    if (socket_out)
+    {
+        socket_out->cancel();
+        socket_out.reset();
+    }
+    socket_in.reset();
+
+#if USE_SSL
+    if (ssl)
+    {
+        /// Frees the memory buffers of the session too.
+        SSL_free(ssl);
+        ssl = nullptr;
+        tls_read_bio = nullptr;
+        tls_write_bio = nullptr;
+    }
+#endif
+
+    closeSocket();
+
+    state = State::Disconnected;
+    encryption_is_on = false;
+    packet_size = INITIAL_PACKET_SIZE;
+    transaction_descriptor = 0;
+    login_acknowledged = false;
+    routing.reset();
+    columns.clear();
+    pending_error.reset();
+}
+
+void Connection::reconnect()
+{
+    disconnect();
+    {
+        std::lock_guard lock(socket_mutex);
+        cancelled = false;
+    }
+    connect();
+}
+
+void Connection::cancel()
+{
+    std::lock_guard lock(socket_mutex);
+    cancelled = true;
+    if (socket_is_open)
+    {
+        try
+        {
+            socket.shutdown();
+        }
+        catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
+        {
+            /// The socket is not connected anymore: there is nothing to interrupt.
+        }
+    }
+}
+
+bool Connection::isUsable()
+{
+    if (state != State::Idle)
+        return false;
+
+    std::lock_guard lock(socket_mutex);
+    if (cancelled || !socket_is_open)
+        return false;
+
+    /// An idle connection has nothing to read: readable means that the server has closed it.
+    return socket_in->available() == 0 && !socket.poll(Poco::Timespan(0), Poco::Net::Socket::SELECT_READ | Poco::Net::Socket::SELECT_ERROR);
+}
+
+void Connection::sendPreLogin()
+{
+    /// A list of options (identifier, offset, length), then their values.
+    constexpr size_t num_options = 5;
+    constexpr size_t values_offset = num_options * 5 + 1;
+
+    WriteBufferFromOwnString payload;
+
+    auto write_option = [&](UInt8 option, size_t offset, size_t length)
+    {
+        writeBinaryLittleEndian(option, payload);
+        writeBinaryBigEndian(static_cast<UInt16>(offset), payload);
+        writeBinaryBigEndian(static_cast<UInt16>(length), payload);
+    };
+
+    write_option(PreLoginOption::VERSION, values_offset, 6);
+    write_option(PreLoginOption::ENCRYPTION, values_offset + 6, 1);
+    write_option(PreLoginOption::INSTANCE, values_offset + 7, 1);
+    write_option(PreLoginOption::THREAD_ID, values_offset + 8, 4);
+    write_option(PreLoginOption::MARS, values_offset + 12, 1);
+    writeBinaryLittleEndian(PreLoginOption::TERMINATOR, payload);
+
+    /// The version of the client: major, minor, build, sub-build.
+    writeBinaryLittleEndian(static_cast<UInt8>(VERSION_MAJOR), payload);
+    writeBinaryLittleEndian(static_cast<UInt8>(VERSION_MINOR), payload);
+    writeBinaryBigEndian(static_cast<UInt16>(0), payload);
+    writeBinaryBigEndian(static_cast<UInt16>(0), payload);
+
+    writeBinaryLittleEndian(
+        parameters.encryption == EncryptionMode::Mandatory ? PreLoginEncryption::ON : PreLoginEncryption::OFF, payload);
+
+    /// The name of the instance, empty: the connection is made by the port.
+    writeBinaryLittleEndian(static_cast<UInt8>(0), payload);
+    /// The identifier of the thread of the client.
+    writeBinaryLittleEndian(static_cast<UInt32>(0), payload);
+    /// Multiple active result sets are not used.
+    writeBinaryLittleEndian(static_cast<UInt8>(0), payload);
+
+    out->startMessage(PacketType::PreLogin);
+    out->write(payload.str().data(), payload.str().size());
+    out->finishMessage();
+}
+
+UInt8 Connection::receivePreLogin()
+{
+    bool is_last = false;
+    String payload;
+    while (!is_last)
+    {
+        payload += in->readPacket(is_last);
+        if (payload.size() > MAX_PACKET_SIZE)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent a too long answer before the login", getDescription());
+    }
+
+    for (size_t pos = 0; pos < payload.size(); pos += 5)
+    {
+        const UInt8 option = static_cast<UInt8>(payload[pos]);
+        if (option == PreLoginOption::TERMINATOR)
+            break;
+
+        if (pos + 5 > payload.size())
+            break;
+
+        const size_t offset = unalignedLoadBigEndian<UInt16>(payload.data() + pos + 1);
+        const size_t length = unalignedLoadBigEndian<UInt16>(payload.data() + pos + 3);
+
+        if (option == PreLoginOption::ENCRYPTION)
+        {
+            if (length != 1 || offset >= payload.size())
+                break;
+            return static_cast<UInt8>(payload[offset]);
+        }
+    }
+
+    throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+        "SQL Server at {} did not tell whether it supports encryption. Is it really SQL Server?", getDescription());
+}
+
+void Connection::startTLS(const String & host)
+{
+#if USE_SSL
+    SSL_CTX * context = Poco::Net::SSLManager::instance().defaultClientContext()->sslContext();
+
+    ssl = SSL_new(context);
+    if (!ssl)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot create a TLS session: {}", getOpenSSLErrors());
+
+    tls_read_bio = BIO_new(BIO_s_mem());
+    tls_write_bio = BIO_new(BIO_s_mem());
+    if (!tls_read_bio || !tls_write_bio)
+    {
+        BIO_free(tls_read_bio);
+        BIO_free(tls_write_bio);
+        tls_read_bio = nullptr;
+        tls_write_bio = nullptr;
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot create a buffer for a TLS session: {}", getOpenSSLErrors());
+    }
+
+    /// The session owns the buffers from now on.
+    SSL_set_bio(ssl, tls_read_bio, tls_write_bio);
+    SSL_set_connect_state(ssl);
+
+    /// With this version of the protocol, the handshake is carried inside packets of the protocol,
+    /// and SQL Server supports TLS 1.3 only in the other mode ("strict" encryption of TDS 8.0).
+    SSL_set_max_proto_version(ssl, TLS1_2_VERSION);
+
+    Poco::Net::IPAddress ip_address;
+    const bool host_is_ip_address = Poco::Net::IPAddress::tryParse(host, ip_address);
+    if (!host_is_ip_address)
+        SSL_set_tlsext_host_name(ssl, host.c_str());
+
+    if (parameters.trust_server_certificate)
+    {
+        SSL_set_verify(ssl, SSL_VERIFY_NONE, trustingVerifyCallback);
+    }
+    else
+    {
+        /// The trusted certificate authorities are those of the client side of the server (`openSSL.client`).
+        /// The verification does not depend on the handler of invalid certificates that is configured there.
+        SSL_set_verify(ssl, SSL_VERIFY_PEER, verifyCallback);
+
+        const int res = host_is_ip_address
+            ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host.c_str())
+            : SSL_set1_host(ssl, host.c_str());
+        if (res != 1)
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot set the host name {} for the verification of a certificate: {}", host, getOpenSSLErrors());
+    }
+
+    ERR_clear_error();
+
+    while (true)
+    {
+        const int res = SSL_do_handshake(ssl);
+        const int error = res == 1 ? SSL_ERROR_NONE : SSL_get_error(ssl, res);
+
+        /// The messages of the handshake go inside packets of the type "pre-login".
+        char * data = nullptr;
+        const long pending = BIO_get_mem_data(tls_write_bio, &data); // NOLINT(google-runtime-int)
+        if (pending > 0)
+        {
+            out->startMessage(PacketType::PreLogin);
+            out->write(data, static_cast<size_t>(pending));
+            out->finishMessage();
+            BIO_reset(tls_write_bio);
+        }
+
+        if (error == SSL_ERROR_NONE)
+            break;
+
+        if (error == SSL_ERROR_WANT_READ)
+        {
+            bool is_last = false;
+            const String payload = in->readPacket(is_last);
+            if (!payload.empty() && BIO_write(tls_read_bio, payload.data(), static_cast<int>(payload.size())) != static_cast<int>(payload.size()))
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot pass data to a TLS session: {}", getOpenSSLErrors());
+            continue;
+        }
+
+        const long verify_result = SSL_get_verify_result(ssl); // NOLINT(google-runtime-int)
+        if (verify_result != X509_V_OK)
+            throw Exception(ErrorCodes::OPENSSL_ERROR,
+                "Cannot verify the certificate of SQL Server at {}: {}. If the server has a certificate "
+                "that is not issued by a trusted certificate authority, either add the authority to the trusted ones "
+                "(`openSSL.client` in the configuration of ClickHouse), or use the setting `trust_server_certificate`",
+                getDescription(), X509_verify_cert_error_string(verify_result));
+
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "TLS handshake with SQL Server at {} failed: {}", getDescription(), getOpenSSLErrors());
+    }
+
+    encryption_is_on = true;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "Cannot connect to SQL Server at {}: the login requires TLS, and ClickHouse is built without it", host);
+#endif
+}
+
+size_t Connection::readEncrypted(char * to, size_t size)
+{
+#if USE_SSL
+    while (true)
+    {
+        ERR_clear_error();
+        const int res = SSL_read(ssl, to, static_cast<int>(std::min<size_t>(size, std::numeric_limits<int>::max())));
+        if (res > 0)
+            return static_cast<size_t>(res);
+
+        const int error = SSL_get_error(ssl, res);
+        if (error == SSL_ERROR_WANT_READ)
+        {
+            /// The session may have something to say, e.g. an alert.
+            flushEncryptedOutput();
+            socket_out->next();
+
+            if (socket_in->eof())
+                throw NetException(ErrorCodes::NETWORK_ERROR, "SQL Server at {} closed the connection", getDescription());
+
+            const int available = static_cast<int>(socket_in->available());
+            const int written = BIO_write(tls_read_bio, socket_in->position(), available);
+            if (written <= 0)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot pass data to a TLS session: {}", getOpenSSLErrors());
+            socket_in->position() += written;
+            continue;
+        }
+
+        if (error == SSL_ERROR_ZERO_RETURN)
+            throw NetException(ErrorCodes::NETWORK_ERROR, "SQL Server at {} closed the TLS session", getDescription());
+
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot read from the TLS session with SQL Server at {}: {}", getDescription(), getOpenSSLErrors());
+    }
+#else
+    UNUSED(to, size);
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ClickHouse is built without TLS");
+#endif
+}
+
+void Connection::flushEncryptedOutput()
+{
+#if USE_SSL
+    char * data = nullptr;
+    const long pending = BIO_get_mem_data(tls_write_bio, &data); // NOLINT(google-runtime-int)
+    if (pending > 0)
+    {
+        socket_out->write(data, static_cast<size_t>(pending));
+        BIO_reset(tls_write_bio);
+    }
+#endif
+}
+
+void Connection::transportWrite(const char * data, size_t size)
+{
+    if (!encryption_is_on)
+    {
+        socket_out->write(data, size);
+        return;
+    }
+
+#if USE_SSL
+    while (size)
+    {
+        ERR_clear_error();
+        const int res = SSL_write(ssl, data, static_cast<int>(std::min<size_t>(size, std::numeric_limits<int>::max())));
+        if (res <= 0)
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot write to the TLS session with SQL Server at {}: {}", getDescription(), getOpenSSLErrors());
+
+        data += res;
+        size -= static_cast<size_t>(res);
+        flushEncryptedOutput();
+    }
+#endif
+}
+
+void Connection::transportFlush()
+{
+    socket_out->next();
+}
+
+void Connection::sendLogin(const String & host)
+{
+    PaddedPODArray<char> data;
+    WriteBufferFromOwnString offsets;
+
+    auto add_string = [&](std::string_view value, bool scramble = false)
+    {
+        const size_t begin = data.size();
+        appendUTF8AsUTF16(value, data, /* throw_on_invalid= */ true);
+
+        /// The password is not encrypted by this: the login request is sent over TLS.
+        if (scramble)
+            for (size_t i = begin; i < data.size(); ++i)
+                data[i] = static_cast<char>((((static_cast<UInt8>(data[i]) << 4) | (static_cast<UInt8>(data[i]) >> 4)) & 0xFF) ^ 0xA5);
+
+        writeBinaryLittleEndian(static_cast<UInt16>(LOGIN_FIXED_PART_SIZE + begin), offsets);
+        writeBinaryLittleEndian(static_cast<UInt16>((data.size() - begin) / 2), offsets);
+    };
+
+    auto add_empty = [&]
+    {
+        writeBinaryLittleEndian(static_cast<UInt16>(LOGIN_FIXED_PART_SIZE + data.size()), offsets);
+        writeBinaryLittleEndian(static_cast<UInt16>(0), offsets);
+    };
+
+    String client_host_name = getFQDNOrHostName();
+    if (client_host_name.size() > MAX_LOGIN_NAME_LENGTH)
+        client_host_name.resize(MAX_LOGIN_NAME_LENGTH);
+
+    String server_name = host;
+    if (server_name.size() > MAX_LOGIN_NAME_LENGTH)
+        server_name.resize(MAX_LOGIN_NAME_LENGTH);
+
+    add_string(client_host_name);
+    add_string(parameters.user);
+    add_string(parameters.password, /* scramble= */ true);
+    add_string("ClickHouse");   /// The name of the application.
+    add_string(server_name);
+
+    /// The extension: an offset to the list of features, which is at the end of the request.
+    const size_t extension_offset = data.size();
+    writeBinaryLittleEndian(static_cast<UInt16>(LOGIN_FIXED_PART_SIZE + extension_offset), offsets);
+    writeBinaryLittleEndian(static_cast<UInt16>(4), offsets);
+    data.resize(data.size() + 4);
+
+    add_string("ClickHouse");   /// The name of the client library.
+    add_empty();                /// The language: the default of the login.
+    add_string(parameters.database);
+
+    /// The identifier of the client, by tradition its MAC address: not sent.
+    offsets.write("\0\0\0\0\0\0", 6);
+
+    add_empty();    /// Integrated authentication is not used.
+    add_empty();    /// No database file to attach.
+    add_empty();    /// No change of the password.
+    writeBinaryLittleEndian(static_cast<UInt32>(0), offsets);
+
+    const size_t features_offset = LOGIN_FIXED_PART_SIZE + data.size();
+    unalignedStoreLittleEndian<UInt32>(data.data() + extension_offset, static_cast<UInt32>(features_offset));
+
+    /// The client understands the UTF-8 collations of SQL Server 2019.
+    data.push_back(static_cast<char>(FEATURE_UTF8_SUPPORT));
+    const size_t feature_size_offset = data.size();
+    data.resize(data.size() + 4);
+    unalignedStoreLittleEndian<UInt32>(data.data() + feature_size_offset, 1);
+    data.push_back(static_cast<char>(1));
+    data.push_back(static_cast<char>(FEATURE_TERMINATOR));
+
+    out->startMessage(PacketType::Login7);
+
+    writeBinaryLittleEndian(static_cast<UInt32>(LOGIN_FIXED_PART_SIZE + data.size()), *out);
+    writeBinaryLittleEndian(TDS_VERSION_7_4, *out);
+    writeBinaryLittleEndian(REQUESTED_PACKET_SIZE, *out);
+    /// The version of the client program, the identifier of its process and of the connection.
+    writeBinaryLittleEndian(static_cast<UInt32>(VERSION_MAJOR), *out);
+    writeBinaryLittleEndian(static_cast<UInt32>(0), *out);
+    writeBinaryLittleEndian(static_cast<UInt32>(0), *out);
+
+    /// Report the changes of the database and of the language; the database has to exist.
+    writeBinaryLittleEndian(static_cast<UInt8>(0xE0), *out);
+    /// The language has to exist; set the session options the way the ODBC driver does: ANSI defaults are on
+    /// (so identifiers are quoted with double quotes) and the size of large values is not limited.
+    writeBinaryLittleEndian(static_cast<UInt8>(0x03), *out);
+    /// The default type of SQL.
+    writeBinaryLittleEndian(static_cast<UInt8>(0x00), *out);
+    /// The server may send collations that the client does not know; the request has the list of features.
+    writeBinaryLittleEndian(static_cast<UInt8>(0x18), *out);
+    /// The time zone and the locale of the client: not used by the server.
+    writeBinaryLittleEndian(static_cast<UInt32>(0), *out);
+    writeBinaryLittleEndian(static_cast<UInt32>(0), *out);
+
+    const String & offsets_data = offsets.str();
+    if (36 + offsets_data.size() != LOGIN_FIXED_PART_SIZE)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of the fixed part of the login request: {}", 36 + offsets_data.size());
+
+    out->write(offsets_data.data(), offsets_data.size());
+    out->write(data.data(), data.size());
+    out->finishMessage();
+}
+
+void Connection::receiveLoginResponse()
+{
+    state = State::Response;
+    in->startMessage();
+    pending_error.reset();
+
+    while (true)
+    {
+        const Event event = readEvent();
+        if (event == Event::Done)
+            break;
+
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent a result set in the answer to the login", getDescription());
+    }
+
+    if (!login_acknowledged && !routing)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} did not acknowledge the login", getDescription());
+}
+
+void Connection::beginRequest(PacketType type)
+{
+    /// If sending fails in the middle, the connection is not usable anymore.
+    state = State::Response;
+    pending_error.reset();
+    columns.clear();
+    last_row_count = 0;
+    out->startMessage(type);
+}
+
+void Connection::endRequest()
+{
+    out->finishMessage();
+    state = State::Response;
+    in->startMessage();
+}
+
+void Connection::sendQuery(const String & query)
+{
+    checkState(State::Idle, "send a query");
+    beginRequest(PacketType::SQLBatch);
+
+    /// The headers of the request: the only one is the descriptor of the current transaction.
+    writeBinaryLittleEndian(static_cast<UInt32>(22), *out);
+    writeBinaryLittleEndian(static_cast<UInt32>(18), *out);
+    writeBinaryLittleEndian(static_cast<UInt16>(2), *out);
+    writeBinaryLittleEndian(transaction_descriptor, *out);
+    writeBinaryLittleEndian(static_cast<UInt32>(1), *out);
+
+    writeUTF16String(query, *out);
+    endRequest();
+}
+
+ReadBuffer & Connection::getIn()
+{
+    return *in;
+}
+
+Connection::Event Connection::readEvent()
+{
+    checkState(State::Response, "read a response");
+
+    try
+    {
+        while (true)
+        {
+            /// The end of the message is the end of the response.
+            if (in->eof())
+            {
+                state = State::Idle;
+                idle_watch.restart();
+
+                if (pending_error)
+                {
+                    ServerError error = std::move(*pending_error);
+                    pending_error.reset();
+                    throwServerError(error);
+                }
+                return Event::Done;
+            }
+
+            UInt8 token;
+            readBinaryLittleEndian(token, *in);
+
+            switch (token)
+            {
+                case Token::COLMETADATA:
+                    readColumnMetadata();
+                    if (!columns.empty())
+                        return Event::Metadata;
+                    break;
+
+                case Token::ROW:
+                    row_has_null_bitmap = false;
+                    return Event::Row;
+
+                case Token::NBC_ROW:
+                    in->readStrict(reinterpret_cast<char *>(null_bitmap.data()), null_bitmap.size());
+                    row_has_null_bitmap = true;
+                    return Event::Row;
+
+                case Token::DONE:
+                case Token::DONE_PROC:
+                case Token::DONE_IN_PROC:
+                    readDone(token);
+                    break;
+
+                case Token::ERROR:
+                    readServerMessage(/* is_error= */ true);
+                    break;
+                case Token::INFO:
+                    readServerMessage(/* is_error= */ false);
+                    break;
+
+                case Token::ENV_CHANGE:
+                    readEnvironmentChange();
+                    break;
+
+                case Token::LOGIN_ACK:
+                {
+                    UInt16 size;
+                    readBinaryLittleEndian(size, *in);
+                    in->ignore(size);
+                    login_acknowledged = true;
+                    break;
+                }
+
+                case Token::FEATURE_EXT_ACK:
+                {
+                    while (true)
+                    {
+                        UInt8 feature;
+                        readBinaryLittleEndian(feature, *in);
+                        if (feature == FEATURE_TERMINATOR)
+                            break;
+
+                        UInt32 size;
+                        readBinaryLittleEndian(size, *in);
+                        in->ignore(size);
+                    }
+                    break;
+                }
+
+                case Token::ORDER:
+                case Token::TABNAME:
+                case Token::COLINFO:
+                case Token::SSPI:
+                {
+                    UInt16 size;
+                    readBinaryLittleEndian(size, *in);
+                    in->ignore(size);
+                    break;
+                }
+
+                case Token::SESSION_STATE:
+                case Token::FED_AUTH_INFO:
+                {
+                    UInt32 size;
+                    readBinaryLittleEndian(size, *in);
+                    in->ignore(size);
+                    break;
+                }
+
+                case Token::RETURN_STATUS:
+                    in->ignore(4);
+                    break;
+
+                default:
+                    throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                        "SQL Server at {} sent the token 0x{:02X}, which is not supported", getDescription(), static_cast<UInt32>(token));
+            }
+        }
+    }
+    catch (Exception & e)
+    {
+        /// An error of high severity is followed by the loss of the connection: tell what it was.
+        if (pending_error && e.code() != ErrorCodes::MSSQL_ERROR)
+            e.addMessage("(after SQL Server reported the error {}: {})", pending_error->number, pending_error->message);
+        throw;
+    }
+}
+
+void Connection::readColumnMetadata()
+{
+    UInt16 count;
+    readBinaryLittleEndian(count, *in);
+
+    /// A marker of "no metadata".
+    if (count == 0xFFFF)
+    {
+        columns.clear();
+        return;
+    }
+
+    if (count > MAX_COLUMNS)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent a result set with {} columns", getDescription(), count);
+
+    columns.resize(count);
+    for (auto & column : columns)
+        column.read(*in);
+
+    null_bitmap.resize((static_cast<size_t>(count) + 7) / 8);
+}
+
+void Connection::readDone(UInt8)
+{
+    UInt16 status;
+    UInt16 current_command;
+    UInt64 row_count;
+    readBinaryLittleEndian(status, *in);
+    readBinaryLittleEndian(current_command, *in);
+    readBinaryLittleEndian(row_count, *in);
+
+    if (status & DoneStatus::COUNT)
+        last_row_count = row_count;
+}
+
+void Connection::readServerMessage(bool is_error)
+{
+    UInt16 size;
+    readBinaryLittleEndian(size, *in);
+
+    String body;
+    body.resize(size);
+    in->readStrict(body.data(), body.size());
+
+    ReadBufferFromMemory buf(body.data(), body.size());
+
+    ServerError error;
+    readBinaryLittleEndian(error.number, buf);
+    readBinaryLittleEndian(error.state, buf);
+    readBinaryLittleEndian(error.severity, buf);
+
+    UInt16 message_length;
+    readBinaryLittleEndian(message_length, buf);
+    error.message = readUTF16String(buf, message_length);
+
+    UInt8 name_length;
+    readBinaryLittleEndian(name_length, buf);
+    buf.ignore(static_cast<size_t>(name_length) * 2);
+
+    readBinaryLittleEndian(name_length, buf);
+    error.procedure = readUTF16String(buf, name_length);
+
+    readBinaryLittleEndian(error.line, buf);
+
+    if (is_error)
+    {
+        /// The first error is the cause, the following ones are usually its consequences.
+        if (!pending_error)
+            pending_error = std::move(error);
+        else
+            LOG_DEBUG(log, "One more error from SQL Server at {}: {}: {}", getDescription(), error.number, error.message);
+    }
+    else
+        LOG_TRACE(log, "Message from SQL Server at {}: {}: {}", getDescription(), error.number, error.message);
+}
+
+void Connection::throwServerError(const ServerError & error) const
+{
+    String location;
+    if (!error.procedure.empty())
+        location = fmt::format(", procedure {}, line {}", error.procedure, error.line);
+
+    throw Exception(ErrorCodes::MSSQL_ERROR, "SQL Server at {} reported the error {} (severity {}, state {}{}): {}",
+        getDescription(), error.number, static_cast<UInt32>(error.severity), static_cast<UInt32>(error.state), location, error.message);
+}
+
+void Connection::readEnvironmentChange()
+{
+    UInt16 size;
+    readBinaryLittleEndian(size, *in);
+
+    String body;
+    body.resize(size);
+    in->readStrict(body.data(), body.size());
+
+    if (body.empty())
+        return;
+
+    ReadBufferFromMemory buf(body.data(), body.size());
+
+    UInt8 type;
+    readBinaryLittleEndian(type, buf);
+
+    switch (type)
+    {
+        case EnvChange::PACKET_SIZE:
+        {
+            UInt8 length;
+            readBinaryLittleEndian(length, buf);
+            const String value = readUTF16String(buf, length);
+
+            UInt64 new_packet_size = 0;
+            if (!tryParse(new_packet_size, value) || new_packet_size < MIN_PACKET_SIZE || new_packet_size > MAX_PACKET_SIZE)
+                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "SQL Server at {} set the invalid packet size {}", getDescription(), value);
+
+            /// Nothing is being sent while a response is read, so the buffer can be replaced.
+            if (new_packet_size != packet_size)
+            {
+                packet_size = new_packet_size;
+                out->cancel();
+                out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
+            }
+            break;
+        }
+        case EnvChange::BEGIN_TRANSACTION:
+        {
+            UInt8 length;
+            readBinaryLittleEndian(length, buf);
+            if (length != sizeof(transaction_descriptor))
+                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "SQL Server at {} sent a transaction descriptor of the size {}", getDescription(), static_cast<UInt32>(length));
+            readBinaryLittleEndian(transaction_descriptor, buf);
+            break;
+        }
+        case EnvChange::COMMIT_TRANSACTION:
+        case EnvChange::ROLLBACK_TRANSACTION:
+        case EnvChange::TRANSACTION_ENDED:
+            transaction_descriptor = 0;
+            break;
+        case EnvChange::ROUTING:
+        {
+            UInt16 value_size;
+            UInt8 protocol;
+            UInt16 port;
+            UInt16 name_length;
+            readBinaryLittleEndian(value_size, buf);
+            readBinaryLittleEndian(protocol, buf);
+            readBinaryLittleEndian(port, buf);
+            readBinaryLittleEndian(name_length, buf);
+            String name = readUTF16String(buf, name_length);
+
+            /// The only protocol is TCP.
+            if (protocol != 0 || port == 0 || name.empty())
+                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "SQL Server at {} sent an invalid redirect", getDescription());
+
+            routing = Routing{.host = std::move(name), .port = port};
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void Connection::discardResponse()
+{
+    RowSkipper skipper;
+    while (true)
+    {
+        const Event event = readEvent();
+        if (event == Event::Done)
+            break;
+        if (event == Event::Metadata)
+            skipper.reset(columns);
+        else
+            skipper.skip(*this);
+    }
+}
+
+void Connection::execute(const String & query)
+{
+    sendQuery(query);
+    discardResponse();
+}
+
+ColumnsInfo Connection::describe(const String & query)
+{
+    sendQuery(query);
+
+    ColumnsInfo res;
+    bool has_result = false;
+
+    RowSkipper skipper;
+    while (true)
+    {
+        const Event event = readEvent();
+        if (event == Event::Done)
+            break;
+
+        if (event == Event::Metadata)
+        {
+            if (!has_result)
+            {
+                res = columns;
+                has_result = true;
+            }
+            skipper.reset(columns);
+        }
+        else
+            skipper.skip(*this);
+    }
+
+    return res;
+}
+
+void Connection::startBulkLoad(const String & insert_bulk_statement, const ColumnsInfo & bulk_columns)
+{
+    execute(insert_bulk_statement);
+
+    beginRequest(PacketType::BulkLoad);
+    state = State::BulkLoad;
+
+    writeBinaryLittleEndian(Token::COLMETADATA, *out);
+    writeBinaryLittleEndian(static_cast<UInt16>(bulk_columns.size()), *out);
+
+    for (const auto & column : bulk_columns)
+    {
+        /// The user type.
+        writeBinaryLittleEndian(static_cast<UInt32>(0), *out);
+        writeBinaryLittleEndian(column.flags, *out);
+        column.type.write(*out);
+
+        PaddedPODArray<char> name;
+        appendUTF8AsUTF16(column.name, name, /* throw_on_invalid= */ true);
+        if (name.size() / 2 > 255)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of the column {} is too long for SQL Server", backQuote(column.name));
+
+        writeBinaryLittleEndian(static_cast<UInt8>(name.size() / 2), *out);
+        out->write(name.data(), name.size());
+    }
+}
+
+WriteBuffer & Connection::getBulkOut()
+{
+    checkState(State::BulkLoad, "send rows");
+    return *out;
+}
+
+UInt64 Connection::finishBulkLoad()
+{
+    checkState(State::BulkLoad, "finish a bulk load");
+
+    writeBinaryLittleEndian(Token::DONE, *out);
+    writeBinaryLittleEndian(static_cast<UInt16>(0), *out);
+    writeBinaryLittleEndian(static_cast<UInt16>(0), *out);
+    writeBinaryLittleEndian(static_cast<UInt64>(0), *out);
+
+    endRequest();
+    discardResponse();
+    return last_row_count;
+}
+
+}
+
+}
