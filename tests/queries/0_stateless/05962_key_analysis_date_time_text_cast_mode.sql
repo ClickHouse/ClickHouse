@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_text_array;
 DROP TABLE IF EXISTS t_text_stats;
 DROP TABLE IF EXISTS t_text_named;
 DROP TABLE IF EXISTS t_text_nested_named;
+DROP TABLE IF EXISTS t_text_map_named;
 DROP TABLE IF EXISTS t_text_utc;
 
 CREATE TABLE t_text_transform (dt DateTime) ENGINE = MergeTree ORDER BY toYYYYMMDD(dt) SETTINGS index_granularity = 1;
@@ -27,6 +28,7 @@ CREATE TABLE t_text_array (a Array(DateTime)) ENGINE = MergeTree ORDER BY a SETT
 CREATE TABLE t_text_stats (id UInt32, dt DateTime STATISTICS(basic)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE t_text_named (t Tuple(a DateTime, b UInt32)) ENGINE = MergeTree ORDER BY cityHash64(t) SETTINGS index_granularity = 1;
 CREATE TABLE t_text_nested_named (t Tuple(DateTime, Tuple(a UInt32, b UInt32))) ENGINE = MergeTree ORDER BY cityHash64(t) SETTINGS index_granularity = 1;
+CREATE TABLE t_text_map_named (t Tuple(DateTime, Map(String, Tuple(a UInt32, b UInt32)))) ENGINE = MergeTree ORDER BY cityHash64(t) SETTINGS index_granularity = 1;
 CREATE TABLE t_text_utc (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dt SETTINGS index_granularity = 1;
 
 INSERT INTO t_text_transform VALUES ('2024-01-02 00:00:00'), ('2024-02-01 00:00:00');
@@ -36,6 +38,7 @@ INSERT INTO t_text_tuple SELECT (dt, 1) FROM t_text_transform;
 INSERT INTO t_text_array SELECT [dt] FROM t_text_transform;
 INSERT INTO t_text_named SELECT CAST((dt, 1), 'Tuple(a DateTime, b UInt32)') FROM t_text_transform;
 INSERT INTO t_text_nested_named SELECT (dt, CAST((1, 2), 'Tuple(a UInt32, b UInt32)')) FROM t_text_transform;
+INSERT INTO t_text_map_named SELECT (dt, map('k', CAST((1, 2), 'Tuple(a UInt32, b UInt32)'))) FROM t_text_transform;
 INSERT INTO t_text_utc SELECT dt FROM t_text_transform;
 SYSTEM STOP MERGES t_text_stats;
 INSERT INTO t_text_stats VALUES (1, '2024-01-02 00:00:00');
@@ -83,6 +86,8 @@ SELECT (SELECT count() FROM t_text_named WHERE t = CAST(('2024-01-02 00:00:00', 
        (SELECT countIf(t = CAST(('2024-01-02 00:00:00', 1), 'Tuple(b String, a UInt32)')) FROM t_text_named);
 SELECT (SELECT count() FROM t_text_nested_named WHERE t = ('20240102', CAST((1, 2), 'Tuple(b UInt32, a UInt32)'))),
        (SELECT countIf(t = ('20240102', CAST((1, 2), 'Tuple(b UInt32, a UInt32)'))) FROM t_text_nested_named);
+SELECT (SELECT count() FROM t_text_map_named WHERE t = ('20240102', map('k', CAST((1, 2), 'Tuple(b UInt32, a UInt32)')))),
+       (SELECT countIf(t = ('20240102', map('k', CAST((1, 2), 'Tuple(b UInt32, a UInt32)')))) FROM t_text_map_named);
 
 SELECT '-- date-time text against statistics';
 SELECT (SELECT count() FROM t_text_stats WHERE dt = '20240102'
@@ -121,4 +126,5 @@ DROP TABLE t_text_array;
 DROP TABLE t_text_stats;
 DROP TABLE t_text_named;
 DROP TABLE t_text_nested_named;
+DROP TABLE t_text_map_named;
 DROP TABLE t_text_utc;
