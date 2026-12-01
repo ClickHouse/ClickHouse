@@ -84,6 +84,7 @@ list(REVERSE CMAKE_FIND_LIBRARY_SUFFIXES)
 option (ENABLE_FUZZING "Fuzzy testing using libfuzzer" OFF)
 option (ENABLE_BUZZHOUSE "Enable BuzzHouse fuzzer on the client" OFF)
 option (ENABLE_FUZZER_TEST "Build testing fuzzers in order to test libFuzzer functionality" OFF)
+option (STRIP_FUZZERS_DEBUG_INFO "Link the fuzzers without debug sections (for builds that only check that they link)" OFF)
 
 if (ENABLE_FUZZING)
     message (STATUS "Fuzzing instrumentation enabled")
@@ -1081,7 +1082,9 @@ if (FUZZER)
                 # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
-                if (LINKER_NAME MATCHES "lld" AND COMPRESS_DEBUG_SECTIONS)
+                if (STRIP_FUZZERS_DEBUG_INFO)
+                    target_link_options(${target} PRIVATE "-Wl,--strip-debug")
+                elseif (LINKER_NAME MATCHES "lld" AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle
