@@ -238,3 +238,20 @@ INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(
 INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(1e4);
 SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
 DROP TABLE test_limit_by_partition_column_single;
+
+-- A merge can rewrite a partition column in place, so the partition holds several groups.
+DROP TABLE IF EXISTS test_limit_by_partition_column_aggregated;
+CREATE TABLE test_limit_by_partition_column_aggregated (a SimpleAggregateFunction(sum, UInt64), b UInt64) ENGINE = AggregatingMergeTree PARTITION BY a ORDER BY b;
+INSERT INTO test_limit_by_partition_column_aggregated VALUES (1, 10), (1, 11), (3, 20), (3, 21);
+INSERT INTO test_limit_by_partition_column_aggregated VALUES (1, 10), (3, 20);
+OPTIMIZE TABLE test_limit_by_partition_column_aggregated FINAL;
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_aggregated LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%';
+SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_aggregated LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4);
+DROP TABLE test_limit_by_partition_column_aggregated;
+
+DROP TABLE IF EXISTS test_limit_by_partition_column_ttl;
+CREATE TABLE test_limit_by_partition_column_ttl (a UInt64, b UInt64, ts DateTime DEFAULT toDateTime('2020-01-01 00:00:00')) ENGINE = MergeTree PARTITION BY a ORDER BY b TTL ts GROUP BY b SET a = sum(a);
+INSERT INTO test_limit_by_partition_column_ttl (a, b) VALUES (1, 10), (1, 10), (1, 11), (3, 20), (3, 20), (3, 21);
+OPTIMIZE TABLE test_limit_by_partition_column_ttl FINAL;
+SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_ttl LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4);
+DROP TABLE test_limit_by_partition_column_ttl;

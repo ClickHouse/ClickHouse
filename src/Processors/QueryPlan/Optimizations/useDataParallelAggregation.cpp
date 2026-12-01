@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
+#include <Core/SettingsEnums.h>
 #include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
@@ -17,6 +18,8 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/KeyDescription.h>
+#include <Common/FieldAccurateComparison.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 using namespace DB;
 
@@ -70,23 +73,61 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
         appendExpression(dag, DB::QueryPlanOptimizations::buildArrayJoinDAG(*array_join));
 }
 
-/// Every key is a column the partition key takes as is, so a partition holds a single group.
-bool keysArePartitionColumns(const ActionsDAG & dag, const Names & keys, const KeyDescription & partition_key)
+/// Every key is a column the partition key takes as is, and every row read holds its part's partition value there.
+/// A merge can rewrite such a column in place (`SimpleAggregateFunction`, `TTL GROUP BY`), but the part minmax index follows the rows.
+bool partitionsHoldOneGroup(const ActionsDAG & dag, const Names & keys, const ReadFromMergeTree & reading)
 {
+    if (reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()))
+        return false;
+
+    const auto & metadata = *reading.getStorageMetadata();
+    const auto & partition_key = metadata.getPartitionKey();
     const auto & partition_actions = partition_key.expression->getActionsDAG();
+    const auto minmax_columns = MergeTreeData::getMinMaxColumns(
+        metadata, reading.getMergeTreeData().getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY).getNames();
+
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> value_and_minmax_positions;
     for (const auto & key : keys)
     {
         const auto * node = &dag.findInOutputs(key);
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children.front();
 
-        if (node->type != ActionsDAG::ActionType::INPUT
-            || std::ranges::find(partition_key.column_names, node->result_name) == partition_key.column_names.end())
+        if (node->type != ActionsDAG::ActionType::INPUT)
+            return false;
+
+        const auto value_it = std::ranges::find(partition_key.column_names, node->result_name);
+        const auto minmax_it = std::ranges::find(minmax_columns, node->result_name);
+        if (value_it == partition_key.column_names.end() || minmax_it == minmax_columns.end())
             return false;
 
         const auto * partition_node = partition_actions.tryFindInOutputs(node->result_name);
         if (!partition_node || partition_node->type != ActionsDAG::ActionType::INPUT)
             return false;
+
+        value_and_minmax_positions.emplace_back(value_it - partition_key.column_names.begin(), minmax_it - minmax_columns.begin());
+    }
+
+    for (const auto & part : reading.getParts())
+    {
+        const auto & data_part = *part.data_part;
+        if (data_part.rows_count == 0)
+            continue;
+
+        const auto minmax = data_part.getMinMaxIndex();
+        const auto & value = data_part.partition.value;
+        if (!minmax || !minmax->initialized)
+            return false;
+
+        for (const auto & [value_pos, minmax_pos] : value_and_minmax_positions)
+        {
+            if (value_pos >= value.size() || minmax_pos >= minmax->hyperrectangle.size())
+                return false;
+
+            const auto & range = minmax->hyperrectangle[minmax_pos];
+            if (!accurateEquals(range.left, value[value_pos]) || !accurateEquals(range.right, value[value_pos]))
+                return false;
+        }
     }
     return true;
 }
@@ -241,8 +282,7 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
         {
             limit_by_step->skipStreamMerging();
-            if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), reading->getStorageMetadata()->getPartitionKey())
-                && reading->requestOnePartitionPerPort())
+            if (partitionsHoldOneGroup(*dag, limit_by_step->getColumns(), *reading) && reading->requestOnePartitionPerPort())
                 limit_by_step->oneGroupPerStream();
         }
     }
