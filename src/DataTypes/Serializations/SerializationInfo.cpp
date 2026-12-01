@@ -3,7 +3,6 @@
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
-#include <array>
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
@@ -267,48 +266,18 @@ void SerializationInfo::serialializeKindStackBinary(WriteBuffer & out) const
     }
 }
 
-/// The order in which the kinds wrap each other, innermost first: `ColumnSparse` can sit inside
-/// `ColumnReplicated` but not the other way round (see `removeSpecialRepresentations`), and nothing
-/// wraps a `ColumnBLOB`. Not the order of the enum, whose values are part of the Native format.
-static constexpr std::array canonical_kind_order
+void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
 {
-    ISerialization::Kind::DEFAULT,
-    ISerialization::Kind::SPARSE,
-    ISerialization::Kind::REPLICATED,
-    ISerialization::Kind::DETACHED,
-};
-
-void SerializationInfo::checkKindStack(ISerialization::KindSet allowed_kinds) const
-{
-    if (kind_stack.empty() || kind_stack.front() != ISerialization::Kind::DEFAULT)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Serialization kind stack must start with Default");
-
-    /// A stack describes nested wrappers, so it must be a subsequence of the canonical order — and
-    /// therefore free of repeats. Any other stack is a layout no writer builds and nothing unwraps.
-    auto expected = canonical_kind_order.begin();
-
-    for (auto kind : kind_stack)
-    {
-        expected = std::find(expected, canonical_kind_order.end(), kind);
-        if (expected == canonical_kind_order.end())
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Serialization kind {} is out of order in a kind stack",
-                ISerialization::kindToString(kind));
-
-        ++expected;
-    }
-
-    /// A well-formed stack is checked from the outermost kind, the first one a consumer would have to unwrap.
-    for (auto it = kind_stack.rbegin(); it != kind_stack.rend(); ++it)
-        if (!allowed_kinds.contains(*it))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Unexpected serialization kind {} in the received data",
-                ISerialization::kindToString(*it));
+    readKindStacksBinary(in);
+    checkKindStacks(allowed_kinds);
 }
 
-void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
+void SerializationInfo::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    ISerialization::checkKindStack(kind_stack, allowed_kinds);
+}
+
+void SerializationInfo::readKindStacksBinary(ReadBuffer & in)
 {
     UInt8 type = 0;
     readBinary(type, in);
@@ -338,7 +307,7 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerializati
             size_t num_kinds = 0;
             readVarUInt(num_kinds, in);
             /// Refuse an impossible peer-declared count before reading that many kinds;
-            /// `checkKindStack` rejects the same stacks afterwards by their shape.
+            /// `checkKindStacks` rejects the same stacks afterwards by their shape.
             if (num_kinds > magic_enum::enum_count<ISerialization::Kind>())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too many serialization kinds in a kind stack: {}", num_kinds);
 
@@ -356,8 +325,6 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerializati
             break;
         }
     }
-
-    checkKindStack(allowed_kinds);
 }
 
 void SerializationInfo::writeJSONFields(WriteBuffer & out, const String * name) const
@@ -771,6 +738,17 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
             auto info = it->second->createSerializationInfo(infos.settings);
             info->fromJSON(*elem_object);
+
+            try
+            {
+                info->checkKindStacks(SerializationInfo::persistent_kinds);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While checking serialization info of column '{}'", name);
+                throw;
+            }
+
             infos.emplace(name, std::move(info));
         }
     }
