@@ -93,7 +93,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         {
             /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)
+                || isSubcolumnOfConvertedColumn(columns_to_read[i]);
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1133,6 +1134,15 @@ bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_
         && (!name_and_type.isSubcolumn() || hasSubcolumnInPart(name_in_part, *column_in_part->type, name_and_type.getSubcolumnName()));
 }
 
+bool MergeTreeReaderWide::isSubcolumnOfConvertedColumn(const NameAndTypePair & name_and_type) const
+{
+    if (!name_and_type.isSubcolumn())
+        return false;
+
+    auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
+    return column_in_part && !column_in_part->type->equals(*name_and_type.getTypeInStorage());
+}
+
 MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const String & stream_name, const StreamFactory & factory)
 {
     {
@@ -1465,7 +1475,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (isColumnSkipped(pos))
                 continue;
 
             try
