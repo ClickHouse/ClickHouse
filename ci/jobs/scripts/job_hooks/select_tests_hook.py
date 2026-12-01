@@ -27,6 +27,7 @@ from ci.jobs.scripts.find_tests import (
 from ci.praktika.cidb import CIDBTimeoutError
 from ci.praktika.info import Info
 from ci.praktika.result import Result
+from ci.praktika.utils import Shell
 
 
 def check():
@@ -45,6 +46,15 @@ def check():
     assert targeter.job_type, f"Unsupported job type for [{info.job_name}]"
 
     try:
+        # The selector self-test must pass before any live CIDB query: a selector
+        # regression it catches (e.g. a coverage-query file-pruning bug) would
+        # otherwise hit shared CIDB first. It used to run in the container ahead
+        # of the in-docker selection; selection now runs here, so the guard moves
+        # here with it.
+        if targeter.selection_code_changed():
+            Shell.check(
+                "python3 -m ci.jobs.scripts.test_selection_smoke", strict=True
+            )
         # Stateless adds the PR's changed/new tests; integration ignores the
         # flag. This is the same call both targeted jobs made in-docker.
         tests, selection_result = targeter.get_all_relevant_tests_with_info(
