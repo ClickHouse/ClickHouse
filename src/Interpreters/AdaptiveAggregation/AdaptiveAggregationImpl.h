@@ -261,8 +261,9 @@ struct AdaptiveAggregationSession
     size_t frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The cells of the producers' tables, published under the same mutex.
+    /// The cells of the producers' tables, and their staged records, published under the same mutex.
     size_t table_cells = 0;
+    size_t staged_records = 0;
 
     /// A rank that `bucket_top_k` groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the producers' floors, each the threshold

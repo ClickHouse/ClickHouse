@@ -654,6 +654,21 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
     params.enable_adaptive_aggregator = use_adaptive_aggregator;
 
+    /// A lone producer whose previous adaptive run had at least the freeze threshold keys but fewer than twice as many
+    /// freezes at twice the threshold: its table, the result, is merged by its cell index in parallel.
+    if (use_adaptive_aggregator && pipeline.getNumStreams() == 1 && params.enable_parallel_single_level_merge
+        && params.enable_parallel_single_level_merge_by_index && params.stats_collecting_params.isCollectionAndUseEnabled())
+    {
+        const UInt64 threshold = params.adaptive_aggregator_freeze_threshold;
+        const auto hint = getHashTablesStatistics<AdaptiveLoneProducerEntry>().getSizeHint(params.stats_collecting_params);
+        if (hint && hint->keys >= threshold && hint->keys - threshold < threshold)
+        {
+            params.adaptive_aggregator_freeze_threshold = 2 * threshold;
+            LOG_TRACE(getLogger("AggregatingStep"), "The lone producer freezes at {} keys: its previous run had {}",
+                params.adaptive_aggregator_freeze_threshold, hint->keys);
+        }
+    }
+
     /** Two-level aggregation is useful in two cases:
       * 1. Parallel aggregation is done, and the results should be merged in parallel.
       * 2. An aggregation is done with store of temporary data on the disk, and they need to be merged in a memory efficient way.

@@ -212,10 +212,12 @@ void initDataVariantsWithSizeHint(
 }
 
 /// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one.
+/// `Aggregator::adaptiveStagingVerdict`), if it measured one, and `adaptive_staged_records` the records its
+/// adaptive session staged, which an adaptive run with one producer adds to its table's keys.
 void updateStatistics(
     const DB::ManyAggregatedDataVariants & data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
+    std::optional<size_t> adaptive_staged_records,
     const DB::StatsCollectingParams & params)
 {
     if (!params.isCollectionAndUseEnabled())
@@ -248,6 +250,10 @@ void updateStatistics(
     if (verdict)
         entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
     stats.update(entry, params);
+
+    if (adaptive_staged_records && data_variants.size() == 1)
+        DB::getHashTablesStatistics<DB::AdaptiveLoneProducerEntry>().update(
+            {.keys = data_variants[0]->size() + *adaptive_staged_records}, params);
 }
 
 DB::ColumnNumbers calculateKeysPositions(const DB::Block & header, const DB::Aggregator::Params & params)
@@ -6206,7 +6212,10 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     LOG_TRACE(log, "Merging aggregated data");
 
     updateStatistics(
-        data_variants, adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt, params.stats_collecting_params);
+        data_variants,
+        adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
+        adaptive_session ? std::optional<size_t>(adaptive_session->staged_records) : std::nullopt,
+        params.stats_collecting_params);
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());

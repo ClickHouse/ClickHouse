@@ -405,6 +405,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.estimated_merge_work += estimated_merge_work;
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
+    shared.staged_records += adaptive.total_staged_records;
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
     if (null_key_rank)
         shared.top_k_null_key.addProducerRank(*null_key_rank);
