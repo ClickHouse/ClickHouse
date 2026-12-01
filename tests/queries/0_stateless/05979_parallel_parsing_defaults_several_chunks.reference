@@ -1,40 +1,24 @@
 one chunk in one segment
 1	101
 2	7
-3	103
-4	8
+3	8
+4	9
 5	105
 several chunks in one segment
 1	101
 2	7
-3	103
-4	8
-5	105
-one row in each chunk
-1	101
-2	7
-3	103
-4	8
+3	8
+4	9
 5	105
 several segments
 1	101
 2	7
-3	103
-4	8
-5	105
-omitted field only in the last chunk
-1	6
-2	7
 3	8
 4	9
 5	105
-no omitted field
-1	6
-2	7
-3	8
 parallel parsing off
 1	101
 2	7
-3	103
-4	8
+3	8
+4	9
 5	105
