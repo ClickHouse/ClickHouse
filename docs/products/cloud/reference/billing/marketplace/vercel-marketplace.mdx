@@ -1,0 +1,200 @@
+---
+slug: /cloud/billing/marketplace/vercel-marketplace
+title: 'Vercel Marketplace'
+description: 'Use ClickHouse Cloud and ClickHouse Managed Postgres from the Vercel Marketplace: quick starts, plan changes, invoicing and troubleshooting.'
+keywords: ['vercel', 'marketplace', 'billing', 'postgres', 'next.js', 'integration']
+doc_type: 'guide'
+---
+
+The ClickHouse integration in the [Vercel Marketplace](https://vercel.com/marketplace/clickhouse) lets you create ClickHouse databases from Vercel and connect them to your Vercel projects. Vercel injects the connection details into your projects as environment variables, and you pay through your Vercel invoice.
+
+## Overview {#overview}
+
+The integration offers two products:
+
+| Product | What you get | Cloud provider |
+|---|---|---|
+| ClickHouse | A ClickHouse Cloud service for analytics | AWS |
+| Postgres | A ClickHouse Managed Postgres database | AWS |
+
+Vercel owns the account. For an organization created through the Vercel Marketplace:
+
+- Vercel owns sign-in, members and roles, the plan and billing.
+- You can't use SAML SSO or invite members from ClickHouse Cloud. Members come from your Vercel team.
+- Other ClickHouse Cloud products, such as ClickStack, Langfuse and Inference, can't be enabled.
+
+## Quick start: ClickHouse {#quick-start-clickhouse}
+
+<Steps>
+
+<Step title="Install the integration" id="clickhouse-install">
+
+Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the terms and choose a plan.
+
+</Step>
+<Step title="Create a resource" id="clickhouse-create-resource">
+
+Select **ClickHouse**, then create the resource. Vercel creates a ClickHouse Cloud service in AWS for your installation.
+
+</Step>
+<Step title="Connect a project" id="clickhouse-connect-project">
+
+Connect the resource to a Vercel project. Vercel adds these environment variables to the project:
+
+| Variable | Value |
+|---|---|
+| `CLICKHOUSE_HOST` | The full URL of the service, for example `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
+| `CLICKHOUSE_USER` | The user name |
+| `CLICKHOUSE_PASSWORD` | The password |
+
+To use them locally, run `npx vercel env pull .env.local`.
+
+</Step>
+<Step title="Query from Next.js" id="clickhouse-nextjs">
+
+Install the [official JavaScript client](/integrations/language-clients/js/index):
+
+```bash
+npm install @clickhouse/client
+```
+
+Use it in a Server Component or a route handler:
+
+```ts
+import { createClient } from '@clickhouse/client';
+
+const client = createClient({
+  url: process.env.CLICKHOUSE_HOST,
+  username: process.env.CLICKHOUSE_USER,
+  password: process.env.CLICKHOUSE_PASSWORD,
+});
+
+export default async function Page() {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+  });
+  const rows = await result.json<{ version: string }>();
+  return <p>ClickHouse {rows[0].version}</p>;
+}
+```
+
+</Step>
+</Steps>
+
+To start from a working app, use the
+[`vercel-clickhouse` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-clickhouse).
+Its **Deploy with Vercel** button provisions a service and deploys a page view counter.
+
+## Quick start: Postgres {#quick-start-postgres}
+
+<Steps>
+
+<Step title="Install the integration" id="postgres-install">
+
+If you haven't already, install the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) from the Vercel Marketplace. An installation can hold resources of both products.
+
+</Step>
+<Step title="Create a resource" id="postgres-create-resource">
+
+Select **Postgres**, then create the resource. Vercel creates a Managed Postgres database in AWS.
+
+</Step>
+<Step title="Connect a project" id="postgres-connect-project">
+
+Connect the resource to a Vercel project. Vercel adds these environment variables to the project, all for the direct connection to the database:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | The connection string |
+| `PGHOST` | The host |
+| `PGPORT` | The port |
+| `PGUSER` | The user name |
+| `PGPASSWORD` | The password |
+| `PGDATABASE` | The database name |
+
+</Step>
+<Step title="Query from Next.js" id="postgres-nextjs">
+
+Install [`pg`](https://node-postgres.com):
+
+```bash
+npm install pg
+```
+
+Use it in a Server Component or a route handler:
+
+```ts
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+});
+
+export default async function Page() {
+  const { rows } = await pool.query('SELECT version()');
+  return <p>{rows[0].version}</p>;
+}
+```
+
+</Step>
+</Steps>
+
+To start from a working app, use the
+[`vercel-postgres` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
+Its **Deploy with Vercel** button provisions a database and deploys a todo list.
+
+## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
+
+| Task | Where |
+|---|---|
+| Sign in and manage members | Vercel |
+| Change plan, view usage and invoices, manage payment | Vercel |
+| Create and delete resources | Vercel |
+| Connect resources to projects and manage environment variables | Vercel |
+| Run queries, manage tables, users and settings of a service | ClickHouse Cloud console |
+| Monitor a service | ClickHouse Cloud console |
+
+To open the console, select **Open in ClickHouse** on the resource page in Vercel. The console signs you in with your Vercel account. Changes to members and roles made in the console last only until the next sync with Vercel, so make them in Vercel.
+
+## Change plan {#change-plan}
+
+The plan is fixed per installation. To move from one plan to another, for example from Basic to Scale, uninstall the integration and install it again:
+
+1. Uninstall the integration in Vercel. This deletes the resources of the installation, so back up the data you need first.
+2. ClickHouse reports a final invoice for the old installation. This takes up to 24 hours.
+3. Pay the final invoice.
+4. Install the integration again with the new plan.
+
+A pending deletion blocks a new installation. Vercel allows the reinstall only after the final invoice is reported and paid.
+
+## Invoicing {#invoicing}
+
+Vercel invoices you for ClickHouse usage. Besides the monthly invoice, you can receive threshold invoices in the middle of a month, when your spend after trial credits crosses:
+
+- USD 1,000 for a new organization.
+- USD 10,000 after successful payments.
+
+One bill period can therefore have more than one invoice. All invoices appear in Vercel.
+
+## Troubleshooting {#troubleshooting}
+
+### The Postgres connection fails right after creation {#postgres-dns}
+
+For a few minutes after you create a Postgres resource, connections can fail because the DNS record of the database doesn't exist yet. A deployment that connects during this time can return errors. Wait a few minutes and retry.
+
+### I can't install the integration again {#reinstall-blocked}
+
+A new installation is blocked while the old one is pending deletion. Wait for the final invoice, pay it, and install again. See [Change plan](#change-plan).
+
+### A project doesn't have the environment variables {#missing-environment-variables}
+
+Check that the resource is connected to the project, and that the variables are enabled for the environment you deploy to. Then redeploy: a deployment only sees variables that existed when it was built.
+
+### I can't use SAML SSO or invite members {#members-and-sso}
+
+Vercel owns sign-in and members of the organization. Add or remove members in your Vercel team.
+
+### I need help {#support}
+
+Contact [ClickHouse support](https://clickhouse.com/support) for service issues. For account, plan and invoice questions about your Vercel installation, start with Vercel.
