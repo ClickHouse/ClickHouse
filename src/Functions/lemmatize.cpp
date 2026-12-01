@@ -39,9 +39,11 @@ struct LemmatizeImpl
         res_data.reserve(data.size());
         res_offsets.resize(offsets.size());
 
+        size_t prev_offset = 0;
         for (size_t i = 0; i < offsets.size(); ++i)
         {
-            std::string_view word(reinterpret_cast<const char *>(data.data() + offsets[i - 1]), offsets[i] - offsets[i - 1]);
+            std::string_view word(reinterpret_cast<const char *>(data.data() + prev_offset), offsets[i] - prev_offset);
+            prev_offset = offsets[i];
             auto lemma = lemmatizer.lemmatize(word);
 
             res_data.insert(lemma.stem.begin(), lemma.stem.end());
