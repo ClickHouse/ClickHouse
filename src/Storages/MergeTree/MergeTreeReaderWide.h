@@ -188,8 +188,9 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
-    /// A subcolumn of the current type of a column the part stores with another type (a pending `MODIFY COLUMN`).
-    /// The part's streams of that column can have the names of its streams, so it is not read from them.
+    /// A subcolumn of the current type of a column that the part stores with another type (a pending
+    /// `MODIFY COLUMN`). The part's streams of that column can have the same names as the subcolumn's
+    /// streams, so the subcolumn is not read from them.
     bool isSubcolumnOfConvertedColumn(const NameAndTypePair & name_and_type) const;
 
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.

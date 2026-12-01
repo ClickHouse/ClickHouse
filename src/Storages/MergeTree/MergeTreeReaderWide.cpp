@@ -91,7 +91,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
-            /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// Column was dropped by a pending mutation, invalidated, or is a subcolumn extracted from its converted
+            /// column. Don't read stale data;
             auto & kind = column_kinds[i];
             kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)
                 || isSubcolumnOfConvertedColumn(columns_to_read[i]);
@@ -1136,7 +1137,9 @@ bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_
 
 bool MergeTreeReaderWide::isSubcolumnOfConvertedColumn(const NameAndTypePair & name_and_type) const
 {
-    if (!name_and_type.isSubcolumn())
+    /// A `Nested` type is built from the requested columns only (`Nested::convertToSubcolumns`),
+    /// so it differs from the part's one without any type change.
+    if (!name_and_type.isSubcolumn() || isNested(name_and_type.getTypeInStorage()))
         return false;
 
     auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());

@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_wide;
 DROP TABLE IF EXISTS t_compact;
 DROP TABLE IF EXISTS t_variant;
 DROP TABLE IF EXISTS t_array;
+DROP TABLE IF EXISTS t_nested;
 
 CREATE TABLE t_wide (c0 UInt64, v Variant(UInt64)) ENGINE = MergeTree ORDER BY c0 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 SYSTEM STOP MERGES t_wide;
@@ -35,7 +36,16 @@ ALTER TABLE t_array MODIFY COLUMN v Array(Tuple(a UInt64, b String)) SETTINGS mu
 SELECT c0, v.b, v.a FROM t_array ORDER BY c0;
 SELECT c0 FROM t_array PREWHERE length(v.b) = 2 ORDER BY c0;
 
+CREATE TABLE t_nested (c0 UInt64, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY c0 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_nested;
+INSERT INTO t_nested VALUES (1, [1, 2]), (2, []);
+ALTER TABLE t_nested ADD COLUMN n.c Array(String);
+SELECT c0, n.c FROM t_nested ORDER BY c0;
+SELECT c0 FROM t_nested PREWHERE length(n.c) = 2 ORDER BY c0;
+SELECT c0, n.c.size0 FROM t_nested ORDER BY c0;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_variant;
 DROP TABLE t_array;
+DROP TABLE t_nested;
