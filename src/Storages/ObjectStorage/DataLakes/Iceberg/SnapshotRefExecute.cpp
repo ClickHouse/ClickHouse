@@ -2,7 +2,6 @@
 #if USE_AVRO
 
 #include <chrono>
-#include <cctype>
 
 #include <Poco/String.h>
 
@@ -52,7 +51,7 @@ namespace
 
 constexpr auto MAX_TRANSACTION_RETRIES = 1000;
 
-void validateRefName(const String & name, std::string_view command, bool restrict_characters)
+void validateRefName(const String & name, std::string_view command)
 {
     if (name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a non-empty snapshot reference name", command);
@@ -60,21 +59,8 @@ void validateRefName(const String & name, std::string_view command, bool restric
     if (name == f_main)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} cannot target the reserved Iceberg reference 'main'", command);
 
-    /// Iceberg puts no constraint on names written by other engines. `drop_snapshot_ref` must accept them.
-    /// Names this command creates stay within letters, digits, '_', '-' and '.'.
-    if (!restrict_characters)
-        return;
-
-    for (char c : name)
-    {
-        const bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.';
-        if (!ok)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "{} snapshot reference name '{}' contains an invalid character; use letters, digits, '_', '-' or '.'",
-                command,
-                name);
-    }
+    /// Iceberg ref names are free-form. `create_snapshot_ref` accepts the same names that `iceberg_ref`
+    /// can read and `drop_snapshot_ref` can remove, including names such as `feature/x`.
 }
 
 void throwIfCatalogCannotCommitRefs(const std::shared_ptr<DataLake::ICatalog> & catalog, std::string_view command)
@@ -264,7 +250,7 @@ CreateOptions parseCreateOptions(const ASTPtr & args)
     auto parsed = schema.parse(args);
     CreateOptions options;
     options.name = parsed.getAs<String>("name");
-    validateRefName(options.name, cmd, true);
+    validateRefName(options.name, cmd);
     options.type = normalizeRefType(parsed.getAs<String>("type"), cmd);
     if (parsed.has("snapshot_id") && !parsed.get("snapshot_id").isNull())
         options.snapshot_id = fieldToInt64(parsed.get("snapshot_id"), cmd, "snapshot_id");
@@ -289,7 +275,7 @@ DropOptions parseDropOptions(const ASTPtr & args)
     auto parsed = schema.parse(args);
     DropOptions options;
     options.name = parsed.getAs<String>("name");
-    validateRefName(options.name, cmd, false);
+    validateRefName(options.name, cmd);
     options.if_exists = fieldToBool(parsed.get("if_exists"), cmd, "if_exists");
     return options;
 }
@@ -338,8 +324,10 @@ Pipe executeCreateSnapshotRef(
         /// Evaluate the current snapshot only when `snapshot_id` was omitted.
         /// `optional::value_or` would call it even for an explicit id, and a table can have
         /// snapshots with no current snapshot.
-        const Int64 snapshot_id = options.snapshot_id ? *options.snapshot_id
-                                                      : currentSnapshotIdOrThrow(metadata, "create_snapshot_ref");
+        const bool snapshot_id_is_current = !options.snapshot_id.has_value();
+        const Int64 snapshot_id = snapshot_id_is_current
+            ? currentSnapshotIdOrThrow(metadata, "create_snapshot_ref")
+            : *options.snapshot_id;
         if (!snapshotIdExists(metadata, snapshot_id))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
 
@@ -358,8 +346,19 @@ Pipe executeCreateSnapshotRef(
         if (catalog_commits_metadata)
         {
             const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
+            /// The omitted id is "whatever `main` points at now". The catalog must reject the commit
+            /// if `main` has moved, so this loop reloads metadata and pins the new current snapshot.
+            const std::optional<Int64> expected_main_snapshot_id = snapshot_id_is_current
+                ? std::optional<Int64>(snapshot_id)
+                : std::nullopt;
             auto committed = catalog->setSnapshotRef(
-                namespace_name, parsed_table_name, metadata, options.name, options.type, snapshot_id);
+                namespace_name,
+                parsed_table_name,
+                metadata,
+                options.name,
+                options.type,
+                snapshot_id,
+                expected_main_snapshot_id);
             if (!committed)
             {
                 LOG_WARNING(log, "Catalog commit conflict during create_snapshot_ref, retrying ({} retries left)", max_retries);

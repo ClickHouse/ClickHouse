@@ -2192,9 +2192,9 @@ ALTER TABLE iceberg_table EXECUTE drop_snapshot_ref(
 
 **Arguments:**
 
-- `name` (positional or named) — the snapshot reference name. Letters, digits, `_`, `-`, and `.` are allowed. The reserved name `main` cannot be created or dropped.
+- `name` (positional or named) — the snapshot reference name. The reserved name `main` cannot be created or dropped. Other names Iceberg accepts, including `feature/x`, can be created, read, and dropped.
 - `type` — `branch` or `tag`. Default `branch`.
-- `snapshot_id` — existing snapshot to point at. Default is the table's current snapshot.
+- `snapshot_id` — existing snapshot to point at. When omitted, the ref points at the table's current snapshot. On a REST or Unity catalog, a commit that moves that snapshot first conflicts and is retried, so the ref is not pinned to a stale snapshot.
 - `if_not_exists = 1` — do not fail when the name already exists. The existing pointer is left unchanged.
 - `if_exists = 1` — do not fail when dropping a name that is not present.
 

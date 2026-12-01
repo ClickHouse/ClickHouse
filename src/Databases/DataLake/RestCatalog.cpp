@@ -2465,7 +2465,8 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
     Poco::JSON::Object::Ptr base_metadata,
     const String & ref_name,
     const String & type,
-    Int64 snapshot_id) const
+    Int64 snapshot_id,
+    std::optional<Int64> expected_main_snapshot_id) const
 {
     const auto state_snapshot = state.get();
     const std::string endpoint = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
@@ -2486,6 +2487,17 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
             uuid_requirement->set("type", "assert-table-uuid");
             uuid_requirement->set("uuid", base_metadata->getValue<String>("table-uuid"));
             requirements->add(uuid_requirement);
+        }
+        /// Omitting `snapshot_id` means the table's current snapshot. Assert that `main` is still the
+        /// snapshot that was read, so a concurrent commit that advances `main` is a conflict and the
+        /// caller reloads metadata. An explicit snapshot id does not add this requirement.
+        if (expected_main_snapshot_id)
+        {
+            Poco::JSON::Object::Ptr main_requirement = new Poco::JSON::Object;
+            main_requirement->set("type", "assert-ref-snapshot-id");
+            main_requirement->set("ref", "main");
+            main_requirement->set("snapshot-id", *expected_main_snapshot_id);
+            requirements->add(main_requirement);
         }
         /// `snapshot-id` is required. `null` asserts that the named ref does not exist yet.
         /// Omitting the member fails catalogs that validate the REST schema.
@@ -2511,7 +2523,9 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
     String response;
     try
     {
-        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        /// A commit is not retried inside the HTTP client: a lost response must not be sent again, and a 409
+        /// is the caller's signal to reload metadata.
+        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -2594,7 +2608,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshotRef(
     String response;
     try
     {
-        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
     {

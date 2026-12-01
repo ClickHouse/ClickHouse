@@ -135,8 +135,12 @@ $CH --query "OPTIMIZE TABLE ${TABLE} MANIFEST SETTINGS iceberg_ref = 'br', allow
 echo "manifest_metadata_unchanged"
 if [ "$(metadata_versions)" = "${versions_before}" ]; then echo 1; else echo 0; fi
 
-echo "create_rejects_slash"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'feature/y')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+echo "create_slash_name"
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'feature/x')" | cut -f1,2,4
+echo "read_created_slash_name"
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x'"
+echo "drop_created_slash_name"
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'feature/x')" | cut -f1,2,4
 
 python3 - "${TABLE_PATH}metadata" <<'PY'
 import json, os, re, sys

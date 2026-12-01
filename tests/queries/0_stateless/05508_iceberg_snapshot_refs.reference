@@ -53,8 +53,12 @@ optimize_manifest_with_ref
 NOT_IMPLEMENTED
 manifest_metadata_unchanged
 1
-create_rejects_slash
-BAD_ARGUMENTS
+create_slash_name
+feature/x	branch	0
+read_created_slash_name
+1
+drop_created_slash_name
+feature/x	branch	0
 read_external_name
 1
 drop_external_name

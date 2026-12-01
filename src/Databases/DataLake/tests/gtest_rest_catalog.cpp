@@ -31,6 +31,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -145,7 +146,32 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// When set, a commit that asserts `main` at a different snapshot is a 409. A commit that does
+    /// not assert `main` is still accepted: an explicit snapshot id is not "the current snapshot".
+    std::optional<Int64> main_snapshot_id;
 };
+
+/// True when the commit asserts `assert-ref-snapshot-id` for `main` at a snapshot other than `main_snapshot_id`.
+bool commitAssertsStaleMain(const std::string & body, Int64 main_snapshot_id)
+{
+    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+    auto requirements = request ? request->getArray("requirements") : nullptr;
+    if (!requirements)
+        return false;
+
+    for (unsigned i = 0; i < requirements->size(); ++i)
+    {
+        auto requirement = requirements->getObject(i);
+        if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
+            continue;
+        if (requirement->getValue<std::string>("ref") != "main")
+            continue;
+        if (!requirement->has("snapshot-id") || requirement->isNull("snapshot-id"))
+            return true;
+        return requirement->getValue<Int64>("snapshot-id") != main_snapshot_id;
+    }
+    return false;
+}
 
 void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
@@ -445,7 +471,16 @@ public:
             if (counters)
             {
                 std::lock_guard lock(counters->commit_bodies_mutex);
-                counters->commit_bodies.push_back(std::move(request_body));
+                counters->commit_bodies.push_back(request_body);
+            }
+            /// `main` moved after the client resolved an omitted snapshot id. The assertion fails.
+            if (counters && counters->main_snapshot_id && commitAssertsStaleMain(request_body, *counters->main_snapshot_id))
+            {
+                writeError(
+                    response,
+                    Poco::Net::HTTPResponse::HTTP_CONFLICT,
+                    R"({"error":{"message":"Requirement failed: branch main has changed","type":"CommitFailedException","code":409}})");
+                return;
             }
             writeJSON(response, R"({"metadata":{}})");
             return;
@@ -1024,13 +1059,18 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
     auto requirements = request->getArray("requirements");
     ASSERT_TRUE(requirements);
+    /// An explicit snapshot id does not assert `main`. Only the new ref's absence is required.
     Poco::JSON::Object::Ptr ref_requirement;
+    size_t ref_requirements = 0;
     for (unsigned i = 0; i < requirements->size(); ++i)
     {
         auto requirement = requirements->getObject(i);
-        if (requirement && requirement->getValue<std::string>("type") == "assert-ref-snapshot-id")
-            ref_requirement = requirement;
+        if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
+            continue;
+        ++ref_requirements;
+        ref_requirement = requirement;
     }
+    EXPECT_EQ(ref_requirements, 1u) << body;
     ASSERT_TRUE(ref_requirement) << body;
     EXPECT_EQ(ref_requirement->getValue<std::string>("ref"), "probe") << body;
     EXPECT_TRUE(ref_requirement->has("snapshot-id")) << body;
@@ -1043,6 +1083,94 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     EXPECT_EQ(update->getValue<std::string>("action"), "set-snapshot-ref");
     EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
     EXPECT_EQ(update->getValue<Int64>("snapshot-id"), 42);
+}
+
+/// Omitting `snapshot_id` means the table's current snapshot. The commit asserts that `main` is still
+/// that snapshot. Unity v2 sends the same request: it forwards every argument to `RestCatalog::setSnapshotRef`.
+TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
+{
+    RequestCounters counters;
+    /// Session B has already advanced `main` from 10 to 11.
+    counters.main_snapshot_id = 11;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto base_metadata = Poco::JSON::Parser()
+        .parse(
+            R"({"table-uuid":"11111111-2222-3333-4444-555555555555","current-snapshot-id":10,)"
+            R"("refs":{"main":{"snapshot-id":10,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+
+    /// Session A still holds snapshot 10, which it treated as current. The catalog must not pin `probe` there.
+    EXPECT_TRUE(catalog->setSnapshotRef(
+        "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 10, /* expected_main_snapshot_id */ 10).isNull());
+
+    /// The caller re-read metadata and retries against snapshot 11.
+    ASSERT_FALSE(catalog->setSnapshotRef(
+        "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 11, /* expected_main_snapshot_id */ 11).isNull());
+
+    /// An explicit snapshot id stays a pin of that snapshot, even when `main` has moved.
+    ASSERT_FALSE(catalog->setSnapshotRef(
+        "namespace", "commit_table", base_metadata, "pinned", "tag", /* snapshot_id */ 10).isNull());
+
+    std::vector<std::string> bodies;
+    {
+        std::lock_guard lock(counters.commit_bodies_mutex);
+        ASSERT_EQ(counters.commit_bodies.size(), 3u);
+        bodies = counters.commit_bodies;
+    }
+
+    auto requirement_for_ref = [](const std::string & body, const std::string & ref) -> Poco::JSON::Object::Ptr
+    {
+        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+        auto requirements = request->getArray("requirements");
+        Poco::JSON::Object::Ptr found;
+        for (unsigned i = 0; i < requirements->size(); ++i)
+        {
+            auto requirement = requirements->getObject(i);
+            if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
+                continue;
+            if (requirement->getValue<std::string>("ref") != ref)
+                continue;
+            found = requirement;
+        }
+        return found;
+    };
+
+    auto update_snapshot_id = [](const std::string & body) -> Int64
+    {
+        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+        auto updates = request->getArray("updates");
+        return updates->getObject(0)->getValue<Int64>("snapshot-id");
+    };
+
+    {
+        auto main = requirement_for_ref(bodies[0], "main");
+        ASSERT_TRUE(main) << bodies[0];
+        EXPECT_EQ(main->getValue<Int64>("snapshot-id"), 10) << bodies[0];
+        auto probe = requirement_for_ref(bodies[0], "probe");
+        ASSERT_TRUE(probe) << bodies[0];
+        EXPECT_TRUE(probe->isNull("snapshot-id")) << bodies[0];
+        EXPECT_EQ(update_snapshot_id(bodies[0]), 10);
+    }
+    {
+        auto main = requirement_for_ref(bodies[1], "main");
+        ASSERT_TRUE(main) << bodies[1];
+        EXPECT_EQ(main->getValue<Int64>("snapshot-id"), 11) << bodies[1];
+        auto probe = requirement_for_ref(bodies[1], "probe");
+        ASSERT_TRUE(probe) << bodies[1];
+        EXPECT_TRUE(probe->isNull("snapshot-id")) << bodies[1];
+        EXPECT_EQ(update_snapshot_id(bodies[1]), 11);
+    }
+    {
+        EXPECT_TRUE(requirement_for_ref(bodies[2], "main").isNull()) << bodies[2];
+        auto pinned = requirement_for_ref(bodies[2], "pinned");
+        ASSERT_TRUE(pinned) << bodies[2];
+        EXPECT_TRUE(pinned->isNull("snapshot-id")) << bodies[2];
+        EXPECT_EQ(update_snapshot_id(bodies[2]), 10);
+    }
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.

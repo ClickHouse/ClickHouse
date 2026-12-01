@@ -73,11 +73,20 @@ std::expected<void, String> checkRefSnapshotId(const Poco::JSON::Object & metada
     const auto ref = getString(requirement, f_ref);
     const auto expected = getOptionalInteger(requirement, f_metadata_snapshot_id);
 
-    /// Get actual ref, if exists.
+    /// Get actual ref, if exists. Iceberg synthesizes `main` from `current-snapshot-id` only when the
+    /// `refs` map itself is absent. An omitted `create_snapshot_ref` snapshot id asserts that branch.
     std::optional<Int64> actual;
     const auto refs = metadata.getObject(f_refs);
     if (refs && refs->has(ref))
+    {
         actual = getInteger(*getObject(*refs, ref), f_metadata_snapshot_id);
+    }
+    else if (!refs && ref == f_main)
+    {
+        const auto current = getOptionalInteger(metadata, f_current_snapshot_id);
+        if (current && *current >= 0)
+            actual = *current;
+    }
 
     /// Compare.
     if (expected != actual)

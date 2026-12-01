@@ -548,7 +548,8 @@ Poco::JSON::Object::Ptr ICatalog::setSnapshotRef(
     Poco::JSON::Object::Ptr /*base_metadata*/,
     const String & /*ref_name*/,
     const String & /*type*/,
-    Int64 /*snapshot_id*/) const
+    Int64 /*snapshot_id*/,
+    std::optional<Int64> /*expected_main_snapshot_id*/) const
 {
     throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "setSnapshotRef is not implemented");
 }

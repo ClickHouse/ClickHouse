@@ -343,13 +343,18 @@ public:
 
     /// Commit `set-snapshot-ref` on a transactional catalog. `type` is `branch` or `tag`.
     /// Returns the committed table metadata, or `nullptr` on a recoverable conflict so the caller can retry.
+    /// `expected_main_snapshot_id`, when set, asserts that `main` still points at that snapshot. Pass it when
+    /// `snapshot_id` was omitted and therefore means "the table's current snapshot": a concurrent commit that
+    /// advances `main` then conflicts, and the caller retries against the new current snapshot. An explicit
+    /// `snapshot_id` leaves this empty, so the commit is not tied to `main`.
     [[nodiscard]] virtual Poco::JSON::Object::Ptr setSnapshotRef(
         const String & namespace_name,
         const String & table_name,
         Poco::JSON::Object::Ptr base_metadata,
         const String & ref_name,
         const String & type,
-        Int64 snapshot_id) const;
+        Int64 snapshot_id,
+        std::optional<Int64> expected_main_snapshot_id = std::nullopt) const;
 
     /// Commit `remove-snapshot-ref` on a transactional catalog.
     /// Returns the committed table metadata, or `nullptr` on a recoverable conflict so the caller can retry.
