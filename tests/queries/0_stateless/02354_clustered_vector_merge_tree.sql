@@ -72,7 +72,7 @@ CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTr
 CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY (tenant, cid) ORDER BY (tenant, id); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, cluster UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'cluster') ORDER BY id; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4));
-SELECT name, type, default_kind, default_expression LIKE 'assignCentroid(vec, \'%.\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
+SELECT name, type, default_kind, default_expression LIKE '__ivfAssign(vec, \'%.\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
 CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id);
@@ -95,7 +95,7 @@ CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTr
 SELECT 'Clustering function must accept the parameters and return the centroids';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = noSuchClusteringFunction(4)) ORDER BY id; -- { serverError UNKNOWN_AGGREGATE_FUNCTION }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 1)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 16, 20, 100, 42, 1, 7)) ORDER BY id; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 16, 20, 100, 42, 1, 'f32', 7)) ORDER BY id; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = uniqUpTo(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'Samples table must have at least k rows';

@@ -20,7 +20,7 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clu
 " --allow_experimental_clustered_vector_merge_tree 1
 
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0, 0, 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT number, $POINT FROM numbers(8000)"

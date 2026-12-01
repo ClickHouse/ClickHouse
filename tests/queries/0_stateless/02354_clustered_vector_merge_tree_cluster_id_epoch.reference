@@ -1,4 +1,4 @@
-Leaves: count, first id, end of the last range, ranges cover epoch 0 exactly, all in epoch 0
+Leaves: count, first id is 2^40, end of the last range, ranges cover the leaf ids of epoch 0 exactly, contiguous, all in epoch 0
 100	1	1	1	1	1
 Rows of the table are assigned ids of epoch 0
 1000	1000

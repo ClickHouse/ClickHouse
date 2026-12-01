@@ -41,7 +41,7 @@ create_table tab_top_parent samples_top_parent
 
 echo "Tree of centroids"
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) VALUES (1, [1, 1]), (2, [9, 1]), (3, [1, 9]), (4, [9, 9])"

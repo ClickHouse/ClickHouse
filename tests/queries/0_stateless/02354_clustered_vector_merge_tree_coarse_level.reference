@@ -1,5 +1,5 @@
 Levels: number of centroids, ranges of cluster ids, parents
-tab_large	0	8192	8192	0
+tab_large	0	8192	8192	8192
 tab_large	1	91	0	0
 tab_small	0	100	100	0
 Leaves and coarse centroids are one complete generation
@@ -8,3 +8,7 @@ Rows are assigned to leaves only
 1000	1000
 Vector search reads only the probed clusters
 cid in 4-element set
+Every leaf has a coarse centroid as parent; coarse ids are below 2^40, leaf ids above
+8192	1	1
+The dictionary holds both levels
+8283

@@ -72,7 +72,7 @@ bool isDeterministicInScopeOfQuery(const QueryTreeNodePtr & node)
 {
     if (const auto * function_node = node->as<FunctionNode>())
     {
-        if (!function_node->isOrdinaryFunction() || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+        if (!function_node->isOrdinaryCall() || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
             return false;
     }
 

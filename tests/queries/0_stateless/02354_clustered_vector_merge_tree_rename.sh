@@ -25,7 +25,7 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clu
 # Wait until the centroids of both tables are trained.
 for table in t8 t16; do
     for _ in {1..600}; do
-        $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$(dictionary_of $table)')" > /dev/null 2>&1 && break
+        $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0, 0, 0], '$(dictionary_of $table)')" > /dev/null 2>&1 && break
         sleep 0.2
     done
 done
@@ -48,7 +48,7 @@ insert_and_check t_renamed "> 8"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM t_renamed ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5 SETTINGS ivf_nprobe = 2" | grep -o "cid in [0-9]*-element set"
 
 echo "A reference to the table itself set by ALTER also survives RENAME"
-$CLICKHOUSE_CLIENT -q "ALTER TABLE t_renamed MODIFY COLUMN cid MATERIALIZED assignCentroid(vec, '${CLICKHOUSE_DATABASE}.t_renamed')"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_renamed MODIFY COLUMN cid MATERIALIZED __ivfAssign(vec, '${CLICKHOUSE_DATABASE}.t_renamed')"
 $CLICKHOUSE_CLIENT -q "RENAME TABLE t_renamed TO t_altered"
 $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE t_altered"
 insert_and_check t_altered "> 8"

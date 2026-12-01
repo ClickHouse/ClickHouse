@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Tests that training of an IVF organization fails if the clustering function returns centroids with a dimension
-# other than the declared one: no centroids are stored, assignCentroid rejects inserts and queries run without the rewrite.
+# other than the declared one: no centroids are stored, __ivfAssign rejects inserts and queries run without the rewrite.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -27,7 +27,7 @@ for _ in {1..600}; do
 done
 echo "training failed"
 
-$CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(1), 0], '$(dictionary_of tab)')" 2>&1 | grep -o "produced no centroids" | head -1
+$CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(1), 0], '$(dictionary_of tab)')" 2>&1 | grep -o "produced no centroids" | head -1
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec, cid) SETTINGS insert_allow_materialized_columns = 1 VALUES (1, [1., 0.], 0), (2, [5., 0.], 0)"
 $CLICKHOUSE_CLIENT -q "SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2)"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2" | grep -c "cid in" || true

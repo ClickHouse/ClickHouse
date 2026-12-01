@@ -2761,7 +2761,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for ClusteredVectorMergeTree tables");
 
-        /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the assignCentroid references of the source.
+        /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the __ivfAssign references of the source.
         if (!as_table_saved.empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for ClusteredVectorMergeTree tables");
@@ -3117,7 +3117,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
 
-    /// References of the table to itself in assignCentroid are replaced by its IVF centroids dictionary, which needs the UUID.
+    /// References of the table to itself in __ivfAssign are replaced by its IVF centroids dictionary, which needs the UUID.
     ColumnsDescription columns = properties.columns;
     if (!create.attach && hasIvfOrganization(create) && create.columns_list && create.columns_list->columns
         && rewriteIvfSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))

@@ -83,9 +83,14 @@ StorageID getIvfCentroidsTableID(const StorageID & table_id);
 constexpr UInt64 IVF_EPOCH_BITS = 8;
 constexpr UInt64 IVF_EPOCH_ID_BITS = 63 - IVF_EPOCH_BITS;
 
-/// The cluster ids of an epoch are [ivfFirstClusterIdOfEpoch(epoch), ivfEndClusterIdOfEpoch(epoch)); 0 is never a cluster id.
-constexpr UInt64 ivfFirstClusterIdOfEpoch(UInt64 epoch) { return (epoch << IVF_EPOCH_ID_BITS) + 1; }
-constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return (epoch + 1) << IVF_EPOCH_ID_BITS; }
+/// Within an epoch, the ids below 2^IVF_UPPER_LEVEL_ID_BITS belong to the centroids above the leaves: node n > 0 of level L >= 1
+/// has the id (epoch << IVF_EPOCH_ID_BITS) + ((L - 1) << 32) + n. The leaves (the clusters of the table) take the other ids of the
+/// epoch, [ivfFirstLeafIdOfEpoch(epoch), ivfEndClusterIdOfEpoch(epoch)), so that no two centroids of any levels have the same id,
+/// which the centroids dictionary needs. 0 is never a centroid id.
+constexpr UInt64 IVF_UPPER_LEVEL_ID_BITS = 40;
+constexpr UInt64 ivfEpochBase(UInt64 epoch) { return epoch << IVF_EPOCH_ID_BITS; }
+constexpr UInt64 ivfFirstLeafIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoch) + (1ULL << IVF_UPPER_LEVEL_ID_BITS); }
+constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoch + 1); }
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
@@ -94,7 +99,7 @@ StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 /// startup); tables which no longer exist are removed by the task itself.
 void registerIvfTable(const UUID & table_uuid);
 
-/// In a new table, replaces references to the table itself in assignCentroid(..., 'table') (e.g. in the DEFAULT expression of the
+/// In a new table, replaces references to the table itself in __ivfAssign(..., 'table') (e.g. in the DEFAULT expression of the
 /// cluster id column) by the name of its centroids dictionary, which stays valid after RENAME and EXCHANGE. Returns whether
 /// anything was replaced.
 bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns);

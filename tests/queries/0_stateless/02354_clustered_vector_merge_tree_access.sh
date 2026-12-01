@@ -71,7 +71,7 @@ for _ in {1..600}; do
         AND has(databases, currentDatabase()) AND exception LIKE '%The clustering function must return 4 centroids at level 0%'") -gt 0 ]] && break
     sleep 0.2
 done
-$CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0], '$DB._ivf_centroids_dict_$(uuid_of tab3)')" 2>&1 | grep -o "produced no centroids" | head -1
+$CLICKHOUSE_CLIENT -q "SELECT __ivfAssign([toFloat32(0), 0], '$DB._ivf_centroids_dict_$(uuid_of tab3)')" 2>&1 | grep -o "produced no centroids" | head -1
 $CLICKHOUSE_CLIENT -q "DROP ROW POLICY ${DB}_hide_samples ON $DB.samples"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $USER_RW, $USER_CREATE"

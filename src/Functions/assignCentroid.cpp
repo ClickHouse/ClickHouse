@@ -484,13 +484,21 @@ struct HierarchicalCentroids
 
 using Centroids = std::variant<std::shared_ptr<const CentroidMatrix>, std::shared_ptr<const HierarchicalCentroids>>;
 
-class FunctionAssignCentroid : public IFunction
+/// The cluster ids of a dictionary for `__ivfAssign`, by the position of the centroid in the matrices: there the kernels
+/// return positions, which are mapped to the `UInt64` ids.
+using ClusterIds = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
+
+/// `assignCentroid` (`ivf = false`), and `__ivfAssign` (`ivf = true`), the dictionary form of `assignCentroid` with `UInt64`
+/// cluster ids, which a `ClusteredVectorMergeTree` table uses to assign its rows. Both share the kernels and the reading of the
+/// dictionary; `assignCentroid` is unchanged by the second one.
+template <bool ivf>
+class FunctionAssignCentroidImpl : public IFunction
 {
 public:
-    static constexpr auto name = "assignCentroid";
+    static constexpr auto name = ivf ? "__ivfAssign" : "assignCentroid";
 
-    explicit FunctionAssignCentroid(ContextPtr context_) : dict_helper(std::move(context_)) {}
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionAssignCentroid>(context_); }
+    explicit FunctionAssignCentroidImpl(ContextPtr context_) : dict_helper(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionAssignCentroidImpl>(context_); }
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
@@ -513,7 +521,13 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "First argument of {} must be an array of Float32, Float64, BFloat16, Int8 or UInt8", name);
 
-        if (!isCentroidsArray(arguments[1].type) && !isString(arguments[1].type))
+        if constexpr (ivf)
+        {
+            if (!isString(arguments[1].type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Second argument of {} must be a constant String (a dictionary name)", name);
+        }
+        else if (!isCentroidsArray(arguments[1].type) && !isString(arguments[1].type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument of {} must be a constant array of arrays of Float32, Float64, BFloat16, Int8 or UInt8 "
                 "(the centroids) or a constant String (a dictionary name)", name);
@@ -526,11 +540,16 @@ public:
             [[maybe_unused]] const auto qualified_table_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dict_name_col->getValue<String>(), context);
         }
 
+        if constexpr (ivf)
+            return std::make_shared<DataTypeUInt64>();
         return std::make_shared<DataTypeUInt32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
+        if constexpr (ivf)
+            return executeIvf(arguments, input_rows_count);
+
         /// A distributed initiator can see zero rows with no local copy of the dictionary, so resolving one
         /// here would throw where an empty column is the answer.
         if (input_rows_count == 0)
@@ -542,7 +561,7 @@ public:
         if (isString(arguments[1].type))
         {
             /// Constness is enforced by the framework, see `getArgumentsThatAreAlwaysConstant`.
-            centroids = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>());
+            centroids = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>()).first;
         }
         else
         {
@@ -561,6 +580,28 @@ public:
     }
 
 private:
+    /// `__ivfAssign`: the kernels return the positions of the nearest centroids, mapped here to their cluster ids.
+    ColumnPtr executeIvf(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    {
+        if (input_rows_count == 0)
+            return ColumnUInt64::create();
+
+        const auto [centroids, cluster_ids] = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>());
+
+        ColumnPtr vec_full = toFloat32Array(arguments[0]);
+        const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
+        const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
+
+        PaddedPODArray<UInt32> positions(input_rows_count);
+        std::visit([&](const auto & impl) { impl->assignBlock(vec_data.data(), vec.getOffsets(), input_rows_count, positions); }, centroids);
+
+        auto result = ColumnUInt64::create(input_rows_count);
+        auto & res = result->getData();
+        for (size_t row = 0; row < input_rows_count; ++row)
+            res[row] = (*cluster_ids)[positions[row]];
+        return result;
+    }
+
     /// The kernels read Float32. Any other accepted element type is converted once here rather than rejected, so
     /// `assignCentroid([1.0, 2.0], ...)` works with plain array literals, which are Array(Float64).
     static ColumnPtr toFloat32Array(const ColumnWithTypeAndName & arg)
@@ -581,6 +622,7 @@ private:
     /// dictionary alive, which a `shared_ptr` here would.
     mutable std::weak_ptr<const IDictionary> cached_dict;
     mutable Centroids cached_centroids;
+    mutable ClusterIds cached_cluster_ids;
 
     static bool isVectorElementType(const DataTypePtr & type) { return isFloat(type) || isInt8(type) || isUInt8(type); }
 
@@ -634,8 +676,9 @@ private:
         return matrix;
     }
 
-    /// Read the named dictionary once (cid, vec, and level, parent when present), cached until the dictionary reloads.
-    Centroids getDictionaryCentroids(const String & dict_name) const
+    /// Read the named dictionary once (cid, vec, and level, parent when present), cached until the dictionary reloads. For
+    /// `__ivfAssign`, the ids in the matrices are the positions of the centroids, and the cluster ids are returned separately.
+    std::pair<Centroids, ClusterIds> getDictionaryCentroids(const String & dict_name) const
     {
         auto dictionary = dict_helper.getDictionary(dict_name);
 
@@ -643,7 +686,7 @@ private:
         std::lock_guard lock(cache_mutex);
 
         if (cached_dict.lock() == dictionary)
-            return cached_centroids;
+            return {cached_centroids, cached_cluster_ids};
 
         const auto dictionary_columns = StorageDictionary::getNamesAndTypes(dictionary->getStructure(), /*validate_id_type=*/false);
         const bool has_level = dictionary_columns.contains("level");
@@ -730,6 +773,14 @@ private:
 
         VectorWithMemoryTracking<const Float32 *> vecs(entries.size());
         VectorWithMemoryTracking<UInt32> ids(entries.size());
+        std::shared_ptr<VectorWithMemoryTracking<UInt64>> cluster_ids;
+        if constexpr (ivf)
+        {
+            if (entries.size() > std::numeric_limits<UInt32>::max())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: dictionary {} has more than {} centroids",
+                    name, dict_name, std::numeric_limits<UInt32>::max());
+            cluster_ids = std::make_shared<VectorWithMemoryTracking<UInt64>>(entries.size());
+        }
         for (size_t i = 0; i < entries.size(); ++i)
         {
             const auto & entry = entries[i];
@@ -739,7 +790,7 @@ private:
                     dict_name, entry.cid, entry.size, dim);
 
             /// The result type is exactly UInt32 - reject anything greater
-            if (entry.cid > std::numeric_limits<UInt32>::max())
+            if (!ivf && entry.cid > std::numeric_limits<UInt32>::max())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "assignCentroid: dictionary {} has cid {} which exceeds the UInt32 range of the result",
                     dict_name, entry.cid);
@@ -750,7 +801,13 @@ private:
                     dict_name, entry.cid, entry.level);
 
             vecs[i] = entry.vec;
-            ids[i] = static_cast<UInt32>(entry.cid);
+            if constexpr (ivf)
+            {
+                ids[i] = static_cast<UInt32>(i);
+                (*cluster_ids)[i] = entry.cid;
+            }
+            else
+                ids[i] = static_cast<UInt32>(entry.cid);
         }
 
         auto build_matrix = [&](size_t begin, size_t end)
@@ -802,10 +859,14 @@ private:
         }
 
         cached_centroids = result;
+        cached_cluster_ids = cluster_ids;
         cached_dict = dictionary;
-        return result;
+        return {result, cluster_ids};
     }
 };
+
+using FunctionAssignCentroid = FunctionAssignCentroidImpl<false>;
+using FunctionIvfAssign = FunctionAssignCentroidImpl<true>;
 
 }
 
@@ -849,6 +910,19 @@ REGISTER_FUNCTION(AssignCentroid)
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionAssignCentroid>(documentation);
+
+    FunctionDocumentation::Description ivf_description =
+        "Internal function used by the `ClusteredVectorMergeTree` engine to assign rows to their clusters. Like the dictionary "
+        "form of `assignCentroid`, including the two-level search, with cluster ids of the whole `UInt64` range.";
+    FunctionDocumentation::Syntax ivf_syntax = "__ivfAssign(vec, dict_name)";
+    FunctionDocumentation::Arguments ivf_arguments = {
+        {"vec", "Vector to assign.", {"Array(Float32)", "Array(Float64)", "Array(BFloat16)", "Array(Int8)", "Array(UInt8)"}},
+        {"dict_name", "Name of the centroids dictionary of the table, as for `assignCentroid`.", {"String"}}};
+    FunctionDocumentation::ReturnedValue ivf_returned_value = {"The id of the nearest cluster.", {"UInt64"}};
+    FunctionDocumentation::IntroducedIn ivf_introduced_in = {26, 12};
+    FunctionDocumentation ivf_documentation = {ivf_description, ivf_syntax, ivf_arguments, {}, ivf_returned_value, {}, ivf_introduced_in,
+        FunctionDocumentation::Category::Internal};
+    factory.registerFunction<FunctionIvfAssign>(ivf_documentation);
 }
 
 }

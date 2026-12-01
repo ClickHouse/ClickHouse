@@ -46,3 +46,14 @@ $CLICKHOUSE_CLIENT -q "SELECT count(), countIf(cid IN (SELECT cid FROM $(centroi
 
 echo "Vector search reads only the probed clusters"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab_large ORDER BY L2Distance(vec, [1., 2., 3.]) LIMIT 5 SETTINGS ivf_nprobe = 4" | grep -o "cid in [0-9]*-element set"
+
+echo "Every leaf has a coarse centroid as parent; coarse ids are below 2^40, leaf ids above"
+$CLICKHOUSE_CLIENT -q "
+SELECT countIf(parent IN (SELECT cid FROM $(centroids_of tab_large) WHERE level = 1)),
+       (SELECT max(cid) < bitShiftLeft(toUInt64(1), 40) FROM $(centroids_of tab_large) WHERE level = 1),
+       min(cid) >= bitShiftLeft(toUInt64(1), 40)
+FROM $(centroids_of tab_large) WHERE level = 0"
+
+echo "The dictionary holds both levels"
+uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'tab_large'")
+$CLICKHOUSE_CLIENT -q "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '_ivf_centroids_dict_$uuid'"

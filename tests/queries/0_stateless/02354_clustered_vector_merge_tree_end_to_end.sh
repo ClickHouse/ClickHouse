@@ -28,7 +28,7 @@ SETTINGS index_granularity = 1024
 
 # Training runs in the background after CREATE TABLE returns; until it is complete, the centroids are not available.
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid(arrayWithConstant(16, toFloat32(0)), '$(dictionary_of tab)')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT __ivfAssign(arrayWithConstant(16, toFloat32(0)), '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 

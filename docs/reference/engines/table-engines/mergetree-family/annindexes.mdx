@@ -902,7 +902,7 @@ ENGINE = ClusteredVectorMergeTree(
 ORDER BY id;
 ```
 
-The engine adds the cluster id column `cid UInt64 MATERIALIZED assignCentroid(vec, 'docs')` and puts it first in the sorting key, so the
+The engine adds the cluster id column `cid UInt64 MATERIALIZED __ivfAssign(vec, 'docs')` and puts it first in the sorting key, so the
 table is stored with `ORDER BY (cid, id)`; `SHOW CREATE TABLE` shows both. As a `MATERIALIZED` column, `cid` is computed for every
 inserted row and is not returned by `SELECT *`.
 
@@ -941,9 +941,11 @@ The sample table is read when training starts, so do not drop or rename it until
 
 #### Inserting data {#ivf-inserting}
 
-Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with `assignCentroid` and
-the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)); it rejects the insert while training has not
-completed. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
+Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with the internal function
+`__ivfAssign` and the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)); it rejects the insert while
+training has not completed. `__ivfAssign` works like the dictionary form of `assignCentroid`, with cluster ids of the whole `UInt64` range.
+With 8192 or more clusters, the dictionary also holds the coarse level, and a vector is compared with the coarse centroids first and then
+only with the clusters under the 16 nearest ones. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
 
 Usually the `MATERIALIZED` expression computes the cluster id, using several threads:
 
