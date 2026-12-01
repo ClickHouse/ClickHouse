@@ -11,7 +11,7 @@
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/WriteBufferFromPocoSocket.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
@@ -972,13 +972,16 @@ void Connection::sendMessage(std::string_view database, const BSON::DocumentView
     }
     else
     {
-        String payload;
+        /// A command can be as large as the server accepts, so the copies of it that the compression needs
+        /// are allocated under the memory limit of the query, as the buffers of a reply are.
+        StringWithMemoryTracking payload;
         {
-            WriteBufferFromString buf(payload);
+            WriteBufferFromStringWithMemoryTracking buf(payload);
             write_payload(buf);
+            buf.finalize();
         }
 
-        String compressed(ZSTD_compressBound(payload.size()), '\0');
+        StringWithMemoryTracking compressed(ZSTD_compressBound(payload.size()), '\0');
         const size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), payload.data(), payload.size(), ZSTD_CLEVEL_DEFAULT);
         if (ZSTD_isError(compressed_size))
             throw Exception(ErrorCodes::MONGODB_ERROR, "Cannot compress a message for MongoDB: {}", ZSTD_getErrorName(compressed_size));
