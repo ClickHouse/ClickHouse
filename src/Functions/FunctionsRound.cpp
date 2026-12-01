@@ -1,37 +1,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsRound.h>
 
-#include <array>
-#include <cmath>
-
 
 namespace DB
 {
-
-const ScaledExp10 & scaledExp10(int n)
-{
-    static const auto powers = []
-    {
-        std::array<ScaledExp10, max_scaled_exp10 + 1> res{};
-        Float64 power = 0x1p-192;
-        for (size_t i = 0; i <= 22; ++i)
-        {
-            res[i] = {power, 0};
-            power *= 10;
-        }
-        /// 10^22 is exact, so each step rounds only the error terms.
-        for (size_t i = 23; i < res.size(); ++i)
-        {
-            const auto & prev = res[i - 22];
-            const Float64 product = prev.hi * 1e22;
-            const Float64 error = std::fma(prev.hi, 1e22, -product) + prev.lo * 1e22;
-            res[i].hi = product + error;
-            res[i].lo = error - (res[i].hi - product);
-        }
-        return res;
-    }();
-    return powers[n];
-}
 
 REGISTER_FUNCTION(Round)
 {
@@ -165,7 +137,7 @@ If rounding causes an overflow (for example, `round(255, -1)`), the result is un
         },
         {
             "Decimal inputs",
-            "SELECT cast(number / 2 AS Decimal(10,4)) AS x, round(x) FROM system.numbers LIMIT 3;",
+            "SELECT cast(number / 2 AS  Decimal(10,4)) AS x, round(x) FROM system.numbers LIMIT 3;",
             R"(
 ┌───x─┬─round(x)─┐
 │   0 │        0 │
@@ -190,22 +162,22 @@ If the rounding number is halfway between two numbers, the function uses a metho
 - If `N < 0`, the function rounds to the left of the decimal point
 - If `N = 0`, the function rounds to the next integer
 
-<Info title="Notes">
+:::info Notes
 - When the rounding number is halfway between two numbers, it's rounded to the nearest even digit at the specified decimal position.
 For example: `3.5` rounds up to `4`, `2.5` rounds down to `2`.
 - The `round` function performs the same rounding for floating point numbers.
 - The `roundBankers` function also rounds integers the same way, for example, `roundBankers(45, -1) = 40`.
 - In other cases, the function rounds numbers to the nearest integer.
-</Info>
+:::
 
-<Tip title="Use banker's rounding for summation or subtraction of numbers">
+:::tip Use banker's rounding for summation or subtraction of numbers
 Using banker's rounding, you can reduce the effect that rounding numbers has on the results of summing or subtracting these numbers.
 
 For example, sum numbers `1.5, 2.5, 3.5, 4.5` with different rounding:
 - No rounding: `1.5 + 2.5 + 3.5 + 4.5 = 12`.
 - Banker's rounding: `2 + 2 + 4 + 4 = 12`.
 - Rounding to the nearest integer: `2 + 3 + 4 + 5 = 14`.
-</Tip>
+:::
 )";
         FunctionDocumentation::Syntax syntax = "roundBankers(x[, N])";
         FunctionDocumentation::Arguments arguments = {
