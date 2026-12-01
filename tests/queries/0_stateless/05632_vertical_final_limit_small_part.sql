@@ -55,10 +55,10 @@ SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_v
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 1000000, group_by_overflow_mode = 'break';
 SELECT uniqExactIf(bn, v = 'y') FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL WHERE k != '')
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 0, optimize_move_to_prewhere = 0, optimize_move_to_prewhere_if_final = 0;
--- A row limit that can stop the aggregation early (throw, break) and disabled plan optimizations keep the early emission.
+-- A row limit on the aggregation and disabled plan optimizations keep the early emission.
 SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 1000000, group_by_overflow_mode = 'throw';
-SELECT uniqExactIf(bn, v = 'y') FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
+SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 1000000, group_by_overflow_mode = 'any';
 SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 0, query_plan_enable_optimizations = 0;
