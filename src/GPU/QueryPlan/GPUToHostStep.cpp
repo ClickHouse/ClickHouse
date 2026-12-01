@@ -41,7 +41,7 @@ protected:
         chunk.clear();
 
         if (!device->kept().keepsAll())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU sent back to the host with the mask of a filter, which `GPUCompact` applies");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU sent back to the host with the mask of a filter, which only a GROUP BY takes");
 
         std::vector<GPU::DeviceColumnView> from;
         for (const size_t position : positions)
