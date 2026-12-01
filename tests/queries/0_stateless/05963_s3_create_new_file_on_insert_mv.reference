@@ -12,3 +12,9 @@ truncate_on_insert in the definition
 05963_truncate.parquet	2
 05963_truncate.1.parquet	3
 05963_truncate.parquet	2
+05963_truncate.1.parquet	3
+05963_truncate.2.parquet	4
+05963_truncate.parquet	2
+create_new_file_on_insert in the definition of CREATE AS SELECT
+05963_ctas.1.parquet	2
+05963_ctas.parquet	1
