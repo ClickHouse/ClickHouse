@@ -938,7 +938,7 @@ void registerHiddenDependentViewsPreWriteChecks(
             if (const auto * merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load).get())
             {
                 auto outcome = std::make_shared<InsertStartGate::DeferredOutcome>();
-                auto gate = gates->get(target->getStorageID());
+                auto gate = gates->get(target->getStorageID(), target);
                 gate->addCheck({view_context, merge_tree->makeTooManyPartsCheck(view_context), /*deferred=*/ nullptr, view, outcome,
                                 /*enforced_later=*/ false, MergeTreeData::getTooManyPartsLimits(view_context)});
                 /// Not enforced by the forwarding sink: the sink of the view does it.
@@ -1072,7 +1072,7 @@ void registerHiddenPreWriteChecksImpl(
     {
         auto outcome = std::make_shared<InsertStartGate::DeferredOutcome>();
         /// The gate is keyed the same way as the gates of the sinks the nested INSERT creates, see `createSink`.
-        auto gate = gates->get(storage->getStorageID());
+        auto gate = gates->get(storage->getStorageID(), storage);
         gate->addCheck({context, merge_tree->makeTooManyPartsCheck(context), outcome, origin.enforced_by, /*isolated=*/ nullptr,
                         /*enforced_later=*/ !origin.enforced_here, MergeTreeData::getTooManyPartsLimits(context)});
         result.push_back({origin.forwarded_to, std::move(gate), std::move(outcome), origin.enforced_here});
@@ -3039,7 +3039,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
         /// rejection of its check must not reject a sibling branch writing into the same table with other limits.
         const bool isolate_check = !view_id.empty() && materialized_views_ignore_errors;
         sink->setInsertStartGate(
-            insert_start_gates->get(inner_storage->getStorageID()),
+            insert_start_gates->get(inner_storage->getStorageID(), inner_storage),
             isolate_check,
             isolate_check ? std::weak_ptr<const void>(storages.at(view_id)) : std::weak_ptr<const void>());
         sink->setInsertStartGateFlushOf(insert_start_gates->getFlushedBy());

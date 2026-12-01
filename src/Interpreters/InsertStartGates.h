@@ -480,12 +480,16 @@ public:
     /// For the registry of a group write: the storage whose flush it is. Empty otherwise.
     [[nodiscard]] const std::weak_ptr<const void> & getFlushedBy() const { return flushed_by; }
 
-    InsertStartGatePtr get(const StorageIDMaybeEmpty & table_id)
+    /// `table` is the storage object behind `table_id`. It tells apart the incarnations of a table without a UUID,
+    /// see `PhysicalTable`.
+    InsertStartGatePtr get(const StorageIDMaybeEmpty & table_id, const std::shared_ptr<const void> & table)
     {
         if (participants.empty())
+        const PhysicalTable key{table_id, table_id.hasUUID() ? std::weak_ptr<const void>() : std::weak_ptr<const void>(table)};
+
         {
             std::lock_guard lock(mutex);
-            auto & gate = gates[table_id];
+            auto & gate = gates[key];
             if (!gate)
                 gate = std::make_shared<InsertStartGate>();
             return gate;
@@ -497,7 +501,7 @@ public:
         /// into, which makes the same decision. So there is no need to walk and lock the participants.
         {
             std::lock_guard lock(mutex);
-            if (auto it = gates.find(table_id); it != gates.end() && it->second)
+            if (auto it = gates.find(key); it != gates.end() && it->second)
                 return it->second;
         }
 
@@ -523,7 +527,7 @@ public:
             locks.emplace_back(registry->mutex);
 
         /// Checked again under the locks: another sink of this group write may have been faster.
-        if (auto it = gates.find(table_id); it != gates.end() && it->second)
+        if (auto it = gates.find(key); it != gates.end() && it->second)
             return it->second;
 
         /// A participant that already holds a gate for the table lends it to the group: that query has
@@ -577,7 +581,7 @@ public:
         resolved.reserve(registries.size());
         for (auto * registry : registries)
         {
-            auto it = registry->gates.find(table_id);
+            auto it = registry->gates.find(key);
             resolved.push_back(it == registry->gates.end() ? nullptr : it->second);
         }
 
@@ -696,7 +700,7 @@ public:
             std::vector<InsertStartGatePtr *> entries;
             entries.reserve(registries.size());
             for (auto * registry : registries)
-                entries.push_back(&registry->gates[table_id]);
+                entries.push_back(&registry->gates[key]);
 
             /// Nothing below throws: the checks are moved into the reserved capacity.
             for (auto * candidate : to_merge)
@@ -764,32 +768,43 @@ private:
     /// registries of the queries whose rows it holds after those queries have finished and resolves its
     /// destination by name again on every flush, so the table behind a name may have been dropped and
     /// recreated in between: the new table must receive its own pre-write decision instead of reusing
-    /// the one made for the old table. A table without a UUID (an `Ordinary` database) is keyed by name.
+    /// the one made for the old table. A table with a UUID is keyed by its UUID. A table without one (an
+    /// `Ordinary` database) is keyed by its name and by the identity of its storage object: a recreated
+    /// table is a new object. The weak pointer keeps the control block of the object alive, so the identity
+    /// of a dropped table is never reused by a new one.
+    struct PhysicalTable
+    {
+        StorageIDMaybeEmpty table_id;
+        /// Empty if `table_id` has a UUID.
+        std::weak_ptr<const void> table;
+    };
+
     struct PhysicalTableHash
     {
-        size_t operator()(const StorageID & table_id) const
+        size_t operator()(const PhysicalTable & key) const
         {
-            if (table_id.hasUUID())
+            if (key.table_id.hasUUID())
             {
-                const auto & items = table_id.uuid.toUnderType().items;
+                const auto & items = key.table_id.uuid.toUnderType().items;
                 return items[0] ^ items[1]; /// A UUID is random already.
             }
-            return StorageID::DatabaseAndTableNameHash()(table_id);
+            return StorageID::DatabaseAndTableNameHash()(key.table_id);
         }
     };
 
     struct PhysicalTableEqual
     {
-        bool operator()(const StorageID & left, const StorageID & right) const
+        bool operator()(const PhysicalTable & left, const PhysicalTable & right) const
         {
-            if (left.hasUUID() || right.hasUUID())
-                return left.uuid == right.uuid;
-            return StorageID::DatabaseAndTableNameEqual()(left, right);
+            if (left.table_id.hasUUID() || right.table_id.hasUUID())
+                return left.table_id.uuid == right.table_id.uuid;
+            return StorageID::DatabaseAndTableNameEqual()(left.table_id, right.table_id)
+                && !left.table.owner_before(right.table) && !right.table.owner_before(left.table);
         }
     };
 
     std::mutex mutex;
-    std::unordered_map<StorageIDMaybeEmpty, InsertStartGatePtr, PhysicalTableHash, PhysicalTableEqual> gates;
+    std::unordered_map<PhysicalTable, InsertStartGatePtr, PhysicalTableHash, PhysicalTableEqual> gates;
 
     /// Non-empty only for the registry of a group write (see the constructor above).
     const std::vector<std::shared_ptr<InsertStartGates>> participants;
