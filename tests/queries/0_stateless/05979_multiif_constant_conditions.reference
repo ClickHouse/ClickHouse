@@ -1,9 +1,9 @@
 first condition is true
 SELECT toUInt64(7) AS x\nFROM numbers(3) AS __table1
 middle condition is true
-SELECT multiIf(equals(__table1.number, 0), toUInt64(7), toUInt64(8)) AS x\nFROM numbers(3) AS __table1
+SELECT multiIf(equals(__table1.number, 0), toUInt64(7), 1, toUInt64(8), materialize(defaultValueOfTypeName(\'UInt8\')), materialize(defaultValueOfTypeName(\'UInt64\')), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
 false conditions
-SELECT multiIf(equals(__table1.number, 0), toUInt64(7), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
+SELECT multiIf(0, materialize(defaultValueOfTypeName(\'UInt64\')), equals(__table1.number, 0), toUInt64(7), 0, toUInt64(8), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
 all conditions are false
 SELECT __table1.number AS x\nFROM numbers(3) AS __table1
 no window step
@@ -27,3 +27,13 @@ true
 a	1
 b	2
 \N	3
+an unreachable branch gives the common type
+x	Dynamic
+1	Dynamic
+an unreachable branch gives the time zone
+1970-01-01 00:00:00	DateTime(\'UTC\')
+short circuit
+42
+100
+43
+33

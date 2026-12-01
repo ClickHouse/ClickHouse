@@ -1,4 +1,4 @@
--- A `multiIf` with constant conditions keeps only the branches that it can take, for any number of arguments.
+-- A `multiIf` with constant conditions does not calculate the branches that it cannot take, for any number of arguments.
 
 SELECT 'first condition is true';
 EXPLAIN SYNTAX run_query_tree_passes = 1
@@ -58,3 +58,14 @@ SETTINGS group_by_use_nulls = 1, allow_correlated_subqueries = 1;
 
 SELECT multiIf(number = 0, 'a', 1, 'b', 'c') AS k, count() FROM numbers(3)
 GROUP BY k WITH ROLLUP ORDER BY k NULLS LAST SETTINGS group_by_use_nulls = 1;
+
+SELECT 'an unreachable branch gives the common type';
+SELECT multiIf(number = 0, 'x', 0, CAST(0, 'Dynamic'), number) AS x, toTypeName(x) FROM numbers(2) ORDER BY number
+SETTINGS use_variant_as_common_type = 0;
+
+SELECT 'an unreachable branch gives the time zone';
+SELECT multiIf(0, toDateTime(0, 'UTC'), number = 0, toDateTime(0, 'Asia/Tokyo'), toDateTime(0, 'Asia/Tokyo')) AS x, toTypeName(x) FROM numbers(1);
+
+SELECT 'short circuit';
+SELECT multiIf(number < 2, if(number = 0, toUInt64(42), intDiv(toUInt64(100), number)), 0, toUInt64(111), if(number > 2, intDiv(toUInt64(100), number), toUInt64(43)))
+FROM numbers(4) ORDER BY number SETTINGS short_circuit_function_evaluation = 'force_enable';

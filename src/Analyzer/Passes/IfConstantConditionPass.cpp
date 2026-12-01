@@ -11,6 +11,8 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
+#include <DataTypes/IDataType.h>
+
 #include <algorithm>
 #include <array>
 #include <ranges>
@@ -56,6 +58,32 @@ QueryTreeNodePtr cloneForComparison(const QueryTreeNodePtr & node)
     return result;
 }
 
+/// The arguments of `if` or `multiIf`.
+QueryTreeNodes * tryGetConditionalArguments(const QueryTreeNodePtr & node)
+{
+    auto * function_node = node->as<FunctionNode>();
+    if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
+        return nullptr;
+
+    auto & arguments = function_node->getArguments().getNodes();
+    return arguments.size() >= 3 && arguments.size() % 2 == 1 ? &arguments : nullptr;
+}
+
+/// Aggregate functions and `arrayJoin` decide the number of rows.
+bool decidesRowCount(const QueryTreeNodePtr & node)
+{
+    return !isQueryOrUnionNode(node) && (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"));
+}
+
+/// What the constant conditions of `if` or `multiIf` decide.
+struct Reachability
+{
+    /// The values of the false conditions, and all the arguments after the value of a true condition.
+    std::vector<size_t> unreachable;
+    /// The value that the function returns, if no condition is left to check.
+    std::optional<size_t> result;
+};
+
 /// The value of the condition, if it is a constant integer.
 std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
 {
@@ -71,30 +99,59 @@ std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
     return {};
 }
 
-/// The arguments of `multiIf` that stay: a false condition drops its branch, and a true condition makes its branch the last one.
-std::vector<size_t> getKeptArguments(const QueryTreeNodes & arguments)
+Reachability getReachability(const QueryTreeNodes & arguments)
 {
-    std::vector<size_t> kept;
-    size_t else_index = arguments.size() - 1;
+    Reachability reachability;
+    bool has_runtime_condition = false;
+    size_t result_index = arguments.size() - 1;
     for (size_t i = 0; i + 1 < arguments.size(); i += 2)
     {
         const auto condition = tryGetConstantCondition(arguments[i]);
         if (!condition)
-            kept.append_range(std::array{i, i + 1});
+            has_runtime_condition = true;
         else if (*condition)
         {
-            else_index = i + 1;
+            result_index = i + 1;
             break;
         }
+        else
+            reachability.unreachable.push_back(i + 1);
     }
-    kept.push_back(else_index);
-    return kept;
+
+    reachability.unreachable.append_range(std::views::iota(result_index + 1, arguments.size()));
+    if (!has_runtime_condition)
+        reachability.result = result_index;
+    return reachability;
 }
 
-/// Aggregate functions and `arrayJoin` decide the number of rows.
-bool decidesRowCount(const QueryTreeNodePtr & node)
+/// A column of default values: it has the type of the argument that it replaces and, like it, it is not a constant.
+QueryTreeNodePtr makePlaceholder(const DataTypePtr & type, const ContextPtr & context)
 {
-    return !isQueryOrUnionNode(node) && (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"));
+    auto default_value = createResolvedFunction(context, "defaultValueOfTypeName", {std::make_shared<ConstantNode>(type->getName())});
+    return createResolvedFunction(context, "materialize", {std::move(default_value)});
+}
+
+/// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
+bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument)
+{
+    if (node->getResultType()->equals(*argument->getResultType()))
+    {
+        node = std::move(argument);
+        return true;
+    }
+
+    /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
+    const auto argument_node_type = argument->getNodeType();
+    const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
+        || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
+    if (!argument_can_be_nullable
+        || !node->as<FunctionNode &>().getFunctionOrThrow()->getResultType()->equals(*argument->getResultType()))
+        return false;
+
+    argument = argument->clone();
+    argument->convertToNullable();
+    node = std::move(argument);
+    return true;
 }
 
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
@@ -121,57 +178,25 @@ public:
         if (!skip_query_folding.empty() && skip_query_folding.back())
             return;
 
-        auto * function_node = node->as<FunctionNode>();
-        if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
+        auto * arguments = tryGetConditionalArguments(node);
+        if (!arguments)
             return;
 
-        const auto & arguments = function_node->getArguments().getNodes();
-        if (arguments.size() < 3 || arguments.size() % 2 == 0)
+        const auto [unreachable, result] = getReachability(*arguments);
+
+        /// An argument that decides the number of rows must stay.
+        if (std::ranges::any_of(unreachable, decidesRowCount, [&](size_t i) -> const auto & { return (*arguments)[i]; }))
             return;
 
-        const auto kept = getKeptArguments(arguments);
-        if (kept.size() == arguments.size())
+        if (result && tryReplaceWithArgument(node, (*arguments)[*result]))
             return;
 
-        /// An argument that decides the number of rows must not be dropped.
-        std::vector<size_t> dropped;
-        std::ranges::set_difference(std::views::iota(0uz, arguments.size()), kept, std::back_inserter(dropped));
-        if (std::ranges::any_of(dropped, decidesRowCount, [&](size_t i) -> const auto & { return arguments[i]; }))
-            return;
-
-        if (kept.size() > 1)
+        /// The function keeps the number, the types and the constness of its arguments, and thus its result type.
+        for (const size_t i : unreachable)
         {
-            const auto select = [&]<typename Range>(const Range & range)
-            {
-                return kept | std::views::transform([&](size_t i) -> const auto & { return range[i]; }) | std::ranges::to<Range>();
-            };
-
-            auto function = FunctionFactory::instance().get("multiIf", getContext())->build(select(function_node->getArgumentColumns()));
-            if (function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
-            {
-                function_node->getArguments().getNodes() = select(arguments);
-                function_node->resolveAsFunction(std::move(function));
-            }
-            return;
-        }
-
-        QueryTreeNodePtr argument_node = arguments[kept.front()];
-
-        if (node->getResultType()->equals(*argument_node->getResultType()))
-        {
-            node = argument_node;
-            return;
-        }
-
-        /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
-        const auto argument_node_type = argument_node->getNodeType();
-        const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
-            || (argument_node_type == QueryTreeNodeType::FUNCTION && argument_node->as<FunctionNode &>().isOrdinaryCall());
-        if (argument_can_be_nullable && function_node->getFunctionOrThrow()->getResultType()->equals(*argument_node->getResultType()))
-        {
-            auto nullable_argument_node = argument_node->clone();
-            nullable_argument_node->convertToNullable();
-            node = std::move(nullable_argument_node);
+            auto & argument = (*arguments)[i];
+            if (!argument->as<ConstantNode>() && !isNotCreatable(argument->getResultType()))
+                argument = makePlaceholder(argument->getResultType(), getContext());
         }
     }
 

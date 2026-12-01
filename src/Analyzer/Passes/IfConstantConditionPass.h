@@ -7,17 +7,17 @@ namespace DB
 
 class QueryNode;
 
-/** Remove the branches that `if` and `multiIf` cannot take because of constant conditions.
-  * Not done when a removed argument contains an aggregate function or `arrayJoin`.
+/** Remove the expressions that `if` and `multiIf` cannot use because of constant conditions.
+  * Not done when such an argument contains an aggregate function or `arrayJoin`.
   *
-  * Example: SELECT if(1, true_value, false_value);
-  * Result: SELECT true_value;
+  * If one argument is reachable and it has the type of the function, the function becomes this argument.
+  * Example: SELECT multiIf(1, a, x, b, c);
+  * Result: SELECT a;
   *
-  * Example: SELECT if(0, true_value, false_value);
-  * Result: SELECT false_value;
-  *
-  * Example: SELECT multiIf(0, a, x, b, 1, c, y, d, e);
-  * Result: SELECT multiIf(x, b, c);
+  * Otherwise each unreachable argument becomes a column of default values of its type.
+  * The function keeps the number and the types of its arguments, and thus its result type.
+  * Example: SELECT multiIf(0, a, x, b, c);
+  * Result: SELECT multiIf(0, materialize(defaultValueOfTypeName('T')), x, b, c), where T is the type of a;
   */
 class IfConstantConditionPass final : public IQueryTreePass
 {
