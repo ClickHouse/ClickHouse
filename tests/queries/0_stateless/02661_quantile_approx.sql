@@ -48,7 +48,7 @@ select quantilesGK('abc', 0.5, 0.75)(number) from numbers(10); -- { serverError 
 select quantilesGK(1.23, 0.5, 0.75)(number) from numbers(10); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 select quantilesGK(-100, 0.5, 0.75)(number) from numbers(10); -- { serverError BAD_ARGUMENTS }
 
--- NaN is skipped, like in the other quantile functions; -0 and 0 do not depend on the order of the input.
+-- NaN is skipped, like in the other quantile functions, and -0 is sorted before 0.
 SELECT quantilesGK(100, 0, 0.25, 0.5, 0.75, 1)(x) FROM (SELECT arrayJoin([5., 4., 3., nan, 2., 1.]) AS x);
 SELECT quantilesGK(100, 0, 0.25, 0.5, 0.75, 1)(toFloat32(x)) FROM (SELECT arrayJoin([5., 4., 3., reinterpretAsFloat64(toUInt64('18444492273895866368')), 2., 1.]) AS x);
 SELECT quantileGK(10000, 0.5)(if(number % 10 = 3, nan, toFloat64(number))) FROM numbers(1000);
@@ -57,4 +57,5 @@ SELECT quantilesGK(100, 0, 0.5, 1)(x) FROM (SELECT arrayJoin([0., -0., -0., 0.])
 SELECT quantilesGK(100, 0, 0.5, 1)(toFloat32(x)) FROM (SELECT arrayJoin([0., -0., -0., 0.]) AS x);
 SELECT count() FROM (SELECT quantileGKState(3)(x) FROM (SELECT arrayJoin([nan, 1., reinterpretAsFloat64(toUInt64('18444492273895866368')), 2., 3.]) AS x) INTERSECT DISTINCT SELECT quantileGKState(3)(x) FROM (SELECT arrayJoin([3., 2., 1., nan]) AS x));
 SELECT count() FROM (SELECT quantileGKState(100, 0.5)(x) FROM (SELECT arrayJoin([-0., 0., 1., 2.]) AS x) INTERSECT DISTINCT SELECT quantileGKState(100, 0.5)(x) FROM (SELECT arrayJoin([0., -0., 1., 2.]) AS x));
+SELECT quantileGK(100, 0.5)(x), quantilesGK(100, 0.1, 0.9)(x), quantileGKOrNull(100, 0.5)(x) FROM (SELECT arrayJoin([nan, reinterpretAsFloat64(toUInt64('18444492273895866368'))]) AS x);
 -- { echoOff }
