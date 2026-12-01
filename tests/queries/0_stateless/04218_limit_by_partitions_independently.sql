@@ -211,7 +211,8 @@ INSERT INTO test_limit_by_partition_column SELECT if(number % 10 < 8, 0, number 
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Limit%' OR explain LIKE '%Resize%';
 SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a ORDER BY a;
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16;
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16;
 SELECT a, b FROM test_limit_by_partition_column LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 128, log_comment = '04218_limit_by_partition_column_reads' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT read_rows < 100000 FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '04218_limit_by_partition_column_reads' AND type = 'QueryFinish';
@@ -220,7 +221,8 @@ SELECT a FROM test_limit_by_partition_column WHERE a = 1 LIMIT 2 BY a SETTINGS a
 -- 3 partitions with 1 stream: the stream holds all of them. Another key: groups within a partition.
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 1) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 1 BY a, b SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 8) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 8) GROUP BY a));
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 8;
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 8;
 DROP TABLE test_limit_by_partition_column;
 
 DROP TABLE IF EXISTS test_limit_by_partition_column_final;
@@ -228,7 +230,8 @@ CREATE TABLE test_limit_by_partition_column_final (a UInt32, b UInt32) ENGINE = 
 SYSTEM STOP MERGES test_limit_by_partition_column_final;
 INSERT INTO test_limit_by_partition_column_final SELECT if(number % 10 < 8, 0, number % 3), number FROM numbers(1e4);
 INSERT INTO test_limit_by_partition_column_final SELECT if(number % 10 < 8, 0, number % 3), number FROM numbers(1e4);
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_final FINAL LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_final FINAL LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column_final FINAL LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16;
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column_final FINAL LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16;
 DROP TABLE test_limit_by_partition_column_final;
 
 DROP TABLE IF EXISTS test_limit_by_partition_column_single;
@@ -236,7 +239,8 @@ CREATE TABLE test_limit_by_partition_column_single (a UInt32, b UInt32) ENGINE =
 SYSTEM STOP MERGES test_limit_by_partition_column_single;
 INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(1e4);
 INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(1e4);
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16;
+SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a) GROUP BY a ORDER BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16;
 DROP TABLE test_limit_by_partition_column_single;
 
 -- A merge can rewrite a partition column in place, so the partition holds several groups.
@@ -246,12 +250,21 @@ INSERT INTO test_limit_by_partition_column_aggregated VALUES (1, 10), (1, 11), (
 INSERT INTO test_limit_by_partition_column_aggregated VALUES (1, 10), (3, 20);
 OPTIMIZE TABLE test_limit_by_partition_column_aggregated FINAL;
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_aggregated LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%';
-SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_aggregated LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4);
+SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_aggregated LIMIT 1 BY a) SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4;
 DROP TABLE test_limit_by_partition_column_aggregated;
 
 DROP TABLE IF EXISTS test_limit_by_partition_column_ttl;
 CREATE TABLE test_limit_by_partition_column_ttl (a UInt64, b UInt64, ts DateTime DEFAULT toDateTime('2020-01-01 00:00:00')) ENGINE = MergeTree PARTITION BY a ORDER BY b TTL ts GROUP BY b SET a = sum(a);
 INSERT INTO test_limit_by_partition_column_ttl (a, b) VALUES (1, 10), (1, 10), (1, 11), (3, 20), (3, 20), (3, 21);
 OPTIMIZE TABLE test_limit_by_partition_column_ttl FINAL;
-SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_ttl LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4);
+SELECT arraySort(groupArray(a)) FROM (SELECT a FROM test_limit_by_partition_column_ttl LIMIT 1 BY a) SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4;
 DROP TABLE test_limit_by_partition_column_ttl;
+
+-- The part minmax index skips a NULL nested in a tuple, so a key that can hold NULL keeps its keys.
+DROP TABLE IF EXISTS test_limit_by_partition_column_nullable;
+CREATE TABLE test_limit_by_partition_column_nullable (a Tuple(Nullable(UInt64)), b UInt64, ts DateTime DEFAULT toDateTime('2020-01-01 00:00:00')) ENGINE = MergeTree PARTITION BY a ORDER BY b TTL ts GROUP BY b SET a = tuple(if(count() > 1, NULL, any(tupleElement(a, 1)))) SETTINGS allow_nullable_key = 1;
+INSERT INTO test_limit_by_partition_column_nullable (a, b) VALUES ((1), 10), ((1), 10), ((1), 11), ((1), 12), ((3), 20), ((3), 21);
+OPTIMIZE TABLE test_limit_by_partition_column_nullable FINAL;
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_nullable LIMIT 1 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%One group per stream%' OR explain LIKE '%Skip stream merging%';
+SELECT arraySort(groupArray(toString(a))) FROM (SELECT a FROM test_limit_by_partition_column_nullable LIMIT 1 BY a) SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4;
+DROP TABLE test_limit_by_partition_column_nullable;

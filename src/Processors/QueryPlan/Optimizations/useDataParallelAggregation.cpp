@@ -74,7 +74,8 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
 }
 
 /// Every key is a column the partition key takes as is, and every row read holds its part's partition value there.
-/// A merge can rewrite such a column in place (`SimpleAggregateFunction`, `TTL GROUP BY`), but the part minmax index follows the rows.
+/// A merge can rewrite such a column in place (`SimpleAggregateFunction`, `TTL GROUP BY`), but the part minmax index follows
+/// the rows. It skips a NULL nested in a tuple, so keys that can hold NULL are excluded.
 bool partitionsHoldOneGroup(const ActionsDAG & dag, const Names & keys, const ReadFromMergeTree & reading)
 {
     if (reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()))
@@ -93,7 +94,7 @@ bool partitionsHoldOneGroup(const ActionsDAG & dag, const Names & keys, const Re
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children.front();
 
-        if (node->type != ActionsDAG::ActionType::INPUT)
+        if (node->type != ActionsDAG::ActionType::INPUT || hasTypeThatCanContainNulls(node->result_type))
             return false;
 
         const auto value_it = std::ranges::find(partition_key.column_names, node->result_name);
