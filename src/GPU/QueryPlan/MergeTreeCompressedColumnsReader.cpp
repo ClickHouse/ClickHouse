@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace DB
 {
@@ -248,8 +249,22 @@ size_t MergeTreeCompressedColumnsReader::streamBytesOf(
     return part.checksums.files.at(*stream_name + ".bin").uncompressed_size;
 }
 
-std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumnsReader::readNext()
+std::optional<size_t> MergeTreeCompressedColumnsReader::nextRange()
 {
+    if (std::exchange(started_ahead, false))
+        return range_rows;
+    if (range_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A range of part {} read on the GPU is started before the last one ends", part.name);
+    if (!startNextRange())
+        return {};
+    return range_rows;
+}
+
+std::optional<MergeTreeCompressedColumnsReader::ColumnBlock> MergeTreeCompressedColumnsReader::readBlock()
+{
+    if (!range_rows || started_ahead)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A block of part {} read on the GPU outside of a range", part.name);
+
     /// The stream read last gets its next piece in the background while the others are read and the caller stages the
     /// block, so that a reader has a request in flight for each of its streams rather than one at a time.
     if (to_prefetch)
@@ -258,21 +273,8 @@ std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumn
         to_prefetch.reset();
     }
 
-    while (true)
+    while (const auto behind = streamBehind())
     {
-        if (!range_rows && !startNextRange())
-            return {};
-
-        const auto behind = streamBehind();
-        if (!behind)
-        {
-            checkRowsRead(*range_rows);
-            const size_t rows = *range_rows;
-            rows_read += rows;
-            range_rows.reset();
-            return RangeEnd{.rows = rows};
-        }
-
         ColumnStream & stream = *streams[*behind];
         auto block = stream.readBlock();
         if (!block)
@@ -283,16 +285,19 @@ std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumn
         }
         if (prefetches)
             to_prefetch = *behind;
-        return std::move(*block);
+        return block;
     }
+
+    checkRowsRead(*range_rows);
+    range_rows.reset();
+    return {};
 }
 
 void MergeTreeCompressedColumnsReader::prefetchStart()
 {
-    if (!prefetches)
+    if (!prefetches || range_rows || !startNextRange())
         return;
-    if (!range_rows && !startNextRange())
-        return;
+    started_ahead = true;
     for (const auto & stream : streams)
         stream->prefetch();
 }
