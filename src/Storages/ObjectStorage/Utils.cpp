@@ -267,7 +267,7 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
     return key_value_args;
 }
 
-ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix)
+ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix, bool hide_keys_in_errors)
 {
     if (args.size() > 3 + with_structure)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -301,7 +301,7 @@ ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr con
         key_value_asts = ASTs(first_key_value_arg_it, args.end());
     }
 
-    auto key_value_args = parseKeyValueArguments(key_value_asts, context);
+    auto key_value_args = parseKeyValueArguments(key_value_asts, context, hide_keys_in_errors);
 
     ParseFromDiskResult result;
     if (auto path_value = getFromPositionOrKeyValue<String>("path", args, engine_args_to_idx, key_value_args);

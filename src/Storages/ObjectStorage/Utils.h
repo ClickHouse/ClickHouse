@@ -101,7 +101,8 @@ struct ParseFromDiskResult
     std::optional<String> compression_method;
 };
 
-ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix);
+/// `hide_keys_in_errors`: as in `parseKeyValueArguments`.
+ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr context, const fs::path & prefix, bool hide_keys_in_errors = false);
 
 void expandPaimonKeeperMacrosIfNeeded(
     const StorageFactory::Arguments & args,

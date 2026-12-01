@@ -73,3 +73,11 @@ CREATE DATABASE d_s3 ENGINE = S3(\'[HIDDEN]\', \'[HIDDEN]\')	1	1
 CREATE DATABASE d_s3 ENGINE = S3(\'[HIDDEN]\', \'[HIDDEN]\')	1	1
 SELECT * FROM s3(\'http://127.0.0.1:1/bucket/data.csv\', \'CSV\', \'x Int32\', \'[HIDDEN]\', \'[HIDDEN]\')	1	1
 CREATE TABLE t_s3_dup (`x` Int32) ENGINE = S3(\'http://127.0.0.1:1/bucket/data.csv\', \'CSV\', \'[HIDDEN]\', \'[HIDDEN]\')	1	1
+SELECT * FROM icebergS3(\'05616_data/\', \'[HIDDEN]\', \'[HIDDEN]\', SETTINGS \'[HIDDEN]\')	1	1
+CREATE TABLE t_disk_dup (`x` Int32) ENGINE = IcebergS3(\'05616_data/\', \'[HIDDEN]\', \'[HIDDEN]\') SETTINGS disk = \'s3_disk\'	1	1
+SELECT * FROM mysql(nc_mysql, \'[HIDDEN]\')	1	1
+SELECT * FROM mysql(nc_mysql, \'[HIDDEN]\')	1	1
+SELECT * FROM mysql(nc_mysql, \'[HIDDEN]\')	1	1
+SELECT * FROM s3(nc_s3, filename = \'data.csv\', format = \'CSV\', \'[HIDDEN]\')	1	1
+CREATE DATABASE d_remote ENGINE = Remote(\'[HIDDEN]\', \'[HIDDEN]\')	1	1
+CREATE TABLE t_mysql (`x` Int32) ENGINE = MySQL(\'[HIDDEN]\', \'[HIDDEN]\')	1	1

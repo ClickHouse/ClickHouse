@@ -407,7 +407,7 @@ void S3StorageParsedArguments::fromDisk(const DiskPtr & disk, ASTs & args, Conte
     s3_settings = std::make_unique<S3Settings>();
     *s3_settings = s3_object_storage.getS3Settings();
 
-    ParseFromDiskResult parsing_result = parseFromDisk(args, with_structure, context, disk->getPath());
+    ParseFromDiskResult parsing_result = parseFromDisk(args, with_structure, context, disk->getPath(), /* hide_keys_in_errors= */ true);
     {
         String path = s3_object_storage.getURI().uri_str;
         fs::path root = path;

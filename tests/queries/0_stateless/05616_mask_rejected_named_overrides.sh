@@ -138,6 +138,14 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE DATABASE d_s3 ENGINE = S3(${NC_S3}, password_${SECRET} = 'x'); -- { serverError BAD_ARGUMENTS }
     SELECT * FROM s3('http://127.0.0.1:1/bucket/data.csv', 'CSV', 'x Int32', ${SECRET} = 'x', ${SECRET} = 'y'); -- { serverError BAD_ARGUMENTS }
     CREATE TABLE t_s3_dup (x Int32) ENGINE = S3('http://127.0.0.1:1/bucket/data.csv', 'CSV', '${SECRET}' = 'x', '${SECRET}' = 'y'); -- { serverError BAD_ARGUMENTS }
+    SELECT * FROM icebergS3('05616_data/', ${SECRET} = 'x', ${SECRET} = 'y', SETTINGS disk = 's3_disk'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE t_disk_dup (x Int32) ENGINE = IcebergS3('05616_data/', '${SECRET}' = 'x', '${SECRET}' = 'y') SETTINGS disk = 's3_disk'; -- { serverError BAD_ARGUMENTS }
+    SELECT * FROM mysql(${NC_MYSQL}, \`password[${SECRET}]\` = 'x'); -- { serverError BAD_ARGUMENTS }
+    SELECT * FROM mysql(${NC_MYSQL}, \`password[@${SECRET}=1]\` = 'x'); -- { serverError BAD_ARGUMENTS }
+    SELECT * FROM mysql(${NC_MYSQL}, \`password[99999999999999999999]\` = 'x'); -- { serverError BAD_ARGUMENTS }
+    SELECT * FROM s3(${NC_S3}, filename = 'data.csv', format = 'CSV', \`url[${SECRET}]\` = 'x'); -- { serverError BAD_ARGUMENTS }
+    CREATE DATABASE d_remote ENGINE = Remote(${NC_MYSQL}, 'key[${SECRET}]' = 'x'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE t_mysql (x Int32) ENGINE = MySQL(${NC_MYSQL}, 'password[${SECRET}]' = 'x'); -- { serverError BAD_ARGUMENTS }
 "
 
 $CLICKHOUSE_CLIENT -m -q "
