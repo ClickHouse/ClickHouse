@@ -5,7 +5,6 @@
 #include <Disks/IO/AsynchronousBoundedReadBuffer.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
-#include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Poco/TemporaryFile.h>
 #include <array>
@@ -45,7 +44,7 @@ private:
     size_t counter = 0;
 };
 
-static String getAlphabetWithDigits()
+String getAlphabetWithDigits()
 {
     String contents;
     for (char c = 'a'; c <= 'z'; ++c)
@@ -63,10 +62,7 @@ TEST_F(AsynchronousBoundedReadBufferTest, setReadUntilPosition)
 
     for (bool with_prefetch : {false, true})
     {
-        AsynchronousBoundedReadBuffer read_buffer(
-            createReadBufferFromFileBase(file_path, ReadSettings{}), remote_fs_reader,
-            DBMS_DEFAULT_BUFFER_SIZE, /* min_bytes_for_seek */ 0,
-            Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
+        AsynchronousBoundedReadBuffer read_buffer(createReadBufferFromFileBase(file_path, {}), remote_fs_reader, {}, DBMS_DEFAULT_BUFFER_SIZE, 0);
         read_buffer.setReadUntilPosition(20);
 
         auto try_read = [&](size_t count)
@@ -119,9 +115,8 @@ TEST_F(AsynchronousBoundedReadBufferTest, concurrentReadBigAtWithPrefetch)
     for (size_t iteration = 0; iteration < num_iterations; ++iteration)
     {
         AsynchronousBoundedReadBuffer read_buffer(
-            createReadBufferFromFileBase(file_path, ReadSettings{}), remote_fs_reader,
-            buffer_size, /* min_bytes_for_seek */ 0,
-            Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
+            createReadBufferFromFileBase(file_path, ReadSettings{}), remote_fs_reader, ReadSettings{},
+            buffer_size, /* min_bytes_for_seek */ 0);
 
         read_buffer.prefetch(Priority{0});
 
@@ -191,9 +186,8 @@ TEST_F(AsynchronousBoundedReadBufferTest, readBigAtFromRetainedPrefetch)
     constexpr size_t buffer_size = 16384;
 
     AsynchronousBoundedReadBuffer read_buffer(
-        createReadBufferFromFileBase(file_path, ReadSettings{}), remote_fs_reader,
-        buffer_size, /* min_bytes_for_seek */ 0,
-        Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
+        createReadBufferFromFileBase(file_path, ReadSettings{}), remote_fs_reader, ReadSettings{},
+        buffer_size, /* min_bytes_for_seek */ 0);
 
     read_buffer.prefetch(Priority{0});
 

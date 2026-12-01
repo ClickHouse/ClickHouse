@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -19,6 +20,20 @@ class ReadBuffer;
  */
 struct ObjectStorageQueueTableMetadata
 {
+    /// Where the queue reads files from, without credentials. Tables with the same `keeper_path` must have the same
+    /// source, because processed files are tracked only by their path.
+    struct Source
+    {
+        String type;
+        String endpoint;
+        String bucket;
+        String path_pattern;
+        bool from_named_collection = false;
+
+        [[nodiscard]] bool empty() const { return endpoint.empty(); }
+        [[nodiscard]] String getHash() const;
+    };
+
     /// Non-changeable settings.
     const String format_name;
     const String columns;
@@ -38,11 +53,13 @@ struct ObjectStorageQueueTableMetadata
     std::atomic<UInt64> buckets;
 
     bool processing_threads_num_changed = false;
+    String source_hash;
 
     ObjectStorageQueueTableMetadata(
         const ObjectStorageQueueSettings & engine_settings,
         const ColumnsDescription & columns_,
-        const std::string & format_);
+        const std::string & format_,
+        const Source & source);
 
     ObjectStorageQueueTableMetadata(const ObjectStorageQueueTableMetadata & other)
         : format_name(other.format_name)
@@ -60,16 +77,22 @@ struct ObjectStorageQueueTableMetadata
         , tracked_files_limit(other.tracked_files_limit.load())
         , tracked_files_ttl_sec(other.tracked_files_ttl_sec.load())
         , buckets(other.buckets.load())
+        , source_hash(other.source_hash)
     {
     }
 
-    void syncChangeableSettings(const ObjectStorageQueueTableMetadata & other)
+    void syncChangeableSettings(const ObjectStorageQueueTableMetadata & other, const NameSet & names)
     {
-        after_processing = other.after_processing.load();
-        loading_retries = other.loading_retries.load();
-        processing_threads_num = other.processing_threads_num.load();
-        tracked_files_limit = other.tracked_files_limit.load();
-        tracked_files_ttl_sec = other.tracked_files_ttl_sec.load();
+        if (names.contains("after_processing"))
+            after_processing = other.after_processing.load();
+        if (names.contains("loading_retries"))
+            loading_retries = other.loading_retries.load();
+        if (names.contains("processing_threads_num"))
+            processing_threads_num = other.processing_threads_num.load();
+        if (names.contains("tracked_files_limit"))
+            tracked_files_limit = other.tracked_files_limit.load();
+        if (names.contains("tracked_file_ttl_sec"))
+            tracked_files_ttl_sec = other.tracked_files_ttl_sec.load();
     }
 
     explicit ObjectStorageQueueTableMetadata(const Poco::JSON::Object::Ptr & json);
@@ -89,7 +112,6 @@ struct ObjectStorageQueueTableMetadata
 
     void checkEquals(const ObjectStorageQueueTableMetadata & from_zk) const;
 
-    /// Whether a queue setting contributes to metadata stored in Keeper.
     static bool isStoredInKeeper(const std::string & name)
     {
         static const std::unordered_set<std::string_view> settings_names
@@ -103,7 +125,6 @@ struct ObjectStorageQueueTableMetadata
             "partitioning_mode",
             "partition_regex",
             "partition_component",
-            "use_hive_partitioning",
             "after_processing",
             "loading_retries",
             "processing_threads_num",

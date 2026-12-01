@@ -53,6 +53,10 @@ struct WindowFunctionWorkspace
     // Will not be initialized for a pure window function.
     mutable AlignedBuffer aggregate_function_state;
 
+    /// False after the state is destroyed until it is created again, so a throwing `create` does not lead to a second
+    /// `destroy`.
+    bool aggregate_function_state_created = false;
+
     // Argument columns. Be careful, this is a per-block cache.
     VectorWithMemoryTracking<const IColumn *> argument_columns;
     UInt64 cached_block_number = std::numeric_limits<UInt64>::max();
@@ -80,7 +84,7 @@ struct WindowFunction : public IAggregateFunctionHelper<WindowFunction>, public 
 
     String getName() const override { return name; }
     void add(AggregateDataPtr __restrict, const IColumn **, size_t, Arena *) const override { fail(); }
-    void mergeImpl(AggregateDataPtr __restrict, ConstAggregateDataPtr, Arena *) const override { fail(); }
+    void merge(AggregateDataPtr __restrict, ConstAggregateDataPtr, Arena *) const override { fail(); }
     void serialize(ConstAggregateDataPtr __restrict, WriteBuffer &, std::optional<size_t>) const override { fail(); }
     void deserialize(AggregateDataPtr __restrict, ReadBuffer &, std::optional<size_t>, Arena *) const override { fail(); }
     void insertResultInto(AggregateDataPtr __restrict, IColumn &, Arena *) const override { fail(); }

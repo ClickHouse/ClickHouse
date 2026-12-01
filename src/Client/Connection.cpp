@@ -10,12 +10,12 @@
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <IO/TimeoutSetter.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <Client/ClientApplicationBase.h>
 #include <Client/Connection.h>
 #include <Client/ConnectionParameters.h>
-#include <Client/sanitizeUntrustedServerString.h>
 #include <Common/logger_useful.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/Exception.h>
@@ -44,7 +44,6 @@
 #include <Core/Types.h>
 #include "config.h"
 
-#include <base/scope_guard.h>
 #include <fmt/ranges.h>
 
 #if USE_SSL
@@ -76,11 +75,11 @@ namespace Setting
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
-    extern const char unexpected_packet_in_table_status_response[];
 }
 
 namespace ErrorCodes
 {
+    extern const int AUTHENTICATION_FAILED;
     extern const int NETWORK_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
@@ -89,7 +88,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int EMPTY_DATA_PASSED;
     extern const int LOGICAL_ERROR;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 Connection::~Connection()
@@ -579,23 +577,16 @@ void Connection::receiveHello()
     readVarUInt(packet_type, *in);
     if (packet_type == Protocol::Server::Hello)
     {
-        readStringBinary(server_name, *in, DBMS_MAX_HELLO_STRING_SIZE);
-        sanitizeUntrustedServerString(server_name);
+        readStringBinary(server_name, *in);
         readVarUInt(server_version_major, *in);
         readVarUInt(server_version_minor, *in);
         readVarUInt(server_revision, *in);
         if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
             readVarUInt(server_parallel_replicas_protocol_version, *in);
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_TIMEZONE)
-        {
-            readStringBinary(server_timezone, *in, DBMS_MAX_HELLO_STRING_SIZE);
-            sanitizeUntrustedServerString(server_timezone);
-        }
+            readStringBinary(server_timezone, *in);
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_DISPLAY_NAME)
-        {
-            readStringBinary(server_display_name, *in, DBMS_MAX_HELLO_STRING_SIZE);
-            sanitizeUntrustedServerString(server_display_name);
-        }
+            readStringBinary(server_display_name, *in);
         if (server_revision >= DBMS_MIN_REVISION_WITH_VERSION_PATCH)
             readVarUInt(server_version_patch, *in);
         else
@@ -603,33 +594,22 @@ void Connection::receiveHello()
 
         if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
         {
-            /// These are tiny protocol tokens ("chunked" / "notchunked") compared in
-            /// `is_chunked`; cap them so a hostile server cannot force a large allocation.
-            readStringBinary(proto_send_chunked_srv, *in, DBMS_MAX_HELLO_STRING_SIZE);
-            readStringBinary(proto_recv_chunked_srv, *in, DBMS_MAX_HELLO_STRING_SIZE);
+            readStringBinary(proto_send_chunked_srv, *in);
+            readStringBinary(proto_recv_chunked_srv, *in);
         }
 
         if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_PASSWORD_COMPLEXITY_RULES)
         {
-            UInt64 rules_size = 0;
+            UInt64 rules_size;
             readVarUInt(rules_size, *in);
-            /// `rules_size` is server-controlled and feeds a `reserve`; reject absurd
-            /// values so a hostile server cannot force a huge allocation. The server
-            /// enforces the same cap at construction time (see TCPHandler::sendHello).
-            if (rules_size > DBMS_MAX_PASSWORD_COMPLEXITY_RULES)
-                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
-                    "Server declared {} password-complexity rules, maximum allowed is {}",
-                    rules_size, DBMS_MAX_PASSWORD_COMPLEXITY_RULES);
             password_complexity_rules.reserve(rules_size);
 
             for (size_t i = 0; i < rules_size; ++i)
             {
                 String original_pattern;
                 String exception_message;
-                readStringBinary(original_pattern, *in, DBMS_MAX_HELLO_STRING_SIZE);
-                readStringBinary(exception_message, *in, DBMS_MAX_HELLO_STRING_SIZE);
-                sanitizeUntrustedServerString(original_pattern);
-                sanitizeUntrustedServerString(exception_message);
+                readStringBinary(original_pattern, *in);
+                readStringBinary(exception_message, *in);
                 password_complexity_rules.push_back({std::move(original_pattern), std::move(exception_message)});
             }
         }
@@ -637,7 +617,7 @@ void Connection::receiveHello()
         {
             chassert(!nonce.has_value());
 
-            UInt64 read_nonce = 0;
+            UInt64 read_nonce;
             readIntBinary(read_nonce, *in);
             nonce.emplace(read_nonce);
         }
@@ -645,7 +625,8 @@ void Connection::receiveHello()
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
         {
             Settings settings;
-            settings.read(*in, SettingsWriteFormat::STRINGS_WITH_FLAGS);
+            /// A server of another version may send values that this version rejects.
+            settings.read(*in, SettingsWriteFormat::STRINGS_WITH_FLAGS, /* skip_invalid_values= */ true);
             settings_from_server = settings.changes();
         }
 
@@ -742,38 +723,14 @@ const String & Connection::getServerDisplayName(const ConnectionTimeouts & timeo
 
 void Connection::forceConnected(const ConnectionTimeouts & timeouts)
 {
-    /// Ensure the connection is established, but do not ping an already-established one.
-    /// Pinging a pooled connection before every use adds a Ping-Pong round trip that doubles the
-    /// latency of small queries.
     if (!isConnected())
     {
         connect(timeouts);
-        return;
     }
-
-    /// A pooled connection must be idle: nothing must be pending to read on it. Anything readable
-    /// means the connection cannot serve the next request - the server has closed it while it was
-    /// idle in the pool (EOF), the socket is in an error state, or the connection is out of sync
-    /// with the protocol (leftovers of a previous request). This check is a single non-blocking
-    /// system call: unlike the ping it does not add a round trip, and unlike the ping it cannot
-    /// detect a server that went away without closing the connection - such a failure is detected
-    /// when the connection is first used (see ConnectionEstablisher::run, which reconnects and
-    /// retries once). The `Ping` protocol command remains available as a convenience
-    /// (see Connection::ping / checkConnected).
-    bool is_stale = true;
-    try
-    {
-        is_stale = hasReadPendingData() || in->poll(0);
-    }
-    catch (const Poco::Exception & e)
-    {
-        LOG_TRACE(log_wrapper.get(), "Cannot check the pooled connection: {}", e.displayText());
-    }
-
-    if (is_stale)
+    else if (!ping(timeouts))
     {
         ProfileEvents::increment(ProfileEvents::DistributedConnectionReconnectCount);
-        LOG_TRACE(log_wrapper.get(), "Connection was closed by the server or is out of sync, will reconnect.");
+        LOG_TRACE(log_wrapper.get(), "Connection was closed, will reconnect.");
         connect(timeouts);
     }
 }
@@ -845,41 +802,9 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
         throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Injected timeout exceeded while reading from socket ({}:{})", host, port);
     });
 
-    /// Simulate a connection that was returned to the pool out of sync by a previous query, so that
-    /// reading the table status here sees a stale packet instead of the expected response.
-    fiu_do_on(FailPoints::unexpected_packet_in_table_status_response, {
-        throw NetException(
-            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
-            "Injected unexpected packet while reading table status from {}:{}", host, port);
-    });
-
     TimeoutSetter timeout_setter(*socket, timeouts.sync_request_timeout, true);
 
     writeVarUInt(Protocol::Client::TablesStatusRequest, *out);
-
-    /// Interserver secret: prove cluster-secret knowledge for this request, since
-    /// `TablesStatusRequest` is sent before any query is authenticated. Mirrors the
-    /// per-query hash; reuses the `salt`/`nonce` already exchanged during the Hello.
-    if (server_revision >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_TABLES_STATUS && !cluster_secret.empty())
-    {
-#if USE_SSL
-        std::string data(salt);
-        if (nonce.has_value())
-            data += std::to_string(nonce.value());
-        data += cluster_secret;
-        data += "TablesStatusRequest";
-        /// Bind the hash to the request body so a relayed hash cannot be reused for a
-        /// different set of tables (mirrors how the per-query secret hash covers the query).
-        data += request.getAuthDigest();
-
-        std::string hash = encodeSHA256(data);
-        writeStringBinary(hash, *out);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
-#endif
-    }
-
     request.write(*out, server_revision);
     out->finishChunk();
     out->next();
@@ -990,6 +915,20 @@ void Connection::sendQuery(
             disconnect();
     });
 
+    /// Over the cluster secret a shard authenticates as `initial_user` without a password, so forward
+    /// only an `initial_user` equal to the authenticated `current_user`. Skip the check when
+    /// `current_user` is empty -- server-internal paths (async `Distributed` insert, buffer flush) have none.
+    if (!cluster_secret.empty() && client_info && !client_info->current_user.empty()
+        && client_info->initial_user != client_info->current_user)
+    {
+        /// A mismatch means a forged SECONDARY_QUERY impersonating another user -- including an empty
+        /// initial_user, which the shard would otherwise run with full access -- so refuse it.
+        throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+            "Refusing to forward a query over the cluster secret: its initial_user '{}' differs "
+            "from the authenticated user '{}'.",
+            client_info->initial_user, client_info->current_user);
+    }
+
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);
 
@@ -1066,15 +1005,6 @@ void Connection::sendQuery(
             // Also for backwards compatibility
             if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_EXTERNALLY_GRANTED_ROLES)
                 data += external_roles_str;
-            /// Cover current roles in the auth hash too, matching the receiver.
-            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && client_info->current_roles.has_value())
-            {
-                String current_roles_str;
-                WriteBufferFromString buffer(current_roles_str);
-                writeVectorBinary(*client_info->current_roles, buffer);
-                buffer.finalize();
-                data += current_roles_str;
-            }
             /// TODO: add source/target host/ip-address
 
             std::string hash = encodeSHA256(data);
@@ -1094,7 +1024,12 @@ void Connection::sendQuery(
     writeStringBinary(query, *out);
 
     if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
-        writeQueryParameters(query_parameters, *out);
+    {
+        Settings params;
+        for (const auto & [name, value] : query_parameters)
+            params.set(name, value);
+        params.write(*out, SettingsWriteFormat::STRINGS_WITH_FLAGS);
+    }
 
     maybe_compressed_in.reset();
     if (maybe_compressed_out && maybe_compressed_out != out)
@@ -1178,6 +1113,15 @@ void Connection::sendData(const Block & block, const String & name, bool scalar)
         throttler->throttle(out->count() - prev_bytes);
 }
 
+void Connection::sendIgnoredPartUUIDs(const std::vector<UUID> & uuids)
+{
+    writeVarUInt(Protocol::Client::IgnoredPartUUIDs, *out);
+    writeVectorBinary(uuids, *out);
+    out->finishChunk();
+    out->next();
+}
+
+
 void Connection::sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse & response)
 {
     writeVarUInt(Protocol::Client::ReadTaskResponse, *out);
@@ -1190,19 +1134,7 @@ void Connection::sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTa
 void Connection::sendMergeTreeReadTaskResponse(const ParallelReadResponse & response)
 {
     writeVarUInt(Protocol::Client::MergeTreeReadTaskResponse, *out);
-    response.serialize(*out, server_parallel_replicas_protocol_version, server_revision);
-    out->finishChunk();
-    out->next();
-}
-
-void Connection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response)
-{
-    /// Skip if the remote replica doesn't speak the new protocol.
-    if (server_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANNOUNCEMENT_RESPONSE)
-        return;
-
-    writeVarUInt(Protocol::Client::MergeTreeAllRangesAnnouncementResponse, *out);
-    response.serialize(*out, server_parallel_replicas_protocol_version, server_revision);
+    response.serialize(*out, server_parallel_replicas_protocol_version);
     out->finishChunk();
     out->next();
 }
@@ -1259,7 +1191,7 @@ void Connection::sendScalarsData(Scalars & data)
 
     if (compression == Protocol::Compression::Enable)
         LOG_DEBUG(log_wrapper.get(),
-            "Sent data for {} scalars, total {} rows in {:.3f} sec., {} rows/sec., {} ({}/sec.), compressed {:.3f} times to {} ({}/sec.)",
+            "Sent data for {} scalars, total {} rows in {} sec., {} rows/sec., {} ({}/sec.), compressed {} times to {} ({}/sec.)",
             data.size(), rows, elapsed,
             static_cast<size_t>(static_cast<double>(rows) / watch.elapsedSeconds()),
             ReadableSize(maybe_compressed_out_bytes),
@@ -1269,7 +1201,7 @@ void Connection::sendScalarsData(Scalars & data)
             ReadableSize(static_cast<double>(out_bytes) / watch.elapsedSeconds()));
     else
         LOG_DEBUG(log_wrapper.get(),
-            "Sent data for {} scalars, total {} rows in {:.3f} sec., {} rows/sec., {} ({}/sec.), no compression.",
+            "Sent data for {} scalars, total {} rows in {} sec., {} rows/sec., {} ({}/sec.), no compression.",
             data.size(), rows, elapsed,
             static_cast<size_t>(static_cast<double>(rows) / watch.elapsedSeconds()),
             ReadableSize(maybe_compressed_out_bytes),
@@ -1305,7 +1237,7 @@ protected:
         num_rows += chunk.getNumRows();
 
         auto block = getPort().getHeader().cloneWithColumns(chunk.detachColumns());
-        connection.sendData(block, table_data.table_name, /*scalar=*/ false);
+        connection.sendData(block, table_data.table_name, false);
     }
 
 private:
@@ -1370,7 +1302,7 @@ void Connection::sendExternalTablesData(ExternalTablesData & data)
 
     if (compression == Protocol::Compression::Enable)
         LOG_DEBUG(log_wrapper.get(),
-            "Sent data for {} external tables, total {} rows in {:.3f} sec., {} rows/sec., {} ({}/sec.), compressed {:.3f} times to {} ({}/sec.)",
+            "Sent data for {} external tables, total {} rows in {} sec., {} rows/sec., {} ({}/sec.), compressed {} times to {} ({}/sec.)",
             data.size(), rows, elapsed,
             static_cast<size_t>(static_cast<double>(rows) / watch.elapsedSeconds()),
             ReadableSize(maybe_compressed_out_bytes),
@@ -1380,7 +1312,7 @@ void Connection::sendExternalTablesData(ExternalTablesData & data)
             ReadableSize(static_cast<double>(out_bytes) / watch.elapsedSeconds()));
     else
         LOG_DEBUG(log_wrapper.get(),
-            "Sent data for {} external tables, total {} rows in {:.3f} sec., {} rows/sec., {} ({}/sec.), no compression.",
+            "Sent data for {} external tables, total {} rows in {} sec., {} rows/sec., {} ({}/sec.), no compression.",
             data.size(), rows, elapsed,
             static_cast<size_t>(static_cast<double>(rows) / watch.elapsedSeconds()),
             ReadableSize(maybe_compressed_out_bytes),
@@ -1415,7 +1347,7 @@ std::optional<UInt64> Connection::checkPacket(size_t timeout_microseconds)
 
     if (hasReadPendingData() || poll(timeout_microseconds))
     {
-        UInt64 packet_type = 0;
+        UInt64 packet_type;
         readVarUInt(packet_type, *in);
 
         last_input_packet_type.emplace(packet_type);
@@ -1498,17 +1430,9 @@ Packet Connection::receivePacket()
                 return res;
 
             case Protocol::Server::PartUUIDs:
-            {
-                // allow_experimental_query_deduplication is no longer supported, but an old server
-                // may still send this packet. Skip the obsolete, peer-controlled payload without
-                // materializing it (do not resize a vector to a peer-chosen size).
-                UInt64 num_part_uuids = 0;
-                readVarUInt(num_part_uuids, *in);
-                if (num_part_uuids > DEFAULT_MAX_STRING_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size (maximum: {})", DEFAULT_MAX_STRING_SIZE);
-                in->ignore(num_part_uuids * sizeof(UUID));
+                readVectorBinary(res.part_uuids, *in);
                 return res;
-            }
+
             case Protocol::Server::ReadTaskRequest:
                 return res;
 
@@ -1525,10 +1449,7 @@ Packet Connection::receivePacket()
                 return res;
 
             case Protocol::Server::TimezoneUpdate:
-                /// Same cap + control-char sanitization as the handshake read; the field
-                /// reaches the client's terminal via the time-zone warning path.
-                readStringBinary(server_timezone, *in, DBMS_MAX_HELLO_STRING_SIZE);
-                sanitizeUntrustedServerString(server_timezone);
+                readStringBinary(server_timezone, *in);
                 res.server_timezone = server_timezone;
                 return res;
 
@@ -1620,7 +1541,9 @@ void Connection::initBlockInput()
     if (!block_in)
     {
         initMaybeCompressedInput();
-        block_in = std::make_unique<NativeReader>(*maybe_compressed_in, server_revision, format_settings);
+        /// The server may send marshalled result blocks; their consumers convert them back.
+        block_in = std::make_unique<NativeReader>(
+            *maybe_compressed_in, server_revision, format_settings, ISerialization::KindSet::all());
     }
 }
 
@@ -1721,19 +1644,12 @@ ProfileInfo Connection::receiveProfileInfo() const
 
 ParallelReadRequest Connection::receiveParallelReadRequest() const
 {
-    auto request = ParallelReadRequest::deserialize(*in, server_parallel_replicas_protocol_version);
-    /// `server_*` here is the FOLLOWER as seen from the initiator (we are the client of that
-    /// connection). Stash it on the request so the coordinator can recognise old followers and
-    /// degrade gracefully (instead of throwing on an unknown stream).
-    request.replica_protocol_version = server_parallel_replicas_protocol_version;
-    return request;
+    return ParallelReadRequest::deserialize(*in, server_parallel_replicas_protocol_version);
 }
 
 InitialAllRangesAnnouncement Connection::receiveInitialParallelReadAnnouncement() const
 {
-    auto announcement = InitialAllRangesAnnouncement::deserialize(*in, server_parallel_replicas_protocol_version);
-    announcement.replica_protocol_version = server_parallel_replicas_protocol_version;
-    return announcement;
+    return InitialAllRangesAnnouncement::deserialize(*in, server_parallel_replicas_protocol_version);
 }
 
 
@@ -1748,7 +1664,7 @@ void Connection::throwUnexpectedPacket(UInt64 packet_type, const char * expected
 
     throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
             "Unexpected packet from server {} (expected {}, got {})",
-                       getDescription(), expected, Protocol::Server::toString(packet_type));
+                       getDescription(), expected, String(Protocol::Server::toString(packet_type)));
 }
 
 ServerConnectionPtr Connection::createConnection(const ConnectionParameters & parameters, ContextPtr)

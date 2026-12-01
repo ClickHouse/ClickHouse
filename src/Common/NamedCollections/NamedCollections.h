@@ -36,6 +36,11 @@ public:
 
     bool has(const Key & key) const;
 
+    const std::string & getName() const
+    {
+        return collection_name;
+    }
+
     bool hasAny(const std::initializer_list<Key> & keys) const;
 
     template <typename T> T get(const Key & key) const;
@@ -56,11 +61,6 @@ public:
 
     bool isOverridable(const Key & key, bool default_value) const;
 
-    /// Record that `key` was overridden by a user query argument (e.g. `s3(collection, key = ...)`) rather
-    /// than coming from the stored collection, so callers can keep operator and user values distinct.
-    void markQueryOverridden(const Key & key);
-    bool isQueryOverridden(const Key & key) const;
-
     template <bool locked = false> void remove(const Key & key);
 
     /// Creates a mutable full copy, keeping the source of the original.
@@ -79,9 +79,6 @@ public:
 
     bool isMutable() const { return is_mutable; }
 
-    /// Where the collection was defined. A duplicate (see `duplicate`) keeps the source of the
-    /// collection it was made from, so that callers can distinguish values an operator put into
-    /// the server configuration from values any user could have set with SQL.
     SourceId getSourceId() const { return source_id; }
 
     virtual String getCreateStatement(bool /*show_secrects*/) { return  {}; }
@@ -107,7 +104,6 @@ protected:
     const std::string collection_name;
     const bool is_mutable;
     const SourceId source_id;
-    Keys query_overridden_keys;
     mutable std::mutex mutex;
 };
 

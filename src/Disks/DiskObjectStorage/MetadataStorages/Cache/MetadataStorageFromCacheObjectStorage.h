@@ -63,6 +63,7 @@ public:
     std::optional<StoredObjects> getStorageObjectsIfExist(const std::string & path) const override;
 
     bool isReadOnly() const override;
+    bool isRemote() const override;
     bool isTransactional() const override;
     bool isPlain() const override;
     bool isWriteOnce() const override;
@@ -71,7 +72,6 @@ public:
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
     bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
-    int64_t getDeadBlobsQueueEstimate() override;
 
     BlobsToReplicate getBlobsToReplicate(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsReplicated(const BlobsToReplicate & blobs) override;

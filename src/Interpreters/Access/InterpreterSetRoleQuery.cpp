@@ -5,14 +5,41 @@
 #include <Access/RolesOrUsersSet.h>
 #include <Access/AccessControl.h>
 #include <Access/User.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsUInt64 readonly;
+}
+
 namespace ErrorCodes
 {
+    extern const int READONLY;
     extern const int SET_NON_GRANTED_ROLE;
+}
+
+
+namespace
+{
+
+/// `readonly` is read from the query context: a client `--readonly 1` raises it there only, while a
+/// mid-session `SET readonly = 1` also reaches it because a query context inherits session settings.
+void throwIfReadonlyRestrictsSetRole(const ContextPtr & context, std::string_view statement)
+{
+    if (context->getAccessControl().doesReadonlyRestrictSetRole() && context->getSettingsRef()[Setting::readonly])
+    {
+        throw Exception(
+            ErrorCodes::READONLY,
+            "Cannot execute {} in readonly mode. "
+            "This restriction is enabled by access_control_improvements.readonly_restricts_set_role",
+            statement);
+    }
+}
+
 }
 
 
@@ -31,6 +58,8 @@ void InterpreterSetRoleQuery::setRole(const ASTSetRoleQuery & query)
 {
     auto session_context = getContext()->getSessionContext();
 
+    throwIfReadonlyRestrictsSetRole(getContext(), "SET ROLE");
+
     if (query.kind == ASTSetRoleQuery::Kind::SET_ROLE_DEFAULT)
         session_context->setCurrentRolesDefault();
     else
@@ -40,6 +69,11 @@ void InterpreterSetRoleQuery::setRole(const ASTSetRoleQuery & query)
 
 void InterpreterSetRoleQuery::setDefaultRole(const ASTSetRoleQuery & query)
 {
+    /// The default roles are what the next session of the user starts with, so changing them is a way around the
+    /// restriction of `SET ROLE` if it is not restricted as well. The access check below does not catch it for the
+    /// user's own default roles: `TO CURRENT_USER` requires no grant, so `readonly` has nothing to deny there.
+    throwIfReadonlyRestrictsSetRole(getContext(), "SET DEFAULT ROLE");
+
     getContext()->checkAccess(query.to_users->collectRequiredGrants(AccessType::ALTER_USER));
 
     auto & access_control = getContext()->getAccessControl();
@@ -70,7 +104,6 @@ void InterpreterSetRoleQuery::updateUserSetDefaultRoles(User & user, const Roles
     user.default_roles = roles_from_query;
 }
 
-void registerInterpreterSetRoleQuery(InterpreterFactory & factory);
 void registerInterpreterSetRoleQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)
