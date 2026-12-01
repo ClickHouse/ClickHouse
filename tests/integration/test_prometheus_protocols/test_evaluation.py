@@ -585,6 +585,7 @@ def do_query_test(
     clickhouse_http_api_result_is_same_as_prometheus=True,
     eps=0,
     prometheus_query=None,
+    clickhouse_http_api_result=None,
 ):
     actual_result = execute_query_in_prometheus(
         prometheus_query or query, timestamp, eps=eps
@@ -603,6 +604,10 @@ def do_query_test(
         http_api_response_close_to(actual_result_from_http_api, result, eps=eps)
         == clickhouse_http_api_result_is_same_as_prometheus
     ), f"actual_result_from_http_api: {actual_result_from_http_api}, expected: {result}"
+    if clickhouse_http_api_result is not None:
+        assert http_api_response_close_to(
+            actual_result_from_http_api, clickhouse_http_api_result, eps=eps
+        ), f"actual_result_from_http_api: {actual_result_from_http_api}, expected: {clickhouse_http_api_result}"
 
 
 def do_query_test_expect_error(
@@ -4227,6 +4232,7 @@ def test_comparison_operators_with_bool_modifier():
             ],
         ],
         clickhouse_http_api_result_is_same_as_prometheus=False,
+        clickhouse_http_api_result='{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
     )
 
     # on(__name__, shape) uses __name__ as part of the join key.
