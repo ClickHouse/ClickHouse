@@ -13,8 +13,6 @@
 
 #include <DataTypes/IDataType.h>
 
-#include <algorithm>
-#include <ranges>
 #include <unordered_set>
 
 namespace DB
@@ -75,73 +73,22 @@ bool decidesRowCount(const QueryTreeNodePtr & node)
     return !isQueryOrUnionNode(node) && (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"));
 }
 
-/// What the constant conditions of `if` or `multiIf` decide.
-struct Reachability
-{
-    /// The values of the false conditions, and all the arguments after the value of a true condition.
-    std::vector<size_t> unreachable;
-    /// The value that the function returns, if no condition is left to check.
-    std::optional<size_t> result;
-};
-
-/// The value of the condition, if it is a constant integer.
-std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
-{
-    const auto * constant_node = node->as<ConstantNode>();
-    if (!constant_node)
-        return {};
-
-    const auto value = constant_node->getValue();
-    if (value.getType() == Field::Types::Int64)
-        return value.safeGet<Int64>() != 0;
-    if (value.getType() == Field::Types::UInt64)
-        return value.safeGet<UInt64>() != 0;
-    return {};
-}
-
-Reachability getReachability(const QueryTreeNodes & arguments)
-{
-    Reachability reachability;
-    bool has_runtime_condition = false;
-    size_t result_index = arguments.size() - 1;
-    for (size_t i = 0; i + 1 < arguments.size(); i += 2)
-    {
-        const auto condition = tryGetConstantCondition(arguments[i]);
-        if (!condition)
-            has_runtime_condition = true;
-        else if (*condition)
-        {
-            result_index = i + 1;
-            break;
-        }
-        else
-            reachability.unreachable.push_back(i + 1);
-    }
-
-    reachability.unreachable.append_range(std::views::iota(result_index + 1, arguments.size()));
-    if (!has_runtime_condition)
-        reachability.result = result_index;
-
-    /// An argument that decides the number of rows must stay.
-    if (std::ranges::any_of(reachability.unreachable, decidesRowCount, [&](size_t i) -> const auto & { return arguments[i]; }))
-        return {};
-    return reachability;
-}
-
 /// By name, because `IDataType::equals` takes types with different time zones as equal.
 bool isSameType(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
     return lhs->getName() == rhs->getName();
 }
 
-/// Find the copies of the `if` and `multiIf` keys of a query whose result has rows without a key value.
-/// In such a row, a copy of a key does not have the value of its expression.
+/// In such a row, a key does not have the value of its expression.
+bool hasRowsWithoutKeyValue(const QueryNode & query_node)
+{
+    return query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
+        || query_node.isGroupByWithTotals();
+}
+
+/// Find the copies of the `if` and `multiIf` keys of the query.
 void collectKeyCopies(const QueryNode & query_node, std::unordered_set<QueryTreeNodePtr> & key_copies)
 {
-    if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets()
-        && !query_node.isGroupByWithTotals())
-        return;
-
     QueryTreeNodePtrWithHashIgnoreAliasesSet keys;
     for (const auto & node : query_node.getGroupBy().getNodes())
     {
@@ -169,33 +116,6 @@ void collectKeyCopies(const QueryNode & query_node, std::unordered_set<QueryTree
     }
 }
 
-/// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
-bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument, bool is_key_copy)
-{
-    const auto argument_node_type = argument->getNodeType();
-    const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
-        || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
-    /// A copy of a key must stay an expression, and all the copies must fold in the same way.
-    if (is_key_copy && !argument_can_be_nullable)
-        return false;
-
-    if (isSameType(node->getResultType(), argument->getResultType()))
-    {
-        node = std::move(argument);
-        return true;
-    }
-
-    /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
-    if (!argument_can_be_nullable
-        || !isSameType(node->as<FunctionNode &>().getFunctionOrThrow()->getResultType(), argument->getResultType()))
-        return false;
-
-    argument = argument->clone();
-    argument->convertToNullable();
-    node = std::move(argument);
-    return true;
-}
-
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
 {
 public:
@@ -204,14 +124,20 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
+        const auto * query_node = node->as<QueryNode>();
+        if (!query_node)
+            return;
+
+        if (ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()))
+            query_folding.push_back(Folding::None);
+        else if (hasRowsWithoutKeyValue(*query_node))
         {
-            /// False if the folding would merge keys of different grouping sets.
-            queries_can_fold.push_back(!ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()));
+            query_folding.push_back(Folding::NoConstants);
             /// Before the pass changes the nodes of the query.
-            if (queries_can_fold.back())
-                collectKeyCopies(*query_node, key_copies);
+            collectKeyCopies(*query_node, key_copies);
         }
+        else
+            query_folding.push_back(Folding::Full);
     }
 
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
@@ -219,26 +145,120 @@ public:
     {
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
-            queries_can_fold.pop_back();
+            query_folding.pop_back();
             return;
         }
 
-        if (!queries_can_fold.empty() && !queries_can_fold.back())
+        const auto folding = query_folding.empty() ? Folding::Full : query_folding.back();
+        if (folding == Folding::None)
             return;
 
-        auto * arguments = tryGetConditionalArguments(node);
+        const auto * arguments = tryGetConditionalArguments(node);
         if (!arguments)
             return;
 
-        /// With `group_by_use_nulls`, the analyzer converts the copies of a key to Nullable.
-        const bool is_key_copy = node->as<FunctionNode &>().isConvertedToNullable() || key_copies.contains(node);
-        if (const auto result = getReachability(*arguments).result)
-            tryReplaceWithArgument(node, (*arguments)[*result], is_key_copy);
+        const auto result = tryGetResultIndex(*arguments);
+        if (!result)
+            return;
+
+        QueryTreeNodePtr argument = (*arguments)[*result];
+        if (folding == Folding::NoConstants && tryGetConstant(argument))
+            return;
+
+        if (isSameType(node->getResultType(), argument->getResultType()))
+        {
+            node = std::move(argument);
+            return;
+        }
+
+        /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
+        const auto argument_node_type = argument->getNodeType();
+        const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
+            || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
+        if (argument_can_be_nullable
+            && isSameType(node->as<FunctionNode &>().getFunctionOrThrow()->getResultType(), argument->getResultType()))
+        {
+            argument = argument->clone();
+            argument->convertToNullable();
+            node = std::move(argument);
+        }
     }
 
 private:
+    /// How much the expressions of a query can fold.
+    enum class Folding : uint8_t
+    {
+        Full,
+        /// The result has rows without a key value. A key that became a constant would show the constant in these rows.
+        NoConstants,
+        /// The folding would merge keys of different grouping sets.
+        None,
+    };
+
+    /// In a row without a key value, a copy of a key does not have the value of its expression.
+    /// With `group_by_use_nulls`, the analyzer converts the copies to Nullable.
+    bool isKeyCopy(const QueryTreeNodePtr & node) const
+    {
+        return node->as<FunctionNode &>().isConvertedToNullable() || key_copies.contains(node);
+    }
+
+    /// The constant that the expression always returns: a constant, or `if` or `multiIf` that can return only a constant.
+    const ConstantNode * tryGetConstant(const QueryTreeNodePtr & node) const
+    {
+        if (const auto * constant_node = node->as<ConstantNode>())
+            return constant_node;
+
+        const auto * arguments = tryGetConditionalArguments(node);
+        if (!arguments || isKeyCopy(node))
+            return nullptr;
+
+        const auto result = tryGetResultIndex(*arguments);
+        return result ? tryGetConstant((*arguments)[*result]) : nullptr;
+    }
+
+    std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node) const
+    {
+        const auto * constant_node = tryGetConstant(node);
+        if (!constant_node)
+            return {};
+
+        const auto value = constant_node->getValue();
+        if (value.getType() == Field::Types::Int64)
+            return value.safeGet<Int64>() != 0;
+        if (value.getType() == Field::Types::UInt64)
+            return value.safeGet<UInt64>() != 0;
+        return {};
+    }
+
+    /// The index of the only value that `if` or `multiIf` can return, if constant conditions decide it.
+    std::optional<size_t> tryGetResultIndex(const QueryTreeNodes & arguments) const
+    {
+        size_t result_index = arguments.size() - 1;
+        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
+        {
+            const auto condition = tryGetConstantCondition(arguments[i]);
+            if (!condition)
+                return {};
+            if (*condition)
+            {
+                result_index = i + 1;
+                break;
+            }
+        }
+
+        /// The values of the false conditions and the arguments after the result go away.
+        /// An argument that decides the number of rows must stay.
+        for (size_t i = 1; i < arguments.size(); ++i)
+        {
+            const bool goes_away = i > result_index || (i < result_index && i % 2 == 1);
+            if (goes_away && decidesRowCount(arguments[i]))
+                return {};
+        }
+        return result_index;
+    }
+
     /// For the expressions of each enclosing query; nested queries decide for themselves.
-    std::vector<bool> queries_can_fold;
+    std::vector<Folding> query_folding;
     std::unordered_set<QueryTreeNodePtr> key_copies;
 };
 
