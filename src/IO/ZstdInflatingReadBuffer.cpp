@@ -8,6 +8,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ZSTD_DECODER_FAILED;
+    extern const int ZSTD_UNEXPECTED_EOF;
 }
 
 ZstdInflatingReadBuffer::ZstdInflatingReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment, int zstd_window_log_max)
@@ -82,11 +83,11 @@ bool ZstdInflatingReadBuffer::nextImpl()
         /// If end of file is reached, fill eof variable and return true if there is some data in buffer, otherwise return false
         if (in->eof())
         {
-            /// A partially filled output buffer means the decoder has drained its buffered output.
-            if (!at_frame_boundary && output.pos < output.size)
+            /// Return all decoded bytes before reporting an unfinished frame on the next refill.
+            if (!at_frame_boundary && output.pos == 0)
             {
                 throw Exception(
-                    ErrorCodes::ZSTD_DECODER_FAILED,
+                    ErrorCodes::ZSTD_UNEXPECTED_EOF,
                     "ZSTD stream decoding failed: unexpected end of file{}",
                     getExceptionEntryWithFileName(*in));
             }
