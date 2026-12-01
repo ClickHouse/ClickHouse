@@ -1958,7 +1958,6 @@ void registerStorageKeeperMap(StorageFactory & factory)
         create,
         {
             .supports_sort_order = true,
-            .supports_parallel_insert = true,
         },
         Documentation{
             .description = R"DOCS_MD(

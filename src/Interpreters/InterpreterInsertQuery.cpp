@@ -472,7 +472,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(ASTInsertQuery &
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context);
+        context, /*preserve_input_order=*/ select_streams == 1);
 
     const auto & settings = context->getSettingsRef();
     bool squash_with_strict_limits = settings[Setting::use_strict_insert_block_limits] && !async_insert;
