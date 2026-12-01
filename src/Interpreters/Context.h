@@ -697,6 +697,9 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// The values the query set for the settings that the plan with parallel replicas overrides for itself (see
+    /// `setQueryValuesOfOverriddenSettings`).
+    std::shared_ptr<const SettingsChanges> query_values_of_overridden_settings;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -2151,6 +2154,12 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+    /// The plan with parallel replicas of the automatic mode is built with some settings overridden, and it replaces
+    /// the single-node plan as a whole: `getSetting` reports the values the query set for them, so that both plans
+    /// compute the same. A setting the query sets again (in the `SETTINGS` clause of a subquery) is dropped from here.
+    void setQueryValuesOfOverriddenSettings(SettingsChanges values);
+    /// The value the query set for a setting overridden for the plan with parallel replicas, or nullptr.
+    [[nodiscard]] const Field * tryGetQueryValueOfOverriddenSetting(std::string_view name) const;
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
@@ -2390,6 +2399,7 @@ private:
     void setSettingWithLock(std::string_view name, const String & value, const std::lock_guard<ContextSharedMutex> & lock);
 
     void setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock);
+    void forgetQueryValueOfOverriddenSetting(std::string_view name);
 
     void applySettingChangeWithLock(const SettingChange & change, const std::lock_guard<ContextSharedMutex> & lock);
 

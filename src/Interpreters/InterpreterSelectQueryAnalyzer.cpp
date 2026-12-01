@@ -224,6 +224,15 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         LOG_TRACE(logger, "The query is a secondary query. Skipping building query plan with parallel replicas.");
         return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
     }
+    /// This plan replaces the single-node plan as a whole, and the overrides below must not change what the query
+    /// computes, such as `getSetting('automatic_parallel_replicas_mode')` in its `HAVING`.
+    static constexpr std::array settings_overridden_for_this_plan{
+        std::string_view{"automatic_parallel_replicas_mode"},
+        std::string_view{"force_primary_key"},
+    };
+    SettingsChanges query_values_of_overridden_settings;
+    for (const auto name : settings_overridden_for_this_plan)
+        query_values_of_overridden_settings.insertSetting(name, ctx->getSettingsRef().get(name));
     // We shouldn't apply heuristic since this plan is meant to be a plan with enforced parallel replicas usage
     ctx->setSetting("automatic_parallel_replicas_mode", Field{0});
     // We don't want to analyze primaty key at all, see `query_plan_optimize_primary_key` below.
@@ -232,6 +241,7 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     /// `parallel_replicas_min_number_of_rows_per_replica` asks for is a full index analysis of the read, repeated on
     /// every build of this plan. Every context of the plan inherits this mark, and the planner skips the estimate there.
     ctx->setIsAutomaticParallelReplicasProbe(true);
+    ctx->setQueryValuesOfOverriddenSettings(std::move(query_values_of_overridden_settings));
 
     /// Building the plan below re-analyzes and re-plans the query from scratch, and for a query parallel
     /// replicas cannot read at all the result is the single-node plan again, recognized as such only
@@ -282,10 +292,6 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     /// settings from the top-level `SETTINGS` carriers of the (cloned) AST so that the overrides above
     /// actually hold. A subquery's `SETTINGS` clause is part of its query-node tree hash, and that hash
     /// is the identity its prepared set and its read step are matched by against the single-node plan.
-    static constexpr std::array settings_overridden_for_this_plan{
-        std::string_view{"automatic_parallel_replicas_mode"},
-        std::string_view{"force_primary_key"},
-    };
     removeSettingsFromQueryTopLevel(ast, settings_overridden_for_this_plan);
 
     InterpreterSelectQueryAnalyzer interpreter(ast, ctx, select_options, std::forward<Args>(interpreter_args)...);

@@ -1738,6 +1738,7 @@ ContextData::ContextData(const ContextData &o) :
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
+    query_values_of_overridden_settings(o.query_values_of_overridden_settings),
     totals_without_storage_access(o.totals_without_storage_access),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
@@ -4082,6 +4083,26 @@ SettingsChanges enforceConstraintsAlongProfileChanges(const ContextPtr & context
 }
 }
 
+void Context::setQueryValuesOfOverriddenSettings(SettingsChanges values)
+{
+    query_values_of_overridden_settings = std::make_shared<const SettingsChanges>(std::move(values));
+}
+
+const Field * Context::tryGetQueryValueOfOverriddenSetting(std::string_view name) const
+{
+    return query_values_of_overridden_settings ? query_values_of_overridden_settings->tryGet(name) : nullptr;
+}
+
+void Context::forgetQueryValueOfOverriddenSetting(std::string_view name)
+{
+    /// Shared with the contexts this one was copied from, so it is replaced rather than changed.
+    if (!query_values_of_overridden_settings || !query_values_of_overridden_settings->tryGet(name))
+        return;
+    auto values = std::make_shared<SettingsChanges>(*query_values_of_overridden_settings);
+    values->removeSetting(name);
+    query_values_of_overridden_settings = std::move(values);
+}
+
 void Context::setSettings(const Settings & settings_)
 {
     std::lock_guard lock(mutex);
@@ -4098,6 +4119,7 @@ void Context::setSettingWithLock(std::string_view name, const String & value, co
         return;
     }
     settings->set(name, value);
+    forgetQueryValueOfOverriddenSetting(name);
     if (name == COMPATIBILITY_SETTING_NAME)
         restrictSettingsChangedByCompatibilityWithLock(lock);
     if (ContextAccessParams::dependsOnSettingName(name))
@@ -4113,6 +4135,7 @@ void Context::setSettingWithLock(std::string_view name, const Field & value, con
         return;
     }
     settings->set(name, value);
+    forgetQueryValueOfOverriddenSetting(name);
     if (name == COMPATIBILITY_SETTING_NAME)
         restrictSettingsChangedByCompatibilityWithLock(lock);
     if (ContextAccessParams::dependsOnSettingName(name))
