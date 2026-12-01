@@ -203,13 +203,15 @@ static inline bool callOnAtLeastOneDecimalType(TypeIndex type_num1, TypeIndex ty
     return false;
 }
 
-/** A 512-bit integer is compared by a kernel of its own only with a 512-bit integer, `Float64`, `Decimal512`,
-  * `DateTime64` and `Time64`, and `Decimal512` only with these and with itself: the kernels for every pair with another
-  * numeric type would take a lot of code for the types that are rarely used. The other argument is converted
-  * in advance (see `convertArgumentsFor512BitKernels.h`). The conversions keep the value of every row and the scale of a decimal,
-  * and a comparison depends on nothing else, so the result is identical.
-  * A 512-bit integer is compared with a decimal by `compare512BitIntegerWithDecimalColumns`, which is exact for every
-  * pair of values, and with `DateTime64` and `Time64` by the kernels of `Int512` (`limit512BitIntegerForComparisonWithTime`).
+/** The kernels for every pair of a 512-bit type with another numeric type would take a lot of code for the types
+  * that are rarely used. So only a few pairs have a kernel of their own: a 512-bit integer with a 512-bit integer
+  * and with `Float64`, `Int512` with `DateTime64` and `Time64`, and `Decimal512` with itself, `DateTime64` and `Time64`.
+  * For the other pairs, an argument is converted in advance (see `convertArgumentsFor512BitKernels.h`).
+  * The conversions keep the value of every row and the scale of a decimal, and a comparison depends on nothing else,
+  * so the result is identical.
+  * An integer and a decimal, if either of them is a 512-bit one, are compared by `compare512BitIntegerWithDecimalColumns`,
+  * which is exact for every pair of values and has no kernels. A `UInt512` is compared with `DateTime64` and `Time64`
+  * by the kernels of `Int512` (`limit512BitIntegerForComparisonWithTime`).
   */
 template <typename T>
 constexpr bool is_512_bit_integer = std::is_same_v<T, Int512> || std::is_same_v<T, UInt512>;

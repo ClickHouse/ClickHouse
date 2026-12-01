@@ -599,7 +599,15 @@ GTEST_TEST(Field, WideValuesAreStoredOutOfLine)
     Field c = std::move(b);
     ASSERT_EQ(c.safeGet<Int512>(), negative);
     ASSERT_EQ(&c.safeGet<Int512>(), address);
-    ASSERT_TRUE(b.isNull()); /// NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+    /// The source is a `Null` like any other: not an infinity, equal to an empty `Field`, and its copy is a `Null`.
+    /// NOLINTBEGIN(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+    ASSERT_TRUE(b.isNull());
+    ASSERT_FALSE(b.isPositiveInfinity());
+    ASSERT_FALSE(b.isNegativeInfinity());
+    ASSERT_TRUE(b == Field());
+    const Field copy_of_moved_from = b;
+    ASSERT_TRUE(copy_of_moved_from == Field());
+    /// NOLINTEND(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
 
     /// The same when the destination holds a value of another type.
     Field moved_to = String("a string");

@@ -717,12 +717,14 @@ private:
     /// the move paths only need the iterative teardown of the value being overwritten.
     void create(Field && x)
     {
-        /// A value that is stored out of line is taken over together with its allocation, and the source is left
-        /// without a value. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
+        /// A value that is stored out of line is taken over together with its allocation, and the source becomes
+        /// a `Null`. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
         if (x.which == Types::UInt512 || x.which == Types::Int512 || x.which == Types::Decimal512)
         {
             memcpy(&storage, &x.storage, sizeof(void *));
             which = x.which;
+            /// A `Null` holds a value as well (it is also an infinity), so it is constructed in place of the pointer.
+            new (&x.storage) Null{};
             x.which = Types::Null;
             return;
         }

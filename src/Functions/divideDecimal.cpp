@@ -31,10 +31,12 @@ struct DivideDecimalsImpl
         if (a.value == 0)
             return ResultDecimal(0);
 
+        using UnsignedWide = make_unsigned_t<Wide>;
+
         Wide sign_a = a.value < 0 ? -1 : 1;
         Wide sign_b = b.value < 0 ? -1 : 1;
 
-        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<Wide>(a.value * sign_a);
+        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<UnsignedWide>(DecimalOpHelpers::magnitude<Wide>(a.value));
 
         while (scale_a < scale_b + result_scale)
         {
@@ -51,7 +53,7 @@ struct DivideDecimalsImpl
         if (a_digits.empty())
             return ResultDecimal(0);
 
-        VectorWithMemoryTracking<UInt8> divided = DecimalOpHelpers::divide<Wide>(a_digits, b.value * sign_b);
+        VectorWithMemoryTracking<UInt8> divided = DecimalOpHelpers::divide<UnsignedWide>(a_digits, DecimalOpHelpers::magnitude<Wide>(b.value));
 
         if (divided.size() > DecimalUtils::max_precision<ResultDecimal>)
             throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that {}", TypeName<ResultDecimal>);

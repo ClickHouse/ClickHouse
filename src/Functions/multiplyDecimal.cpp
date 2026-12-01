@@ -28,11 +28,13 @@ struct MultiplyDecimalsImpl
         if (a.value == 0 || b.value == 0)
             return ResultDecimal(0);
 
+        using UnsignedWide = make_unsigned_t<Wide>;
+
         Wide sign_a = a.value < 0 ? -1 : 1;
         Wide sign_b = b.value < 0 ? -1 : 1;
 
-        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<Wide>(a.value * sign_a);
-        VectorWithMemoryTracking<UInt8> b_digits = DecimalOpHelpers::toDigits<Wide>(b.value * sign_b);
+        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<UnsignedWide>(DecimalOpHelpers::magnitude<Wide>(a.value));
+        VectorWithMemoryTracking<UInt8> b_digits = DecimalOpHelpers::toDigits<UnsignedWide>(DecimalOpHelpers::magnitude<Wide>(b.value));
 
         VectorWithMemoryTracking<UInt8> multiplied = DecimalOpHelpers::multiply(a_digits, b_digits);
 

@@ -87,18 +87,26 @@ struct DecimalOpHelpers
         return result;
     }
 
-    /// The digits of the quotient of `number` and a positive `divisor`, without leading zeros.
-    /// It is long division, a digit of the number at a time. The remainder is below the divisor, but ten times
-    /// the remainder does not always fit into `Wide`: with a divisor of the maximum number of digits it overflowed
-    /// and gave a wrong quotient. So the multiplication is replaced with ten additions of the remainder, and
-    /// the divisor is subtracted whenever the sum reaches it. The sum stays below twice the divisor
-    /// (below the divisor plus ten when the digit is added), which fits into the unsigned type of the same width.
-    template <typename Wide>
-    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Wide & signed_divisor)
+    /// The absolute value of `x` in the unsigned type of the width of `Wide`. The arithmetic below is on absolute
+    /// values, and the absolute value of the minimum of `Wide` does not fit into `Wide` itself.
+    template <typename Wide, typename T>
+    static make_unsigned_t<Wide> magnitude(const T & x)
     {
         using Unsigned = make_unsigned_t<Wide>;
-        const Unsigned divisor = static_cast<Unsigned>(signed_divisor);
+        const Unsigned extended = static_cast<Unsigned>(static_cast<Wide>(x));
+        return x < 0 ? Unsigned(0) - extended : extended;
+    }
 
+    /// The digits of the quotient of `number` and `divisor`, without leading zeros. The divisor is not zero,
+    /// and it is the absolute value of a signed number of the same width (see `magnitude`).
+    /// It is long division, a digit of the number at a time. The remainder is below the divisor, but ten times
+    /// the remainder does not always fit into the type: with a divisor of the maximum number of digits it overflowed
+    /// and gave a wrong quotient. So the multiplication is replaced with ten additions of the remainder, and
+    /// the divisor is subtracted whenever the sum reaches it. The sum stays below twice the divisor
+    /// (below the divisor plus ten when the digit is added), which fits into the unsigned type.
+    template <typename Unsigned>
+    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Unsigned & divisor)
+    {
         VectorWithMemoryTracking<UInt8> result;
         Unsigned remainder = 0;
         for (const UInt8 digit : number)

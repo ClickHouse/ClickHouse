@@ -158,6 +158,13 @@ SELECT divideDecimal(toDecimal512('1', 0), toDecimal512('0', 0)); -- { serverErr
 -- Operands of the maximum number of digits: the long division does not overflow.
 SELECT divideDecimal(toDecimal512(repeat('8', 153), 0), toDecimal512(repeat('9', 153), 0), 1), divideDecimal(toDecimal512(repeat('9', 153), 0), toDecimal512(repeat('3', 153), 0), 0),
     divideDecimal(toDecimal256(repeat('8', 76), 0), toDecimal256(repeat('9', 76), 0), 1), divideDecimal(toDecimal256(repeat('9', 76), 0), toDecimal256(repeat('3', 76), 0), 0);
+-- The minimum of the backing integer: its absolute value does not fit into the signed integer.
+WITH toDecimal512(bitShiftLeft(toInt512(1), 511), 0) AS x, toDecimal256(bitShiftLeft(toInt256(1), 255), 0) AS y
+SELECT toString(divideDecimal(x, toDecimal512(10, 0))) = toString(intDiv(toInt512(x), toInt512(10))), toString(multiplyDecimal(x, toDecimal512('0.1', 1), 0)) = toString(intDiv(toInt512(x), toInt512(10))),
+    divideDecimal(x, x), divideDecimal(x, toDecimal512(-20, 0)) = toDecimal512(intDiv(bitShiftLeft(toInt512(1), 510), 10), 0),
+    toString(divideDecimal(y, toDecimal256(10, 0))) = toString(intDiv(toInt256(y), toInt256(10))), toString(multiplyDecimal(y, toDecimal256('0.1', 1), 0)) = toString(intDiv(toInt256(y), toInt256(10))),
+    divideDecimal(y, y), divideDecimal(toDecimal256(10, 0), y, 76);
+WITH toDecimal512(bitShiftLeft(toInt512(1), 511), 0) AS x SELECT divideDecimal(x, toDecimal512(1, 0)); -- { serverError DECIMAL_OVERFLOW }
 
 SELECT '-- rounding';
 WITH toDecimal512('12345.678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567895', 100) AS x
