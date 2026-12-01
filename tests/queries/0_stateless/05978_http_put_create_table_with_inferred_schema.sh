@@ -117,6 +117,8 @@ cleanup
 ${CLICKHOUSE_CLIENT} -q "CREATE USER \`${INSERT_ONLY_USER}\`, \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\` IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${DB}.* TO \`${INSERT_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
 ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TABLE ON ${DB}.* TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
+# The server can be configured to require a grant for the table engine as well (`table_engines_require_grant`).
+${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON * TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA \`${QUOTA}\` FOR INTERVAL 1 hour MAX queries = 1 TO \`${QUOTA_USER}\`"
 
 echo "-- the CREATE TABLE privilege is required"

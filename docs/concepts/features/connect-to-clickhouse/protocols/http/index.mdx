@@ -418,7 +418,9 @@ a lot, create it explicitly with a suitable `ORDER BY` key and column types.
 
 Things to be aware of:
 
-- Creating the table requires the `CREATE TABLE` privilege in addition to the `INSERT` privilege.
+- Creating the table requires the privileges of such a `CREATE TABLE` query in addition to the `INSERT` privilege:
+  the `CREATE TABLE` privilege and, if the server requires grants for table engines, the `TABLE ENGINE` privilege
+  for the default engine.
 - If the table already exists, the setting has no effect: the rows are inserted into the existing table,
   whatever its structure is.
 - Only the table is created. The database must exist.
