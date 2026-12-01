@@ -181,10 +181,10 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
                 resume_needle = needles.begin + 1;
                 return false;
             }
-            const size_t allowed_work = work.allowed() - work.search;
-            const size_t searched_end = (needles.size - 1) * needle_work <= allowed_work
+            const size_t allowed_needles = (work.allowed() - work.search) / needle_work;
+            const size_t searched_end = needles.size - 1 <= allowed_needles
                 ? needles_end
-                : std::min(needles_end, needles.begin + 1 + allowed_work / needle_work + 1);
+                : std::min(needles_end, needles.begin + 1 + allowed_needles + 1);
             const size_t i = findNeedle(*haystack, begin, end, *needle_column, needles.begin + 1, searched_end);
             found = i < searched_end;
             work.search += (i + found - needles.begin - 1) * needle_work;
