@@ -16,9 +16,6 @@
 -- list is inlined by the analyzer and a named subquery rewritten into the `FROM` before either reaches the
 -- rewrite, and a `FINAL` query is not run by parallel replicas at all.
 
--- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
-SET force_primary_key_reverse_order = 0;
-
 DROP TABLE IF EXISTS t_pr_rewrite_shapes;
 DROP TABLE IF EXISTS d_pr_rewrite_shapes;
 DROP VIEW IF EXISTS v_join_pr_rewrite_shapes;
@@ -45,6 +42,7 @@ CREATE VIEW v_untuple_pr_rewrite_shapes AS
     SELECT tenant, ts, untuple((ts, ts + 1)) FROM t_pr_rewrite_shapes ORDER BY ts;
 
 -- For runs with the old analyzer
+SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET automatic_parallel_replicas_mode = 0;
 SET max_parallel_replicas = 3;
