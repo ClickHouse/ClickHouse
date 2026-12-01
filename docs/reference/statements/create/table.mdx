@@ -381,7 +381,7 @@ Defines storage time for values. Can be specified only for MergeTree-family tabl
 <a id="aes-256-gcm-siv"></a>
 <a id="adaptive-codec-selection"></a>
 
-By default, ClickHouse applies `lz4` compression in the self-managed version, and `zstd` in ClickHouse Cloud. You can also define the compression method for each individual column in the `CREATE TABLE` query:
+By default, ClickHouse compresses data with `ZSTD(3)`. Parts of `MergeTree` tables that are smaller than 100 MiB when written are compressed with the faster `LZ4`, and merges recompress them with `ZSTD(3)` once they grow larger (see the [compression](/reference/settings/server-settings/settings/other#compression) server setting). You can also define the compression method for each individual column in the `CREATE TABLE` query:
 
 ```sql
 CREATE TABLE codec_example
