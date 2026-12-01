@@ -1,6 +1,7 @@
 <clickhouse>
     <profiles>
         <row_mask_union_unlimited>
+            <max_bytes_in_set>0</max_bytes_in_set>
             <enable_sharing_sets_for_mutations>0</enable_sharing_sets_for_mutations>
             <compile_expressions>0</compile_expressions>
             <short_circuit_function_evaluation>disable</short_circuit_function_evaluation>

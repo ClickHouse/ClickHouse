@@ -102,4 +102,5 @@ run_case()
 }
 
 run_case legacy_off ', enable_row_mask_update_coalescing = 0' 6
-run_case legacy_default '' 5
+# The CI background profile can disable legacy coalescing via `max_bytes_in_set`.
+run_case legacy_default '' 6

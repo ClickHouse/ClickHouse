@@ -397,6 +397,87 @@ def assert_typed_union_part_log(source, predicate):
     )
 
 
+@pytest.mark.parametrize("coalescing,expected_batches", [(0, 0), (1, 1)])
+def test_ready_subquery_union_after_singleton_coalescing(coalescing, expected_batches):
+    table = f"ready_union_singleton_coalescing_{coalescing}"
+    coalescing_setting = "" if coalescing else ", enable_row_mask_update_coalescing = 0"
+    try:
+        replicated_node.query(
+            f"CREATE TABLE {table} (tenant UInt64, item_key UInt128, payload UInt8) "
+            "ENGINE = AggregatingMergeTree ORDER BY (tenant, item_key) "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
+            "allow_dimensions_outside_sorting_key = 1, "
+            "enable_block_number_column = 0, enable_block_offset_column = 0, "
+            "number_of_free_entries_in_pool_to_execute_mutation = 0, "
+            "enable_row_mask_typed_set_union = 1, "
+            "max_row_mask_typed_set_union_source_rows = 5"
+            + coalescing_setting
+        )
+        replicated_node.query(
+            f"INSERT INTO {table} VALUES "
+            "(1, 1, 99), "
+            "(18446744073709551615, 0, 10), (18446744073709551615, 1, 11), "
+            "(18446744073709551615, 2, 12), (18446744073709551615, 3, 13), "
+            "(18446744073709551615, 4, 14), (18446744073709551615, 5, 15), "
+            "(18446744073709551615, 6, 16)"
+        )
+        assert replicated_node.query(
+            "SELECT part_type, part_storage_type FROM system.parts "
+            f"WHERE database = currentDatabase() AND table = '{table}' AND active"
+        ) == "Wide\tFull\n"
+
+        coalesced_count = int(replicated_node.count_in_log("Coalesced row-mask updates for part"))
+        start = replicated_node.query("SELECT toUnixTimestamp64Micro(now64(6))").strip()
+        replicated_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE _row_exists = 0 WHERE tenant = 18446744073709551615 "
+            "AND item_key IN (SELECT toUInt128(arrayJoin(['1']))), "
+            "UPDATE _row_exists = 0 WHERE tenant = 18446744073709551615 "
+            "AND item_key IN (SELECT toUInt128(arrayJoin(['1']))), "
+            "UPDATE _row_exists = 0 WHERE tenant = 18446744073709551615 "
+            "AND item_key IN (SELECT toUInt128(arrayJoin(['3', '4']))), "
+            "UPDATE _row_exists = 0 WHERE tenant = 18446744073709551615 "
+            "AND item_key IN (SELECT toUInt128(arrayJoin(['5', '6']))) "
+            "SETTINGS mutations_sync = 2"
+        )
+        # The four original Sets contain six keys. The default coalescer removes
+        # the duplicate singleton before the ready union's five-key admission.
+        assert int(replicated_node.count_in_log("Coalesced row-mask updates for part")) == (
+            coalesced_count + coalescing
+        )
+        assert_typed_union_part_log(
+            typed_union_part_log(table, start),
+            "count() = 1 AND countIf(error != 0) = 0 "
+            f"AND sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = {expected_batches}",
+        )
+        assert replicated_node.query(
+            f"SELECT tenant, item_key, _row_exists, payload FROM {table} "
+            "ORDER BY tenant, item_key "
+            "SETTINGS apply_deleted_mask = 0, apply_mutations_on_fly = 0"
+        ) == (
+            "1\t1\t1\t99\n"
+            "18446744073709551615\t0\t1\t10\n"
+            "18446744073709551615\t1\t0\t11\n"
+            "18446744073709551615\t2\t1\t12\n"
+            "18446744073709551615\t3\t0\t13\n"
+            "18446744073709551615\t4\t0\t14\n"
+            "18446744073709551615\t5\t0\t15\n"
+            "18446744073709551615\t6\t0\t16\n"
+        )
+        assert replicated_node.query(
+            f"SELECT tenant, item_key, payload FROM {table} "
+            "ORDER BY tenant, item_key "
+            "SETTINGS apply_deleted_mask = 1, apply_mutations_on_fly = 0"
+        ) == (
+            "1\t1\t99\n"
+            "18446744073709551615\t0\t10\n"
+            "18446744073709551615\t2\t12\n"
+        )
+    finally:
+        replicated_node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 TYPED_UNION_CASES = {
     "scalar": (
         "tenant IN (-1, -1, -2)",
