@@ -105,6 +105,13 @@ public:
 #else
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
+
+    void insertFromEither(
+        const IColumn & src_true,
+        bool src_true_is_const,
+        const IColumn & src_false,
+        bool src_false_is_const,
+        const IColumn::Filter & condition) override;
     void insert(const Field & x) override;
     bool tryInsert(const Field & x) override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -156,6 +163,8 @@ public:
     const IColumn & getData() const { return *data; }
 
     size_t getSize(size_t n) const { return sizeAt(n); }
+
+    size_t getOffset(size_t n) const { return offsetAt(n); }
 
     IColumn & getOffsetsColumn() { return *offsets; }
     const IColumn & getOffsetsColumn() const { return *offsets; }
