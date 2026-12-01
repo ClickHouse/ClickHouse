@@ -51,11 +51,13 @@ Code: 117
 Code: 117
 -- EXPLAIN PIPELINE does not fail on the corrupt file
 OK
--- a file that does not have the requested column fails only the queries that read it
+-- a file that does not match the requested columns fails only the queries that read it
 no_k OK
 Code: 8
 array_k OK
 Code: 53
+dup_k OK
+Code: 15
 -- no first pass with at most one file per stream or with more than 4 streams
 four	4	0
 many	4	10

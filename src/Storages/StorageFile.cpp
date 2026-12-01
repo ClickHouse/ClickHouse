@@ -188,9 +188,9 @@ namespace ErrorCodes
     extern const int TOO_DEEP_RECURSION;
     extern const int TOO_MANY_ROWS;
     extern const int FILE_CHANGED_DURING_READ;
-    extern const int INCORRECT_DATA;
-    extern const int THERE_IS_NO_COLUMN;
-    extern const int TYPE_MISMATCH;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
 namespace FailPoints
@@ -3965,17 +3965,17 @@ void ReadFromFile::orderFilesByTopKBound(
                     }
                     catch (Exception & e)
                     {
-                        /// Left to its reader, which fails the query only if it reads the file and the file is still bad then:
-                        /// it may lack the requested columns, or be in the middle of a rewrite, e.g. by an `INSERT` into the same path.
-                        if (e.code() == ErrorCodes::INCORRECT_DATA || e.code() == ErrorCodes::FILE_DOESNT_EXIST
-                            || e.code() == ErrorCodes::THERE_IS_NO_COLUMN || e.code() == ErrorCodes::TYPE_MISMATCH)
+                        /// Errors of the query itself, not of the file.
+                        if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::TIMEOUT_EXCEEDED
+                            || e.code() == ErrorCodes::QUERY_WAS_CANCELLED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
+                            || e.code() == ErrorCodes::LOGICAL_ERROR)
                         {
-                            LOG_TRACE(getLogger("ReadFromFile"), "Cannot read the footer of {}: {}", path, e.message());
-                            continue;
+                            e.addMessage(fmt::format("(in file/uri {})", path));
+                            state->stop = true;
+                            throw;
                         }
-                        e.addMessage(fmt::format("(in file/uri {})", path));
-                        state->stop = true;
-                        throw;
+                        /// Left to its reader, which fails the query only if it reads the file and the file is still bad then.
+                        LOG_TRACE(getLogger("ReadFromFile"), "Cannot read the footer of {}: {}", path, e.message());
                     }
                 }
             });

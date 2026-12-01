@@ -145,20 +145,22 @@ echo "-- EXPLAIN PIPELINE does not fail on the corrupt file"
 "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --query "
     EXPLAIN PIPELINE SELECT k FROM file('${DIR}/bad/*.parquet', Parquet, 'k Int64') ORDER BY k LIMIT 3" > /dev/null && echo "OK"
 
-echo "-- a file that does not have the requested column fails only the queries that read it"
-for f in no_k array_k; do
+echo "-- a file that does not match the requested columns fails only the queries that read it"
+for f in no_k array_k dup_k; do
     mkdir -p "${DIR}/${f}"
     for j in 0 1 2 3; do cp "${DIR}/t/f_${j}.parquet" "${DIR}/${f}/"; done
 done
+SCHEMA=(--input_format_parquet_allow_missing_columns=0 --input_format_parquet_case_insensitive_column_matching=1)
 "${LOCAL[@]}" --query "
     INSERT INTO FUNCTION file('${DIR}/no_k/x.parquet', Parquet) SELECT number AS v FROM numbers(5);
-    INSERT INTO FUNCTION file('${DIR}/array_k/x.parquet', Parquet) SELECT [number] AS k FROM numbers(5)"
-for f in no_k array_k; do
+    INSERT INTO FUNCTION file('${DIR}/array_k/x.parquet', Parquet) SELECT [number] AS k FROM numbers(5);
+    INSERT INTO FUNCTION file('${DIR}/dup_k/x.parquet', Parquet) SELECT number AS k, number AS K FROM numbers(5)"
+for f in no_k array_k dup_k; do
     SCHEMA_GLOB="file('${DIR}/${f}/*.parquet', Parquet, 'k UInt64')"
-    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --input_format_parquet_allow_missing_columns=0 --query "
+    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" "${SCHEMA[@]}" --query "
         SELECT * FROM (SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3) LIMIT 0;
         EXPLAIN PIPELINE SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3" > /dev/null && echo "${f} OK"
-    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" --input_format_parquet_allow_missing_columns=0 --query "
+    "${LOCAL[@]}" "${MT[@]}" "${ON[@]}" "${SCHEMA[@]}" --query "
         SELECT k FROM ${SCHEMA_GLOB} ORDER BY k LIMIT 3" 2>&1 | grep -o "Code: [0-9]*"
 done
 
