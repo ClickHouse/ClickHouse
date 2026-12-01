@@ -76,6 +76,12 @@ Int64 decodeIntervalYearToMonth(std::string_view bytes);
 /// `INTERVAL DAY TO SECOND` as a number of nanoseconds. Throws if it does not fit into 64 bits.
 Int64 decodeIntervalDayToSecond(std::string_view bytes);
 
+/// The reverse. The buffers have `INTERVAL_YEAR_TO_MONTH_ENCODED_SIZE` and `INTERVAL_DAY_TO_SECOND_ENCODED_SIZE` bytes.
+constexpr size_t INTERVAL_YEAR_TO_MONTH_ENCODED_SIZE = 5;
+constexpr size_t INTERVAL_DAY_TO_SECOND_ENCODED_SIZE = 11;
+void encodeIntervalYearToMonth(Int64 months, char * out);
+void encodeIntervalDayToSecond(Int64 nanoseconds, char * out);
+
 /// A physical `ROWID` in its usual text form of 18 characters.
 String formatRowID(UInt32 object_id, UInt16 file_number, UInt32 block_number, UInt16 row_number);
 

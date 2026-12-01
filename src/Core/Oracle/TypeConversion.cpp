@@ -835,7 +835,8 @@ bool isPushdownSafe(const ColumnInfo & column, const DataTypePtr & type, const D
 }
 
 
-void fillBindColumn(BindColumn & bind, const IColumn & column, const DataTypePtr & type, size_t offset, size_t limit)
+void fillBindColumn(
+    BindColumn & bind, const IColumn & column, const DataTypePtr & type, const ColumnInfo & remote_column, size_t offset, size_t limit)
 {
     bind.data.clear();
     bind.offsets.clear();
@@ -875,6 +876,36 @@ void fillBindColumn(BindColumn & bind, const IColumn & column, const DataTypePtr
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Too long value for Oracle: {} bytes", max_size);
         bind.buffer_size = buffer_size ? buffer_size : std::max<UInt32>(1, static_cast<UInt32>(max_size));
     };
+
+    /// The server does not convert a number to an interval, and the columns of these types are read as numbers.
+    if (remote_column.type == TypeNum::INTERVAL_YM || remote_column.type == TypeNum::INTERVAL_DS)
+    {
+        if (!which.isNativeInt() && !which.isUInt8() && !which.isUInt16() && !which.isUInt32())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Values of the type {} cannot be inserted into the column `{}` of the Oracle type {}: "
+                "an interval is a number of months or of nanoseconds, use Int64",
+                type->getName(), remote_column.name, getTypeName(remote_column.type));
+
+        if (remote_column.type == TypeNum::INTERVAL_YM)
+        {
+            fill(TypeNum::INTERVAL_YM, INTERVAL_YEAR_TO_MONTH_ENCODED_SIZE, [&](size_t row)
+            {
+                char encoded[INTERVAL_YEAR_TO_MONTH_ENCODED_SIZE];
+                encodeIntervalYearToMonth(nested_column->getInt(row), encoded);
+                bind.data.append(encoded, sizeof(encoded));
+            });
+        }
+        else
+        {
+            fill(TypeNum::INTERVAL_DS, INTERVAL_DAY_TO_SECOND_ENCODED_SIZE, [&](size_t row)
+            {
+                char encoded[INTERVAL_DAY_TO_SECOND_ENCODED_SIZE];
+                encodeIntervalDayToSecond(nested_column->getInt(row), encoded);
+                bind.data.append(encoded, sizeof(encoded));
+            });
+        }
+        return;
+    }
 
 #define DISPATCH(TYPE) \
     if (which.is##TYPE()) \
@@ -924,12 +955,16 @@ void fillBindColumn(BindColumn & bind, const IColumn & column, const DataTypePtr
 
     if (which.isString() || which.isFixedString())
     {
-        fill(TypeNum::VARCHAR, 0, [&](size_t row)
+        /// The columns of bytes are read as they are, so they are written as they are as well.
+        /// The server would convert a text to bytes as a string of hexadecimal digits.
+        const bool is_binary = remote_column.type == TypeNum::RAW || remote_column.type == TypeNum::LONG_RAW || remote_column.type == TypeNum::BLOB;
+        fill(is_binary ? TypeNum::RAW : TypeNum::VARCHAR, 0, [&](size_t row)
         {
             const auto value = nested_column->getDataAt(row);
             bind.data.append(value.data(), value.size());
         });
-        bind.charset_form = CHARSET_FORM_IMPLICIT;
+        if (!is_binary)
+            bind.charset_form = CHARSET_FORM_IMPLICIT;
         return;
     }
 

@@ -42,6 +42,8 @@
 
 #include <Poco/UTF8String.h>
 
+#include <mutex>
+
 namespace DB
 {
 
@@ -68,6 +70,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 namespace
@@ -451,15 +454,24 @@ public:
         , batch_size(std::clamp<UInt64>(batch_size_, 1, std::numeric_limits<UInt32>::max()))
     {
         const Block & header = getHeader();
+        const String table_name = getQualifiedTableName(remote_schema_, remote_table_);
 
         WriteBufferFromOwnString out;
-        out << "INSERT INTO " << getQualifiedTableName(remote_schema_, remote_table_) << " (";
+        WriteBufferFromOwnString describe_out;
+        out << "INSERT INTO " << table_name << " (";
+        describe_out << "SELECT ";
         for (size_t i = 0; i < header.columns(); ++i)
         {
             if (i)
+            {
                 out << ", ";
+                describe_out << ", ";
+            }
             out << quoteIdentifier(header.getByPosition(i).name);
+            describe_out << quoteIdentifier(header.getByPosition(i).name);
         }
+        describe_out << " FROM " << table_name;
+        describe_query = describe_out.str();
         out << ") VALUES (";
         for (size_t i = 0; i < header.columns(); ++i)
         {
@@ -498,13 +510,26 @@ public:
         }
 
         if (!connection)
-            connection = pool->get();
+        {
+            auto new_connection = pool->get();
+
+            /// The types of the remote columns tell how to send the values: for example, a `String` is sent
+            /// as bytes to a `RAW` column and as a text to a `VARCHAR2` column.
+            remote_columns = (*new_connection)->describe(describe_query);
+            if (remote_columns.size() != columns.size())
+                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "The Oracle server described {} columns instead of {} for the query: {}",
+                    remote_columns.size(), columns.size(), describe_query);
+
+            std::lock_guard lock(cancel_mutex);
+            connection = std::move(new_connection);
+        }
 
         for (size_t offset = 0; offset < num_rows; offset += batch_size)
         {
             const size_t limit = std::min<size_t>(batch_size, num_rows - offset);
             for (size_t i = 0; i < columns.size(); ++i)
-                Oracle::fillBindColumn(binds[i], *columns[i], types[i], offset, limit);
+                Oracle::fillBindColumn(binds[i], *columns[i], types[i], remote_columns[i], offset, limit);
             (*connection)->executeBatch(statement, binds, static_cast<UInt32>(limit));
         }
     }
@@ -514,14 +539,30 @@ public:
         if (!connection)
             return;
         (*connection)->commit();
+
+        std::lock_guard lock(cancel_mutex);
         connection.reset();
+    }
+
+    /// The server interrupts the call that waits for it, and the call fails with an exception.
+    /// A connection with a cancelled call is not used again.
+    void onCancel() noexcept override
+    {
+        std::lock_guard lock(cancel_mutex);
+        if (connection)
+            (*connection)->cancel();
     }
 
 private:
     Oracle::ConnectionPoolPtr pool;
     const UInt64 batch_size;
     String statement;
+    String describe_query;
+    Oracle::ColumnInfos remote_columns;
     VectorWithMemoryTracking<Oracle::BindColumn> binds;
+
+    /// The connection is taken and returned by the thread of the sink, and a query is cancelled from another thread.
+    std::mutex cancel_mutex;
     Oracle::ConnectionPool::EntryPtr connection;
 };
 
@@ -864,8 +905,8 @@ The settings are specified in the `SETTINGS` clause of the table, or as keys of 
 | Setting | Default | Description |
 |---|---|---|
 | `connection_pool_size` | `16` | The maximum number of idle connections that are kept for reuse. The number of connections in use is not limited. |
-| `connect_timeout` | `10` | The timeout in seconds of establishing a connection. |
-| `read_write_timeout` | `300` | The timeout in seconds of a wait for a response of the server. A query that Oracle executes longer before it returns the first rows needs a larger value. |
+| `connect_timeout` | `10` | The timeout in seconds of establishing a connection: of the TCP connection, and then of everything up to the end of the authentication as a whole. A server that does not confirm the cancellation of a query in this time is disconnected. |
+| `read_write_timeout` | `300` | The timeout in seconds of a wait for a response of the server. A query that Oracle executes longer before it returns the first rows needs a larger value. The requests for the description of a table or of a query, which are sent while a query is planned, are limited by this time as a whole. |
 | `fetch_size` | `8192` | The maximum number of rows that are requested from the server in one round trip. |
 | `insert_batch_size` | `8192` | The maximum number of rows that are sent to the server in one round trip on `INSERT`. |
 | `secure` | `0` | Connect with TLS (the `TCPS` protocol of Oracle Net). The address must be the one of a TCPS listener. |
@@ -908,7 +949,9 @@ A `NUMBER` column without a precision can hold any number, including one with 38
 
 An empty string is `NULL` in Oracle. An empty `String` is inserted as `NULL`, and is read back as `NULL`, or as an empty string if the column is not `Nullable`.
 
-On `INSERT`, numbers are sent as `NUMBER` (floating point numbers as `BINARY_DOUBLE`), `Date` and `DateTime` as `DATE`, `DateTime64` as `TIMESTAMP`, strings, `UUID`, `Enum` and IP addresses as `VARCHAR2`, and Oracle converts them to the types of the columns of the table. Other types of ClickHouse cannot be inserted.
+On `INSERT`, numbers are sent as `NUMBER` (floating point numbers as `BINARY_DOUBLE`), `Date` and `DateTime` as `DATE`, `DateTime64` as `TIMESTAMP`, strings, `UUID`, `Enum` and IP addresses as `VARCHAR2`, and Oracle converts them to the types of the columns of the table. The values for the columns that are read in another way than Oracle converts them are sent in the types of these columns: a `String` for a `RAW`, `LONG RAW` or `BLOB` column is sent as bytes, and an integer for an `INTERVAL` column is sent as an interval of this number of months or nanoseconds. Other types of ClickHouse cannot be inserted.
+
+ClickHouse asks Oracle for the types of the columns before the first row is sent, so the user needs the `SELECT` privilege on the table for `INSERT` as well.
 
 ## Implementation details {#implementation-details}
 

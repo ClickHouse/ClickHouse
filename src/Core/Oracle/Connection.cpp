@@ -75,6 +75,13 @@ constexpr std::string_view CLIENT_OS_USER = "clickhouse";
 /// Limits for the values that come from the server.
 constexpr size_t MAX_NAME_SIZE = 64 * 1024;
 constexpr size_t MAX_MESSAGE_SIZE = 1024 * 1024;
+
+/// The server decides how many warnings it sends and how long its messages are.
+constexpr size_t MAX_LOGGED_WARNINGS_PER_RESPONSE = 3;
+constexpr size_t MAX_SHOWN_MESSAGE_SIZE = 4096;
+
+/// The limit of the DNS.
+constexpr size_t MAX_HOST_NAME_SIZE = 255;
 constexpr size_t MAX_VALUE_SIZE = MAX_LONG_LENGTH;
 constexpr size_t MAX_COLUMNS = 16384;
 constexpr size_t MAX_SESSION_PARAMETERS = 1024;
@@ -138,6 +145,30 @@ void checkDescriptorValue(std::string_view value, std::string_view what)
     for (char c : value)
         if (c == '(' || c == ')' || c == '=' || c == '\0' || isControlASCII(c))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The {} of an Oracle server must not contain parentheses, '=' or control characters", what);
+}
+
+/// The name is resolved, compared with the certificate of the server and written to the log,
+/// and it may come from a redirect.
+void checkHostName(std::string_view host)
+{
+    if (host.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The host name of an Oracle server must not be empty");
+    if (host.size() > MAX_HOST_NAME_SIZE)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The host name of an Oracle server is too long: {} bytes", host.size());
+    checkDescriptorValue(host, "host name");
+}
+
+/// A text from the server for a log or for the message of an exception.
+String truncateForMessage(std::string_view text)
+{
+    if (text.size() <= MAX_SHOWN_MESSAGE_SIZE)
+        return String(text);
+
+    /// Do not cut a character of UTF-8 in the middle.
+    size_t size = MAX_SHOWN_MESSAGE_SIZE;
+    while (size > 0 && (static_cast<UInt8>(text[size]) & 0xC0) == 0x80)
+        --size;
+    return fmt::format("{}... ({} bytes in total)", text.substr(0, size), text.size());
 }
 
 }
@@ -241,6 +272,57 @@ void Transport::createBuffers()
         out->cancel();
     in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
     out = std::make_unique<WriteBufferFromPocoSocket>(*socket);
+
+    /// The reads that wait inside the TLS layer are limited by the timeouts of the socket.
+    if (deadline)
+        in->setHandshakeTimeout(getMillisecondsUntilDeadline());
+}
+
+void Transport::setSessionEstablished()
+{
+    session_established = true;
+    setSocketTimeouts();
+}
+
+void Transport::setDeadline(Poco::Timespan timeout, std::string_view what)
+{
+    deadline.emplace(Deadline{.timeout = timeout, .watch = Stopwatch(), .what = what});
+    if (in)
+        in->setHandshakeTimeout(getMillisecondsUntilDeadline());
+}
+
+void Transport::clearDeadline()
+{
+    deadline.reset();
+    if (in)
+        in->clearHandshakeTimeout();
+    setSocketTimeouts();
+}
+
+UInt64 Transport::getMillisecondsUntilDeadline() const
+{
+    const Int64 remaining = deadline->timeout.totalMilliseconds() - static_cast<Int64>(deadline->watch.elapsedMilliseconds());
+    if (remaining > 0)
+        return static_cast<UInt64>(remaining);
+
+    /// The query is cancelled anyway, and the connection is not used again.
+    if (cancel_sent)
+        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
+            "The query on the Oracle server {} was cancelled, and the server did not confirm it in {} seconds",
+            peer_description, deadline->timeout.totalSeconds());
+
+    throw Exception(ErrorCodes::SOCKET_TIMEOUT,
+        "Timeout exceeded: the Oracle server {} did not complete {} in {} seconds",
+        peer_description, deadline->what, deadline->timeout.totalSeconds());
+}
+
+void Transport::setSocketTimeouts()
+{
+    Poco::Timespan timeout = session_established ? settings.read_write_timeout : settings.connect_timeout;
+    if (deadline)
+        timeout = std::min(timeout, Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(getMillisecondsUntilDeadline()) * 1000));
+    socket->setReceiveTimeout(timeout);
+    socket->setSendTimeout(timeout);
 }
 
 void Transport::connect(const String & host, UInt16 port)
@@ -281,8 +363,11 @@ void Transport::connect(const String & host, UInt16 port)
 
     current_host = host;
     socket->setNoDelay(true);
-    socket->setReceiveTimeout(settings.connect_timeout);
-    socket->setSendTimeout(settings.connect_timeout);
+
+    /// Everything until the session is established has to fit into the timeout of the connection:
+    /// the TLS handshake, the negotiation and the authentication.
+    setDeadline(settings.connect_timeout, "the login");
+    setSocketTimeouts();
 
     if (settings.secure)
         startTLS();
@@ -298,7 +383,7 @@ void Transport::startTLS()
 
     try
     {
-        /// The handshake is performed here, and it is bounded by the timeouts of the socket.
+        /// The handshake is performed here, and it is limited as a whole by the timeouts of the socket.
         auto secure_socket = Poco::Net::SecureStreamSocket::attach(*socket, current_host, settings.tls_context);
         socket = std::make_unique<Poco::Net::SecureStreamSocket>(secure_socket);
     }
@@ -354,8 +439,7 @@ void Transport::renegotiateTLS()
     secure = false;
 
     socket->setNoDelay(true);
-    socket->setReceiveTimeout(settings.connect_timeout);
-    socket->setSendTimeout(settings.connect_timeout);
+    setSocketTimeouts();
     startTLS();
     createBuffers();
 #else
@@ -393,6 +477,10 @@ void Transport::sendPacket(UInt8 type, UInt8 flags, std::string_view payload)
         out->write(payload.data(), payload.size());
         out->next();
     }
+    catch (const Exception &)
+    {
+        throw;
+    }
     catch (const Poco::Exception & e)
     {
         throw Exception(ErrorCodes::NETWORK_ERROR, "Cannot send data to the Oracle server {}: {}", peer_description, e.displayText());
@@ -417,12 +505,6 @@ void Transport::requestCancel()
 
 void Transport::waitForData()
 {
-#if USE_SSL
-    /// Decrypted data may wait inside the TLS layer, where `poll` does not see it.
-    if (secure && socket->available() > 0)
-        return;
-#endif
-
     const Poco::Timespan timeout = session_established ? settings.read_write_timeout : settings.connect_timeout;
     Stopwatch watch;
 
@@ -435,18 +517,29 @@ void Transport::waitForData()
             cancel_sent = true;
             LOG_DEBUG(log, "Interrupting the current call of the Oracle server {}", peer_description);
             sendMarker(MarkerType::INTERRUPT);
+
+            /// A server that does not confirm the interruption soon is not waited for: the connection is closed instead.
+            setDeadline(settings.connect_timeout, "the interruption of a call");
             continue;
         }
 
-        pollfd fds[2];
-        fds[0] = {.fd = socket->impl()->sockfd(), .events = POLLIN, .revents = 0};
-        fds[1] = {.fd = wakeup_pipe.fds_rw[0], .events = POLLIN, .revents = 0};
-
-        const Int64 remaining_ms = timeout.totalMilliseconds() - static_cast<Int64>(watch.elapsedMilliseconds());
+        Int64 remaining_ms = timeout.totalMilliseconds() - static_cast<Int64>(watch.elapsedMilliseconds());
         if (remaining_ms <= 0)
             throw Exception(ErrorCodes::SOCKET_TIMEOUT,
                 "Timeout exceeded while waiting for a response of the Oracle server {} ({} seconds)",
                 peer_description, timeout.totalSeconds());
+        if (deadline)
+            remaining_ms = std::min(remaining_ms, static_cast<Int64>(getMillisecondsUntilDeadline()));
+
+#if USE_SSL
+        /// Decrypted data may wait inside the TLS layer, where `poll` does not see it.
+        if (secure && socket->available() > 0)
+            return;
+#endif
+
+        pollfd fds[2];
+        fds[0] = {.fd = socket->impl()->sockfd(), .events = POLLIN, .revents = 0};
+        fds[1] = {.fd = wakeup_pipe.fds_rw[0], .events = POLLIN, .revents = 0};
 
         const int res = ::poll(fds, can_cancel ? 2 : 1, static_cast<int>(std::min<Int64>(remaining_ms, std::numeric_limits<int>::max())));
         if (res < 0)
@@ -480,6 +573,11 @@ void Transport::readExact(char * to, size_t size)
             to += piece;
             size -= piece;
         }
+    }
+    catch (const Exception &)
+    {
+        /// A timeout or a cancellation keeps its code.
+        throw;
     }
     catch (const Poco::Exception & e)
     {
@@ -653,6 +751,9 @@ public:
     ColumnInfos * described_columns = nullptr;
     const ColumnInfos * fetch_columns = nullptr;
     IRowReceiver * receiver = nullptr;
+
+    /// The number of rows that a fetch has asked for.
+    UInt64 max_rows = 0;
 
     ServerError error;
     bool interrupted = false;
@@ -976,6 +1077,12 @@ private:
 
     void readRow()
     {
+        /// Otherwise the server decides how long a call lasts and how large a block is.
+        if (num_rows >= max_rows)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "The Oracle server {} sent more rows than requested ({})", connection.transport.getPeerDescription(), max_rows);
+        ++num_rows;
+
         std::string_view value;
         for (size_t i = 0; i < fetch_columns->size(); ++i)
         {
@@ -1057,7 +1164,12 @@ private:
         {
             StringWithMemoryTracking message;
             readBytes(in, message, MAX_MESSAGE_SIZE);
-            LOG_DEBUG(connection.log, "Warning from the Oracle server: {}", trimWhitespace(std::string_view(message)));
+            if (num_logged_warnings < MAX_LOGGED_WARNINGS_PER_RESPONSE)
+            {
+                ++num_logged_warnings;
+                LOG_DEBUG(connection.log, "Warning from the Oracle server: {}",
+                    truncateForMessage(trimWhitespace(std::string_view(message))));
+            }
         }
     }
 
@@ -1225,6 +1337,8 @@ private:
     Connection & connection;
     PacketReadBuffer & in;
     StringWithMemoryTracking value_buffer;
+    UInt64 num_rows = 0;
+    size_t num_logged_warnings = 0;
 };
 
 
@@ -1235,7 +1349,7 @@ Connection::Connection(const ConnectionSettings & settings_)
     , in(transport)
     , out(transport)
 {
-    checkDescriptorValue(settings.host, "host name");
+    checkHostName(settings.host);
     checkDescriptorValue(settings.service_name, "service name");
     if (settings.service_name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The service name of an Oracle server must not be empty");
@@ -1276,6 +1390,7 @@ Connection::Connection(const ConnectionSettings & settings_)
         authenticate();
         transport.setSessionEstablished();
         initializeSession();
+        transport.clearDeadline();
     }
     catch (...)
     {
@@ -1447,7 +1562,7 @@ void Connection::connect()
 
             host = *redirect_host;
             port = new_port;
-            checkDescriptorValue(host, "host name");
+            checkHostName(host);
             connect_data = separator == String::npos ? build_connect_data(host, port) : redirect_data.substr(separator + 1);
             packet_flags = PacketFlags::REDIRECT;
 
@@ -1756,7 +1871,8 @@ void Connection::throwServerError(const ServerError & error, std::string_view co
         throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The query on the Oracle server {} was cancelled", transport.getPeerDescription());
 
     throw Exception(ErrorCodes::ORACLE_ERROR, "Oracle server {} returned an error {}: {}",
-        transport.getPeerDescription(), context, error.message.empty() ? fmt::format("ORA-{:05}", error.code) : error.message);
+        transport.getPeerDescription(), context,
+        error.message.empty() ? fmt::format("ORA-{:05}", error.code) : truncateForMessage(error.message));
 }
 
 void Connection::closeCursorLater(UInt16 cursor_id)
@@ -1967,6 +2083,10 @@ ColumnInfos Connection::describe(const String & query)
     if (open_cursor)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Another query is open on the connection to Oracle");
 
+    /// A description is requested while a query is planned, where nobody can interrupt it: limit it as a whole.
+    /// If it fails in the middle, the connection is not used again.
+    transport.setDeadline(settings.read_write_timeout, "the description of a query");
+
     CallOptions options;
     options.sql = query;
     options.is_query = true;
@@ -1978,6 +2098,7 @@ ColumnInfos Connection::describe(const String & query)
     parser.described_columns = &columns;
     receiveResponse(parser);
     guard.completed = !parser.interrupted;
+    transport.clearDeadline();
 
     closeCursorLater(parser.error.cursor_id);
     if (parser.error.code)
@@ -2069,6 +2190,9 @@ bool Connection::fetch(IRowReceiver & receiver, UInt32 max_rows)
 
     CallGuard guard(broken);
 
+    /// A bit vector describes a row of the same response.
+    has_bit_vector = false;
+
     writeFunctionHeader(FunctionCode::FETCH);
     writeUB4(out, *open_cursor);
     writeUB4(out, max_rows);
@@ -2077,6 +2201,7 @@ bool Connection::fetch(IRowReceiver & receiver, UInt32 max_rows)
     ResponseParser parser(*this);
     parser.fetch_columns = &open_columns;
     parser.receiver = &receiver;
+    parser.max_rows = max_rows;
     receiveResponse(parser);
     guard.completed = !parser.interrupted;
 
@@ -2160,7 +2285,10 @@ void Connection::cancel()
 
 bool Connection::isReusable() const
 {
-    return !broken && !open_cursor && !transaction_in_progress && !transport.isCancelRequested() && transport.isIdle();
+    /// The bytes that the server has sent after the end of a response are not a part of the next one.
+    /// The transport looks at the socket and at the TLS layer, and the rest of the last packet is here.
+    return !broken && !open_cursor && !transaction_in_progress && !transport.isCancelRequested()
+        && in.available() == 0 && transport.isIdle();
 }
 
 }

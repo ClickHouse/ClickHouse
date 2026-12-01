@@ -122,6 +122,23 @@ def test_types(started_cluster):
         "3\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\n"
     )
 
+    # The values are written back in the way they are read: bytes to RAW and BLOB (Oracle would convert a text
+    # as hexadecimal digits), numbers to the intervals and to BOOLEAN.
+    node.query(
+        f"""
+        INSERT INTO FUNCTION {types_table} (ID, N_INT, V, NV, R, TSTZ, IYM, IDS, CL, BL, B)
+        SELECT 4, -5, 'ABCD', 'жз', unhex('00FF41424344'), toDateTime64('2024-03-01 10:00:00.250', 3, 'UTC'),
+               -14, -93784000001000, 'text', repeat(unhex('00FF80'), 20000), true
+        """
+    )
+    assert node.query(
+        f"""
+        SELECT N_INT, V, NV, hex(R), TSTZ, IYM, IDS, CL, length(BL), BL = repeat(unhex('00FF80'), 20000), B, N_DEC
+        FROM {types_table} WHERE ID = 4 FORMAT TSVRaw
+        """,
+        settings={"session_timezone": "UTC"},
+    ) == "-5\tABCD\tжз\t00FF41424344\t2024-03-01 10:00:00.250\t-14\t-93784000001000\ttext\t60000\t1\ttrue\t\\N\n"
+
     # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
     expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")
     assert (

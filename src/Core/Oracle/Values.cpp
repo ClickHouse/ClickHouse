@@ -30,6 +30,9 @@ constexpr Int32 NUMBER_MAX_BASE100_EXPONENT = 62;
 constexpr UInt32 DURATION_MID = 0x80000000;
 constexpr UInt8 DURATION_OFFSET = 60;
 
+/// The precision of the years of an interval is at most 9 digits.
+constexpr Int64 MAX_INTERVAL_YEARS = 999'999'999;
+
 constexpr char ROWID_ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 void appendBase64(String & out, UInt64 value, size_t num_chars)
@@ -294,6 +297,36 @@ Int64 decodeIntervalDayToSecond(std::string_view bytes)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "An Oracle INTERVAL DAY TO SECOND of {} days does not fit into a 64-bit number of nanoseconds", days);
     return res;
+}
+
+void encodeIntervalYearToMonth(Int64 months, char * out)
+{
+    /// The parts of an interval have the same sign, like the quotient and the remainder here.
+    const Int64 years = months / 12;
+    if (years < -MAX_INTERVAL_YEARS || years > MAX_INTERVAL_YEARS)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "An interval of {} months is too long for an Oracle INTERVAL YEAR TO MONTH", months);
+    unalignedStoreBigEndian<UInt32>(out, static_cast<UInt32>(years + static_cast<Int64>(DURATION_MID)));
+    out[4] = static_cast<char>(months % 12 + DURATION_OFFSET);
+}
+
+void encodeIntervalDayToSecond(Int64 nanoseconds, char * out)
+{
+    /// The parts of an interval have the same sign, like the quotients and the remainders here.
+    /// The number of days of a 64-bit number of nanoseconds is less than 2^17.
+    Int64 rest = nanoseconds / 1'000'000'000;
+    const Int64 fraction = nanoseconds % 1'000'000'000;
+    const Int64 seconds = rest % 60;
+    rest /= 60;
+    const Int64 minutes = rest % 60;
+    rest /= 60;
+    const Int64 hours = rest % 24;
+    const Int64 days = rest / 24;
+
+    unalignedStoreBigEndian<UInt32>(out, static_cast<UInt32>(days + static_cast<Int64>(DURATION_MID)));
+    out[4] = static_cast<char>(hours + DURATION_OFFSET);
+    out[5] = static_cast<char>(minutes + DURATION_OFFSET);
+    out[6] = static_cast<char>(seconds + DURATION_OFFSET);
+    unalignedStoreBigEndian<UInt32>(out + 7, static_cast<UInt32>(fraction + static_cast<Int64>(DURATION_MID)));
 }
 
 String formatRowID(UInt32 object_id, UInt16 file_number, UInt32 block_number, UInt16 row_number)

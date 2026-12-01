@@ -45,8 +45,10 @@ ValueReader createValueReader(const ColumnInfo & column, const DataTypePtr & typ
 bool isPushdownSafe(const ColumnInfo & column, const DataTypePtr & type, const DateLUTImpl & session_time_zone);
 
 /// Fills a bind variable with the values `[offset, offset + limit)` of a ClickHouse column.
+/// The type of the remote column tells how to send them where the server does not convert them itself
+/// in the way they are read: bytes to `RAW` and `BLOB`, numbers to the intervals.
 /// Throws if values of the type cannot be sent to Oracle.
-void fillBindColumn(BindColumn & bind, const IColumn & column, const DataTypePtr & type, size_t offset, size_t limit);
+void fillBindColumn(BindColumn & bind, const IColumn & column, const DataTypePtr & type, const ColumnInfo & remote_column, size_t offset, size_t limit);
 
 }
 

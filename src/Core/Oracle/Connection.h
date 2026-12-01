@@ -5,6 +5,7 @@
 #include <Core/Oracle/Protocol.h>
 #include <Common/Logger_fwd.h>
 #include <Common/PipeFDs.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
@@ -169,7 +170,13 @@ public:
     [[nodiscard]] bool isCancelRequested() const { return cancel_requested.load(std::memory_order_relaxed); }
 
     /// Whether the session is established: a cancel request is not sent before that.
-    void setSessionEstablished() { session_established = true; }
+    void setSessionEstablished();
+
+    /// The timeouts of the socket limit only the silence of the server. A deadline limits a whole exchange,
+    /// also if the server keeps sending something. It is in effect until it is cleared.
+    /// The description of the exchange is a string literal.
+    void setDeadline(Poco::Timespan timeout, std::string_view what);
+    void clearDeadline();
 
     /// Whether the connection is alive and has no unread data.
     [[nodiscard]] bool isIdle() const;
@@ -179,7 +186,18 @@ public:
 private:
     void startTLS();
     void createBuffers();
+    void setSocketTimeouts();
     void waitForData();
+
+    /// Throws if the deadline has passed.
+    [[nodiscard]] UInt64 getMillisecondsUntilDeadline() const;
+
+    struct Deadline
+    {
+        Poco::Timespan timeout;
+        Stopwatch watch;
+        std::string_view what;
+    };
     void readExact(char * to, size_t size);
 
     const ConnectionSettings & settings;
@@ -195,6 +213,7 @@ private:
     bool accepted = false;
     UInt32 sdu = SDU_INITIAL;
     bool session_established = false;
+    std::optional<Deadline> deadline;
 
     StringWithMemoryTracking packet_payload;
 
