@@ -1502,6 +1502,11 @@ void applyDistributedPlanSettings(ContextMutablePtr context)
     context->applySettingsChanges({SettingChange("make_distributed_plan", Field(true))});
 }
 
+void markMakeDistributedPlanAsSet(ContextMutablePtr context)
+{
+    context->setSetting("make_distributed_plan", Field(context->getSettingsRef()[Setting::make_distributed_plan].value));
+}
+
 TaskToHostMap::~TaskToHostMap() = default;
 
 void TaskToHostMap::fillWorkerAddresses(ContextPtr context)
