@@ -79,15 +79,15 @@ struct WorkloadResources
             last_renew_ns = clock_gettime_ns();
         }
 
-        // Publish own lease, or hide the outer executor's lease from a nested executor
-        // that does not park (it may have no lease at all)
+        // Publish own lease, or hide the outer lease behind an own lease that cannot be parked. Without a lease, leave the
+        // publication alone: a coroutine may resume the executor on another thread, and the saved lease is not that thread's.
         prev_cpu_lease = getCurrentCPULease();
         if (lease && lease->isParkingEnabled())
         {
             setCurrentCPULease(lease);
             publishes_lease = true;
         }
-        else if (prev_cpu_lease)
+        else if (lease && prev_cpu_lease)
         {
             setCurrentCPULease(nullptr);
             publishes_lease = true;
