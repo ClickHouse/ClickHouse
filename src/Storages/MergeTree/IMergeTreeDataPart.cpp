@@ -76,7 +76,6 @@
 #include <Common/UniqueLock.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
-#include <Common/PODArray.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/thread_local_rng.h>
@@ -1456,8 +1455,14 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::readStatistics() const
     if (auto packed_checksum = checksums.files.find(packed_file); packed_checksum != checksums.files.end())
     {
         /// The archive is small, so it is read entirely in one go instead of reading its index and then every file.
-        PODArray<char> data(packed_checksum->second.file_size);
-        getDataPartStorage().readFile(packed_file, read_settings, data.size())->readStrict(data.data(), data.size());
+        /// The buffer grows with the bytes actually read rather than being allocated by the size in the checksums
+        /// up front, so damaged metadata cannot make it request more memory than the file holds.
+        const size_t expected_size = packed_checksum->second.file_size;
+        String data;
+        readStringUntilEOF(data, *getDataPartStorage().readFile(packed_file, read_settings, expected_size));
+        if (data.size() != expected_size)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "File {} of part {} has size {}, expected {} from the checksums",
+                packed_file, name, data.size(), expected_size);
 
         ReadBufferFromMemory index_buf(data.data(), data.size());
         for (const auto & [filename, file_offset] : PackedFilesReader::readIndex(index_buf))
