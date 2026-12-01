@@ -94,7 +94,8 @@ namespace DB
 /// A listing that fits in one page does not need the walk at all: the serial listing gets it with a single
 /// request, while the walk pays one request per "directory" level, one after another, with nothing to run
 /// in parallel. So the caller can make the listing start with the first request of the serial listing
-/// (`try_single_recursive_page`), and the walk starts only if that page turns out to be truncated.
+/// (`try_single_recursive_page`). The page is emitted in any case, and if it is truncated, the walk lists
+/// only the keys after its last key (see `rangesAfterKey`), so that no key is requested twice.
 ///
 /// The iterator is storage-agnostic: it drives a caller-provided `list_level` callback (one delimited
 /// page of one prefix per call, optionally resuming after a key) and a `should_descend` callback.
@@ -190,16 +191,16 @@ public:
     /// not match costs more than its share of a page (e.g. a `_tags` scan fetches tags for every listed
     /// object).
     /// `try_single_recursive_page` makes the listing start with one recursive (delimiter-free) page of
-    /// `root_prefix`, which is the request the serial listing starts with. A page that is not truncated is
-    /// the whole listing: it is emitted as it is, in the order the storage returned it, and the walk never
-    /// starts. So a listing that fits in one page costs one request, as the serial listing does, instead of
-    /// one request per "directory" level, and it needs no permission beyond the one to list `root_prefix`
-    /// itself. A truncated page is not emitted, and the walk starts from the beginning: at most one more
-    /// request for a listing that takes several of them anyway, and none when the walk probes the recursive
-    /// listing of the root by itself (see `probeRecursiveListing`), since the page is then the one of that
-    /// probe. The page is not listed without `allow_recursive_listing`, on an unordered storage (which is
-    /// never listed recursively), or with a `root_range_end` (the keys of interest are then only a part of
-    /// the ones under `root_prefix`).
+    /// `root_prefix`, which is the request the serial listing starts with. The page is emitted as it is, in
+    /// the order the storage returned it. A page that is not truncated is the whole listing, and the walk
+    /// never starts: a listing that fits in one page costs one request, as the serial listing does, instead
+    /// of one request per "directory" level, and it needs no permission beyond the one to list
+    /// `root_prefix` without a delimiter. A truncated page is the beginning of the listing, and the walk
+    /// lists only the keys after its last key: the rest of every "directory" on the path of that key (see
+    /// `rangesAfterKey`). So the page is never requested twice, and a flat listing of two pages takes two
+    /// requests. The page is not listed without `allow_recursive_listing`, on an unordered storage or one
+    /// without `allow_start_after` (the walk could not go on from a key), or with a `root_range_end` (the
+    /// keys of interest are then only a part of the ones under `root_prefix`).
     ObjectStorageParallelListingIterator(
         std::string root_prefix_,
         size_t num_threads_,
@@ -307,7 +308,8 @@ private:
                                    /// the pages before the resume point.
         bool try_single_recursive_page = false; /// Set on the root range only: its first request is one
                                    /// recursive page of `prefix`, which is the whole listing unless it is
-                                   /// truncated. See `try_single_recursive_page` in the constructor comment.
+                                   /// truncated, and its beginning otherwise. See `try_single_recursive_page`
+                                   /// in the constructor comment.
 
         /// Is `key` past this range's upper bound (and therefore, since a listing returns keys in
         /// ascending order, is every key following it)? Always false for an unbounded range.
@@ -340,12 +342,11 @@ private:
     /// and returns it if it shows the sub-"directories" to be sparse: it spans several of them per page, so
     /// listing the range recursively takes fewer requests than one (or more) per sub-"directory". The caller
     /// then lists the rest of the range recursively. Returns empty to keep the delimited walk.
-    /// `known_recursive_page`, if set, is that recursive page, listed by the caller already (the truncated
-    /// page of `try_single_recursive_page`): it is taken from there instead of being listed again.
-    std::optional<ObjectStorageListResult> probeRecursiveListing(
-        const ListRange & range,
-        const ObjectStorageListResult & delimited_page,
-        std::optional<ObjectStorageListResult> & known_recursive_page) const;
+    std::optional<ObjectStorageListResult> probeRecursiveListing(const ListRange & range, const ObjectStorageListResult & delimited_page) const;
+    /// The ranges that cover exactly the keys of `range` after `last_key`, for a `range` whose keys up to
+    /// `last_key` were listed recursively (the truncated page of `try_single_recursive_page`): one range
+    /// per "directory" on the path of `last_key`, down to the first one that the walk does not go into.
+    std::vector<ListRange> rangesAfterKey(const ListRange & range, const std::string & last_key) const;
     /// One cheap probe: is there any key beyond the bucket `last_key` sits in (within the range)?
     /// If not, the keys share a common prefix and splitting cannot parallelize them — so the caller
     /// paginates serially instead of issuing a fan of empty boundary probes.

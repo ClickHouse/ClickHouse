@@ -1,3 +1,4 @@
+exactprefix/projects/year=*/data.csv
 one page, serial
 3	111
 one page, parallel
@@ -7,6 +8,20 @@ several pages, serial
 several pages, parallel
 S3_ERROR
 Access Denied
-with a request of its own
-the serial listing requests only the prefix 'projects/year='
-s3_list_object_parallelism = 1 instead of 16
+with the delimiter '/', while the serial listing requests only the prefix
+the serial listing requests only the prefix 'projects/year=' without a delimiter
+to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
+nodelimiter/flat/*.csv
+one page, serial
+3	111
+one page, parallel
+3	111
+several pages, serial
+3	111
+several pages, parallel
+S3_ERROR
+Access Denied
+the parallel listing requests the prefix 'flat/' with the delimiter '/'
+with the delimiter '/', while the serial listing requests only the prefix
+the serial listing requests only the prefix 'flat/' without a delimiter
+to use the serial listing, set s3_list_object_parallelism = 1 instead of 16

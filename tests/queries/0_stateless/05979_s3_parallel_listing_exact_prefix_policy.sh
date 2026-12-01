@@ -2,14 +2,16 @@
 # Tags: no-fasttest
 # Tag no-fasttest: needs S3 support
 
-# A bucket policy can allow `s3:ListBucket` only for one exact prefix. The serial listing of a globbed S3 path
-# requests only the fixed prefix of the glob, so it works with such a policy for that prefix. The parallel
-# listing (`s3_list_object_parallelism` > 1) lists every "directory" with a request of its own, which such a
-# policy refuses. It starts with the first request of the serial listing, though: a listing that fits in one page
-# (`s3_list_object_keys_size`) is done with that request alone, and then the policy does not matter. A listing of
-# several pages fails, and the error says which setting helps.
+# A bucket policy can restrict `s3:ListBucket` by the parameters of the request: allow it only for one exact
+# prefix, or only without a delimiter. The serial listing of a globbed S3 path requests only the fixed prefix of
+# the glob, without a delimiter, so it works with such a policy. The parallel listing
+# (`s3_list_object_parallelism` > 1) lists every "directory" with a request of its own, with a delimiter, which
+# such a policy refuses. It starts with the first request of the serial listing, though: a listing that fits in
+# one page (`s3_list_object_keys_size`) is done with that request alone, and then the policy does not matter.
+# A listing of several pages fails, and the error says which setting helps.
 #
-# The server below mimics an S3 bucket with such a policy: it lists the prefix `projects/year=` only.
+# The server below mimics two S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=`
+# only, and `nodelimiter` lists any prefix, but only without a delimiter.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -29,13 +31,23 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote
 from xml.sax.saxutils import escape
 
-ALLOWED_PREFIX = 'projects/year='
-
-OBJECTS = {
-    'projects/year=2024/data.csv': b'1\n',
-    'projects/year=2025/data.csv': b'10\n',
-    'projects/year=2026/data.csv': b'100\n',
+BUCKETS = {
+    'exactprefix': {
+        'projects/year=2024/data.csv': b'1\n',
+        'projects/year=2025/data.csv': b'10\n',
+        'projects/year=2026/data.csv': b'100\n',
+    },
+    'nodelimiter': {
+        'flat/a0.csv': b'1\n',
+        'flat/a1.csv': b'10\n',
+        'flat/a2.csv': b'100\n',
+    },
 }
+
+def allowed(bucket, query):
+    if bucket == 'exactprefix':
+        return query.get('prefix', [''])[0] == 'projects/year='
+    return 'delimiter' not in query
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -53,13 +65,14 @@ class Handler(BaseHTTPRequestHandler):
         if with_body:
             self.wfile.write(body)
 
-    def list(self, query, with_body):
-        prefix = query.get('prefix', [''])[0]
-        if prefix != ALLOWED_PREFIX:
+    def list(self, bucket, query, with_body):
+        if not allowed(bucket, query):
             body = ('<?xml version=\"1.0\" encoding=\"UTF-8\"?>'
                 '<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>')
             self.send(403, 'application/xml', body.encode(), with_body)
             return
+        objects = BUCKETS[bucket]
+        prefix = query.get('prefix', [''])[0]
         delimiter = query.get('delimiter', [''])[0]
         after = query.get('continuation-token', query.get('start-after', ['']))[0]
         max_keys = int(query.get('max-keys', ['1000'])[0])
@@ -69,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         entries = []
         truncated = False
         last = ''
-        for key in sorted(k for k in OBJECTS if k.startswith(prefix) and k > after):
+        for key in sorted(k for k in objects if k.startswith(prefix) and k > after):
             pos = key.find(delimiter, len(prefix)) if delimiter else -1
             entry = (key[:pos + len(delimiter)], True) if pos != -1 else (key, False)
             if not entries or entries[-1] != entry:
@@ -80,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             last = key
         body = ('<?xml version=\"1.0\" encoding=\"UTF-8\"?>'
             '<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">'
-            '<Name>test</Name><Prefix>' + escape(prefix) + '</Prefix>'
+            '<Name>' + bucket + '</Name><Prefix>' + escape(prefix) + '</Prefix>'
             '<KeyCount>' + str(len(entries)) + '</KeyCount><MaxKeys>' + str(max_keys) + '</MaxKeys>'
             '<IsTruncated>' + ('true' if truncated else 'false') + '</IsTruncated>')
         if delimiter:
@@ -92,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
                 body += '<CommonPrefixes><Prefix>' + escape(name) + '</Prefix></CommonPrefixes>'
             else:
                 body += ('<Contents><Key>' + escape(name) + '</Key><LastModified>2026-12-01T00:00:00.000Z</LastModified>'
-                    '<ETag>&quot;etag&quot;</ETag><Size>' + str(len(OBJECTS[name])) + '</Size>'
+                    '<ETag>&quot;etag&quot;</ETag><Size>' + str(len(objects[name])) + '</Size>'
                     '<StorageClass>STANDARD</StorageClass></Contents>')
         body += '</ListBucketResult>'
         self.send(200, 'application/xml', body.encode(), with_body)
@@ -100,15 +113,17 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, with_body):
         url = urlsplit(self.path)
         query = parse_qs(url.query, keep_blank_values=True)
-        path = unquote(url.path)
-        if path.rstrip('/') == '/test' and 'list-type' in query:
-            self.list(query, with_body)
-            return
-        key = path[len('/test/'):] if path.startswith('/test/') else None
-        if key not in OBJECTS:
+        bucket, _, key = unquote(url.path).lstrip('/').partition('/')
+        if bucket not in BUCKETS:
             self.send(404, 'application/xml', b'', with_body)
             return
-        data = OBJECTS[key]
+        if not key and 'list-type' in query:
+            self.list(bucket, query, with_body)
+            return
+        if key not in BUCKETS[bucket]:
+            self.send(404, 'application/xml', b'', with_body)
+            return
+        data = BUCKETS[bucket][key]
         headers = [('Accept-Ranges', 'bytes'), ('Last-Modified', 'Tue, 01 Dec 2026 00:00:00 GMT'), ('ETag', '\"etag\"')]
         rng = self.headers.get('Range')
         status = 200
@@ -133,39 +148,45 @@ HTTP_PID=$!
 trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
 
 for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/test/projects/year=2024/data.csv" -o /dev/null 2>/dev/null && break
+    curl -s "http://127.0.0.1:$HTTP_PORT/nodelimiter/flat/a0.csv" -o /dev/null 2>/dev/null && break
     sleep 0.1
 done
 
 function list()
 {
-    local settings=$1
+    local path=$1
+    local settings=$2
     local out
     out=$(${CLICKHOUSE_LOCAL} --query "
-        SELECT count(), sum(x) FROM s3('http://127.0.0.1:${HTTP_PORT}/test/projects/year=*/data.csv', 'test', 'testtest', 'CSV', 'x UInt64')
+        SELECT count(), sum(x) FROM s3('http://127.0.0.1:${HTTP_PORT}/${path}', 'test', 'testtest', 'CSV', 'x UInt64')
         SETTINGS use_hive_partitioning = 0, ${settings};" 2>&1)
     if [[ "$out" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
         echo "$out"
         return
     fi
-    # The "directories" are listed concurrently, so the error is about any of them: only its fixed parts are shown.
+    # The "directories" are listed concurrently, so the error can be about any of them: only the parts of the
+    # message that do not depend on it are shown.
     for pattern in \
         'S3_ERROR' \
         'Access Denied' \
-        'with a request of its own' \
-        "the serial listing requests only the prefix 'projects/year='" \
-        's3_list_object_parallelism = 1 instead of 16'
+        "the parallel listing requests the prefix 'flat/' with the delimiter '/'" \
+        "with the delimiter '/', while the serial listing requests only the prefix" \
+        "the serial listing requests only the prefix 'projects/year=' without a delimiter" \
+        "the serial listing requests only the prefix 'flat/' without a delimiter" \
+        'to use the serial listing, set s3_list_object_parallelism = 1 instead of 16'
     do
         echo "$out" | grep -o -F "$pattern" | head -n 1
     done
 }
 
-echo "one page, serial"
-list "s3_list_object_parallelism = 1"
-echo "one page, parallel"
-list "s3_list_object_parallelism = 16"
-
-echo "several pages, serial"
-list "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
-echo "several pages, parallel"
-list "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"
+for bucket_and_glob in 'exactprefix/projects/year=*/data.csv' 'nodelimiter/flat/*.csv'; do
+    echo "${bucket_and_glob}"
+    echo "one page, serial"
+    list "${bucket_and_glob}" "s3_list_object_parallelism = 1"
+    echo "one page, parallel"
+    list "${bucket_and_glob}" "s3_list_object_parallelism = 16"
+    echo "several pages, serial"
+    list "${bucket_and_glob}" "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
+    echo "several pages, parallel"
+    list "${bucket_and_glob}" "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"
+done

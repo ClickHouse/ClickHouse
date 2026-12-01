@@ -3347,15 +3347,19 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 }
                 catch (Exception & e)
                 {
-                    /// The serial listing sends requests for the fixed prefix of the glob only, so a failure
-                    /// to list another prefix (e.g. a bucket policy that allows listing only that exact
-                    /// prefix) is specific to the walk. The error is not worked around, but it says so.
-                    if (prefix != fixed_prefix)
+                    /// The serial listing requests only the fixed prefix of the glob, and without a delimiter.
+                    /// So a failure of any other request (e.g. under a bucket policy that allows listing only
+                    /// that exact prefix, or only without a delimiter) is specific to the walk. The error is
+                    /// not worked around, but it says so.
+                    if (prefix != fixed_prefix || !delimiter.empty())
                         e.addMessage(
-                            "(the parallel listing lists the prefix '{}' with a request of its own, "
-                            "while the serial listing requests only the prefix '{}': "
+                            "(the parallel listing requests the prefix '{}' {}, "
+                            "while the serial listing requests only the prefix '{}' without a delimiter: "
                             "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
-                            prefix, fixed_prefix, parallelism);
+                            prefix,
+                            delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
+                            fixed_prefix,
+                            parallelism);
                     throw;
                 }
             };
@@ -3413,10 +3417,11 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /* allow_recursive_listing */ !with_tags,
                 /// Start with the request the serial listing starts with, one recursive page of the glob's
                 /// fixed prefix. A listing that fits in that page is then the same as the serial one: one
-                /// request, no listing of a sub-"directory" on its own (which a bucket policy restricting
-                /// the listing to this very prefix would refuse), and the keys in the order the storage
-                /// returns them. The walk starts only if the page is truncated. Not for a walk that starts
-                /// from a prefix wider than the fixed one: the serial listing does not list that prefix.
+                /// request, no request with a delimiter or for a sub-"directory" (which a bucket policy can
+                /// refuse while allowing the serial listing), and the keys in the order the storage returns
+                /// them. A truncated page is the beginning of the listing, and the walk lists only the keys
+                /// after it. Not for a walk that starts from a prefix wider than the fixed one: the serial
+                /// listing does not list that prefix.
                 /* try_single_recursive_page */ walk_starts_from_fixed_prefix);
         }
         else
