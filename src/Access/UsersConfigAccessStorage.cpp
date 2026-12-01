@@ -16,6 +16,11 @@
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
+}
+
 UsersConfigAccessStorage::UsersConfigAccessStorage(const String & storage_name_, AccessControl & access_control_, bool allow_backup_)
     : IAccessStorage(storage_name_)
     , access_control(access_control_)
@@ -83,7 +88,64 @@ void UsersConfigAccessStorage::parseFromConfig(const Poco::Util::AbstractConfigu
         for (const auto & entity : parser.parseRoles(config, role_ids_from_users_config))
             all_entities.emplace_back(UsersConfigParser::generateID(*entity), entity);
 
+        checkNoDottedNameCollisionsWithOtherStorages(all_entities);
+
         memory_storage.setAll(all_entities);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(fmt::format("while loading {}", path.empty() ? "configuration" : ("configuration file " + quoteString(path))));
+        throw;
+    }
+}
+
+void UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages(
+    const std::vector<std::pair<UUID, AccessEntityPtr>> & entities) const
+{
+    auto storages = access_control.getStorages();
+    for (const auto & [id, entity] : entities)
+    {
+        auto type = entity->getType();
+        if (type != AccessEntityType::ROLE && type != AccessEntityType::QUOTA && type != AccessEntityType::SETTINGS_PROFILE)
+            continue;
+
+        const String & name = entity->getName();
+        if (name.find('.') == String::npos)
+            continue;
+
+        for (const auto & storage : storages)
+        {
+            if (storage.get() == this)
+                continue;
+
+            if (storage->find(type, name))
+                throw Exception(
+                    ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS,
+                    "{} from {} has the same name as {} in {}. "
+                    "Rename one of them: they cannot be distinguished by name",
+                    entity->formatTypeWithName(),
+                    getStorageName(),
+                    AccessEntityTypeInfo::get(type).formatEntityNameWithType(name),
+                    storage->getStorageName());
+        }
+    }
+}
+
+void UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages() const
+{
+    std::vector<std::pair<UUID, AccessEntityPtr>> entities;
+    for (auto type : {AccessEntityType::ROLE, AccessEntityType::QUOTA, AccessEntityType::SETTINGS_PROFILE})
+    {
+        for (const auto & id : memory_storage.findAll(type))
+        {
+            if (auto entity = memory_storage.tryRead(id))
+                entities.emplace_back(id, entity);
+        }
+    }
+
+    try
+    {
+        checkNoDottedNameCollisionsWithOtherStorages(entities);
     }
     catch (Exception & e)
     {

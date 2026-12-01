@@ -34,6 +34,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
+#include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
@@ -619,6 +620,14 @@ void AccessControl::addStoragesFromMainConfig(
 
     if (has_user_directories)
         addStoragesFromUserDirectoriesConfig(config, "user_directories", config_dir, dbms_dir, include_from_path, get_zookeeper_function);
+
+    /// A `users.xml` storage is loaded before it is added, so the storages added after it were not checked
+    /// for collisions with its dotted names at loading time. Check all of them now.
+    for (const auto & storage : getStorages())
+    {
+        if (auto users_config_storage = typeid_cast<std::shared_ptr<UsersConfigAccessStorage>>(storage))
+            users_config_storage->checkNoDottedNameCollisionsWithOtherStorages();
+    }
 }
 
 
