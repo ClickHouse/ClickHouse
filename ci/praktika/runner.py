@@ -645,7 +645,9 @@ class Runner:
                     f"Custom param for local tests must be of type str, got [{type(param)}]"
                 )
 
-        if job.enable_gh_auth:
+        # In CI the job gets a token minted for it. A local run uses the `gh`
+        # login of the machine, if it has one.
+        if job.enable_gh_auth and not env.LOCAL_RUN:
             if not GHAuth.auth(workflow, no_strict=True):
                 Utils.raise_with_error("GH auth failed - required by job")
 
@@ -722,7 +724,11 @@ class Runner:
                     raise RuntimeError(
                         f"Failed to remove stopped container '{container_name}'"
                     )
-            if job.enable_gh_auth:
+            # A local run may have no `gh` login: docker would create the
+            # missing directory, owned by root.
+            if job.enable_gh_auth and (
+                not env.LOCAL_RUN or Path("~/.config/gh").expanduser().is_dir()
+            ):
                 # pass gh auth seamlessly into the docker container
                 gh_mount = "--volume ~/.config/gh:/ghconfig -e GH_CONFIG_DIR=/ghconfig"
             else:

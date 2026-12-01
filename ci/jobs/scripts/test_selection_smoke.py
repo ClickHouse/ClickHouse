@@ -112,6 +112,7 @@ class SelectionSmoke(unittest.TestCase):
         target = Targeting(
             SimpleNamespace(
                 job_name="Stateless tests",
+                job_config={"enable_gh_auth": False},
                 pr_number=1,
                 repo_name="ClickHouse/ClickHouse",
                 is_local_run=False,
@@ -128,11 +129,33 @@ class SelectionSmoke(unittest.TestCase):
             self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
         self.assertTrue(get.call_args.args[0].endswith("/compare/base...head"))
 
+    def test_gh_auth_job_requests_with_the_gh_token(self):
+        target = Targeting(
+            SimpleNamespace(
+                job_name="Performance Comparison",
+                job_config={"enable_gh_auth": True},
+                repo_name="ClickHouse/ClickHouse",
+            )
+        )
+        response = SimpleNamespace(raise_for_status=lambda: None)
+        with patch.dict("os.environ") as environ, patch(
+            "ci.jobs.scripts.find_tests.Shell.get_output", return_value="gh-token"
+        ) as gh, patch("requests.get", return_value=response) as get:
+            environ.pop("GITHUB_TOKEN", None)
+            target._github_get("pulls/1")
+            target._github_get("pulls/1")
+        # The token is read once for all requests of the selection.
+        gh.assert_called_once_with("gh auth token", strict=True)
+        self.assertEqual(
+            get.call_args.kwargs["headers"]["Authorization"], "Bearer gh-token"
+        )
+
     def test_merge_queue_diff_is_the_linked_pr_diff(self):
         # The merge group commit is not the PR head: select by the PR's own diff.
         target = Targeting(
             SimpleNamespace(
                 job_name="Stateless tests",
+                job_config={"enable_gh_auth": False},
                 pr_number=0,
                 linked_pr_number=1,
                 repo_name="ClickHouse/ClickHouse",
@@ -157,6 +180,7 @@ class SelectionSmoke(unittest.TestCase):
             return Targeting(
                 SimpleNamespace(
                     job_name="Stateless tests",
+                    job_config={"enable_gh_auth": False},
                     pr_number=1,
                     repo_name="ClickHouse/ClickHouse",
                     is_local_run=False,
@@ -196,6 +220,7 @@ class SelectionSmoke(unittest.TestCase):
         # nor the coverage snapshots, yet the manifest still needs the cutoff.
         info = SimpleNamespace(
             job_name="Stateless tests",
+            job_config={"enable_gh_auth": False},
             pr_number=1,
             repo_name="ClickHouse/ClickHouse",
             is_local_run=False,
