@@ -5220,17 +5220,17 @@ void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, Ident
     if (arguments.size() < 3 || arguments.size() % 2 == 0)
         return;
 
-    for (size_t i = 1; i < arguments.size(); ++i)
+    const auto register_branch = [&](const QueryTreeNodePtr & branch)
     {
-        const bool is_condition = i % 2 == 0 && i + 1 != arguments.size();
-        if (is_condition)
-            continue;
-
-        if (arguments[i]->getNodeType() == QueryTreeNodeType::COLUMN)
-            scope.nullable_collapsed_group_by_key_columns.insert(arguments[i]->clone());
+        if (branch->getNodeType() == QueryTreeNodeType::COLUMN)
+            scope.nullable_collapsed_group_by_key_columns.insert(branch->clone());
         else
-            registerConstantConditionBranchColumns(arguments[i], scope);
-    }
+            registerConstantConditionBranchColumns(branch, scope);
+    };
+
+    /// The values of `multiIf(condition, value, ..., else)`.
+    std::ranges::for_each(arguments | std::views::drop(1) | std::views::stride(2), register_branch);
+    register_branch(arguments.back());
 }
 
 void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
