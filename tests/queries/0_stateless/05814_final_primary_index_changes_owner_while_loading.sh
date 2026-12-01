@@ -19,7 +19,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # An index is accounted as memory usage of the query only if neither the part nor the cache keeps it.
-# The arguments are the name, the initial setting, and what is done before each index is loaded.
+# The arguments are the name, the initial setting, what is done before each index is loaded, and the time limit.
 function check()
 {
     echo "$1"
@@ -31,7 +31,7 @@ function check()
     "
 
     {
-        $CLICKHOUSE_CLIENT -q "
+        $CLICKHOUSE_CLIENT --max_execution_time "${7:-0}" --timeout_overflow_mode break -q "
             SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT sum(v) FROM t FINAL)
             SETTINGS max_memory_usage = '30M', max_threads = 1, split_parts_ranges_into_intersecting_and_non_intersecting_final = 1, log_comment = '$1'
         " 2>&1 | grep -o -m1 -E '^1$|MEMORY_LIMIT_EXCEEDED'
@@ -61,6 +61,10 @@ check "disable first and drop" 1 "$disable" "$nothing" "$nothing" "$drop"
 check "disable last" 1 "$nothing" "$nothing" "$nothing" "$disable"
 check "unload last" 0 "$nothing" "$nothing" "$nothing" "$unload"
 check "unload always" 0 "$unload" "$unload" "$unload" "$unload"
+
+# The time is over while the third index is loaded, so the second one is not accounted.
+# If it is over even earlier, the failpoint is already disabled, and `SYSTEM NOTIFY FAILPOINT` fails.
+check "timeout" 0 "$nothing" "$unload" "$unload; SELECT sleep(1) FORMAT Null" "$nothing" 1 2>/dev/null | grep -v '^1$'
 
 # The query is stopped before all indexes are loaded.
 $CLICKHOUSE_CLIENT -q "

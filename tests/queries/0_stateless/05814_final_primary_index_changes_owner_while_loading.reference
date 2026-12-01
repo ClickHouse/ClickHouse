@@ -10,4 +10,5 @@ unload last
 MEMORY_LIMIT_EXCEEDED
 unload always
 MEMORY_LIMIT_EXCEEDED
+timeout
 3

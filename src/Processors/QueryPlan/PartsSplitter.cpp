@@ -230,6 +230,7 @@ VectorWithMemoryTracking<size_t> getOrderToLoadIndexes(const RangesInDataParts &
 }
 
 /// An index can be loaded from a disk, and a query can do this for many parts, so this is checked before each of them.
+/// It is also checked before an index is accounted, so that a query does not fail because of an index that it no longer needs.
 /// Returns false instead of throwing if the time is over with `timeout_overflow_mode = 'break'`. The ranges must be correct even then,
 /// because not every pipeline is stopped before it reads (`PARALLEL WITH`).
 /// Not the query of the thread: a dictionary is loaded in the thread group of the query that needs it, but with its own limits.
@@ -237,6 +238,23 @@ VectorWithMemoryTracking<size_t> getOrderToLoadIndexes(const RangesInDataParts &
 {
     auto query_status = context.getProcessListElementSafe();
     return !query_status || query_status->checkTimeLimit();
+}
+
+/// Adds ranges that can intersect the others, which stay sorted and disjoint.
+void uniteRanges(MarkRanges & ranges, const MarkRanges & ranges_to_add)
+{
+    ranges.insert(ranges.end(), ranges_to_add.begin(), ranges_to_add.end());
+    ::sort(ranges.begin(), ranges.end(), [](const MarkRange & lhs, const MarkRange & rhs) { return lhs.begin < rhs.begin; });
+
+    size_t size = 0;
+    for (const auto range : ranges)
+    {
+        if (size && range.begin <= ranges[size - 1].end)
+            ranges[size - 1].end = std::max(ranges[size - 1].end, range.end);
+        else
+            ranges[size++] = range;
+    }
+    ranges.resize(size);
 }
 
 /// Adaptor to access PK values from the index of one part.
@@ -437,6 +455,16 @@ public:
         size_t max_columns_in_index = std::numeric_limits<size_t>::max())
         : parts(parts_), loaded_columns(max_columns_in_index)
     {
+        /// A part can be there several times (a self-join), but its index is loaded and accounted once, for the ranges of all of them.
+        struct NeededIndex
+        {
+            MarkRanges ranges;
+            PartIndexAccessPtr index;
+        };
+        UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, NeededIndex> needed;
+        for (const auto & part : parts)
+            uniteRanges(needed[part.data_part.get()].ranges, part.ranges);
+
         /// The primary index cache does not necessarily keep the indexes of all parts, so copy the needed values of those that it does
         /// not keep any more. After a check, the others are in the cache all at the same time, so they are not larger than the cache.
         /// Check each time when they have become larger by a quarter, so they do not become much larger than that, and the number of
@@ -452,22 +480,30 @@ public:
         {
             for (const auto & evicted : removeEvicted(not_copied))
             {
+                if (!checkTimeLimitBeforeIndex(context))
+                    return false;
+
                 not_copied_bytes[evicted.was_kept_by_part] -= evicted.bytes;
-                indices[evicted.part_index]->copyRanges(parts[evicted.part_index].ranges, max_columns_in_index);
+                indices[evicted.part_index]->copyRanges(needed.at(parts[evicted.part_index].data_part.get()).ranges, max_columns_in_index);
             }
             checked_bytes = not_copied_bytes;
+            return true;
         };
 
         indices.resize(parts.size());
         for (size_t part_index : getOrderToLoadIndexes(parts))
         {
             const auto & part = parts[part_index];
+            auto & [ranges, index] = needed.at(part.data_part.get());
+            if (index)
+            {
+                indices[part_index] = index;
+                continue;
+            }
 
-            /// A part can be there twice, with different ranges.
-            PartIndexAccessPtr index;
             if (auto it = part_indexes.find(part.data_part.get()); it != part_indexes.end())
             {
-                if (it->second->hasRanges(part.ranges))
+                if (it->second->hasRanges(ranges))
                     index = std::move(it->second);
                 part_indexes.erase(it);
             }
@@ -486,10 +522,12 @@ public:
             const bool is_kept = part.data_part->keepsIndex(index->getIndex());
             not_copied.push_back({part_index, PrimaryIndexWeightFunction{}(*index->getIndex()), is_kept});
             not_copied_bytes[is_kept] += not_copied.back().bytes;
-            if (not_copied_bytes[is_kept] - checked_bytes[is_kept] > std::max(checked_bytes[is_kept] / 4, min_bytes_between_checks))
-                copy_evicted();
+            if (not_copied_bytes[is_kept] - checked_bytes[is_kept] > std::max(checked_bytes[is_kept] / 4, min_bytes_between_checks)
+                && !copy_evicted())
+                return;
         }
-        copy_evicted();
+        if (!copy_evicted())
+            return;
 
         /// Indices might be reloaded during the process and the reload might produce a different value
         /// (change in `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`). Also, some suffix of index

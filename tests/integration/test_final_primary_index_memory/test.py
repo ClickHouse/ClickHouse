@@ -81,10 +81,28 @@ def test_several_tables():
     assert "Join" in node.query(query("500M"))
 
 
+def test_self_join():
+    settings = "query_plan_join_shard_by_pk_ranges = 1, join_algorithm = 'full_sorting_merge', max_threads = 4"
+
+    # Both sides need the same indexes, which take 110 MB.
+    query = f"EXPLAIN PIPELINE SELECT count() FROM t AS a JOIN t AS b USING k SETTINGS {settings}, max_memory_usage = "
+    error = node.query_and_get_error(query + "'50M'")
+    assert "MEMORY_LIMIT_EXCEEDED" in error, error
+
+    assert "Join" in node.query(query + "'160M'")
+
+    # The sides need different values of the same index.
+    query = f"""SELECT count(), sum(a.v), sum(b.v) FROM (SELECT * FROM t WHERE s BETWEEN 100 AND 299) AS a
+        JOIN (SELECT * FROM t WHERE s BETWEEN 200 AND 399) AS b USING k
+        SETTINGS {settings}, use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0"""
+    assert node.query(query) == "100\t24950\t24950\n"
+
+
 def test_index_in_result_is_accounted():
     # The index of one part takes 9 MB, and the state of the aggregate function more than 15 MB. Memory that is freed, but was not accounted,
-    # must not be subtracted from it.
-    query = "SELECT uniqExact(k) FROM mergeTreeIndex(currentDatabase(), t) SETTINGS max_threads = 1, max_memory_usage = '{}'"
+    # must not be subtracted from it. The state must not be written to a disk.
+    query = """SELECT uniqExact(k) FROM mergeTreeIndex(currentDatabase(), t)
+        SETTINGS max_threads = 1, max_bytes_ratio_before_external_group_by = 0, max_memory_usage = '{}'"""
 
     error = node.query_and_get_error(query.format("15M"))
     assert "MEMORY_LIMIT_EXCEEDED" in error, error
