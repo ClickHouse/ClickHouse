@@ -461,7 +461,7 @@ Returns an array of the `arg` values corresponding to the `N` largest `val` valu
 If there are fewer than `N` rows, all `arg` values are returned.
 If there are multiple rows with equal `val`, which of the associated `arg` values are returned, and in which order, is not deterministic.
 Both parts the `arg` and the `val` behave as [aggregate functions](/reference/functions/aggregate-functions): rows where a `Nullable` `arg` or `val` is `NULL` are [skipped](/reference/functions/aggregate-functions#null-processing).
-A `NULL` stored inside a `Dynamic` `arg` is not a `Nullable` value and is kept.
+Rows where a `Dynamic` or `Variant` `arg` holds `NULL` are skipped as well.
 A `NaN` in `val`, also one nested inside a `Tuple`, `Array` or `Map`, is the worst candidate: it is returned only when there are not enough other values.
 The same applies to a `NULL` nested inside a `Tuple`, `Array` or `Map` `val`.
 
@@ -529,7 +529,7 @@ Returns an array of the `arg` values corresponding to the `N` smallest `val` val
 If there are fewer than `N` rows, all `arg` values are returned.
 If there are multiple rows with equal `val`, which of the associated `arg` values are returned, and in which order, is not deterministic.
 Both parts the `arg` and the `val` behave as [aggregate functions](/reference/functions/aggregate-functions): rows where a `Nullable` `arg` or `val` is `NULL` are [skipped](/reference/functions/aggregate-functions#null-processing).
-A `NULL` stored inside a `Dynamic` `arg` is not a `Nullable` value and is kept.
+Rows where a `Dynamic` or `Variant` `arg` holds `NULL` are skipped as well.
 A `NaN` in `val`, also one nested inside a `Tuple`, `Array` or `Map`, is the worst candidate: it is returned only when there are not enough other values.
 The same applies to a `NULL` nested inside a `Tuple`, `Array` or `Map` `val`.
 

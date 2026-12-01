@@ -66,8 +66,8 @@ AggregateFunction(argMaxMany(3), UInt64, UInt64)
 ['b']
 ['b']
 ['b']
-[NULL,3]
-[NULL,1]
+[3,2]
+[1,2]
 ['one']	one
 ['one']	one
 ['one','two','null']
