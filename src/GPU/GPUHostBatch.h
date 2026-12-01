@@ -7,8 +7,6 @@
 #include <GPU/CompressedHostColumn.h>
 #include <GPU/GPUTypes.cuh>
 
-#include <memory>
-#include <mutex>
 #include <vector>
 
 namespace DB::GPU
@@ -35,19 +33,6 @@ struct GPUHostBatch
     size_t rows = 0;
 
     void clear();
-};
-
-/// Batches to fill again, so that pinned memory is allocated once per stream.
-class GPUHostBatchPool
-{
-public:
-    /// An empty batch of columns of `column_types`.
-    std::unique_ptr<GPUHostBatch> take(const std::vector<GPUElementType> & column_types);
-    void give(std::unique_ptr<GPUHostBatch> batch);
-
-private:
-    std::mutex mutex;
-    std::vector<std::unique_ptr<GPUHostBatch>> free_batches;
 };
 
 }
