@@ -891,6 +891,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         }
 
         /// No credentials for a staged table. A stage reserves nothing, so another table can still get a directory inside this location.
+        /// TODO: vend credentials for a staged create when catalog picks location. This needs a change of Keeper layout.
+        /// For a location picked by client, there is no nice way to vend and keep all locations disjoint. It would need leases with expiry.
         LOG_INFO(log, "Staged table {}.{} at {}", joinNamespace(ns), name, location);
         return makeLoadTableResult(std::nullopt, metadata, /*credentials*/ std::nullopt);
     }
