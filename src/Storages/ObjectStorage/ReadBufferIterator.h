@@ -5,6 +5,8 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 
+#include <span>
+
 namespace DB
 {
 
@@ -44,8 +46,7 @@ private:
 
     [[nodiscard]] SchemaCache::Key getKeyForSchemaCache(const ObjectInfo & object_info, const String & format_name) const;
     [[nodiscard]] SchemaCache::Keys getKeysForSchemaCache() const;
-    std::optional<ColumnsDescription> tryGetColumnsFromCache(
-        const ObjectInfos::iterator & begin, const ObjectInfos::iterator & end);
+    std::optional<ColumnsDescription> tryGetColumnsFromCache(std::span<const ObjectInfoPtr> objects);
 
     ObjectStoragePtr object_storage;
     const StorageObjectStorageConfigurationPtr configuration;

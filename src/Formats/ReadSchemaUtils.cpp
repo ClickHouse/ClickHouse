@@ -18,6 +18,8 @@
 
 namespace DB
 {
+static const String PARQUET_FORMAT = "Parquet";
+
 namespace Setting
 {
     extern const SettingsUInt64 input_format_max_rows_to_read_for_schema_inference;
@@ -131,6 +133,40 @@ static bool isEmptySchemaInferenceBuffer(ReadBuffer & buffer)
         message);
 }
 
+static FormatSettings getSchemaReaderSettings(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+{
+    auto settings = format_settings ? *format_settings : getFormatSettings(context);
+    settings.log_full_buffer_fallback_during_schema_inference = true;
+    return settings;
+}
+
+static IReadBufferIterator::FileSchema readParquetSchemaForUnion(
+    ReadBuffer & buffer,
+    const ContextPtr & context,
+    const std::optional<FormatSettings> & settings,
+    size_t max_rows_to_read,
+    size_t max_bytes_to_read)
+{
+    if (isEmptySchemaInferenceBuffer(buffer))
+        throw Exception(
+            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
+            PARQUET_FORMAT);
+
+    try
+    {
+        auto reader = FormatFactory::instance().getSchemaReader(PARQUET_FORMAT, buffer, context, settings);
+        reader->setMaxRowsAndBytesToRead(max_rows_to_read, max_bytes_to_read);
+        auto columns = reader->readSchema();
+        const auto num_rows = reader->readNumberOrRows();
+        return {std::move(columns), num_rows};
+    }
+    catch (...)
+    {
+        throwSchemaInferenceError(PARQUET_FORMAT, getCurrentExceptionMessage(false));
+    }
+}
+
 static std::pair<ColumnsDescription, String> readSchemaFromFormatImpl(
     std::optional<String> format_name,
     const std::optional<FormatSettings> & format_settings,
@@ -141,7 +177,7 @@ try
     FormatFactory & format_factory = FormatFactory::instance();
 
     NamesAndTypesList names_and_types;
-    SchemaInferenceMode mode = context->getSettingsRef()[Setting::schema_inference_mode];
+    const SchemaInferenceMode mode = context->getSettingsRef()[Setting::schema_inference_mode];
     if (format_name && mode == SchemaInferenceMode::UNION && !format_factory.checkIfFormatSupportsSubsetOfColumns(*format_name, context, format_settings))
     {
         String additional_message;
@@ -179,32 +215,15 @@ try
         size_t iterations = 0;
         while (true)
         {
-            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1 && format_name == "Parquet")
+            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1 && format_name == PARQUET_FORMAT)
             {
-                auto reader_settings = format_settings;
-                if (!reader_settings)
-                    reader_settings = getFormatSettings(context);
-                reader_settings->log_full_buffer_fallback_during_schema_inference = true;
-                const auto read_file_schema = [&](ReadBuffer & buffer) -> IReadBufferIterator::FileSchema
+                const std::optional<FormatSettings> reader_settings = getSchemaReaderSettings(format_settings, context);
+                const auto read_file_schema = [context, &reader_settings, max_rows_to_read, max_bytes_to_read](ReadBuffer & buffer)
                 {
-                    if (isEmptySchemaInferenceBuffer(buffer))
-                        throw Exception(
-                            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
-                            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
-                            *format_name);
-
-                    try
-                    {
-                        auto reader = format_factory.getSchemaReader(*format_name, buffer, context, reader_settings);
-                        reader->setMaxRowsAndBytesToRead(max_rows_to_read, max_bytes_to_read);
-                        return {reader->readSchema(), reader->readNumberOrRows()};
-                    }
-                    catch (...)
-                    {
-                        throwSchemaInferenceError(*format_name, getCurrentExceptionMessage(false));
-                    }
+                    return readParquetSchemaForUnion(buffer, context, reader_settings, max_rows_to_read, max_bytes_to_read);
                 };
-                const auto consume_file_schema = [&](NamesAndTypesList columns, bool cached)
+                const auto consume_file_schema
+                    = [&iterations, &schemas_for_union_mode, &read_buffer_iterator](NamesAndTypesList columns, bool cached)
                 {
                     if (!cached)
                         ++iterations;
@@ -315,10 +334,7 @@ try
                         *format_name);
                 }
                 SchemaReaderPtr schema_reader;
-                auto schema_reader_settings = format_settings;
-                if (!schema_reader_settings)
-                    schema_reader_settings = getFormatSettings(context);
-                schema_reader_settings->log_full_buffer_fallback_during_schema_inference = true;
+                const std::optional<FormatSettings> schema_reader_settings = getSchemaReaderSettings(format_settings, context);
 
                 try
                 {

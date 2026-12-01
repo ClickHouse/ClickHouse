@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <variant>
 
 namespace DB
 {
@@ -76,9 +77,7 @@ SchemaCache::Keys ReadBufferIterator::getKeysForSchemaCache() const
     return DB::getKeysForSchemaCache(sources, *format, format_settings, getContext());
 }
 
-std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
-    const ObjectInfos::iterator & begin,
-    const ObjectInfos::iterator & end)
+std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(std::span<const ObjectInfoPtr> objects)
 {
     /// The cache key does not include the compression method, and a cache hit never opens the object.
     /// Under an explicit `compression_method` the same object can decode differently (or fail), so schemas
@@ -86,9 +85,8 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
     if (!query_settings.schema_inference_use_cache || !isCompressionMethodHintAuto(configuration->compression_method))
         return std::nullopt;
 
-    for (auto it = begin; it < end; ++it)
+    for (const auto & object_info : objects)
     {
-        const auto & object_info = (*it);
         auto get_last_mod_time = [&] -> std::optional<time_t>
         {
             const auto & path = object_info->isArchive() ? object_info->getPathToArchive() : object_info->getPath();
@@ -207,15 +205,15 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
     struct Item
     {
         ObjectInfoPtr object;
-        std::optional<ColumnsDescription> cached;
-        std::optional<FileSchema> schema;
-        std::exception_ptr error;
+        /// An uncached item starts empty and can remain empty if the buffer has no data.
+        std::variant<std::monostate, ColumnsDescription, FileSchema, std::exception_ptr> result;
     };
 
+    VectorWithMemoryTracking<Item> batch;
     bool at_end = false;
     while (!at_end)
     {
-        VectorWithMemoryTracking<Item> batch;
+        batch.clear();
         std::exception_ptr listing_error;
         ObjectInfoPtr listing_error_object;
         try
@@ -231,9 +229,11 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
                 if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
                     continue;
 
-                ObjectInfos objects{current_object_info};
-                auto cached = tryGetColumnsFromCache(objects.begin(), objects.end());
-                batch.push_back({.object = current_object_info, .cached = std::move(cached), .schema = {}, .error = {}});
+                auto cached = tryGetColumnsFromCache({&current_object_info, 1});
+                Item item{.object = current_object_info, .result = {}};
+                if (cached)
+                    item.result.emplace<ColumnsDescription>(std::move(*cached));
+                batch.push_back(std::move(item));
             }
         }
         catch (...)
@@ -247,22 +247,22 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
         runner.reserve(batch.size());
         for (auto & item : batch)
         {
-            if (item.cached)
+            if (std::holds_alternative<ColumnsDescription>(item.result))
                 continue;
 
             /// The batch and the caller's schema reader both outlive the runner's join.
-            runner.enqueueAndKeepTrack([this, result = &item, read = &read_schema]
+            runner.enqueueAndKeepTrack([this, item = &item, read = &read_schema]
             {
                 try
                 {
                     /// Opening may update object metadata. The iterator and its listing keep the original object.
-                    auto object = result->object->clone();
+                    const auto object = item->object->clone();
                     if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
-                        result->schema = (*read)(*buffer);
+                        item->result.emplace<FileSchema>((*read)(*buffer));
                 }
                 catch (...)
                 {
-                    result->error = std::current_exception();
+                    item->result.emplace<std::exception_ptr>(std::current_exception());
                 }
             });
         }
@@ -271,17 +271,17 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
         for (auto & item : batch)
         {
             current_object_info = std::move(item.object);
-            if (item.error)
-                std::rethrow_exception(item.error);
-            if (item.cached)
-                consume(item.cached->getAll(), /*cached=*/ true);
-            else if (item.schema)
+            if (const auto * error = std::get_if<std::exception_ptr>(&item.result))
+                std::rethrow_exception(*error);
+            if (const auto * cached = std::get_if<ColumnsDescription>(&item.result))
+                consume(cached->getAll(), /*cached=*/ true);
+            else if (auto * schema = std::get_if<FileSchema>(&item.result))
             {
-                if (item.schema->num_rows)
-                    setNumRowsToLastFile(*item.schema->num_rows);
-                if (!item.schema->columns.empty())
-                    setSchemaToLastFile(ColumnsDescription(item.schema->columns));
-                consume(std::move(item.schema->columns), /*cached=*/ false);
+                if (schema->num_rows)
+                    setNumRowsToLastFile(*schema->num_rows);
+                if (!schema->columns.empty())
+                    setSchemaToLastFile(ColumnsDescription(schema->columns));
+                consume(std::move(schema->columns), /*cached=*/ false);
             }
         }
 
@@ -319,7 +319,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
         /// For default mode check cached columns for currently read keys on first iteration.
         if (first && getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
         {
-            if (auto cached_columns = tryGetColumnsFromCache(read_keys.begin(), read_keys.end()))
+            if (auto cached_columns = tryGetColumnsFromCache(read_keys))
             {
                 return {nullptr, cached_columns, format};
             }
@@ -376,7 +376,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             /// Check new files in schema cache if schema inference mode is default.
             if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
             {
-                auto columns_from_cache = tryGetColumnsFromCache(read_keys.begin() + prev_read_keys_size, read_keys.end());
+                auto columns_from_cache = tryGetColumnsFromCache(std::span{read_keys}.subspan(prev_read_keys_size));
                 if (columns_from_cache)
                     return {nullptr, columns_from_cache, format};
             }
@@ -390,8 +390,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
         /// In union mode, check cached columns only for current key.
         if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::UNION)
         {
-            ObjectInfos objects{current_object_info};
-            if (auto columns_from_cache = tryGetColumnsFromCache(objects.begin(), objects.end()))
+            if (auto columns_from_cache = tryGetColumnsFromCache({&current_object_info, 1}))
             {
                 first = false;
                 return {nullptr, columns_from_cache, format};
