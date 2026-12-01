@@ -87,7 +87,7 @@ void checkVectorArgument(const DataTypePtr & type, const String & fn, size_t idx
 ///
 /// Calculates the approximate distance between a data-independent `Quantize(...)` codec's `quantized_vector` and the
 /// full-precision query vector `vector`.
-/// The query state is prepared once per query, on its first non-empty block.
+/// The query state is prepared once, on the first non-empty block.
 /// `is_l2` selects L2Distance (1) vs cosineDistance (0).
 /// Injected into the query plan by the vector-search optimizer; not registered in `FunctionFactory` (not user-callable).
 class FunctionQuantizeDistance : public IFunction
@@ -163,7 +163,7 @@ public:
     }
 
 private:
-    /// Its arguments are constants of the query, and the optimizer builds one object per query.
+    /// The optimizer builds one object per rewritten scan, and arguments 1-5 are constants of that scan.
     mutable std::once_flag query_prepared;
     mutable VectorQuantizer::QueryPtr prepared_query;
 };
