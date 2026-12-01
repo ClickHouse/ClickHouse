@@ -213,14 +213,18 @@ DecompressionStatuses DecompressionBatch::expand()
         state->uploaded.clear();
     });
 
-    /// The pinned memory of each codec of its own, as the device reads and fills it after this returns.
+    /// The pinned memory of each codec of its own, as the device reads and fills it after this returns. If a codec fails
+    /// to be queued, what the others queued is waited for before their memory is freed.
     DecompressionStatuses statuses;
     statuses.codecs.resize(state->batches.size());
-    for (size_t i = 0; i < state->batches.size(); ++i)
+    waitOnFailure(state->stream, [&]
     {
-        statuses.codecs[i].decompressed_bytes = state->batches[i].decompressed_bytes;
-        state->launch(state->batches[i], statuses.codecs[i]);
-    }
+        for (size_t i = 0; i < state->batches.size(); ++i)
+        {
+            statuses.codecs[i].decompressed_bytes = state->batches[i].decompressed_bytes;
+            state->launch(state->batches[i], statuses.codecs[i]);
+        }
+    });
     return statuses;
 }
 

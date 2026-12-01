@@ -20,6 +20,7 @@
 #include <Common/Stopwatch.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <unordered_map>
 
@@ -202,9 +203,11 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
         }
 
         const std::string_view value = row[i]->getDataAt(0);
-        const UInt64 offsets[] = {0, value.size()};
+        /// Held by the chunk, as the copy may read them after it returns.
+        auto offsets = std::make_shared<const std::array<UInt64, 2>>(std::array<UInt64, 2>{0, value.size()});
         auto offsets_memory = std::make_shared<GPU::DeviceBuffer>(own);
-        offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets), sizeof(offsets)));
+        offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets->data()), sizeof(*offsets)));
+        device_batch->holdMemory(std::move(offsets));
         auto chars = std::make_shared<GPU::DeviceBuffer>(own);
         chars->append(value);
         device_batch->addColumn(GPU::DeviceVariableColumn{
@@ -299,6 +302,18 @@ GPUAggregatingStep::GPUAggregatingStep(
         const auto * key = input.findByName(keys[i]);
         if (!key || !key->type->equals(*output_header->getByPosition(i).type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} of a GROUP BY on the GPU is not of the type it emits", keys[i]);
+    }
+    /// `CudfGroupBy` groups at least a column of values, and sums a `Float32` into a `Float32` also without keys, where
+    /// ClickHouse sums it into a `Float64`.
+    if (std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys and aggregates of no column", keys.size());
+    for (const Aggregate & aggregate : aggregates)
+    {
+        if (aggregate.aggregation != GPU::GPUAggregationKind::Sum || !aggregate.argument)
+            continue;
+        const auto * argument = input.findByName(*aggregate.argument);
+        if (argument && GPU::elementTypeOf(*argument->type) == GPU::GPUElementType::Float32)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of a sum of a Float32: {}", aggregate.description);
     }
     if (result_over_no_rows && (!keys.empty() || result_over_no_rows->size() != aggregates.size()))
         throw Exception(

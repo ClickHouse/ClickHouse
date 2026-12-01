@@ -3,6 +3,7 @@
 #if USE_GPU
 
 #include <GPU/GPUColumns.h>
+#include <GPU/GPUDeviceBatch.h>
 #include <GPU/GPUFuture.h>
 
 #include <Core/Block.h>
@@ -82,6 +83,22 @@ void GPUChunk::applyFilter(GPU::DeviceBitmask mask)
 void GPUChunk::holdMemory(std::shared_ptr<const void> memory)
 {
     held.push_back(std::move(memory));
+}
+
+void GPUChunk::addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check)
+{
+    upload_checks.push_back(std::move(check));
+}
+
+void GPUChunk::addUploadChecksOf(const GPUChunk & other)
+{
+    upload_checks.insert(upload_checks.end(), other.upload_checks.begin(), other.upload_checks.end());
+}
+
+void GPUChunk::checkUploads() const
+{
+    for (const auto & check : upload_checks)
+        check->check();
 }
 
 void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)

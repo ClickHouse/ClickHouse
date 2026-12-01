@@ -23,6 +23,11 @@
 namespace DB
 {
 
+namespace GPU
+{
+class GPUUploadCheck;
+}
+
 /** The rows that the steps of a plan on the GPU pass each other: the columns of the step's header on the device, of the
   * element types of `GPU::uploadTypeOrThrow`, and of a filter, the mask of the rows it keeps. The work on them is queued
   * on `stream`, and the memory they view is freed in its order once the chunk is gone.
@@ -54,6 +59,13 @@ public:
     /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
     void holdMemory(std::shared_ptr<const void> memory);
 
+    /// The check of the upload of the rows, or of those the rows were made of, which the device fills: see `checkUploads`.
+    void addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check);
+    void addUploadChecksOf(const GPUChunk & other);
+    /// Once the stream of the chunk is done, before the rows leave the device: throws unless the data they were read from
+    /// is as it should be.
+    void checkUploads() const;
+
     /// Makes `to` the stream of the chunk: the work queued on it from now on waits on the device for the work queued on the
     /// stream of the chunk until now, and the stream the chunk was made on waits for it before it frees the memory. Once.
     void switchStream(std::shared_ptr<GPU::StreamPtr> to);
@@ -66,6 +78,7 @@ private:
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask filter_mask;
     std::vector<std::shared_ptr<const void>> held;
+    std::vector<std::shared_ptr<const GPU::GPUUploadCheck>> upload_checks;
 };
 
 using GPUChunkPtr = std::shared_ptr<GPUChunk>;
