@@ -90,9 +90,9 @@ void GPUChunk::addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check)
     upload_checks.push_back(std::move(check));
 }
 
-void GPUChunk::addUploadChecksOf(const GPUChunk & other)
+void GPUChunk::addUploadChecks(const UploadChecks & checks)
 {
-    upload_checks.insert(upload_checks.end(), other.upload_checks.begin(), other.upload_checks.end());
+    upload_checks.insert(upload_checks.end(), checks.begin(), checks.end());
 }
 
 void GPUChunk::checkUploads() const
