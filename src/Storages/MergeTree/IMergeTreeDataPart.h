@@ -252,6 +252,11 @@ public:
     /// True if the rows of the part are sorted by the sorting key of `table_metadata`.
     bool isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const;
 
+    /// True if the part was written with a version of the sorting key that the table does not have yet:
+    /// it was fetched from a replica that has already applied an ALTER which this replica has not.
+    /// The keys of such a part are not known until then, so its primary index is neither loaded nor cached.
+    bool hasUnknownSortingKeyVersion() const;
+
     /// Version of metadata for part (columns, pk and so on)
     int32_t getMetadataVersion() const { return metadata_version; }
     void setMetadataVersion(int32_t metadata_version_) noexcept { metadata_version = metadata_version_; }

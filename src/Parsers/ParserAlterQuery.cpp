@@ -916,15 +916,33 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 ASTPtr order_by_with_directions;
                 ParserStorageOrderByClause order_by_p(/*allow_order_=*/ true);
                 Expected ignored_expected;
-                if (order_by_p.parse(pos, order_by_with_directions, ignored_expected) && hasStorageOrderByElements(order_by_with_directions))
+                const bool parsed_with_directions = order_by_p.parse(pos, order_by_with_directions, ignored_expected);
+                const auto end_with_directions = pos;
+
+                if (parsed_with_directions && hasStorageOrderByElements(order_by_with_directions))
                 {
                     command_order_by = std::move(order_by_with_directions);
                 }
                 else
                 {
                     pos = begin;
-                    if (!parser_exp_elem.parse(pos, command_order_by, expected))
+                    ASTPtr plain_order_by;
+                    if (parser_exp_elem.parse(pos, plain_order_by, parsed_with_directions ? ignored_expected : expected)
+                        && !(parsed_with_directions && pos < end_with_directions))
+                    {
+                        command_order_by = std::move(plain_order_by);
+                    }
+                    else if (parsed_with_directions)
+                    {
+                        /// The key has an explicit ASC, which is the default direction: it is not kept in the key
+                        /// (see `ParserStorageOrderByClause`), but the plain expression does not include it.
+                        command_order_by = std::move(order_by_with_directions);
+                        pos = end_with_directions;
+                    }
+                    else
+                    {
                         return false;
+                    }
                 }
 
                 command->type = ASTAlterCommand::MODIFY_ORDER_BY;
@@ -2465,7 +2483,9 @@ If the primary key of the table is not defined explicitly, it follows the sortin
 
 The data parts written before the `ALTER` keep the order of their rows and their primary index. The table remembers the keys it had before: they are shown by `SHOW CREATE TABLE` as `PREVIOUS [PRIMARY KEY expr] ORDER BY expr` clauses, the oldest first. Every data part records the version of the keys that it was written with, see the column `sorting_key_version` of the [system.parts](/reference/system-tables/parts) table: a part with a version lower than the number of the `PREVIOUS` clauses of the table is sorted by the previous sorting key with that number, counting from zero.
 
-Merges write data parts with the current keys. The rows of a source part with a previous sorting key are sorted before they are merged, in memory up to the `merge_max_bytes_before_external_sort` setting of the table and with temporary files on disk beyond that, and such merges always use the `Horizontal` algorithm. So background merges rewrite the old data gradually, and `OPTIMIZE TABLE ... FINAL` rewrites all of it. Mutations keep the order of rows and the keys of a data part.
+Merges write data parts with the current keys. The rows of the source parts with a previous sorting key are sorted before they are merged, in memory up to the `merge_max_bytes_before_external_sort` setting of the table and with temporary files on disk beyond that, and such merges always use the `Horizontal` algorithm.
+
+Background merges rewrite the old data gradually: the data parts with a previous sorting key are merged with others as usual, and when the table has nothing else to merge and no mutations to do, they are rewritten one by one, the smallest first (see the `merge_parts_with_previous_sorting_key` setting of the table). `OPTIMIZE TABLE ... FINAL` rewrites all of them at once. Mutations keep the order of rows and the keys of a data part.
 
 For the engines that collapse rows with the same value of the sorting key, such as `ReplacingMergeTree` or `SummingMergeTree`, a merge collapses the rows by the current sorting key.
 
@@ -2474,16 +2494,17 @@ For the engines that collapse rows with the same value of the sorting key, such 
 Queries return correct results all the time:
 
 - The primary index of every data part is used with the primary key that the part has. A condition on a column of the previous primary key still excludes granules of the old data parts, and a condition on a column of the new one excludes granules of the new data parts.
-- While the table has data parts with a previous sorting key, its data is not considered to be sorted, so the optimizations that rely on the order of rows (for example, `optimize_read_in_order` and `optimize_aggregation_in_order`) are not used.
+- While the table has data parts with a previous sorting key, its data is not considered to be sorted, so the optimizations that rely on the order of rows (for example, `optimize_read_in_order` and `optimize_aggregation_in_order`) are not used. A query with parallel replicas is an exception: all the replicas have to read in the same way, whatever data parts each of them has, so it reads in order and sorts the rows of such parts.
 - `FINAL` sorts the rows of such parts by the current sorting key before it merges them with the others. The primary index of such a part is used with `FINAL` only if all the columns of its primary key are in the current sorting key.
 
 ### Limitations {#limitations}
 
-- A column that a previous sorting key depends on cannot be dropped, renamed, cleared, updated by a mutation or change its type while the table has data parts sorted by that key. After merges have rewritten these parts, an `ALTER` of such a column is allowed, and it replaces that previous sorting key with an empty one (`PREVIOUS ORDER BY tuple()`).
+- A column that a previous sorting key depends on cannot be dropped, renamed, cleared, updated by a mutation, get a TTL or change its type while the table has data parts sorted by that key. After merges have rewritten these parts, an `ALTER` of such a column is allowed, and it replaces that previous sorting key with an empty one (`PREVIOUS ORDER BY tuple()`).
+- The new sorting key cannot use a column that is updated by a mutation which is not finished yet (`ALTER TABLE ... UPDATE`, `MATERIALIZE COLUMN`): wait for the mutation or kill it first.
 - Lightweight updates are not supported while the table has data parts with a previous sorting key, and the patch parts of the previous lightweight updates have to be applied before the keys are changed with `ALTER TABLE ... APPLY PATCHES`.
 - Partitions can be moved between tables (`ATTACH PARTITION FROM`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE`) only if the tables have the same previous keys.
 - The keys of a table with a `UNIQUE KEY` and of a table created with the old syntax cannot be changed this way.
-- All replicas of a replicated table have to run a version of ClickHouse that supports this feature.
+- All replicas of a replicated table have to run a version of ClickHouse that supports this feature. A replica with an older version does not accept the metadata of a table that has previous keys, and it cannot fetch the data parts written with the new keys.
 )DOCS_MD",
         .syntax = R"(
 ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY ORDER BY new_expression

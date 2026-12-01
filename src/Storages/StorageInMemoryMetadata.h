@@ -17,6 +17,7 @@
 #include <Common/MultiVersion.h>
 #include <Common/SecretString.h>
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -81,11 +82,6 @@ struct StorageInMemoryMetadata
     /// which means that the parts of that version are not sorted by anything known and have no usable primary index.
     std::vector<PreviousSortingKey> previous_sorting_keys;
 
-    /// Version of `sorting_key` and `primary_key`.
-    /// For the metadata of a table it is equal to the number of the previous sorting keys.
-    /// It differs in the metadata returned by `getForSortingKeyVersion`.
-    UInt32 sorting_key_version = 0;
-
     /// Separate ttl expressions for columns
     TTLColumnsDescription column_ttls_by_name;
     /// TTL expressions for table (Move and Rows)
@@ -113,25 +109,46 @@ struct StorageInMemoryMetadata
     /// (zero-initialization is important)
     int32_t metadata_version = 0;
 
+    /// Version of `sorting_key` and `primary_key`.
+    /// For the metadata of a table it is equal to the number of the previous sorting keys.
+    /// It differs in the metadata returned by `getForSortingKeyVersion`.
+    /// (It is here to take the padding: there is an object of this structure for every table and every projection.)
+    UInt32 sorting_key_version = 0;
+
     ///  Current state of a datalake table.
     std::optional<DataLakeTableStateSnapshot> datalake_table_state;
 
     /// If metadata was cloned we need to extend lifetime of previous metadata.
     std::shared_ptr<const StorageInMemoryMetadata> cloned_from = nullptr;
 
-    /// Cache for `getForSortingKeyVersion`. It belongs to one object: a copy starts with an empty cache.
+    /// Cache for `getForSortingKeyVersion`.
     struct SortingKeyVersionsCache
     {
-        SortingKeyVersionsCache() = default;
-        SortingKeyVersionsCache(const SortingKeyVersionsCache &) {} /// NOLINT(google-explicit-constructor)
-        SortingKeyVersionsCache(SortingKeyVersionsCache &&) noexcept {} /// NOLINT(google-explicit-constructor)
-        SortingKeyVersionsCache & operator=(const SortingKeyVersionsCache &);
-        SortingKeyVersionsCache & operator=(SortingKeyVersionsCache &&) noexcept;
-
         std::mutex mutex;
         std::unordered_map<UInt32, std::shared_ptr<const StorageInMemoryMetadata>> metadata_by_version TSA_GUARDED_BY(mutex);
     };
-    mutable SortingKeyVersionsCache sorting_key_versions_cache;
+
+    /// The cache is created when it is needed for the first time, which never happens for most tables: it is needed
+    /// only if a data part has another version of the sorting key than the table. It belongs to one object:
+    /// a copy starts without a cache, and an assignment drops it, because the keys could have changed.
+    class SortingKeyVersionsCacheHolder
+    {
+    public:
+        SortingKeyVersionsCacheHolder() = default;
+        SortingKeyVersionsCacheHolder(const SortingKeyVersionsCacheHolder &) {} /// NOLINT(google-explicit-constructor)
+        SortingKeyVersionsCacheHolder(SortingKeyVersionsCacheHolder &&) noexcept {} /// NOLINT(google-explicit-constructor)
+        SortingKeyVersionsCacheHolder & operator=(const SortingKeyVersionsCacheHolder & other);
+        SortingKeyVersionsCacheHolder & operator=(SortingKeyVersionsCacheHolder && other) noexcept;
+        ~SortingKeyVersionsCacheHolder();
+
+        SortingKeyVersionsCache & get() const;
+
+    private:
+        void reset() noexcept;
+
+        mutable std::atomic<SortingKeyVersionsCache *> cache = nullptr;
+    };
+    SortingKeyVersionsCacheHolder sorting_key_versions_cache;
 
     StorageInMemoryMetadata() = default;
 

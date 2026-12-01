@@ -33,6 +33,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int METADATA_MISMATCH;
+    extern const int UNKNOWN_FORMAT_VERSION;
 }
 
 static String formattedAST(const ASTPtr & ast)
@@ -170,7 +171,10 @@ void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
     /// `checkString("v1: ", in)` will be called first and it moves the cursor to `2` instead of `v`, so the
     /// subsequent call `checkString("v2: ", in)` will also fails.
 
-    out << "metadata format version: 1\n"
+    /// The version 2 is for a table that has previous sorting keys (the last field): a server that does not know
+    /// about them refuses to read such metadata. It must not use it, because it would treat the data parts
+    /// that were written with a previous sorting key as sorted by the current one.
+    out << "metadata format version: " << (previous_sorting_keys.empty() ? 1 : 2) << "\n"
         << "date column: " << date_column << "\n"
         << "sampling expression: " << sampling_expression << "\n"
         << "index granularity: " << index_granularity << "\n"
@@ -228,7 +232,12 @@ String ReplicatedMergeTreeTableMetadata::toString() const
 
 void ReplicatedMergeTreeTableMetadata::read(ReadBuffer & in)
 {
-    in >> "metadata format version: 1\n";
+    UInt32 metadata_format_version = 0;
+    in >> "metadata format version: " >> metadata_format_version >> "\n";
+    if (metadata_format_version != 1 && metadata_format_version != 2)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION,
+            "Unknown format version {} of the metadata of a replicated table: it is written by a newer version of ClickHouse",
+            metadata_format_version);
     in >> "date column: " >> date_column >> "\n";
     in >> "sampling expression: " >> sampling_expression >> "\n";
     in >> "index granularity: " >> index_granularity >> "\n";
@@ -532,7 +541,20 @@ ReplicatedMergeTreeTableMetadata::checkAndFindDiff(
 
     Diff diff;
 
-    if (sorting_key != from_zk.sorting_key || primary_key != from_zk.primary_key)
+    /// The primary key in ZooKeeper can be written by another version, with another formatting of the same expressions:
+    /// it was not possible to change it before, so its text was compared only after it was parsed and formatted again.
+    auto normalize_key = [](const String & key_expr) -> String
+    {
+        if (key_expr.empty())
+            return {};
+
+        ParserStorageOrderByClause parser(/*allow_order_=*/ true);
+        auto key_ast = parseQuery(parser, "(" + key_expr + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        return formattedASTNormalized(extractKeyExpressionList(key_ast));
+    };
+    const bool primary_key_changed = primary_key != from_zk.primary_key && normalize_key(primary_key) != normalize_key(from_zk.primary_key);
+
+    if (sorting_key != from_zk.sorting_key || primary_key_changed)
     {
         diff.sorting_key_changed = true;
         diff.new_sorting_key = from_zk.sorting_key;
@@ -676,30 +698,9 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
 
         if (projections_changed)
             new_metadata.projections = ProjectionsDescription::parse(new_projections, new_columns, &new_metadata.partition_key, context);
-
-        if (ttl_table_changed)
-        {
-            if (!new_ttl_table.empty())
-            {
-                ParserTTLExpressionList parser;
-                auto ttl_for_table_ast = parseQuery(parser, new_ttl_table, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-                new_metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
-                    ttl_for_table_ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
-            }
-            else /// TTL was removed
-            {
-                new_metadata.table_ttl = TTLTableDescription{};
-            }
-        }
     }
 
     /// Changes in columns may affect following metadata fields
-    new_metadata.column_ttls_by_name.clear();
-    for (const auto & [name, ast] : new_metadata.columns.getColumnTTLs())
-    {
-        auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
-        new_metadata.column_ttls_by_name[name] = new_ttl_entry;
-    }
 
     if (new_metadata.partition_key.definition_ast != nullptr)
         new_metadata.partition_key.recalculateWithNewColumns(new_metadata.columns, virtuals, context);
@@ -719,6 +720,30 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
     {
         new_metadata.primary_key = KeyDescription::getKeyFromAST(new_metadata.sorting_key.definition_ast, new_metadata.columns, virtuals, context);
         new_metadata.primary_key.definition_ast = nullptr;
+    }
+
+    /// The TTL expressions are checked against the primary key (a `GROUP BY` of a TTL has to be its prefix),
+    /// and the same diff can change both, so they are built after it.
+    new_metadata.column_ttls_by_name.clear();
+    for (const auto & [name, ast] : new_metadata.columns.getColumnTTLs())
+    {
+        auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
+        new_metadata.column_ttls_by_name[name] = new_ttl_entry;
+    }
+
+    if (ttl_table_changed)
+    {
+        if (!new_ttl_table.empty())
+        {
+            ParserTTLExpressionList parser;
+            auto ttl_for_table_ast = parseQuery(parser, new_ttl_table, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            new_metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
+                ttl_for_table_ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
+        }
+        else /// TTL was removed
+        {
+            new_metadata.table_ttl = TTLTableDescription{};
+        }
     }
 
     /// Derived inputs and types can change even when the partition key output structure does not.

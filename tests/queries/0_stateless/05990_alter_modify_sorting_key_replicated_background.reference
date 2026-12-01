@@ -1,0 +1,9 @@
+t_modify_key_bg_r1	0	10000	1
+t_modify_key_bg_r1	1	10000	1
+t_modify_key_bg_r2	0	10000	1
+t_modify_key_bg_r2	1	10000	1
+the replicas have the same parts	1
+0	1
+1	1
+20000	199990000	90000
+20000	199990000	90000

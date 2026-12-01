@@ -4652,6 +4652,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         if ((*storage_settings.get())[MergeTreeSetting::assign_part_uuids])
             future_merged_part->uuid = UUIDHelpers::generateV4();
 
+        /// The parts with a previous sorting key are not rewritten one by one while there are mutations to do:
+        /// there is always such a merge to assign, and merges are assigned before mutations.
+        const bool merge_parts_with_previous_sorting_key_allowed = queue.countMutations() == queue.countFinishedMutations();
+
         bool can_assign_merge = max_source_parts_bytes_for_merge > 0;
         PartitionIdsHint partitions_to_merge_in;
         if (can_assign_merge)
@@ -4665,7 +4669,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                     /*aggressive_=*/false,
                     /*range_filter_=*/nullptr,
-                    /*storage_id_=*/getStorageID()
+                    /*storage_id_=*/getStorageID(),
+                    merge_parts_with_previous_sorting_key_allowed
                 ));
 
             if (partitions_to_merge_in.empty())
@@ -4685,7 +4690,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                     /*aggressive_=*/false,
                     /*range_filter_=*/nullptr,
-                    /*storage_id_=*/getStorageID()
+                    /*storage_id_=*/getStorageID(),
+                    merge_parts_with_previous_sorting_key_allowed
                 ),
                 partitions_to_merge_in);
 
@@ -7447,7 +7453,13 @@ void StorageReplicatedMergeTree::alter(
         {
             ReplicatedMergeTreeTableMetadata future_keys = future_metadata_in_zk;
             future_keys.setKeys(future_metadata);
-            if (future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion()
+            /// `MODIFY PRIMARY KEY` with the columns that the primary key already has makes it explicitly defined:
+            /// then it does not follow the sorting key anymore.
+            const bool modifies_primary_key = std::ranges::any_of(
+                commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_PRIMARY_KEY; });
+
+            if (modifies_primary_key
+                || future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion()
                 || future_keys.previous_sorting_keys != future_metadata_in_zk.previous_sorting_keys)
                 future_metadata_in_zk = future_keys;
         }

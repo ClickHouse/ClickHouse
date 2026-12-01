@@ -1846,6 +1846,17 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
     return result;
 }
 
+bool StorageMergeTree::hasUnfinishedMutations(std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/) const
+{
+    if (current_mutations_by_version.empty())
+        return false;
+
+    /// If the last mutation is done for every part, the earlier ones are done as well.
+    const Int64 last_mutation_version = static_cast<Int64>(current_mutations_by_version.rbegin()->first);
+    return std::ranges::any_of(
+        getDataPartsVectorForInternalUsage(), [&](const auto & part) { return part->info.getDataVersion() < last_mutation_version; });
+}
+
 std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() const
 {
     std::lock_guard lock(currently_processing_in_background_mutex);
@@ -2265,7 +2276,8 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                 /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                 /*aggressive=*/aggressive,
                 /*range_filter_=*/nullptr,
-                /*storage_id_=*/getStorageID()
+                /*storage_id_=*/getStorageID(),
+                /*merge_parts_with_previous_sorting_key_allowed_=*/!metadata_snapshot->hasPreviousSortingKeys() || !hasUnfinishedMutations(lock)
             ),
             /*partitions_hint=*/std::nullopt);
 

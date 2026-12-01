@@ -11,6 +11,7 @@
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Disks/SingleDiskVolume.h>
@@ -3402,6 +3403,45 @@ private:
     const time_t time_of_merge{0};
 };
 
+/// Makes a single stream out of the streams of the source parts that are sorted together (see `createMergedStream`):
+/// they are sorted with one buffer in memory instead of a buffer of a part of that size for every stream.
+class UniteStreamsOfPartsToSortStep : public ITransformingStep
+{
+public:
+    explicit UniteStreamsOfPartsToSortStep(const SharedHeader & input_header_)
+        : ITransformingStep(input_header_, input_header_, getTraits())
+    {
+    }
+
+    [[nodiscard]] String getName() const override { return "UniteStreamsOfPartsToSort"; }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        pipeline.resize(1);
+    }
+
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
+
+private:
+    static Traits getTraits()
+    {
+        return ITransformingStep::Traits
+        {
+            {
+                .returns_single_stream = true,
+                .preserves_number_of_streams = false,
+                .preserves_sorting = false,
+            },
+            {
+                .preserves_number_of_rows = true,
+            }
+        };
+    }
+};
+
 class TTLStep : public ITransformingStep
 {
 public:
@@ -3763,36 +3803,79 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     /// It makes the order of rows with equal values of the sorting key the same as in the part, whatever blocks
     /// the rows are read and sorted in, which is what the replicas need to get the same part out of the same merge.
     static constexpr auto part_offset_column_name = "_part_offset";
-    const size_t num_source_parts_to_sort = std::ranges::count(global_ctx->source_parts_need_sorting, true);
     const bool read_part_offset_to_sort = global_ctx->some_source_parts_need_sorting
         && std::ranges::find(merging_column_names, part_offset_column_name) == merging_column_names.end();
 
-    /// Sorts the rows of a source part by the sorting key of the table, see `source_parts_need_sorting`.
+    /// The consecutive source parts that have to be sorted are sorted together, as one stream that takes their place
+    /// in the merge. Their rows with equal values of the sorting key have to stay in the order of the parts, as they would
+    /// in the merge, so the number of the part among them is sorted by before the offset. This way the memory for
+    /// sorting is not divided by the number of parts: a merge of many parts would write a lot of small temporary files.
+    String source_index_column_name = "_source_part_index";
+    while (std::ranges::find(merging_column_names, source_index_column_name) != merging_column_names.end())
+        source_index_column_name += "_";
+
+    size_t num_runs_of_source_parts_to_sort = 0;
+    for (size_t i = 0; i < global_ctx->source_parts_need_sorting.size(); ++i)
+        if (global_ctx->source_parts_need_sorting[i] && (i == 0 || !global_ctx->source_parts_need_sorting[i - 1]))
+            ++num_runs_of_source_parts_to_sort;
+
+    /// Sorts the rows of source parts by the sorting key of the table, see `source_parts_need_sorting`.
     auto add_sorting_step = [&](QueryPlan & plan)
     {
-        auto sort_description_for_part = get_sort_description();
-        sort_description_for_part.emplace_back(part_offset_column_name, 1, 1);
+        auto sort_description_for_parts = get_sort_description();
+        sort_description_for_parts.emplace_back(source_index_column_name, 1, 1);
+        sort_description_for_parts.emplace_back(part_offset_column_name, 1, 1);
 
         SortingStep::Settings sort_settings((*merge_tree_settings)[MergeTreeSetting::merge_max_block_size]);
         sort_settings.max_block_bytes = (*merge_tree_settings)[MergeTreeSetting::merge_max_block_size_bytes];
-        /// The rows are sorted in memory up to the limit that all the sorted parts of the merge share, then on disk.
+        /// The rows are sorted in memory up to the limit that all the sorted streams of the merge share, then on disk.
         if (size_t max_bytes_to_sort_in_memory = (*merge_tree_settings)[MergeTreeSetting::merge_max_bytes_before_external_sort])
-            sort_settings.max_bytes_in_block_before_external_sort = std::max<size_t>(max_bytes_to_sort_in_memory / num_source_parts_to_sort, 1);
+            sort_settings.max_bytes_in_block_before_external_sort = std::max<size_t>(max_bytes_to_sort_in_memory / num_runs_of_source_parts_to_sort, 1);
 
-        auto sorting_step = std::make_unique<SortingStep>(plan.getCurrentHeader(), std::move(sort_description_for_part), /*limit_=*/ 0, sort_settings);
-        sorting_step->setStepDescription("Sort a part written with a previous sorting key");
+        auto sorting_step = std::make_unique<SortingStep>(plan.getCurrentHeader(), std::move(sort_description_for_parts), /*limit_=*/ 0, sort_settings);
+        sorting_step->setStepDescription("Sort the parts written with a previous sorting key");
         plan.addStep(std::move(sorting_step));
 
-        if (read_part_offset_to_sort)
+        ActionsDAG remove_columns_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
+        std::erase_if(remove_columns_dag.getOutputs(), [&](const auto * node)
         {
-            ActionsDAG remove_part_offset_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
-            std::erase_if(remove_part_offset_dag.getOutputs(), [](const auto * node) { return node->result_name == part_offset_column_name; });
-            plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(remove_part_offset_dag)));
-        }
+            return node->result_name == source_index_column_name || (read_part_offset_to_sort && node->result_name == part_offset_column_name);
+        });
+        plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(remove_columns_dag)));
     };
 
     /// Read from all parts
     QueryPlanPtrs plans;
+    /// The plans of the consecutive source parts that are sorted together.
+    QueryPlanPtrs plans_to_sort;
+
+    auto add_sorted_plans = [&]
+    {
+        if (plans_to_sort.empty())
+            return;
+
+        QueryPlanPtr plan_to_sort;
+        if (plans_to_sort.size() == 1)
+        {
+            plan_to_sort = std::move(plans_to_sort.front());
+        }
+        else
+        {
+            SharedHeaders input_headers;
+            input_headers.reserve(plans_to_sort.size());
+            for (auto & plan : plans_to_sort)
+                input_headers.emplace_back(plan->getCurrentHeader());
+
+            plan_to_sort = std::make_unique<QueryPlan>();
+            plan_to_sort->unitePlans(std::make_unique<UnionStep>(std::move(input_headers)), std::move(plans_to_sort));
+            plan_to_sort->addStep(std::make_unique<UniteStreamsOfPartsToSortStep>(plan_to_sort->getCurrentHeader()));
+        }
+        plans_to_sort.clear();
+
+        add_sorting_step(*plan_to_sort);
+        plans.emplace_back(std::move(plan_to_sort));
+    };
+
     size_t part_starting_offset = 0;
     for (size_t i = 0; i < global_ctx->future_part->parts.size(); ++i)
     {
@@ -3843,15 +3926,29 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// If some of the parts are sorted here, the sorting key is calculated for every part before the streams are united,
         /// so that all of them have the same structure.
         if (global_ctx->some_source_parts_need_sorting)
-        {
             add_sorting_key_expression_step(*plan_for_part);
-            if (need_sorting)
-                add_sorting_step(*plan_for_part);
+
+        if (need_sorting)
+        {
+            ActionsDAG add_source_index_dag(plan_for_part->getCurrentHeader()->getColumnsWithTypeAndName());
+            const auto & source_index = add_source_index_dag.addColumn(
+                DataTypeUInt64().createColumnConst(1, plans_to_sort.size()), std::make_shared<DataTypeUInt64>(), source_index_column_name);
+            /// Not a constant: it has different values in the streams that are united.
+            add_source_index_dag.getOutputs().push_back(&add_source_index_dag.materializeNode(source_index));
+            plan_for_part->addStep(std::make_unique<ExpressionStep>(plan_for_part->getCurrentHeader(), std::move(add_source_index_dag)));
+
+            plans_to_sort.emplace_back(std::move(plan_for_part));
+        }
+        else
+        {
+            add_sorted_plans();
+            plans.emplace_back(std::move(plan_for_part));
         }
 
-        plans.emplace_back(std::move(plan_for_part));
         part_starting_offset += global_ctx->future_part->parts[i]->rows_count;
     }
+
+    add_sorted_plans();
 
     QueryPlan merge_parts_query_plan;
 
@@ -4003,7 +4100,15 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::canCheckpointVerticalMerge() c
     /// cannot be resumed, patch parts need the offsets mapping of the horizontal stage, a merge of a single part
     /// may skip writing `rows_sources`, and non-adaptive marks round the row count up until the part is finalized.
     /// A `CLEANUP` merge keeps other rows than an ordinary merge with the same checkpoint identity.
-    return global_ctx->future_part->part_format.storage_type != MergeTreeDataPartStorageType::Packed
+    /// The horizontal stage writes the primary index, and the checkpoint identity does not tell which keys the table had:
+    /// if a source part has another version of the sorting key than the table, the keys have been changed by ALTER,
+    /// possibly after the horizontal stage of an earlier attempt.
+    const UInt32 sorting_key_version = global_ctx->metadata_snapshot->getSortingKeyVersion();
+    const bool source_parts_have_keys_of_table = std::ranges::all_of(
+        global_ctx->future_part->parts, [&](const auto & part) { return part->getSortingKeyVersion() == sorting_key_version; });
+
+    return source_parts_have_keys_of_table
+        && global_ctx->future_part->part_format.storage_type != MergeTreeDataPartStorageType::Packed
         && !(global_ctx->cleanup && global_ctx->future_part->final)
         && global_ctx->new_data_part->index_granularity_info.mark_type.adaptive
         && global_ctx->future_part->patch_parts.empty()

@@ -7825,6 +7825,62 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             parts_by_partition[part->info.getPartitionId()].push_back(part);
         for (const auto & [id, partition_parts] : parts_by_partition)
             assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "MODIFY ORDER BY or MODIFY PRIMARY KEY");
+
+        /// The parameters of the engine were checked against the keys that the table was created with,
+        /// for example, a column to sum of `SummingMergeTree` cannot be in the sorting key.
+        merging_params.check(*alter_effective_settings, new_metadata, /*sanity_checks=*/ true);
+
+        /// A mutation that is not finished yet was accepted with the keys that the table had: it cannot write
+        /// a column of the sorting key in place, so it would fail on every data part that a merge has already
+        /// written with the new sorting key and would remain applied to a part of the table only.
+        if (!unfinished_mutations.empty())
+        {
+            /// The columns that the new sorting key is calculated from, with the columns that the materialized ones of them depend on.
+            NameSet new_key_columns;
+            for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
+            {
+                const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                const String name_in_storage = column ? column->getNameInStorage() : name;
+                new_key_columns.insert(name_in_storage);
+
+                if (!new_metadata.columns.has(name_in_storage))
+                    continue;
+
+                const auto & default_desc = new_metadata.columns.get(name_in_storage).default_desc;
+                if (default_desc.kind == ColumnDefaultKind::Materialized && default_desc.expression)
+                {
+                    IdentifierNameSet identifiers;
+                    default_desc.expression->collectIdentifierNames(identifiers);
+                    new_key_columns.insert(identifiers.begin(), identifiers.end());
+                }
+            }
+
+            for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
+            {
+                for (const auto & mutation_command : mutation_commands)
+                {
+                    Names written_columns;
+                    if (mutation_command.type == MutationCommand::UPDATE)
+                    {
+                        if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
+                            for (const auto & child : alter->update_assignments->children)
+                                written_columns.push_back(child->as<ASTAssignment &>().column_name);
+                    }
+                    else if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
+                    {
+                        written_columns.push_back(mutation_command.column_name);
+                    }
+
+                    for (const auto & name : written_columns)
+                        if (new_key_columns.contains(name))
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
+                                "which is not finished yet. Wait this mutation, or KILL it with command "
+                                "\"KILL MUTATION WHERE mutation_id = '{}'\"",
+                                backQuoteIfNeed(name), mutation_name, mutation_name);
+                }
+            }
+        }
     }
 
     /// The keys that the existing data parts were written with describe these parts, see `StorageInMemoryMetadata::previous_sorting_keys`.
@@ -7890,6 +7946,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     checkTTLExpressions(new_metadata, old_metadata);
     if (!is_secondary_replay)
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
+    /// A data part that is sorted by a previous sorting key keeps it in mutations, including the ones that apply a TTL.
+    if (is_initial_alter && !new_metadata.column_ttls_by_name.empty() && old_metadata.hasPreviousSortingKeys())
+    {
+        for (const auto & name : getColumnsRequiredForPreviousSortingKeysOfParts(storage_metadata_snapshot))
+        {
+            const auto column = old_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            const String name_in_storage = column ? column->getNameInStorage() : name;
+            if (new_metadata.column_ttls_by_name.contains(name_in_storage) && !old_metadata.column_ttls_by_name.contains(name_in_storage))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                    "Trying to set TTL for column {} of a previous sorting key of the table, while the table has data parts "
+                    "that are sorted by that key. They are rewritten with the current sorting key by merges, "
+                    "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", name_in_storage);
+        }
+    }
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
 

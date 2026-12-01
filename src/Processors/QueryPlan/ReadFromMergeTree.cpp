@@ -1155,6 +1155,48 @@ static std::optional<Block> tightenFinalMergeVirtualRow(
     return virtual_row;
 }
 
+static ExpressionActionsPtr getSortingKeyPrefixExpression(const StorageMetadataPtr & metadata, size_t prefix_size);
+
+/// Sorts every stream of the pipe, in memory or with temporary files on disk, according to the settings of the query.
+/// With a non-zero `limit`, only the first `limit` rows of every stream are needed.
+static void sortPipe(Pipe & pipe, const SortDescription & sort_description, const ContextPtr & context, UInt64 limit = 0)
+{
+    const SortingStep::Settings sort_settings(context->getSettingsRef());
+    const size_t num_streams = std::max<size_t>(pipe.numOutputPorts(), 1);
+
+    TemporaryDataOnDiskScopePtr tmp_data_on_disk = nullptr;
+    if (auto data = Context::getGlobalContextInstance()->getSharedTempDataOnDisk())
+        tmp_data_on_disk = data->childScope({
+            .current_metric = CurrentMetrics::TemporaryFilesForSort,
+            .bytes_compressed = ProfileEvents::ExternalSortCompressedBytes,
+            .bytes_uncompressed = ProfileEvents::ExternalSortUncompressedBytes,
+            .num_files = ProfileEvents::ExternalSortWritePart,
+            .spilled_to_disk_operator = "sort"},
+            sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
+
+    pipe.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<PartialSortingTransform>(header, sort_description, limit);
+    });
+
+    pipe.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<MergeSortingTransform>(
+            header,
+            sort_description,
+            sort_settings.max_block_size,
+            sort_settings.max_block_bytes,
+            limit,
+            /*increase_sort_description_compile_attempts=*/ false,
+            sort_settings.max_bytes_before_remerge / num_streams,
+            sort_settings.remerge_lowered_memory_bytes_ratio,
+            tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort / num_streams : 0,
+            tmp_data_on_disk ? sort_settings.max_bytes_in_query_before_external_sort : 0,
+            tmp_data_on_disk,
+            sort_settings.min_free_disk_space);
+    });
+}
+
 Pipe ReadFromMergeTree::readInOrder(
     RangesInDataParts parts_with_ranges,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -1162,7 +1204,8 @@ Pipe ReadFromMergeTree::readInOrder(
     PoolSettings pool_settings,
     ReadType read_type,
     UInt64 read_limit,
-    std::optional<size_t> split_index)
+    std::optional<size_t> split_index,
+    const InputOrderInfoPtr & order_for_parts_with_previous_sorting_key)
 {
     /// For reading in order it makes sense to read only
     /// one range per task to reduce number of read rows.
@@ -1291,6 +1334,26 @@ Pipe ReadFromMergeTree::readInOrder(
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
+    /// The rows of a part that was written before the sorting key of the table was changed by ALTER are in the order
+    /// of a previous sorting key. If the caller needs every stream in the order of the current one, they are sorted here.
+    ExpressionActionsPtr sorting_key_prefix_expr;
+    SortDescription sort_description_for_parts_with_previous_sorting_key;
+    if (order_for_parts_with_previous_sorting_key)
+    {
+        const size_t prefix_size = order_for_parts_with_previous_sorting_key->used_prefix_of_sorting_key_size;
+        const int direction = order_for_parts_with_previous_sorting_key->direction;
+        const auto & sorting_columns = storage_snapshot->metadata->getSortingKey().column_names;
+        const auto reverse_flags = storage_snapshot->metadata->getSortingKeyReverseFlags();
+
+        sorting_key_prefix_expr = getSortingKeyPrefixExpression(storage_snapshot->metadata, prefix_size);
+        sort_description_for_parts_with_previous_sorting_key.reserve(prefix_size);
+        for (size_t i = 0; i < prefix_size; ++i)
+        {
+            const bool is_reversed = !reverse_flags.empty() && reverse_flags[i];
+            sort_description_for_parts_with_previous_sorting_key.emplace_back(sorting_columns[i], is_reversed ? -direction : direction);
+        }
+    }
+
     Pipes pipes;
     for (size_t i = 0; i < parts_with_ranges.size(); ++i)
     {
@@ -1383,25 +1446,48 @@ Pipe ReadFromMergeTree::readInOrder(
             }
         }
 
+        if (read_type == ReadType::InReverseOrder)
+        {
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+            {
+                return std::make_shared<ReverseTransform>(header);
+            });
+        }
+
+        if (sorting_key_prefix_expr
+            && part_with_ranges.data_part->getSortingKeyVersion() != storage_snapshot->metadata->getSortingKeyVersion())
+        {
+            const Block header_before_sorting = pipe.getHeader();
+
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+            {
+                return std::make_shared<ExpressionTransform>(header, sorting_key_prefix_expr);
+            });
+
+            sortPipe(pipe, sort_description_for_parts_with_previous_sorting_key, context, order_for_parts_with_previous_sorting_key->limit);
+
+            /// The expression of the sorting key has added columns and has put its own columns first.
+            /// All the streams have to have the same header, so restore the one that the stream had.
+            ActionsDAG restore_header_dag(pipe.getHeader().getColumnsWithTypeAndName());
+            ActionsDAG::NodeRawConstPtrs restored_outputs;
+            restored_outputs.reserve(header_before_sorting.columns());
+            for (const auto & column : header_before_sorting)
+                restored_outputs.push_back(&restore_header_dag.findInOutputs(column.name));
+            restore_header_dag.getOutputs() = std::move(restored_outputs);
+
+            auto restore_header = std::make_shared<ExpressionActions>(std::move(restore_header_dag));
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+            {
+                return std::make_shared<ExpressionTransform>(header, restore_header);
+            });
+        }
+
         pipes.emplace_back(std::move(pipe));
     }
 
-    auto pipe = Pipe::unitePipes(std::move(pipes));
-
-    /// Empty pipe — return as-is; the caller in `spreadMarkRangesAmongStreamsWithOrder` filters out
+    /// An empty pipe is returned as is; the caller in `spreadMarkRangesAmongStreamsWithOrder` filters out
     /// empty pipes, and `initializePipeline` substitutes a `NullSource` for an empty top-level pipe.
-    if (pipe.empty())
-        return pipe;
-
-    if (read_type == ReadType::InReverseOrder)
-    {
-        pipe.addSimpleTransform([&](const SharedHeader & header)
-        {
-            return std::make_shared<ReverseTransform>(header);
-        });
-    }
-
-    return pipe;
+    return Pipe::unitePipes(std::move(pipes));
 }
 
 Pipe ReadFromMergeTree::read(
@@ -2346,12 +2432,13 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
     LOG_TRACE(log, "Spreading ranges among streams with order");
 
-    /// Nothing asks to read in the order of the sorting key when some parts are not sorted by it, see `requestReadingInOrder`.
-    for (const auto & part : parts_with_ranges)
-        if (part.data_part->getSortingKeyVersion() != storage_snapshot->metadata->getSortingKeyVersion())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Part {} with the sorting key of version {} cannot be read in the order of the sorting key of version {}",
-                part.data_part->name, part.data_part->getSortingKeyVersion(), storage_snapshot->metadata->getSortingKeyVersion());
+    /// A read in the order of the sorting key is not requested when some parts are not sorted by it, unless the read
+    /// is coordinated with other replicas (see `requestReadingInOrder`) or the order was set without that request
+    /// (the old analyzer, the `Merge` table engine). The rows of such parts are sorted in `readInOrder`.
+    const UInt32 sorting_key_version = storage_snapshot->metadata->getSortingKeyVersion();
+    const bool some_parts_have_previous_sorting_key = std::ranges::any_of(
+        parts_with_ranges, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
+    const InputOrderInfoPtr order_for_parts_with_previous_sorting_key = some_parts_have_previous_sorting_key ? input_order_info : nullptr;
 
     PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
 
@@ -2542,6 +2629,10 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
             || split_parts_and_ranges.size() <= 1)
             return false;
 
+        /// The ranges of a part with a previous sorting key are sorted separately, they are not in the order of each other.
+        if (some_parts_have_previous_sorting_key)
+            return false;
+
         /// The opt-outs that stamp `prefer_multiple_streams` (residual filter above the read,
         /// non-trivial `ORDER BY` expression, `LIMIT BY`, aggregation-/distinct-in-order) are only
         /// applied by the query-plan entry points that go through `requestReadingInOrder`. The
@@ -2640,7 +2731,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         {
             pipes.emplace_back(readInOrder(
                 std::move(split_parts_and_ranges[i]), index_build_context, column_names, per_split_pool_settings, read_type,
-                input_order_info->limit, /*split_index=*/i));
+                input_order_info->limit, /*split_index=*/i, order_for_parts_with_previous_sorting_key));
         }
     }
     else if (is_local_plan_follower)
@@ -2657,7 +2748,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         {
             pipes.emplace_back(readInOrder(
                 RangesInDataParts(all_parts_for_replicas), index_build_context, column_names, per_split_pool_settings, read_type,
-                input_order_info->limit, /*split_index=*/i));
+                input_order_info->limit, /*split_index=*/i, order_for_parts_with_previous_sorting_key));
         }
     }
     else if (is_parallel_reading_from_replicas)
@@ -2667,7 +2758,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// move it directly into the only pool that will consume it (no copy needed).
         pipes.emplace_back(readInOrder(
             std::move(parts_with_ranges), index_build_context, column_names, pool_settings, read_type,
-            input_order_info->limit));
+            input_order_info->limit, /*split_index=*/std::nullopt, order_for_parts_with_previous_sorting_key));
     }
     else /* local reading case */
     {
@@ -2678,7 +2769,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         for (auto && item : split_parts_and_ranges)
         {
             pipes.emplace_back(readInOrder(
-                std::move(item), index_build_context, column_names, pool_settings, read_type, input_order_info->limit));
+                std::move(item), index_build_context, column_names, pool_settings, read_type, input_order_info->limit,
+                /*split_index=*/std::nullopt, order_for_parts_with_previous_sorting_key));
         }
 
         if (use_prefetching_concat)
@@ -2909,45 +3001,6 @@ Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
         data.merging_params, origin_column_names, context,
         [&](const Names & columns)
         { return spreadMarkRangesAmongStreams(std::move(parts), index_build_context, num_streams, columns); });
-}
-
-/// Sorts every stream of the pipe, in memory or with temporary files on disk, according to the settings of the query.
-static void sortPipe(Pipe & pipe, const SortDescription & sort_description, const ContextPtr & context)
-{
-    const SortingStep::Settings sort_settings(context->getSettingsRef());
-    const size_t num_streams = std::max<size_t>(pipe.numOutputPorts(), 1);
-
-    TemporaryDataOnDiskScopePtr tmp_data_on_disk = nullptr;
-    if (auto data = Context::getGlobalContextInstance()->getSharedTempDataOnDisk())
-        tmp_data_on_disk = data->childScope({
-            .current_metric = CurrentMetrics::TemporaryFilesForSort,
-            .bytes_compressed = ProfileEvents::ExternalSortCompressedBytes,
-            .bytes_uncompressed = ProfileEvents::ExternalSortUncompressedBytes,
-            .num_files = ProfileEvents::ExternalSortWritePart,
-            .spilled_to_disk_operator = "sort"},
-            sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
-
-    pipe.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<PartialSortingTransform>(header, sort_description);
-    });
-
-    pipe.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<MergeSortingTransform>(
-            header,
-            sort_description,
-            sort_settings.max_block_size,
-            sort_settings.max_block_bytes,
-            /*limit_=*/ 0,
-            /*increase_sort_description_compile_attempts=*/ false,
-            sort_settings.max_bytes_before_remerge / num_streams,
-            sort_settings.remerge_lowered_memory_bytes_ratio,
-            tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort / num_streams : 0,
-            tmp_data_on_disk ? sort_settings.max_bytes_in_query_before_external_sort : 0,
-            tmp_data_on_disk,
-            sort_settings.min_free_disk_space);
-    });
 }
 
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
@@ -3987,15 +4040,22 @@ void ReadFromMergeTree::buildIndexes(
     }
 }
 
+static bool hasPartsWithAnotherSortingKeyVersion(const RangesInDataParts & parts, const StorageInMemoryMetadata & metadata)
+{
+    const UInt32 sorting_key_version = metadata.getSortingKeyVersion();
+    return std::ranges::any_of(parts, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
+}
+
 bool ReadFromMergeTree::hasPartsWithPreviousSortingKey() const
 {
+    /// The parts that are left after the analysis. They are moved out of the result when the pipeline is built,
+    /// so the result keeps the answer.
+    if (analyzed_result_ptr)
+        return analyzed_result_ptr->has_parts_with_previous_sorting_key;
+
+    /// Before the analysis: all the parts of the table. The answer can become "no" after the analysis, but not the other way.
     if (!has_parts_with_previous_sorting_key)
-    {
-        const UInt32 sorting_key_version = storage_snapshot->metadata->getSortingKeyVersion();
-        const auto & parts = prepared_parts ? *prepared_parts : getParts();
-        has_parts_with_previous_sorting_key = std::ranges::any_of(
-            parts, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
-    }
+        has_parts_with_previous_sorting_key = prepared_parts && hasPartsWithAnotherSortingKeyVersion(*prepared_parts, *storage_snapshot->metadata);
 
     return *has_parts_with_previous_sorting_key;
 }
@@ -4604,7 +4664,16 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         UInt64 distributed_index_analysis_min_indexes_bytes_to_activate = (*data_settings_)[MergeTreeSetting::distributed_index_analysis_min_indexes_bytes_to_activate];
         bool is_initial_query = context_->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
 
+        /// The replicas' analysis query is not FINAL, so for a part with a previous sorting key they would use its primary
+        /// index even if its primary key is not inside the sorting key of the table, and the skip indexes (see `buildIndexes`).
+        const bool final_with_previous_sorting_keys = query_info_.isFinal() && metadata_snapshot->hasPreviousSortingKeys()
+            && std::ranges::any_of(res_parts, [&](const auto & part)
+            {
+                return part.data_part->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion();
+            });
+
         bool distributed_index_analysis_enabled = !final_second_pass
+            && !final_with_previous_sorting_keys
             /// Projection parts are identified only by the projection name, which is identical in every
             /// parent part, so per-part analysis results cannot be attributed back, and remote replicas
             /// resolve part names against the parent table. Analyze projection parts locally.
@@ -4915,6 +4984,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         result.column_names_to_read = {ExpressionActions::getCheapestColumnToRead(
             metadata_snapshot->getColumns().getAllPhysical(), data.getColumnSizes()).name};
 
+    result.has_parts_with_previous_sorting_key = hasPartsWithAnotherSortingKeyVersion(result.parts_with_ranges, *metadata_snapshot);
+
     return std::make_shared<AnalysisResult>(std::move(result));
 }
 
@@ -4997,7 +5068,12 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
         return false;
 
     /// The parts written before the sorting key was changed by ALTER are sorted by a previous sorting key.
-    if (hasPartsWithPreviousSortingKey())
+    /// Reading them in order means sorting their rows (see `readInOrder`), which is not worth it by itself.
+    /// But a read that is coordinated with other replicas has to make the same decision as they do, whatever parts
+    /// every one of them has: the coordination mode of parallel replicas is derived from it, and a distributed plan
+    /// passes the order that the coordinator has chosen.
+    const bool is_coordinated_with_other_replicas = is_parallel_reading_from_replicas || distributed_read_bucket_count > 0;
+    if (!is_coordinated_with_other_replicas && hasPartsWithPreviousSortingKey())
         return false;
 
     /// The prefix indexes this snapshot's sorting key, and a clone of its expression list is resized

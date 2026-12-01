@@ -127,6 +127,9 @@ public:
 
     std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const override;
 
+    /// The same question without the commands, for a caller that holds `currently_processing_in_background_mutex`.
+    bool hasUnfinishedMutations(std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock) const;
+
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;

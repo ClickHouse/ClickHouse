@@ -599,8 +599,9 @@ you can reduce the amount of RAM required for a merge but slow down a merge.
 After `ALTER TABLE ... MODIFY ORDER BY` has changed the sorting key of the table (see the setting
 `allow_experimental_modify_sorting_key`), the data parts written before it keep the previous sorting key
 until a merge writes their rows sorted by the new one. If this setting is enabled, then background merges,
-when they have nothing else to merge, also merge such a data part alone, the smallest ones first,
-so all the data gets the new sorting key over time. The limits on the size of a merge apply as usual.
+when they have nothing else to merge and the table has no mutations to do, also merge such a data part alone,
+the smallest ones first, so all the data gets the new sorting key over time. The limits on the size of a merge
+apply as usual, and the parts of a volume with `prefer_not_to_merge` are not rewritten.
 If it is disabled, such data parts are rewritten only when they are merged with other parts or by `OPTIMIZE TABLE ... FINAL`.
 )", 0, \
         {"26.12", true, true, "New setting"}) \

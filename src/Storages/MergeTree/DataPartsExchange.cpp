@@ -87,6 +87,9 @@ constexpr auto REPLICATION_PROTOCOL_VERSION_WITH_PARTS_PROJECTION = 7;
 constexpr auto REPLICATION_PROTOCOL_VERSION_WITH_METADATA_VERSION = 8;
 constexpr auto REPLICATION_PROTOCOL_VERSION_WITH_COLUMNS_SUBSTREAMS = 9;
 constexpr auto REPLICATION_PROTOCOL_VERSION_WITH_INVALIDATED_SYSTEM_COLUMNS = 10;
+/// Nothing is added to the protocol: a replica with this version knows that a part can be sorted by a previous
+/// sorting key of the table (see `IMergeTreeDataPart::getSortingKeyVersion`), so such a part can be sent to it.
+constexpr auto REPLICATION_PROTOCOL_VERSION_WITH_SORTING_KEY_VERSION = 11;
 
 std::string getEndpointId(const std::string & node_id)
 {
@@ -160,7 +163,7 @@ void Service::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuf
     MergeTreePartInfo::fromPartName(part_name, data.format_version);
 
     /// We pretend to work as older server version, to be sure that client will correctly process our version
-    response.addCookie({"server_protocol_version", toString(std::min(client_protocol_version, REPLICATION_PROTOCOL_VERSION_WITH_INVALIDATED_SYSTEM_COLUMNS))});
+    response.addCookie({"server_protocol_version", toString(std::min(client_protocol_version, REPLICATION_PROTOCOL_VERSION_WITH_SORTING_KEY_VERSION))});
 
     LOG_TRACE(log, "Sending part {}", part_name);
 
@@ -181,6 +184,14 @@ void Service::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuf
     try
     {
         part = findPart(part_name);
+
+        /// A replica that does not know about the versions of the sorting key would treat the part
+        /// as sorted by the sorting key that the table has there, and its primary index as an index of its primary key.
+        if (client_protocol_version < REPLICATION_PROTOCOL_VERSION_WITH_SORTING_KEY_VERSION && part->getSortingKeyVersion() != 0)
+            throw Exception(ErrorCodes::ABORTED,
+                "Part {} is written with the sorting key of version {}, and the replica that asks for it does not support "
+                "the versions of the sorting key: it has to be updated to a newer version of ClickHouse",
+                part_name, part->getSortingKeyVersion());
 
         CurrentMetrics::Increment metric_increment{CurrentMetrics::ReplicatedSend};
 
@@ -482,7 +493,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     {
         {"endpoint",                endpoint_id},
         {"part",                    part_name},
-        {"client_protocol_version", toString(REPLICATION_PROTOCOL_VERSION_WITH_INVALIDATED_SYSTEM_COLUMNS)},
+        {"client_protocol_version", toString(REPLICATION_PROTOCOL_VERSION_WITH_SORTING_KEY_VERSION)},
         {"compress",                "false"}
     });
 

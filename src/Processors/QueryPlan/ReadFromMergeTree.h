@@ -188,6 +188,10 @@ public:
         /// `force_primary_key` check uses). A projection whose own key is not used may not serve
         /// the read.
         bool pk_condition_useful = false;
+        /// Some of the parts were written before the sorting key of the table was changed by ALTER: they are sorted
+        /// by a previous sorting key and their primary index is for a previous primary key.
+        /// It is kept here because `parts_with_ranges` are moved out when the pipeline is built.
+        bool has_parts_with_previous_sorting_key = false;
         std::atomic<bool> exceeded_row_limits = false;
 
         AnalysisResult() = default;
@@ -213,6 +217,7 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , pk_condition_useful(other.pk_condition_useful)
+            , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -237,6 +242,7 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , pk_condition_useful(other.pk_condition_useful)
+            , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -977,7 +983,9 @@ private:
         UInt64 limit,
         /// Index of this split when reading in-order with parallel replicas; nullopt means
         /// a single pool reads the whole table (no splitting).
-        std::optional<size_t> split_index = std::nullopt);
+        std::optional<size_t> split_index = std::nullopt,
+        /// If set, the rows of every part with a previous sorting key are sorted in this order of the current one.
+        const InputOrderInfoPtr & order_for_parts_with_previous_sorting_key = nullptr);
 
     /// Whether the `FINAL` merges of this read can be followed by a virtual row (see `spreadMarkRangesAmongStreamsFinal`).
     bool canUseVirtualRowWithFinal() const;

@@ -72,7 +72,6 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sampling_key(other.sampling_key)
     , unique_key(other.unique_key)
     , previous_sorting_keys(other.previous_sorting_keys)
-    , sorting_key_version(other.sorting_key_version)
     , column_ttls_by_name(other.column_ttls_by_name)
     , table_ttl(other.table_ttl)
     , settings_changes(other.settings_changes)
@@ -83,6 +82,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sql_security_type(other.sql_security_type)
     , comment(other.comment)
     , metadata_version(other.metadata_version)
+    , sorting_key_version(other.sorting_key_version)
     , datalake_table_state(other.datalake_table_state)
 {
 }
@@ -1166,27 +1166,44 @@ void StorageInMemoryMetadata::dropImplicitIndicesForVirtualColumns()
     }
 }
 
-StorageInMemoryMetadata::SortingKeyVersionsCache &
-StorageInMemoryMetadata::SortingKeyVersionsCache::operator=(const SortingKeyVersionsCache & other)
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder &
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::operator=(const SortingKeyVersionsCacheHolder & other)
 {
-    if (&other == this)
-        return *this;
-
     /// The keys of the object could have changed, so whatever was derived from them is not valid anymore.
-    std::lock_guard lock(mutex);
-    metadata_by_version.clear();
+    if (&other != this)
+        reset();
     return *this;
 }
 
-StorageInMemoryMetadata::SortingKeyVersionsCache &
-StorageInMemoryMetadata::SortingKeyVersionsCache::operator=(SortingKeyVersionsCache && other) noexcept
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder &
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::operator=(SortingKeyVersionsCacheHolder && other) noexcept
 {
-    if (&other == this)
-        return *this;
-
-    std::lock_guard lock(mutex);
-    metadata_by_version.clear();
+    if (&other != this)
+        reset();
     return *this;
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::~SortingKeyVersionsCacheHolder()
+{
+    reset();
+}
+
+void StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::reset() noexcept
+{
+    std::unique_ptr<SortingKeyVersionsCache> previous(cache.exchange(nullptr));
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCache & StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::get() const
+{
+    auto * res = cache.load();
+    if (!res)
+    {
+        /// Several threads can get here at once: one of them installs its cache, the others use it.
+        auto created = std::make_unique<SortingKeyVersionsCache>();
+        if (cache.compare_exchange_strong(res, created.get()))
+            res = created.release();
+    }
+    return *res;
 }
 
 ASTPtr StorageInMemoryMetadata::getPreviousSortingKeysAST() const
@@ -1243,7 +1260,7 @@ StorageMetadataPtr StorageInMemoryMetadata::getForSortingKeyVersion(const Storag
     if (version == metadata->sorting_key_version)
         return metadata;
 
-    auto & cache = metadata->sorting_key_versions_cache;
+    auto & cache = metadata->sorting_key_versions_cache.get();
     std::lock_guard lock(cache.mutex);
 
     auto it = cache.metadata_by_version.find(version);

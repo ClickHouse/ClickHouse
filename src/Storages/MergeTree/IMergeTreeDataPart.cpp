@@ -728,6 +728,10 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndex() const
     if (index)
         return index;
 
+    /// Without the keys of the part, there is nothing to load. It is not kept: the table will get the keys.
+    if (hasUnknownSortingKeyVersion())
+        return std::make_shared<Index>();
+
     if (auto index_cache = storage.getPrimaryIndexCache())
         return loadIndexToCache(*index_cache);
 
@@ -999,6 +1003,15 @@ StorageMetadataPtr IMergeTreeDataPart::getMetadataSnapshotWithKeysOfPart(const S
         return table_metadata;
 
     return StorageInMemoryMetadata::getForSortingKeyVersion(table_metadata, sorting_key_version);
+}
+
+bool IMergeTreeDataPart::hasUnknownSortingKeyVersion() const
+{
+    if (parent_part || info.isPatch() || sorting_key_version == 0)
+        return false;
+
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+    return sorting_key_version > metadata_snapshot->getSortingKeyVersion();
 }
 
 bool IMergeTreeDataPart::isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const
@@ -1851,7 +1864,7 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
             loadSortingKeyVersion();
 
             /// It's important to load index after index granularity.
-            if (!(*storage.getSettings())[MergeTreeSetting::primary_key_lazy_load])
+            if (!(*storage.getSettings())[MergeTreeSetting::primary_key_lazy_load] && !hasUnknownSortingKeyVersion())
                 index = loadIndex();
 
             loadRowsCount(); /// Must be called after loadIndexGranularity() as it uses the value of `index_granularity`.

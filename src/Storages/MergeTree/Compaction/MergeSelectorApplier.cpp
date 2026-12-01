@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/Compaction/MergePredicates/IMergePredicate.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/ManualMergeSelector.h>
+#include <Storages/MergeTree/Compaction/MergeSelectors/PreviousSortingKeyMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/SimpleMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TrivialMergeSelector.h>
@@ -58,6 +59,7 @@ struct ChooseContext
     const PartitionIdToTTLs & next_recompress_times;
     const time_t current_time;
     const bool aggressive;
+    const bool merge_parts_with_previous_sorting_key_allowed;
 };
 
 MergeSelectorChoices pack(const ChooseContext & ctx, PartsRanges && ranges, MergeType type)
@@ -200,46 +202,16 @@ MergeSelectorChoices tryChooseRegularMerge(const ChooseContext & ctx)
     return pack(ctx, std::move(merge_ranges), MergeType::Regular);
 }
 
-/// A data part that was written before the sorting key of the table was changed by ALTER keeps the previous sorting key
-/// (see `StorageInMemoryMetadata::previous_sorting_keys`) until a merge writes its rows with the current one.
-/// Such parts are merged with others as usual. When there is nothing else to merge, one of them is merged alone,
-/// the smallest first, so the data of the table gets the current sorting key over time.
+/// The last priority: a part with a previous sorting key is merged alone to get the current one.
 MergeSelectorChoices tryChooseMergeOfPartWithPreviousSortingKey(const ChooseContext & ctx)
 {
-    if (!ctx.metadata_snapshot.hasPreviousSortingKeys() || !ctx.merge_tree_settings[MergeTreeSetting::merge_parts_with_previous_sorting_key])
+    if (!ctx.metadata_snapshot.hasPreviousSortingKeys()
+        || !ctx.merge_parts_with_previous_sorting_key_allowed
+        || !ctx.merge_tree_settings[MergeTreeSetting::merge_parts_with_previous_sorting_key])
         return {};
 
-    /// The largest merge that is allowed now. It gets smaller as the pool of background merges gets busy.
-    const auto & constraint = ctx.merge_constraints.front();
-    const UInt32 sorting_key_version = ctx.metadata_snapshot.getSortingKeyVersion();
-
-    const PartProperties * chosen_part = nullptr;
-    for (const auto & range : ctx.ranges)
-    {
-        for (size_t i = 0; i < range.size(); ++i)
-        {
-            const auto & part = range[i];
-
-            /// A greater version is of a part from a replica that has already applied an ALTER which this replica has not.
-            if (part.info.isPatch() || part.sorting_key_version >= sorting_key_version)
-                continue;
-
-            if (part.size > constraint.max_size_bytes || part.rows > constraint.max_size_rows)
-                continue;
-
-            if (ctx.range_filter && !ctx.range_filter(PartsRangeView(range).subspan(i, 1)))
-                continue;
-
-            if (!chosen_part || part.size < chosen_part->size)
-                chosen_part = &part;
-        }
-    }
-
-    if (!chosen_part)
-        return {};
-
-    PartsRanges merge_ranges;
-    merge_ranges.push_back(PartsRange{*chosen_part});
+    PreviousSortingKeyMergeSelector selector(ctx.metadata_snapshot.getSortingKeyVersion());
+    auto merge_ranges = selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter);
     return pack(ctx, std::move(merge_ranges), MergeType::Regular);
 }
 
@@ -250,12 +222,14 @@ MergeSelectorApplier::MergeSelectorApplier(
     bool merge_with_ttl_allowed_,
     bool aggressive_,
     IMergeSelector::RangeFilter range_filter_,
-    StorageID storage_id_)
+    StorageID storage_id_,
+    bool merge_parts_with_previous_sorting_key_allowed_)
     : merge_constraints(std::move(merge_constraints_))
     , merge_with_ttl_allowed(merge_with_ttl_allowed_)
     , aggressive(aggressive_)
     , range_filter(std::move(range_filter_))
     , storage_id(std::move(storage_id_))
+    , merge_parts_with_previous_sorting_key_allowed(merge_parts_with_previous_sorting_key_allowed_)
 {
     chassert(!merge_constraints.empty(), "At least one merge constraint should be passed");
 
@@ -289,6 +263,7 @@ MergeSelectorChoices MergeSelectorApplier::chooseMergesFrom(
         .next_recompress_times = next_recompress_times,
         .current_time = current_time,
         .aggressive = aggressive,
+        .merge_parts_with_previous_sorting_key_allowed = merge_parts_with_previous_sorting_key_allowed,
     };
 
     if (metadata_snapshot->hasAnyTTL() && merge_with_ttl_allowed && can_use_ttl_merges)
