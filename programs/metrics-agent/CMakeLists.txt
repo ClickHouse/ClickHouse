@@ -9,4 +9,6 @@ clickhouse_add_executable (clickhouse-metrics-agent MetricsAgent.cpp)
 target_link_libraries (clickhouse-metrics-agent PRIVATE clickhouse_common_io ch_contrib::zstd)
 set_target_properties (clickhouse-metrics-agent PROPERTIES
     EXCLUDE_FROM_ALL TRUE
+    # wasmtime is a dependency of `clickhouse_common_io`, but no wasmtime objects are linked, see `contrib/wasmtime-cmake`.
+    CLICKHOUSE_WITHOUT_WASMTIME TRUE
     RUNTIME_OUTPUT_DIRECTORY ..)

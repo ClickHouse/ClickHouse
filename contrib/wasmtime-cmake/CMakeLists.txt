@@ -53,8 +53,11 @@ target_link_libraries(_ch_wasmtime INTERFACE _ch_rust_wasmtime)
 # wasmtime defines the GDB JIT interface hook __jit_debug_register_code, an empty function on which
 # lldb puts a breakpoint (plugin.jit-loader.gdb.enable, default ON). ICF folds it with every other
 # empty function, so the breakpoint fires on each of their calls and the binary crawls under lldb.
+# A binary whose linker never takes wasmtime objects (e.g. `clickhouse-metrics-agent`) sets the property
+# `CLICKHOUSE_WITHOUT_WASMTIME`: there lld would warn that the symbol is not found, and the warnings are fatal.
 if (OS_LINUX AND LINKER_NAME MATCHES "lld")
-    target_link_options(_ch_wasmtime INTERFACE "-Wl,--keep-unique=__jit_debug_register_code")
+    target_link_options(_ch_wasmtime INTERFACE
+        "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:CLICKHOUSE_WITHOUT_WASMTIME>>>:-Wl,--keep-unique=__jit_debug_register_code>")
 endif()
 
 add_library(ch_rust::wasmtime ALIAS _ch_wasmtime)
