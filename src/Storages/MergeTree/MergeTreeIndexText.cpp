@@ -2582,33 +2582,18 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
 
 /// Returns the subcolumn that `optimize_functions_to_subcolumns` reads instead of the index expression `m['key']` or
 /// `tupleElement(t, element)`, named as on the query side, or `std::nullopt` for another expression.
-std::optional<String> getElementSubcolumnName(const IndexDescription & index, std::string_view function_name)
+std::optional<String> getElementSubcolumnName(const IndexDescription & index, std::string_view function_name, const IsShadowingColumn & is_shadowing_column)
 {
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
-    /// The same rule as on the query side, also for a chain such as `tupleElement(tupleElement(t, 'n'), 'k')`.
-    if (function_name == "tupleElement")
-    {
-        const auto * node = index.expression->getActionsDAG().tryFindInOutputs(index.column_names.front());
-        return node ? getTupleElementChainSubcolumnName(*node) : std::nullopt;
-    }
-
-    const auto * function = index.expression_list_ast->children.front()->as<ASTFunction>();
-    if (!function || function->name != function_name || !function->arguments || function->arguments->children.size() != 2)
+    /// The same rule as on the query side, also for a chain such as `tupleElement(t, 'n')['k']` or `m['n']['k']`.
+    const auto * node = index.expression->getActionsDAG().tryFindInOutputs(index.column_names.front());
+    const auto * function = node ? node->getWithoutAlias() : nullptr;
+    if (!function || !function->function_base || function->function_base->getName() != function_name)
         return {};
 
-    const auto * parent_identifier = function->arguments->children[0]->as<ASTIdentifier>();
-    const auto * key_literal = function->arguments->children[1]->as<ASTLiteral>();
-    if (!parent_identifier || !key_literal)
-        return {};
-
-    const auto parent_column = index.expression->getRequiredColumnsWithTypes().tryGetByName(parent_identifier->name());
-    if (!parent_column)
-        return {};
-
-    const auto * map_type = typeid_cast<const DataTypeMap *>(parent_column->type.get());
-    return map_type ? DB::getMapElementSubcolumnName(parent_column->name, *map_type, key_literal->value) : std::nullopt;
+    return getElementChainSubcolumnName(*function, is_shadowing_column);
 }
 
 }
@@ -2626,8 +2611,8 @@ MergeTreeIndexText::MergeTreeIndexText(
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
-    , map_element_subcolumn_name(getElementSubcolumnName(index_, "arrayElement"))
-    , tuple_element_subcolumn_name(getElementSubcolumnName(index_, "tupleElement"))
+    , map_element_subcolumn_name(getElementSubcolumnName(index_, "arrayElement", getMapSubcolumnShadowingCheck()))
+    , tuple_element_subcolumn_name(getElementSubcolumnName(index_, "tupleElement", getMapSubcolumnShadowingCheck()))
 {
 }
 
