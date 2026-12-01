@@ -1026,7 +1026,8 @@ String transformQueryForExternalDatabaseImpl(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    std::optional<size_t> * limit_for_caller)
 {
     bool strict = context->getSettingsRef()[Setting::external_table_strict_query];
     bool push_down_limit = allow_limit_push_down && context->getSettingsRef()[Setting::external_storage_push_down_limit];
@@ -1195,7 +1196,13 @@ String transformQueryForExternalDatabaseImpl(
     /// fail on a larger one (`bigint out of range`, `datatype mismatch`). A limit that large does not
     /// cut off the rows of any table, so it is not sent to the external database at all.
     if (limit && *limit <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-        select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
+    {
+        /// A dialect without the `LIMIT` clause: the caller writes the limit in its own syntax.
+        if (limit_for_caller)
+            *limit_for_caller = limit;
+        else
+            select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
+    }
 
     ASTPtr select_ptr = select;
     dropAliases(select_ptr);
@@ -1269,7 +1276,8 @@ String transformQueryForExternalDatabase(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    std::optional<size_t> * limit_for_caller)
 {
     allow_limit_push_down = allow_limit_push_down && !hasLocalFilterAppliedBeforeLimit(query_info, context);
 
@@ -1302,7 +1310,8 @@ String transformQueryForExternalDatabase(
             unsupported_functions,
             local_only_columns,
             require_dialect_neutral_literals,
-            allow_limit_push_down);
+            allow_limit_push_down,
+            limit_for_caller);
     }
 
     auto clone_query = query_info.query->clone();
@@ -1320,7 +1329,8 @@ String transformQueryForExternalDatabase(
         unsupported_functions,
         local_only_columns,
         require_dialect_neutral_literals,
-        allow_limit_push_down);
+        allow_limit_push_down,
+        limit_for_caller);
 }
 
 void rejectOuterFilterForQueryBackedExternalSourceIfStrict(

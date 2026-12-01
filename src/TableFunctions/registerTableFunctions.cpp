@@ -70,6 +70,8 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
+    registerTableFunctionOracle(factory);
+
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);

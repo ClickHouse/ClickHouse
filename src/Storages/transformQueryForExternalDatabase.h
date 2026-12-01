@@ -25,6 +25,11 @@ class IAST;
   *
   * If limit is passed additionally apply LIMIT in result query.
   *
+  * If `limit_for_caller` is passed, the limit is not written into the query: the value that would have
+  * been written is returned through it instead (and it is left unchanged if no limit can be pushed
+  * down). This is for external databases that have no `LIMIT` clause - the caller adds the limit in
+  * the syntax of its dialect (`TOP`, `FETCH FIRST ... ROWS ONLY`).
+  *
   * Functions listed in `unsupported_functions` are kept for local filtering even if they are otherwise
   * compatible. This lets a caller exclude operators whose semantics differ in its external database.
   *
@@ -60,7 +65,8 @@ String transformQueryForExternalDatabase(
     const NameSet & unsupported_functions = {},
     const NameSet & local_only_columns = {},
     bool require_dialect_neutral_literals = false,
-    bool allow_limit_push_down = true);
+    bool allow_limit_push_down = true,
+    std::optional<size_t> * limit_for_caller = nullptr);
 
 /** When the data source of an external database integration is a user-provided query (passed to the external
   * database as is), the query is not rewritten by `transformQueryForExternalDatabase` and no outer predicate can

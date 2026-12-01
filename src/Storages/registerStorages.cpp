@@ -116,6 +116,8 @@ void registerStorageKeeperMap(StorageFactory & factory);
 
 void registerStorageObjectStorage(StorageFactory & factory);
 
+void registerStorageOracle(StorageFactory & factory);
+
 void registerStorages()
 {
     auto & factory = StorageFactory::instance();
@@ -225,6 +227,8 @@ void registerStorages()
     registerStorageKeeperMap(factory);
 
     registerStorageObjectStorage(factory);
+
+    registerStorageOracle(factory);
 }
 
 }

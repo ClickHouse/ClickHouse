@@ -71,6 +71,8 @@ void registerTableFunctionPostgreSQL(TableFunctionFactory & factory);
 void registerTableFunctionSQLite(TableFunctionFactory & factory);
 #endif
 
+void registerTableFunctionOracle(TableFunctionFactory & factory);
+
 void registerTableFunctionDictionary(TableFunctionFactory & factory);
 
 void registerTableFunctionFormat(TableFunctionFactory & factory);
