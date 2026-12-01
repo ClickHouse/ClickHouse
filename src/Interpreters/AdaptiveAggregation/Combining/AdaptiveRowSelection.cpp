@@ -140,8 +140,6 @@ bool isRowSelectionOrderingType(TypeIndex type)
 namespace
 {
 
-/// Calls `f` with the values of `column`, of type `type`, as a `PaddedPODArray` of its value type, converting the
-/// column to a full one when it is not.
 template <typename F>
 void withOrderingValues(TypeIndex type, const IColumn & column, F && f)
 {

@@ -1197,7 +1197,6 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         if ((bins || max_count_per_bucket || table_threshold)
             && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
             scratch = createBucketTopKRankScratch();
-        /// The bins of an extremum rank take the largest rank key of their groups instead of their counts.
         const bool extremum_bins = bins && bins->isExtremum();
 
         /// The threshold takes its lock for every offer, so the ranks reach it a batch at a time.

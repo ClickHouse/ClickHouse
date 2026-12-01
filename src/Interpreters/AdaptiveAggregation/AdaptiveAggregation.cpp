@@ -116,8 +116,7 @@ void Aggregator::accountStagedBatch(
     /// multiplicities gives the rows that each record stands for: the batch of count records always does,
     /// and that of a row selection that counts rows once a record stands for several rows. Every record of
     /// any other batch stands for one row. A record that replaced an earlier one also carries the rows of
-    /// that record, which left the bins with it (see `AdaptiveMissCombiner`). The bins of an extremum rank take the rank
-    /// key of the record's argument instead.
+    /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
     if (adaptive.count_bins.isExtremum())
         addExtremumRanksToBins(columns, adaptive);
     else if (adaptive.count_bins.holdsRowCounts())
@@ -228,7 +227,6 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
         layout,
         std::move(spill_scope),
         params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(extremum_rank) : nullptr);
-    /// The `max` of the NULL key is the largest of its ranks in the producers' tables, not their sum.
     if (extremum_rank)
         session->top_k_null_key.setRanksCombineByMax();
     return session;

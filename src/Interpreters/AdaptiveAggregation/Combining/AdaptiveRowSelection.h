@@ -45,14 +45,12 @@ struct AdaptiveRowSelection
 /// that every aggregate carries its argument names.
 std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const AggregateDescriptions & aggregates);
 
-/// Whether a row selection may order by a value of `type` (see `adaptiveRowSelectionOf`).
 bool isRowSelectionOrderingType(TypeIndex type);
 
 /// Fills `images[i]` with the value of `column`, of type `type`, at `rows[i]`, or at `i` when `rows` is null, as an
 /// `Int64` in the same order. The caller guarantees that `isRowSelectionOrderingType(type)` holds.
 void fillOrderedImages(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images);
 
-/// The value at `row` of `column` as `fillOrderedImages` maps it.
 Int64 orderedImageAt(TypeIndex type, const IColumn & column, size_t row);
 
 /// Fills `ranks[row_begin, row_end)` with the rank of each row: its value of `column`, the ordering argument

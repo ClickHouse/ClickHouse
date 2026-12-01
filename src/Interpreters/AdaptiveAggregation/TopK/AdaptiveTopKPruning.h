@@ -35,10 +35,6 @@ inline size_t ALWAYS_INLINE bucketCountBin(UInt64 hash)
     return adaptiveCountBin(hash) & (adaptive_count_bins_per_bucket - 1);
 }
 
-/// The bins of an extremum rank (see `AdaptiveTopKCountBins::addExtreme`) each cover eight consecutive count bins. A count
-/// bound sums the groups of its bin, so it needs small bins to stay below the top; the largest key of a bin is attained by
-/// one of its groups, so at the final threshold at most `n` bins stay alive whatever their size. Eight times fewer bins of
-/// eight bytes take 256 KiB per producer, half the count bins, and a stay-alive bin drains eight count bins.
 constexpr size_t adaptive_extreme_bin_shift = 3;
 constexpr size_t adaptive_extreme_bins = adaptive_count_bins >> adaptive_extreme_bin_shift;
 constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_bucket >> adaptive_extreme_bin_shift;
@@ -52,14 +48,11 @@ class AdaptiveTopKCountBins
 public:
     [[nodiscard]] bool isAllocated() const { return bins != nullptr || extremes != nullptr; }
 
-    /// Whether the bins hold the largest rank key of their rows instead of their row count (see
-    /// `Aggregator::Params::bucket_top_k_extremum`).
     [[nodiscard]] bool isExtremum() const { return extremes != nullptr; }
 
-    /// Whether the bins hold row counts.
     [[nodiscard]] bool holdsRowCounts() const { return bins != nullptr; }
 
-    /// Allocates the zeroed bins: row counts, or the largest rank keys for an extremum rank.
+    /// Allocates the zeroed bins.
     void allocate(bool extremum = false)
     {
         if (extremum)
@@ -68,7 +61,6 @@ public:
             bins = std::make_unique<UInt16[]>(adaptive_count_bins);
     }
 
-    /// Raises the bin of `hash` to the rank key `key` of a row or a group of an extremum rank.
     ALWAYS_INLINE void addExtreme(UInt64 hash, UInt64 key)
     {
         UInt64 & bin = extremes[adaptiveCountBin(hash) >> adaptive_extreme_bin_shift];
@@ -118,9 +110,6 @@ private:
     friend class AdaptiveTopKPruning;
 
     std::unique_ptr<UInt16[]> bins;
-    /// The largest rank key of the rows and groups of each extremum bin (see `adaptive_extreme_bin_shift`), for an
-    /// extremum rank. A rank key is an exact upper bound of the rank of a group, because the `max` of a group is the
-    /// largest value of its rows.
     std::unique_ptr<UInt64[]> extremes;
 };
 
@@ -139,16 +128,14 @@ private:
 /// of such bins without draining them. The merge takes the buckets with the largest bounds first, so the threshold
 /// rises early, and it skips a bucket whole once the threshold is above the bound of the bucket (see `bucketBound`).
 ///
-/// An extremum rank (`Aggregator::Params::bucket_top_k_extremum`) bounds by the largest rank key of the rows and groups
-/// of each bin instead: the `max` of a group is the largest value of its rows and of the states merged into it, so the
-/// bins and the bounds of every source combine by their largest key rather than their sum. The bound of a bin is then
-/// attained by a group of the bin, so at the final threshold at most `n` bins stay alive.
+/// An extremum rank (`Aggregator::Params::bucket_top_k_extremum`) bounds a bin by the largest rank key of its rows and
+/// groups instead, and the bounds of the sources combine by their largest key rather than their sum: the `max` of a group
+/// is the largest value of its rows and of the states merged into it.
 class AdaptiveTopKPruning
 {
 public:
     explicit AdaptiveTopKPruning(bool extremum_ = false) : extremum(extremum_) {}
 
-    /// Whether the bounds are the largest rank keys of an extremum rank instead of row counts.
     [[nodiscard]] bool isExtremum() const { return extremum; }
 
     /// A producer's finished bins and the largest bin of each bucket.
@@ -266,7 +253,6 @@ public:
         bound = count > std::numeric_limits<UInt64>::max() - bound ? std::numeric_limits<UInt64>::max() : bound + count;
     }
 
-    /// Raises the bound of the bin of a group of `hash` to its rank key `key`, for an extremum rank.
     static ALWAYS_INLINE void raiseBound(std::span<UInt64> bounds, UInt64 hash, UInt64 key)
     {
         UInt64 & bound = bounds[bucketCountBin(hash)];

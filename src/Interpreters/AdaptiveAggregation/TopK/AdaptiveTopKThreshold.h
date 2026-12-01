@@ -15,9 +15,8 @@ namespace DB
 /// The threshold of a top-K that the merge threads of an adaptive aggregation share: the worst of the `limit`
 /// best ranks that the converted merge units have output, a floor for a descending order and a ceiling for an
 /// ascending one. The ranks are those of `Aggregator::Params::bucket_top_k`: a `count`, `uniqExact` or
-/// `uniqExactIf`, or the key of a `max` or `min` (see `Aggregator::Params::bucket_top_k_extremum`). Every group
-/// lives in one unit, and a converted unit outputs its groups with exact ranks, because it holds every record and
-/// source cell of its keys. So a group ranked worse than the threshold has
+/// `uniqExactIf`, or a `max` or `min` key. Every group lives in one unit, and a converted unit outputs its groups with exact ranks,
+/// because it holds every record and source cell of its keys. So a group ranked worse than the threshold has
 /// `limit` output groups ahead of it and cannot reach the top: the conversions and the count-first units drop
 /// it, and the count bins skip the bins bounded below a floor (see `AdaptiveTopKPruning`). Before the first
 /// selection, the threshold is the worst rank of the order, which drops nothing, or for a descending order a floor

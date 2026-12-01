@@ -53,10 +53,10 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// time: it drains every thread's records of those partitions and the locals' cells in them into one table sized for
 /// them, converts that table into a chunk and frees the partitions' memory, so the table stays in the cache and the
 /// staged memory shrinks as the merge proceeds. When the aggregation feeds a top-K by `count`, `uniqExact`,
-/// `uniqExactIf`, a descending `max` or an ascending `min`, the merge tasks share the threshold that the converted
-/// units set (see `AdaptiveTopKThreshold`), and every conversion drops the groups ranked worse. For a descending
-/// order the merge also skips the partitions, records and cells whose groups provably cannot reach the top (see
-/// `AdaptiveTopKPruning`); for an ascending one it skips the units left once the top is settled.
+/// `uniqExactIf`, `max` or `min`, the merge tasks share the threshold that the converted units set (see `AdaptiveTopKThreshold`), and
+/// every conversion drops the groups ranked worse. For a descending order the merge also skips the partitions, records
+/// and cells whose groups provably cannot reach the top (see `AdaptiveTopKPruning`); for an ascending one it skips the
+/// units left once the top is settled.
 ///
 /// The net effect: frequent keys stay in small cache-resident tables, and a rare key is stored
 /// and emplaced exactly once, by one thread, instead of once per thread that saw it.
@@ -83,8 +83,8 @@ struct AdaptiveLocalProbes;
 /// An adaptive merge task: the bucket it merged last and the working memory it keeps across its buckets.
 struct AdaptiveMergeTask;
 
-/// The bin-bound pruning of an aggregation ranked in descending order by `count`, `uniqExact`, `uniqExactIf` or `max`,
-/// or in ascending order by `min`, and a producer's count bins for it.
+/// The bin-bound pruning of an aggregation ranked by `count`, `uniqExact`, `uniqExactIf` or `max` descending or `min` ascending, and a
+/// producer's count bins for it.
 class AdaptiveTopKPruning;
 class AdaptiveTopKCountBins;
 

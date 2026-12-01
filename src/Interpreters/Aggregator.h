@@ -188,10 +188,8 @@ public:
         size_t bucket_top_k = 0;
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
-        /// The rank of `bucket_top_k` is a `max` ordered descending or a `min` ordered ascending of an integer-like
-        /// argument, read as an order-preserving `UInt64` key of its value, inverted for `min` so that the top-K is
-        /// descending either way (`bucket_top_k_ascending` is false). The adaptive aggregation bounds it by the largest
-        /// key of each bin (see `AdaptiveTopKPruning`).
+        /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
+        /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
         enum class BucketTopKExtremum : UInt8
         {
             None,
@@ -934,16 +932,13 @@ private:
         InlineCount,
         CountState,
         FinalizedResult,
-        /// The order-preserving key of the result of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized
-        /// like `FinalizedResult` into a column of the result type.
+        /// The key of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized like `FinalizedResult`.
         Extremum,
     };
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
 
-    /// The type of the `Extremum` rank's value, and whether its key is inverted, for a `min`. Set when the rank is
-    /// `Extremum`.
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
 
@@ -954,7 +949,6 @@ private:
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
 
-    /// A column for `finalizeBucketTopKRank`: `UInt64` for a count rank, the result type for an `Extremum` rank.
     MutableColumnPtr createBucketTopKRankScratch() const;
 
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
@@ -1322,8 +1316,6 @@ private:
     /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
-    /// Raises the extremum bins of the producer (see `Params::bucket_top_k_extremum`) to the rank keys of the arguments
-    /// of the batch's records.
     void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     template <typename Method>
@@ -1457,10 +1449,10 @@ private:
     void executeStagedArguments(
         Arena * arena, PaddedPODArray<AggregateDataPtr> & places, const Columns & arguments, bool use_compiled_functions) const;
 
-    /// Estimates the work of the selected aggregate states and, when requested, adds the ranks to the producer's top-K
-    /// bins (an `Extremum` rank raises them), or, with `max_count_per_bucket`, raises its largest rank of each bucket,
-    /// or, with `table_threshold`, offers it the rank of every group. The statistics visit the same cells before the
-    /// producer hands its table to the merge.
+    /// Estimates the work of the selected aggregate states and, when requested, adds the ranks to the
+    /// producer's top-K bins (an `Extremum` rank raises them), or, with `max_count_per_bucket`, raises its largest rank of each bucket, or,
+    /// with `table_threshold`, offers it the rank of every group. The statistics visit the same cells before
+    /// the producer hands its table to the merge.
     size_t collectAdaptiveTableStatistics(
         AggregatedDataVariants & variants,
         AdaptiveTopKCountBins * bins,
@@ -1825,9 +1817,10 @@ private:
         bool keep_table_buffer = false,
         std::optional<UInt64> top_k_threshold = std::nullopt) const;
 
-    /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the bucket's n best cells by
-    /// their rank and destroys the rest, so the sorter upstream receives at most 256 * n candidate rows instead of
-    /// every group. It also drops the cells ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
+    /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
+    /// bucket's n best cells by their rank and destroys the rest, so the sorter
+    /// upstream receives at most 256 * n candidate rows instead of every group. It also drops the cells
+    /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
     template <typename Method>
     requires MapAggregationMethod<Method>
     AggregatedChunk convertOneBucketToChunkTopK(
@@ -1853,9 +1846,9 @@ private:
         std::optional<UInt64> top_k_threshold) const;
 
     /// The bucket-local Top-K conversion for a count rank, read as the inline count or as the count state, or for a
-    /// rank finalized from a `uniqExact`, `uniqExactIf`, `max` or `min` state (see `bucket_top_k_rank`). The two count
-    /// readings differ only in branches outside the scan loops, so they share an instantiation: a third one per method
-    /// would grow the binary for no faster scan.
+    /// rank finalized from a `uniqExact`, `uniqExactIf`, `max` or `min` state (see `bucket_top_k_rank`). The two count readings
+    /// differ only in branches outside the scan loops, so they share an instantiation: a third one per method would
+    /// grow the binary for no faster scan.
     template <bool finalized_rank, typename Method>
     requires MapAggregationMethod<Method>
     AggregatedChunk convertOneBucketToChunkTopKImpl(
@@ -1878,14 +1871,13 @@ private:
         bool keep_table_buffer) const;
 
     /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or an
-    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first,
-    /// which an `Extremum` maps to its rank key. `insertResultInto` leaves the state valid for the merge and the
-    /// conversion that follow.
+    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
+    /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
-    /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its count, kept
-    /// in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf` rank or the rank key
-    /// of its `max` or `min`, finalized into `scratch`.
+    /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
+    /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
+    /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
     /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the

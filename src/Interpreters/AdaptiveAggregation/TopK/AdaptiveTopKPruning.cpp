@@ -38,7 +38,6 @@ AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bu
     BucketBounds bounds{};
     if (extremum)
     {
-        /// Every count bin takes the bound of the extremum bin that covers it.
         for (const auto & producer : producer_bins)
         {
             const UInt64 * extremes = producer.extremes.get() + bucket * adaptive_extreme_bins_per_bucket;

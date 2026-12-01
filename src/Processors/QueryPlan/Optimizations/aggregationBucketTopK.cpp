@@ -56,8 +56,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// or more pass-through expressions over a final aggregation, and the sort column is one of
     /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, or of a `max`
-    /// descending or `min` ascending of an integer-like argument. `HAVING`,
+    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, or of a `max` descending or `min` ascending. `HAVING`,
     /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
     /// own steps and break the adjacency.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
@@ -181,11 +180,8 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             && WhichDataType(function.getResultType()).isUInt64();
         if (!lone_count && !distinct_count)
         {
-            /// A `max` ordered descending or a `min` ordered ascending of one argument that holds no NULL, of a type stored
-            /// as an integer of up to 64 bits, is ranked by the order-preserving key of its value (see
-            /// `Aggregator::Params::bucket_top_k_extremum`). The `max` of a group is the largest value of its rows, so the
-            /// key of a row bounds the rank of its group from above. Floating point is excluded: the order of NaN depends
-            /// on the direction.
+            /// Ranked by the order-preserving key of its value (see `Aggregator::Params::bucket_top_k_extremum`). Floating
+            /// point is excluded: the order of NaN depends on the direction.
             if ((name == "max" && !ascending) || (name == "min" && ascending))
             {
                 const auto & arguments = function.getArgumentTypes();

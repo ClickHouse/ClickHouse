@@ -33,9 +33,7 @@ public:
         rank_max = std::max(rank_max, rank);
     }
 
-    /// Makes the ranks combine by their largest value, as the keys of an extremum rank do (see
-    /// `Aggregator::Params::bucket_top_k_extremum`): the final rank is the largest rank of the producers' tables,
-    /// which `offerBeforeMerge` offers when told the ranks are not exact. Called before any producer finishes.
+    /// Makes the ranks combine by their largest value, as those of a `max` or `min` do. Called before any producer finishes.
     void setRanksCombineByMax() { ranks_combine_by_max = true; }
 
     /// A rank that the NULL key does not exceed once every producer finished: the sum of its ranks in the
