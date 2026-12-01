@@ -94,7 +94,7 @@ RUN mkdir -p /tmp/clickhouse-odbc-tmp \
         curl -fsSL --connect-timeout 60 --max-time 600 ${odbc_driver_url} | tar --strip-components=1 -xz clickhouse-odbc-1.1.6-Linux && break; \
         [ "$attempt" -lt 5 ] || exit 1; \
         sleep 15; \
-     done \
+    done \
   && mkdir /usr/local/lib64 -p \
   && cp /tmp/clickhouse-odbc-tmp/lib64/*.so /usr/local/lib64/ \
   && odbcinst -i -d -f /tmp/clickhouse-odbc-tmp/share/doc/clickhouse-odbc/config/odbcinst.ini.sample \
@@ -118,7 +118,7 @@ ARG TARGETARCH
 # "image not found".
 RUN arch=${TARGETARCH:-amd64} \
     && for attempt in 1 2 3 4 5; do \
-        curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \
+        curl -fL --connect-timeout 60 --max-time 600 \
             "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
         && tar -xzf /tmp/seaweedfs.tar.gz -C / weed && break; \
         [ "$attempt" -lt 5 ] || exit 1; \
