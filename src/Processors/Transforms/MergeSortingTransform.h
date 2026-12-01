@@ -70,6 +70,7 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
+    /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;
     double remerge_lowered_memory_bytes_ratio;

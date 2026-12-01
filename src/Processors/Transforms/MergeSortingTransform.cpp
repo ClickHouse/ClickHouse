@@ -263,6 +263,8 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     sum_bytes_in_blocks = 0;
     sum_rows_in_blocks = 0;
     bytes_kept_by_remerge = 0;
+    sort_input_rows = 0;
+    rows_after_partial_sort = 0;
     return sink;
 }
 
@@ -353,7 +355,7 @@ size_t MergeSortingTransform::remergeThreshold() const
         return max_bytes_before_remerge;
 
     /// A re-merge copies `limit` rows; with `rows_after_partial_sort` of `sort_input_rows` input rows reaching this
-    /// transform, the same copy work per input row allows a proportionally lower threshold.
+    /// transform since the previous re-merge, the same copy work per input row allows a proportionally lower threshold.
     const size_t scaled = static_cast<size_t>(
         static_cast<double>(max_bytes_before_remerge) * static_cast<double>(rows_after_partial_sort)
         / static_cast<double>(sort_input_rows));
@@ -375,8 +377,8 @@ void MergeSortingTransform::remerge()
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
 
-    /// The merged chunks release their spare capacity only when the partial sort cut the blocks down to
-    /// `limit` rows: with full blocks the re-merge keeps its previous cost and benefit.
+    /// The merged chunks release their spare capacity only when the partial sort cut the blocks of this
+    /// re-merge down to `limit` rows: with full blocks the re-merge keeps its previous cost and benefit.
     const bool cut_by_partial_sort = rows_after_partial_sort < sort_input_rows;
 
     while (auto chunk = remerge_sorter.read())
@@ -414,6 +416,9 @@ void MergeSortingTransform::remerge()
     sum_rows_in_blocks = new_sum_rows_in_blocks;
     sum_bytes_in_blocks = new_sum_bytes_in_blocks;
     bytes_kept_by_remerge = new_sum_bytes_in_blocks;
+    /// The next re-merge judges the chunks accumulated since this one.
+    sort_input_rows = 0;
+    rows_after_partial_sort = 0;
 
     /// Publish the updated TopK value if optimization is ON
     if (threshold_tracker && sum_rows_in_blocks == limit && chunks.size() == 1)
