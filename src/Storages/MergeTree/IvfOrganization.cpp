@@ -814,9 +814,9 @@ static void attachLeavesToCoarseCentroids(Block & block, ContextPtr context)
     const size_t num_leaves = leaf_vectors->size();
     auto coarse_offsets = ColumnArray::ColumnOffsets::create(1, coarse_vectors->size());
     ColumnWithTypeAndName coarse_argument{
-        ColumnConst::create(ColumnArray::create(std::move(coarse_vectors), std::move(coarse_offsets)), num_leaves),
+        ColumnConst::create(ColumnArray::create(coarse_vectors, std::move(coarse_offsets)), num_leaves),
         std::make_shared<DataTypeArray>(vectors.type), "coarse"};
-    ColumnsWithTypeAndName arguments{{std::move(leaf_vectors), vectors.type, "vec"}, std::move(coarse_argument)};
+    ColumnsWithTypeAndName arguments{{leaf_vectors, vectors.type, "vec"}, std::move(coarse_argument)};
     const auto function = FunctionFactory::instance().get("assignCentroid", context)->build(arguments);
     const auto nearest = function->execute(arguments, function->getResultType(), num_leaves, /*dry_run=*/ false);
     const auto & positions = assert_cast<const ColumnUInt32 &>(*nearest).getData();
