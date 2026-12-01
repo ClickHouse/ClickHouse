@@ -105,10 +105,12 @@ StorageExecutable::StorageExecutable(
     const VectorWithMemoryTracking<ASTPtr> & input_queries_,
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
-    const String & comment)
+    const String & comment,
+    bool query_is_table_function_argument_)
     : StorageWithCommonVirtualColumns(table_id_)
     , settings(std::make_unique<ExecutableSettings>(settings_))
     , input_queries(input_queries_)
+    , query_is_table_function_argument(query_is_table_function_argument_)
     , log(settings->is_executable_pool ? getLogger("StorageExecutablePool") : getLogger("StorageExecutable"))
 {
     StorageInMemoryMetadata storage_metadata;
@@ -200,11 +202,15 @@ void StorageExecutable::readImpl(
     QueryPlanResourceHolder resources;
     inputs.reserve(input_queries.size());
 
+    /// Input queries of a stored table read table names as written; those of the `executable` table function do not.
+    SelectQueryOptions input_query_options;
+    input_query_options.allowCompoundTableIdentifierQualification(query_is_table_function_argument);
+
     /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
     for (auto & input_query : input_queries)
     {
         QueryPipelineBuilder builder = InterpreterSelectQueryAnalyzer(
-            input_query, context, {}, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
+            input_query, context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
         inputs.emplace_back(QueryPipelineBuilder::getPipe(std::move(builder), resources));
     }
 
@@ -305,6 +311,10 @@ void registerStorageExecutable(StorageFactory & factory)
     Documentation{
         .description = R"DOCS_MD(
 The `Executable` and `ExecutablePool` table engines allow you to define a table whose rows are generated from a script that you define (by writing rows to **stdout**). The executable script is stored in the `user_scripts` directory and can read data from any source.
+
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the script runs in the isolated filesystem of the server. It can be started from `user_scripts_path`, but its interpreter, the libraries it needs, and the files it reads must be made visible with `filesystem_isolation_paths`. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
 
 - `Executable` tables: the script is run on every query
 - `ExecutablePool` tables: maintains a pool of persistent processes, and takes processes from the pool for reads
@@ -537,6 +547,10 @@ ClickHouse will maintain 4 processes on-demand when your client queries the `sen
     Documentation{
         .description = R"DOCS_MD(
 The `Executable` and `ExecutablePool` table engines allow you to define a table whose rows are generated from a script that you define (by writing rows to **stdout**). The executable script is stored in the `user_scripts` directory and can read data from any source.
+
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the script runs in the isolated filesystem of the server. It can be started from `user_scripts_path`, but its interpreter, the libraries it needs, and the files it reads must be made visible with `filesystem_isolation_paths`. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
 
 - `Executable` tables: the script is run on every query
 - `ExecutablePool` tables: maintains a pool of persistent processes, and takes processes from the pool for reads

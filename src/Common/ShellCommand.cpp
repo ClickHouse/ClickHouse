@@ -67,8 +67,9 @@ namespace
     /// What the child writes into the error pipe: small enough for a single write to be atomic.
     struct ChildSetupFailure
     {
-        int step;
+        ChildSetupStep step;
         int error;
+        int fd;
     };
 
     const char * describe(ChildSetupStep step)
@@ -89,13 +90,13 @@ namespace
     }
 
     /// Runs in the child, between `vfork` and `exec`: nothing but the write and the exit.
-    [[noreturn]] void reportChildSetupFailureAndExit(int error_fd, ChildSetupStep step)
+    [[noreturn]] void reportChildSetupFailureAndExit(int error_fd, ChildSetupStep step, int fd = -1)
     {
-        ChildSetupFailure failure{static_cast<int>(step), errno};
-        /// Nothing to do about a failed write here: the parent then sees EOF and, since the child
-        /// is gone, an exit code of 1 in place of a running command.
-        [[maybe_unused]] ssize_t written = ::write(error_fd, &failure, sizeof(failure));
-        _exit(1);
+        ChildSetupFailure failure{step, errno, fd};
+        while (::write(error_fd, &failure, sizeof(failure)) == -1 && errno == EINTR)
+        {
+        }
+        _exit(127);
     }
 
     /// Whether the command died of a write into a stdout that was closed under it: killed by
@@ -630,7 +631,7 @@ bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
     /// below; the staged copy does not, and neither do the pipe ends themselves.
     for (size_t i = 0; i < handovers.size(); ++i)
         if (handovers[i].child_fd != dup2(staged_fds[i], handovers[i].child_fd))
-            reportChildSetupFailureAndExit(child_error_fd, handovers[i].step);
+            reportChildSetupFailureAndExit(child_error_fd, handovers[i].step, handovers[i].child_fd);
 
     /// The originals must not reach the child either, under their own numbers: the contract
     /// is "this descriptor, under the number it is told", and an original that is not
@@ -646,7 +647,7 @@ bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
     for (size_t i = 0; i < config.inherited_fds.size(); ++i)
     {
         if (!leaveInheritedOriginalOpen(config, i) && 0 != ::close(config.inherited_fds[i].second))
-            reportChildSetupFailureAndExit(child_error_fd, ChildSetupStep::CLOSE_INHERITED_DESCRIPTOR);
+            reportChildSetupFailureAndExit(child_error_fd, ChildSetupStep::CLOSE_INHERITED_DESCRIPTOR, config.inherited_fds[i].second);
     }
 
     // Reset the signal mask: it may be non-empty and will be inherited
@@ -791,7 +792,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         LOG_WARNING(getLogger(), "Cannot close the child error pipe: {}", errnoToString());
     pipe_child_error.fds_rw[1] = -1;
 
-    checkChildSetupReport(pid, pipe_child_error.fds_rw[0], config.own_process_group);
+    checkChildSetupReport(pid, pipe_child_error.fds_rw[0], config.own_process_group, filename);
 
     /// The child has started; from here on the destructor of `res` is in charge of it.
     res->pid = pid;
@@ -833,7 +834,7 @@ void ShellCommand::killAndReapOrphan(pid_t child_pid, bool whole_group) noexcept
     }
 }
 
-void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool own_process_group)
+void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool own_process_group, const char * filename)
 {
     /// With `vfork`, the child has already `exec`ed or reported its failure and exited.
     /// With `fork`, the parent must wait for the report or EOF before accepting the launch.
@@ -888,14 +889,16 @@ void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool ow
         {
         }
 
-        if (bytes_read == sizeof(failure))
-            throw Exception(
-                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS,
-                "Cannot {} in child process: {}",
-                describe(static_cast<ChildSetupStep>(failure.step)),
-                errnoToString(failure.error));
+        if (bytes_read != sizeof(failure))
+            throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot prepare child process: incomplete report from it");
 
-        throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot prepare child process: incomplete report from it");
+        if (failure.step == ChildSetupStep::EXEC)
+            ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot execute {}", filename);
+        if (failure.fd >= 0)
+            ErrnoException::throwWithErrno(
+                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot {} (fd {}) in child process", describe(failure.step), failure.fd);
+        ErrnoException::throwWithErrno(
+            ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot {} in child process", describe(failure.step));
     }
 }
 

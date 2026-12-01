@@ -443,7 +443,7 @@ private:
     /// Returns if the child has started.
     /// `own_process_group`: the child leads a group of its own, which is ended with it if it is
     /// killed here.
-    static void checkChildSetupReport(pid_t child_pid, int report_fd, bool own_process_group);
+    static void checkChildSetupReport(pid_t child_pid, int report_fd, bool own_process_group, const char * filename);
     /// Kills and reaps a child that has no `ShellCommand` to own it (its start could not be
     /// established): the group it leads too, with `whole_group`. A child
     /// not reaped within a bound is handed to the reaper (`ShellCommandsHolder::addSignalledChild`).

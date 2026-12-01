@@ -66,7 +66,7 @@ TEST(ShellCommand, ExecFailureIsReportedWithItsReason)
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CANNOT_CREATE_CHILD_PROCESS);
-        EXPECT_NE(e.message().find("Cannot execv in child process"), std::string::npos) << e.message();
+        EXPECT_NE(e.message().find("Cannot execute " + config.command), std::string::npos) << e.message();
         EXPECT_NE(e.message().find("No such file or directory"), std::string::npos) << e.message();
     }
 }

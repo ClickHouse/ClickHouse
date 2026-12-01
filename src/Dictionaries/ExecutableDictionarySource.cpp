@@ -354,6 +354,10 @@ Setting fields:
 | `stderr_reaction` | What is done with the command's `stderr` output: `none` (read and discarded), `log` (logged at once), `log_first` (the first 4 KiB logged after the command exits), `log_last` (the last 4 KiB), `throw` (any output fails the load; with `log_first`/`log_last` and a non-zero exit code the output is included in the exception). Default value is `log_last`. Optional. |
 | `check_exit_code` | Whether a non-zero exit code of the command fails the dictionary load. Default value is `true`. Optional. |
 
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the command runs in the isolated filesystem of the server. With `execute_direct` = `0`, it runs through `/bin/sh -c`, so the shell, the programs that the command runs (such as `cat`), the libraries they need, and the files they read (such as `/opt/dictionaries/os.tsv`) must be made visible with `filesystem_isolation_paths`. A script started with `execute_direct` = `1` from `user_scripts_path` needs its interpreter and the files it reads to be visible. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
+
 That dictionary source can be configured only via XML configuration. Creating dictionaries with executable source via DDL is disabled; otherwise, the DB user would be able to execute arbitrary binaries on the ClickHouse node.
 )DOCS_MD",
         .syntax = "SOURCE(EXECUTABLE(command 'script.sh' format 'TabSeparated'))",
