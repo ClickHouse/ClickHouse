@@ -48,9 +48,13 @@ SELECT 'i32 = 23',
 SELECT count() FROM t_legacy WHERE i32 = 23
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1, log_comment = '05366_spec_value_probe';
 
--- Per-file partition pruning still skips a spec-valued entry, and a summary is not widened past it.
+-- Per-file partition pruning checks a legacy value as both multiples around it and still uses the other fields
+-- of its entry: i32 = -1 skips {0, -16} and {20, 200}, i32 = 23 every entry but {20, 200}.
+-- A summary is not widened past a spec value.
 SELECT count() FROM t_legacy WHERE i32 = -1
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_file_probe';
+SELECT count() FROM t_legacy WHERE i32 = 23
+SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_file_candidates_probe';
 SELECT count() FROM t_legacy WHERE i32 = 33
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1, log_comment = '05366_list_probe';
 
@@ -61,6 +65,9 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT ProfileEvents['IcebergPartitionPrunedFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_file_probe';
+SELECT ProfileEvents['IcebergPartitionPrunedFiles']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_file_candidates_probe';
 SELECT ProfileEvents['IcebergPartitionPrunedManifestFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_list_probe';

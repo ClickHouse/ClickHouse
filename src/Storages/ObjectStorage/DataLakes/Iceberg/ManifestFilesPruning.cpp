@@ -525,11 +525,7 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
         /// A spec field whose source column or transform cannot be modelled is left out of the
         /// partition key, so the key is narrower than the tuple and the two are not index-aligned.
         /// Only the partition key is unusable then; the min/max conditions below still apply.
-        /// The same holds for an entry with a legacy truncate value, which is not the key of its rows.
-        if (key.data_types.size() == partition_value.size()
-            && std::ranges::none_of(
-                integer_truncate_fields,
-                [&](const auto & field) { return isLegacyTruncateValue(partition_value[field.tuple_index], field.width); }))
+        if (key.data_types.size() == partition_value.size())
         {
             std::vector<FieldRef> index_value(partition_value.begin(), partition_value.end());
             for (size_t i = 0; i < index_value.size(); ++i)
@@ -556,9 +552,29 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                 }
             }
 
-            bool can_be_true = ambiguous_key
-                || key_condition.mayBeTrueInRange(
+            std::vector<IntegerTruncateField> legacy_fields;
+            for (const auto & field : integer_truncate_fields)
+                if (isLegacyTruncateValue(partition_value[field.tuple_index], field.width))
+                    legacy_fields.push_back(field);
+
+            /// A row of an entry with a legacy truncate value has one of the two multiples of `W` around it as its key.
+            bool can_be_true = ambiguous_key || legacy_fields.size() > 4;
+            for (size_t candidate = 0; !can_be_true && candidate < (size_t{1} << legacy_fields.size()); ++candidate)
+            {
+                for (size_t i = 0; i < legacy_fields.size(); ++i)
+                {
+                    const auto [tuple_index, width] = legacy_fields[i];
+                    const Int64 stored = partition_value[tuple_index].safeGet<Int64>();
+                    /// Wraps near `INT64_MIN` as `icebergTruncate` does.
+                    UInt64 multiple = static_cast<UInt64>(stored) - static_cast<UInt64>(stored % width + width);
+                    if ((candidate >> i) & 1)
+                        multiple += static_cast<UInt64>(width);
+                    index_value[tuple_index] = Field(static_cast<Int64>(multiple));
+                }
+
+                can_be_true = key_condition.mayBeTrueInRange(
                     partition_value.size(), index_value.data(), index_value.data(), key.data_types);
+            }
 
             if (!can_be_true)
             {
