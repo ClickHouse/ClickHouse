@@ -112,9 +112,12 @@ void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_numb
 
         // We don't know how many blocks will be. So we have to read them all
         // until an empty block occurred.
-        Chunk chunk;
-        while (!parsing_finished && (chunk = parser.getChunk()))
+        while (!parsing_finished)
         {
+            Chunk chunk = parser.getChunk();
+            if (!chunk)
+                break;
+
             if (const auto * block_missing_values = parser.getMissingValues())
                 unit.chunk_ext.block_missing_values.emplace_back(*block_missing_values);
             else
