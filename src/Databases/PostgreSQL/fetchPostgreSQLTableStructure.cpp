@@ -29,7 +29,6 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_TABLE;
     extern const int BAD_ARGUMENTS;
-    extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -493,12 +492,6 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
             "WHERE adrelid = (SELECT oid FROM pg_class WHERE {});", where);
 
         pqxx::result result{tx.exec(attrdef_query)};
-        if (static_cast<uint64_t>(result.size()) > table.physical_columns->names.size())
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Received {} attrdef, but currently fetched columns list has {} columns",
-                            result.size(), table.physical_columns->attributes.size());
-        }
 
         for (const auto & column_attrs : table.physical_columns->attributes)
         {
