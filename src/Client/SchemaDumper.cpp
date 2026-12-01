@@ -486,7 +486,8 @@ void addFunctionCalls(const IAST & node, std::set<String> & calls)
                 addFunctionCalls(*argument, calls);
         }
     };
-    if (function && kind == ASTFunction::Kind::TABLE_ENGINE)
+    /// An engine, or a `merge` that is an argument of a table function such as `remote`.
+    if (function && (kind == ASTFunction::Kind::TABLE_ENGINE || equalsCaseInsensitive(function->name, "merge")))
     {
         add_arguments(*function);
         return;
@@ -550,8 +551,10 @@ private:
     /// Where a name goes and the database of a name without one, which a string the server parses later changes.
     std::set<QualifiedName> * added = &result.names;
     String binding;
-    /// The `WITH` names, which a table expression can read instead of a table.
+    /// The `WITH` names, which a table expression without a database can read instead of a table.
     std::set<String> with_names;
+    /// The local reads of the table expressions without a database, which can be `WITH` names.
+    std::set<QualifiedName> unqualified_reads;
     /// The arguments of a table function or a table engine that reads on other servers, which are not read on this one.
     std::set<const IAST *> remote_nodes;
     /// The attribute expressions of a `CLICKHOUSE` dictionary source, which are read with the source.
@@ -602,7 +605,10 @@ private:
         if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
         {
             if (auto name = add(*table->database_and_table_name, default_database); name && exact)
-                result.referenced.insert(*name);
+            {
+                const auto * identifier = dynamic_cast<const ASTIdentifier *>(table->database_and_table_name.get());
+                (identifier && identifier->compound() ? result.referenced : unqualified_reads).insert(*name);
+            }
         }
         else if (const auto * with = node.as<ASTWithElement>())
             with_names.insert(with->name);
@@ -793,11 +799,11 @@ private:
         added = outer;
     }
 
-    /// A string that the server parses later, read 2 strings deep at most: the server runs no `eval` inside a query that
-    /// `eval` generated.
+    /// A string that the server parses later, read 8 strings deep at most: query settings and `eval` nest strings
+    /// that the server limits only by its stack size.
     void addText(IParser && parser, const String & text)
     {
-        const ASTPtr ast = string_depth < 2 ? tryParse(parser, text) : nullptr;
+        const ASTPtr ast = string_depth < 8 ? tryParse(parser, text) : nullptr;
         if (!ast)
             return;
         ++string_depth;
@@ -864,10 +870,8 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
             result.names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
     }
 
-    std::erase_if(result.referenced, [&](const QualifiedName & name)
-    {
-        return name.first == database && with_names.contains(name.second);
-    });
+    std::erase_if(unqualified_reads, [&](const QualifiedName & name) { return with_names.contains(name.second); });
+    result.referenced.insert(unqualified_reads.begin(), unqualified_reads.end());
     return std::move(result);
 }
 
