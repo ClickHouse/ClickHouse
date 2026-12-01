@@ -13,9 +13,7 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
-#include <Common/MemorySpillScheduler.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -142,8 +140,6 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
                     ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
                 }
             }
-            else if (CurrentThread::getGroup())
-                CurrentThread::getGroup()->memory_spill_scheduler->checkAndSpill(spillable);
         }
 
         if (!spill_target)
