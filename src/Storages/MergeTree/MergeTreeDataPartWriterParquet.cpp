@@ -6,9 +6,16 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ParallelSyncFiles.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Columns/ColumnAggregateFunction.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionInfo.h>
@@ -78,6 +85,76 @@ size_t columnUncompressedBytes(const IColumn & column)
             bytes = bytes - nested_low_cardinality->byteSize() + lowCardinalityBytes(*nested_low_cardinality);
     });
     return bytes;
+}
+
+/// The size of the values of all the rows of a `LowCardinality` column, every value in full, as they are serialized
+/// one by one for a column in the binary format.
+size_t lowCardinalityFullBytes(const ColumnLowCardinality & column)
+{
+    const auto & indexes = column.getIndexes();
+    const auto & dictionary = *column.getDictionary().getNestedColumn();
+    if (dictionary.isFixedAndContiguous())
+        return indexes.size() * dictionary.sizeOfValueIfFixed();
+
+    size_t bytes = 0;
+    for (size_t row = 0; row < indexes.size(); ++row)
+        bytes += dictionary.byteSizeAt(indexes.getUInt(row));
+    return bytes;
+}
+
+/// The size of the values of a column for the limit on the size of row groups: what `writeColumnChunks` counts when it
+/// writes the rows, i.e. the size of the full values, without the special representations of columns (see
+/// `removeSpecialRepresentations`). It is calculated without converting the column: the full values of all the rows
+/// of a block can take many times more memory than the block does, while they are written a row group at a time.
+///
+/// The values of a column in the binary format are serialized only when they are written, so their size is estimated
+/// by the size in memory, with every value of `LowCardinality` in full and with the states of aggregate functions.
+size_t columnBytesForRowGroups(const IColumn & column, bool binary)
+{
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        /// The first of the values is the default one, the others are the values of the rows that are not default.
+        const auto & values = sparse->getValuesColumn();
+        const size_t default_bytes = values.byteSizeAt(0);
+        return columnBytesForRowGroups(values, binary) - default_bytes + sparse->getNumberOfDefaultRows() * default_bytes;
+    }
+
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+        return binary ? lowCardinalityFullBytes(*low_cardinality) : lowCardinalityBytes(*low_cardinality);
+
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
+        return column_const->size() * columnBytesForRowGroups(column_const->getDataColumn(), binary);
+
+    if (typeid_cast<const ColumnReplicated *>(&column))
+    {
+        size_t bytes = 0;
+        for (size_t row = 0; row < column.size(); ++row)
+            bytes += column.byteSizeAt(row);
+        return bytes;
+    }
+
+    if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
+    {
+        size_t bytes = 0;
+        for (const auto & element : tuple->getColumns())
+            bytes += columnBytesForRowGroups(*element, binary);
+        return bytes;
+    }
+
+    if (const auto * array = typeid_cast<const ColumnArray *>(&column))
+        return array->getOffsetsColumn().byteSize() + columnBytesForRowGroups(array->getData(), binary);
+
+    if (const auto * map = typeid_cast<const ColumnMap *>(&column))
+        return columnBytesForRowGroups(map->getNestedColumn(), binary);
+
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->getNullMapColumn().byteSize() + columnBytesForRowGroups(nullable->getNestedColumn(), binary);
+
+    /// The size in memory of a column of states of aggregate functions does not count the data of the states.
+    if (const auto * aggregate = typeid_cast<const ColumnAggregateFunction *>(&column))
+        return std::max(aggregate->byteSize(), aggregate->serializedSizeEstimate());
+
+    return column.byteSize();
 }
 
 /// Whether the type is stored as a Parquet column without definition and repetition levels, i.e. without nulls and arrays.
@@ -477,40 +554,43 @@ size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroupGranularity(const 
     /// that shares its dictionary, as a column read from a `Wide` part does, does not count the dictionary at all.
     size_t res = 0;
     for (const auto & column_to_write : columns_to_write)
-    {
-        const auto & [name, type] = column_to_write.name_and_type;
-        ColumnPtr column_in_file = removeSpecialRepresentations(block.getByName(name).column)->convertToFullColumnIfConst();
-
-        /// The values of a binary column are serialized only when they are written, so its size is estimated
-        /// as for the other formats of parts, which accounts for the states of aggregate functions. Every value
-        /// is serialized in full, so the size is taken without `LowCardinality`, which has only an index for a row.
-        if (column_to_write.binary)
-            res += getBlockSizeForGranularity(Block{ColumnWithTypeAndName(
-                recursiveRemoveLowCardinality(column_in_file), recursiveRemoveLowCardinality(type), name)});
-        else
-            res += columnUncompressedBytes(*column_in_file);
-    }
+        res += columnBytesForRowGroups(*block.getByName(column_to_write.name_and_type.name).column, column_to_write.binary);
     return res;
 }
 
 size_t MergeTreeDataPartWriterParquet::computeRowGroupGranularity(const Block & block) const
 {
-    size_t row_group_bytes = index_granularity_info.index_granularity_bytes;
+    size_t granularity = index_granularity_info.fixed_index_granularity;
+
     /// A zero limit for bytes means that the size of row groups is restricted only by rows.
-    bool can_use_adaptive_granularity = settings.can_use_adaptive_granularity && row_group_bytes != 0;
-    /// The size of the block is used only to split it by the limit for bytes.
-    bool uses_block_size = can_use_adaptive_granularity && !settings.blocks_are_granules_size;
-    return DB::computeIndexGranularity(
-        block.rows(),
-        uses_block_size ? getBlockSizeForRowGroupGranularity(block) : 0,
-        row_group_bytes,
-        index_granularity_info.fixed_index_granularity,
-        settings.blocks_are_granules_size,
-        can_use_adaptive_granularity);
+    const size_t row_group_bytes = index_granularity_info.index_granularity_bytes;
+    if (settings.can_use_adaptive_granularity && row_group_bytes != 0)
+    {
+        /// The same as in `computeIndexGranularity`.
+        if (settings.blocks_are_granules_size)
+            return std::max<size_t>(block.rows(), 1);
+
+        /// As many rows of the average size of the rows of the block as fit into the limit for bytes: a row group
+        /// can take the rows of several blocks. `computeIndexGranularity` splits a large block into a whole number
+        /// of equal granules instead, and they can be almost twice larger than the limit.
+        const size_t block_bytes = getBlockSizeForRowGroupGranularity(block);
+        if (block_bytes != 0)
+        {
+            const double rows_in_limit = static_cast<double>(block.rows()) * static_cast<double>(row_group_bytes) / static_cast<double>(block_bytes);
+            granularity = std::min(granularity, static_cast<size_t>(rows_in_limit));
+        }
+    }
+
+    /// A row that is larger than the limit is a row group by itself.
+    return std::max<size_t>(granularity, 1);
 }
 
 void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPermutation * permutation, Block * /*permuted_columns_cache*/)
 {
+    const size_t rows = block.rows();
+    if (rows == 0)
+        return;
+
     /// Fill index granularity for this block
     /// if it's unknown (in case of insert data or horizontal merge,
     /// but not in case of vertical merge)
@@ -518,7 +598,7 @@ void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPer
     {
         size_t index_granularity_for_block = computeRowGroupGranularity(block);
         chassert(index_granularity_for_block >= 1);
-        fillIndexGranularity(index_granularity_for_block, block.rows());
+        fillIndexGranularity(index_granularity_for_block, rows);
     }
 
     Block result_block = permuteBlockIfNeeded(block, permutation, nullptr);
@@ -526,44 +606,68 @@ void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPer
     if (header.empty())
         header = result_block.cloneEmpty();
 
-    size_t current_mark_rows = index_granularity->getMarkRows(getCurrentMark());
-    Block flushed_block;
-    if (buffered_rows == 0 && result_block.rows() >= current_mark_rows)
-    {
-        flushed_block = std::move(result_block);
-    }
-    else
-    {
-        size_t rows_in_block = result_block.rows();
-        if (buffered_columns.empty())
-        {
-            buffered_columns = result_block.mutateColumns();
-        }
-        else
-        {
-            for (size_t i = 0; i < buffered_columns.size(); ++i)
-            {
-                /// Fix dynamic structure so it won't changed after insertion of new rows.
-                buffered_columns[i]->fixDynamicStructure();
-                const auto & column = result_block.getByPosition(i).column;
-                buffered_columns[i]->insertRangeFrom(*column, 0, column->size());
-            }
-        }
-        buffered_rows += rows_in_block;
+    /// The rows are written by whole row groups. The rows that do not fill a row group wait in the buffer
+    /// for the next blocks: a block does not have to end where a row group does.
+    size_t current_row = 0;
 
-        if (buffered_rows >= current_mark_rows)
+    /// The first rows of the block complete the row group that waits in the buffer.
+    if (buffered_rows != 0)
+    {
+        const size_t rows_to_complete = index_granularity->getMarkRows(getCurrentMark()) - buffered_rows;
+        const size_t rows_to_append = std::min(rows_to_complete, rows);
+        for (size_t i = 0; i < buffered_columns.size(); ++i)
         {
-            flushed_block = header.cloneWithColumns(std::move(buffered_columns));
+            /// Fix dynamic structure so it won't changed after insertion of new rows.
+            buffered_columns[i]->fixDynamicStructure();
+            buffered_columns[i]->insertRangeFrom(*result_block.getByPosition(i).column, 0, rows_to_append);
+        }
+        buffered_rows += rows_to_append;
+        current_row = rows_to_append;
+
+        if (rows_to_append == rows_to_complete)
+        {
+            auto buffered_block = header.cloneWithColumns(std::move(buffered_columns));
             buffered_columns.clear();
             buffered_rows = 0;
+
+            auto granules_to_write = getGranulesToWrite(*index_granularity, buffered_block.rows(), getCurrentMark(), /* last_block = */ false);
+            writeDataBlockPrimaryIndexAndSkipIndices(buffered_block, granules_to_write);
+            setCurrentMark(getCurrentMark() + granules_to_write.size());
         }
     }
 
-    if (!flushed_block.empty())
+    /// The whole row groups of the other rows are written from the block itself.
+    Granules granules_to_write;
+    for (size_t mark = getCurrentMark(); buffered_rows == 0 && mark < index_granularity->getMarksCount(); ++mark)
     {
-        auto granules_to_write = getGranulesToWrite(*index_granularity, flushed_block.rows(), getCurrentMark(), /* last_block = */ false);
-        writeDataBlockPrimaryIndexAndSkipIndices(flushed_block, granules_to_write);
+        const size_t mark_rows = index_granularity->getMarkRows(mark);
+        if (current_row + mark_rows > rows)
+            break;
+
+        granules_to_write.emplace_back(Granule{
+            .start_row = current_row,
+            .rows_to_write = mark_rows,
+            .mark_number = mark,
+            .mark_on_start = true,
+            .is_complete = true
+        });
+        current_row += mark_rows;
+    }
+
+    if (!granules_to_write.empty())
+    {
+        writeDataBlockPrimaryIndexAndSkipIndices(result_block, granules_to_write);
         setCurrentMark(getCurrentMark() + granules_to_write.size());
+    }
+
+    /// The last rows of the block, which do not fill a row group.
+    if (current_row < rows)
+    {
+        chassert(buffered_rows == 0 && buffered_columns.empty());
+        buffered_columns.reserve(result_block.columns());
+        for (const auto & column : result_block)
+            buffered_columns.push_back(IColumn::mutate(column.column->cut(current_row, rows - current_row)));
+        buffered_rows = rows - current_row;
     }
 }
 
@@ -795,11 +899,26 @@ std::optional<std::unordered_map<String, ColumnSize>> MergeTreeDataPartWriterPar
 
 void MergeTreeDataPartWriterParquet::fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block)
 {
+    /// The number of the first rows of the block that go to the last row group, if it is not full: its rows wait in the buffer.
     size_t index_offset = 0;
     if (index_granularity->getMarksCount() > getCurrentMark())
-        index_offset = index_granularity->getMarkRows(getCurrentMark()) - buffered_rows;
+    {
+        /// That row group was sized by the rows of the previous blocks, and the rows of this block can have another
+        /// size. So the part of the row group that is not filled yet is sized by this block: e.g. if a third of the
+        /// rows that were calculated for the row group wait in the buffer, the row group takes two thirds of
+        /// the rows that are calculated for a row group of this block.
+        const size_t mark_rows = index_granularity->getMarkRows(getCurrentMark());
+        chassert(buffered_rows < mark_rows);
+        const size_t free_rows = mark_rows - buffered_rows;
+        index_offset = static_cast<size_t>(
+            static_cast<double>(free_rows) * static_cast<double>(index_granularity_for_block) / static_cast<double>(mark_rows));
+        index_granularity->adjustLastMark(buffered_rows + index_offset);
+    }
 
-    fillIndexGranularityForCompactPart(*index_granularity, index_offset, index_granularity_for_block, rows_in_block);
+    /// A row group that the block does not fill is completed by the next blocks, so unlike the granules of the parts
+    /// in other formats, a row group never has more rows than it was calculated for it, and only the last row group
+    /// of the part can be smaller.
+    fillIndexGranularityForWidePart(*index_granularity, index_offset, index_granularity_for_block, rows_in_block);
 }
 
 void MergeTreeDataPartWriterParquet::fillChecksums(MergeTreeDataPartChecksums & checksums, NameSet & /*checksums_to_remove*/)

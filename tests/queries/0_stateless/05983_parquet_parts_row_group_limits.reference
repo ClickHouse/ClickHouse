@@ -1,0 +1,17 @@
+rows
+[3,3,1,0]
+bytes
+1	7
+merge
+Parquet	11
+[3,3,3,2,0]
+11	55
+mutation
+1000
+Parquet
+1	1000
+1000	1024000
+memory
+Parquet	256
+1
+256	67108864

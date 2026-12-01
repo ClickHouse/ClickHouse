@@ -114,15 +114,20 @@ See `min_bytes_for_parquet_part`.
 )", EXPERIMENTAL, \
         {"26.12", 0, 0, "New setting"}) \
     DECLARE(UInt64, parquet_row_group_granularity_rows, 1024 * 1024, R"(
-Maximum number of rows in a row group of a data part in `Parquet` format.
+Maximum number of rows in a row group of a data part in `Parquet` format. All the row groups of a part have this
+number of rows, unless `parquet_row_group_granularity_bytes` makes them smaller, and except the last row group,
+which has the remaining rows.
 The row groups of such a part act as its granules: there is one mark and one primary key value for each row group,
 and `index_granularity` does not apply.
 )", 0, \
         {"26.12", 1024 * 1024, 1024 * 1024, "New setting"}) \
     DECLARE(UInt64, parquet_row_group_granularity_bytes, 128 * 1024 * 1024, R"(
 Maximum uncompressed size in bytes of a row group of a data part in `Parquet` format.
-Acts for row groups as `index_granularity_bytes` acts for granules. `0` means that the size of row groups is
-restricted only by `parquet_row_group_granularity_rows`.
+Acts for row groups as `index_granularity_bytes` acts for granules: the number of rows of a row group is calculated
+from the average size of the rows of the block of data that is written, so that the row group does not exceed
+the limit. A row group can exceed it if the sizes of the rows of one block differ a lot, and a row that is larger
+than the limit is a row group by itself. `0` means that the size of row groups is restricted only by
+`parquet_row_group_granularity_rows`.
 )", 0, \
         {"26.12", 128 * 1024 * 1024, 128 * 1024 * 1024, "New setting"}) \
     DECLARE(UInt64, max_merge_delayed_streams_for_parallel_write, 40, R"(
