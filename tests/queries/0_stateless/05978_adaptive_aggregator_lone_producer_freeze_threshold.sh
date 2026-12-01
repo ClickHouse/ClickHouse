@@ -7,9 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A single-stream aggregation whose previous adaptive run had at least `adaptive_aggregator_freeze_threshold` (T)
 # keys but fewer than 2T freezes at 2T, by the hash-table statistics. The previous run's keys are its table's keys
 # plus its staged records, so a run whose keys repeat after the freeze counts them more than once. Each run prints
-# whether it froze and whether it staged as many records as the run before it of the same cell. The counters are the
-# change of `system.events` over a run, so all cells run in one clickhouse-local process, which also has hash-table
-# statistics of its own.
+# whether it froze, whether a run that did not freeze took the merge by cell index, and whether it staged as many
+# records as the run before it of the same cell; the `keys grew` cell also prints its staged records, which pin the
+# raised threshold at 2T. The counters are the change of `system.events` over a run, so all cells run in one
+# clickhouse-local process, which also has hash-table statistics of its own.
 
 settings="max_block_size = 8192, max_threads_min_free_memory_per_thread = 0, compile_aggregate_expressions = 0,
     optimize_aggregation_in_order = 0, collect_hash_table_stats_during_aggregation = 1,
@@ -23,8 +24,8 @@ function run()
 {
     local cell=$1 label=$2 query=$3 extra=${4:-}
     echo "SELECT '$cell', '$label', count(), sum(c) FROM ($query) ${extra:+SETTINGS $extra};"
-    echo "SELECT sumIf(value, event = 'AdaptiveAggregationLocalFreezes'), sumIf(value, event = 'AdaptiveAggregationStagedRecords')
-        FROM system.events;"
+    echo "SELECT sumIf(value, event = 'AdaptiveAggregationLocalFreezes'), sumIf(value, event = 'AdaptiveAggregationStagedRecords'),
+        sumIf(value, event = 'AggregationPartitionsMergedByCellIndex') FROM system.events;"
 }
 
 function runs()
@@ -84,9 +85,12 @@ $CLICKHOUSE_LOCAL --query "$(queries)" | awk -F'\t' '
     NR % 2 == 1 { cell = $1; result = $0; next }
     {
         staged = $2 - staged_total;
-        line = result "\t" ($1 > freezes ? "froze" : "did not freeze");
+        by_index = $3 - by_index_total;
+        line = result "\t" (($1 > freezes) ? "froze" : (by_index > 0 ? "did not freeze, merged by cell index" : "did not freeze, not merged by cell index"));
         if (cell == previous_cell)
             line = line "\t" (staged == previous_staged ? "staged as the run before" : (staged < previous_staged ? "staged less" : "staged more"));
+        if (cell == "keys grew")
+            line = line "\tstaged " staged;
         print line;
-        freezes = $1; staged_total = $2; previous_staged = staged; previous_cell = cell;
+        freezes = $1; staged_total = $2; by_index_total = $3; previous_staged = staged; previous_cell = cell;
     }'

@@ -1,25 +1,25 @@
 27k unique keys	1	27000	27000	froze
-27k unique keys	2	27000	27000	did not freeze	staged less
-27k unique keys	3	27000	27000	did not freeze	staged as the run before
+27k unique keys	2	27000	27000	did not freeze, merged by cell index	staged less
+27k unique keys	3	27000	27000	did not freeze, merged by cell index	staged as the run before
 frozen above T, many staged	1	131000	400000	froze
 frozen above T, many staged	2	131000	400000	froze	staged as the run before
 frozen above T, many staged	3	131000	400000	froze	staged as the run before
 27k keys staged twice	1	27000	1457973000	froze
 27k keys staged twice	2	27000	1457973000	froze	staged as the run before
 27k keys staged twice	3	27000	1457973000	froze	staged as the run before
-few keys, then many	a	1000	1000	did not freeze
+few keys, then many	a	1000	1000	did not freeze, not merged by cell index
 few keys, then many	b	101000	101000	froze	staged more
 few keys, then many	c	101000	101000	froze	staged as the run before
-keys grew	a	27000	27000	froze
-keys grew	b	27000	27000	did not freeze	staged less
-keys grew	c	227000	227000	froze	staged more
-keys grew	d	227000	227000	froze	staged more
+keys grew	a	27000	27000	froze	staged 10616
+keys grew	b	27000	27000	did not freeze, merged by cell index	staged less	staged 0
+keys grew	c	227000	227000	froze	staged more	staged 194232
+keys grew	d	227000	227000	froze	staged more	staged 210616
 keys shrank	a	40000	40000	froze
 keys shrank	b	27000	27000	froze	staged less
-keys shrank	c	27000	27000	did not freeze	staged less
+keys shrank	c	27000	27000	did not freeze, merged by cell index	staged less
 exactly T keys	1	16384	16384	froze
-exactly T keys	2	16384	16384	did not freeze	staged as the run before
-exactly T keys	3	16384	16384	did not freeze	staged as the run before
+exactly T keys	2	16384	16384	did not freeze, merged by cell index	staged as the run before
+exactly T keys	3	16384	16384	did not freeze, merged by cell index	staged as the run before
 exactly 2T keys	1	32768	32768	froze
 exactly 2T keys	2	32768	32768	froze	staged as the run before
 exactly 2T keys	3	32768	32768	froze	staged as the run before
