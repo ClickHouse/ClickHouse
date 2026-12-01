@@ -20,7 +20,7 @@ do
 done
 port=$(cat "$port_file")
 
-$CLICKHOUSE_CLIENT --query "SELECT * FROM oracle('127.0.0.1:${port}', 'service', 'table', 'user', 'password', SETTINGS connect_timeout = 1)" 2>&1 \
+$CLICKHOUSE_CLIENT --enable_oracle 1 --query "SELECT * FROM oracle('127.0.0.1:${port}', 'service', 'table', 'user', 'password', SETTINGS connect_timeout = 1)" 2>&1 \
     | grep -o -m1 "did not complete the login in 1 seconds" | head -n1
 
 kill "$server_pid" 2>/dev/null

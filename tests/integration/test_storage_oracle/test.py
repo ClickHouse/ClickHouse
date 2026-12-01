@@ -6,6 +6,7 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     main_configs=["configs/named_collections.xml"],
+    user_configs=["configs/users.xml"],
     with_oracle=True,
 )
 
@@ -139,6 +140,20 @@ def test_types(started_cluster):
         settings={"session_timezone": "UTC"},
     ) == "-5\tABCD\tжз\t00FF41424344\t2024-03-01 10:00:00.250\t-14\t-93784000001000\ttext\t60000\t1\ttrue\t\\N\n"
 
+    # A column that is not Nullable in ClickHouse and is nullable in Oracle: a NULL is read as a default value,
+    # so the conditions on the column are executed by ClickHouse, including IS NOT NULL. Oracle would drop the row 3.
+    node.query("DROP TABLE IF EXISTS oracle_not_nullable")
+    node.query(
+        f"CREATE TABLE oracle_not_nullable (ID UInt8, N_INT Int32) ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'types_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+    assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT = 0") == "1\n"
+    assert node.query("SELECT count() FROM oracle_not_nullable WHERE NOT (N_INT != 0)") == "1\n"
+    assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT IS NOT NULL") == "4\n"
+    assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT IS NULL") == "0\n"
+    assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT < 0 OR N_INT IS NOT NULL") == "4\n"
+    node.query("DROP TABLE oracle_not_nullable")
+
     # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
     expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")
     assert (
@@ -173,7 +188,37 @@ def test_pushdown(started_cluster):
     # A condition on a string is executed by ClickHouse (an empty string is NULL in Oracle), so all the rows are read.
     assert "ORA-01476" in node.query_and_get_error(f"SELECT sum(GUARD) FROM {guarded_view} WHERE NAME = 'name7'")
 
+    # The SQL of Oracle has no values of the boolean type before the version 23: a comparison cannot be an operand
+    # of another comparison or of IS NULL, and a column or a constant is not a condition. Such a condition is executed
+    # by ClickHouse, so all the rows are read here, although the other conditions are the ones of the view.
+    for condition in ["(ID > 29000) = (GRP > 0)", "isNotNull(VAL < 44000)", "GRP"]:
+        assert "ORA-01476" in node.query_and_get_error(
+            f"SELECT sum(GUARD) FROM {guarded_view} WHERE {condition}"
+            " AND ID > 29000 AND GRP IN (1, 2) AND VAL < 44000 AND CREATED >= '2027-05-01 00:00:00'",
+            settings={"session_timezone": "UTC"},
+        ), condition
+
     numbers_table = oracle("'numbers_table'")
+    for condition, expected in [
+        ("(ID > 29000) = 1 AND GRP IN (1, 2)", "number > 29000 AND number % 7 IN (1, 2)"),
+        ("(ID > 29990) != (GRP > 3)", "(number > 29990) != (number % 7 > 3)"),
+        ("ID > 29990 OR GRP", "number > 29990 OR number % 7 != 0"),
+        ("isNotNull(GRP > 3) AND ID <= 100", "number <= 100"),
+        ("isNull(GRP > 3)", "0"),
+        ("GRP AND ID > 29900", "number % 7 != 0 AND number > 29900"),
+        ("NOT GRP", "number % 7 = 0"),
+        ("ID > 29990 AND 1", "number > 29990"),
+        ("ID > 29990 AND 5", "number > 29990"),
+        ("ID > 29990 AND true", "number > 29990"),
+        ("ID > 29990 AND NULL", "0"),
+        ("ID > 29990 OR 0", "number > 29990"),
+        ("1", "1"),
+        ("0", "0"),
+    ]:
+        assert node.query(f"SELECT count() FROM {numbers_table} WHERE {condition}") == node.query(
+            f"SELECT count() FROM numbers(1, 30000) WHERE {expected}"
+        ), condition
+
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE NAME = 'name7' AND ID <= 1000") == "10\n"
     assert node.query(f"SELECT count() FROM (SELECT ID FROM {numbers_table} WHERE ID > 100 LIMIT 3)") == "3\n"
 

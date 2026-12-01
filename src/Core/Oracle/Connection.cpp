@@ -341,12 +341,26 @@ void Transport::connect(const String & host, UInt16 port)
 
     VectorWithMemoryTracking<String> errors;
     std::vector<Poco::Net::SocketAddress> addresses = DNSResolver::instance().resolveAddressList(host, port); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type returned by `DNSResolver`
-    for (const auto & address : addresses)
+    /// Until a connection is made, the messages name what was asked for.
+    peer_description = fmt::format("{}:{}", host, port);
+
+    for (size_t i = 0; i < addresses.size(); ++i)
     {
+        const auto & address = addresses[i];
+
+        /// The connection as a whole has one time budget. What is left of it is divided between the addresses
+        /// that are not tried yet, so that every one of them is tried.
+        Poco::Timespan attempt_timeout = settings.connect_timeout;
+        if (deadline)
+        {
+            const UInt64 milliseconds = std::max<UInt64>(1, getMillisecondsUntilDeadline() / (addresses.size() - i));
+            attempt_timeout = std::min(attempt_timeout, Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(milliseconds) * 1000));
+        }
+
         try
         {
             auto new_socket = std::make_unique<Poco::Net::StreamSocket>();
-            new_socket->connect(address, settings.connect_timeout);
+            new_socket->connect(address, attempt_timeout);
             socket = std::move(new_socket);
             peer_description = fmt::format("{} ({})", host, address.toString());
             break;
@@ -364,9 +378,7 @@ void Transport::connect(const String & host, UInt16 port)
     current_host = host;
     socket->setNoDelay(true);
 
-    /// Everything until the session is established has to fit into the timeout of the connection:
-    /// the TLS handshake, the negotiation and the authentication.
-    setDeadline(settings.connect_timeout, "the login");
+    /// The TLS handshake is limited by the timeouts of the socket, which are what is left until the deadline.
     setSocketTimeouts();
 
     if (settings.secure)
@@ -761,8 +773,14 @@ public:
     const ColumnInfos * fetch_columns = nullptr;
     IRowReceiver * receiver = nullptr;
 
-    /// The number of rows that a fetch has asked for.
+    /// The number of rows that a fetch has asked for, and the number of rows that it has got.
     UInt64 max_rows = 0;
+    UInt64 num_rows = 0;
+
+    /// The response has to end with the result of the call, which is an error message, also on success.
+    /// A response that ends with a status only is not taken for a success.
+    bool expect_call_result = false;
+    bool has_error_message = false;
 
     ServerError error;
     bool interrupted = false;
@@ -1254,6 +1272,7 @@ private:
 
     void readError()
     {
+        has_error_message = true;
         readCallStatus();
         readUB2(in); /// The sequence number.
         readUB4(in); /// The number of the current row.
@@ -1346,7 +1365,6 @@ private:
     Connection & connection;
     PacketReadBuffer & in;
     StringWithMemoryTracking value_buffer;
-    UInt64 num_rows = 0;
     size_t num_logged_warnings = 0;
 };
 
@@ -1393,6 +1411,10 @@ Connection::Connection(const ConnectionSettings & settings_)
 
     try
     {
+        /// Everything until the session is established has to fit into the timeout of the connection: the attempts
+        /// to connect to all the addresses of the host, the TLS handshake, the negotiation and the authentication,
+        /// and the same again after every redirect. A timeout of the socket alone limits only the silence of the server.
+        transport.setDeadline(settings.connect_timeout, "the login");
         connect();
         negotiateProtocol();
         negotiateDataTypes();
@@ -1818,10 +1840,18 @@ void Connection::initializeSession()
 
 void Connection::receiveResponse(ResponseParser & parser)
 {
+    const auto check_call_result = [&]
+    {
+        if (parser.expect_call_result && !parser.has_error_message)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "The Oracle server {} ended a response without the result of the call", transport.getPeerDescription());
+    };
+
     in.reset();
     try
     {
         parser.readMessages();
+        check_call_result();
         return;
     }
     catch (const Exception &)
@@ -1845,6 +1875,7 @@ void Connection::receiveResponse(ResponseParser & parser)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
             "Unexpected marker packet from the Oracle server {} after a reset", transport.getPeerDescription());
     }
+    check_call_result();
     if (!parser.error.code)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
             "The Oracle server {} interrupted a call without an error", transport.getPeerDescription());
@@ -2105,6 +2136,7 @@ ColumnInfos Connection::describe(const String & query)
     ColumnInfos columns;
     ResponseParser parser(*this);
     parser.described_columns = &columns;
+    parser.expect_call_result = true;
     receiveResponse(parser);
     guard.completed = !parser.interrupted;
     transport.clearDeadline();
@@ -2133,6 +2165,7 @@ ColumnInfos Connection::executeQuery(const String & query)
 
         ResponseParser parser(*this);
         parser.described_columns = &columns;
+        parser.expect_call_result = true;
         receiveResponse(parser);
         guard.completed = !parser.interrupted;
 
@@ -2176,6 +2209,7 @@ ColumnInfos Connection::executeQuery(const String & query)
         writeExecute(options);
 
         ResponseParser parser(*this);
+        parser.expect_call_result = true;
         receiveResponse(parser);
         guard.completed = !parser.interrupted;
 
@@ -2211,11 +2245,18 @@ bool Connection::fetch(IRowReceiver & receiver, UInt32 max_rows)
     parser.fetch_columns = &open_columns;
     parser.receiver = &receiver;
     parser.max_rows = max_rows;
+    parser.expect_call_result = true;
     receiveResponse(parser);
     guard.completed = !parser.interrupted;
 
     if (parser.error.code == 0)
+    {
+        /// Otherwise the server could keep the reader in a loop of calls that return nothing.
+        if (parser.num_rows == 0)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "The Oracle server {} returned neither rows nor the end of the result", transport.getPeerDescription());
         return true;
+    }
 
     closeCursorLater(*open_cursor);
     open_cursor.reset();
@@ -2258,6 +2299,7 @@ UInt64 Connection::executeBatch(const String & statement, std::span<const BindCo
     writeExecute(options);
 
     ResponseParser parser(*this);
+    parser.expect_call_result = true;
     receiveResponse(parser);
     guard.completed = !parser.interrupted;
 

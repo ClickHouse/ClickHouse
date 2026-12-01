@@ -1,6 +1,8 @@
 -- The arguments of the `Oracle` table engine and the `oracle` table function, which are checked without a server.
 -- Nothing listens on the port 1.
 
+SET enable_oracle = 1;
+
 SELECT * FROM oracle(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', 'schema', 'extra'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

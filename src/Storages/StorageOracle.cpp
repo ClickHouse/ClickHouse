@@ -10,6 +10,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Core/Oracle/TypeConversion.h>
@@ -49,6 +50,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_oracle;
     extern const SettingsBool external_table_functions_use_nulls;
     extern const SettingsBool transform_null_in;
 }
@@ -70,6 +72,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
@@ -219,7 +222,107 @@ struct FilterAnalysis
 
     /// By the name of a column.
     UnorderedMapWithMemoryTracking<String, ComparedConstants> constants;
+
+    /// The columns of the conditions that would be sent to Oracle, but are not valid conditions there.
+    NameSet columns_of_invalid_conditions;
+
+    /// Such a condition has no columns, so it cannot be kept from Oracle by its columns: nothing of the filter is sent.
+    bool has_invalid_condition_without_columns = false;
 };
+
+/// Whether the expression consists only of columns, constants and the functions
+/// that `transformQueryForExternalDatabase` sends to an external database.
+bool consistsOfPushableFunctions(const IQueryTreeNode * node)
+{
+    static const NameSet pushable_functions = {
+        "and", "or", "not", "equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals", "in", "isNull", "isNotNull"};
+
+    checkStackSize();
+
+    if (node->as<ColumnNode>() || node->as<ConstantNode>())
+        return true;
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node || !pushable_functions.contains(function_node->getFunctionName()))
+        return false;
+
+    return std::ranges::all_of(
+        function_node->getArguments().getNodes(), [](const QueryTreeNodePtr & argument) { return consistsOfPushableFunctions(argument.get()); });
+}
+
+/// `transformQueryForExternalDatabase` writes the numbers 0 and 1 as `1 = 0` and `1 = 1`
+/// where they are operands of `AND` and `OR`, and where one of them is the whole condition.
+/// Other constants, such as `true`, `NULL` or 5, are written as they are, and they are not conditions in Oracle.
+bool isBooleanConstant(const IQueryTreeNode * node)
+{
+    const auto * constant_node = node->as<ConstantNode>();
+    if (!constant_node || constant_node->getResultType()->getName() != "UInt8")
+        return false;
+
+    UInt64 value = 0;
+    return constant_node->getValue().tryGet<UInt64>(value) && value <= 1;
+}
+
+/// Whether Oracle accepts the expression as a condition. Its SQL has no values of the boolean type before the version 23:
+/// a comparison cannot be an operand of another comparison or of `IS NULL`, and a column or a constant is not a condition.
+/// It is called for an expression of the functions above.
+bool isValidCondition(const IQueryTreeNode * node, bool boolean_constant_is_allowed)
+{
+    checkStackSize();
+
+    if (boolean_constant_is_allowed && isBooleanConstant(node))
+        return true;
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return false;
+
+    const String & name = function_node->getFunctionName();
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (name == "and" || name == "or")
+        return std::ranges::all_of(arguments, [](const QueryTreeNodePtr & argument) { return isValidCondition(argument.get(), true); });
+    if (name == "not")
+        return std::ranges::all_of(arguments, [](const QueryTreeNodePtr & argument) { return isValidCondition(argument.get(), false); });
+
+    return std::ranges::all_of(
+        arguments, [](const QueryTreeNodePtr & argument) { return argument->as<ColumnNode>() || argument->as<ConstantNode>(); });
+}
+
+void collectColumnNames(const IQueryTreeNode * node, NameSet & names)
+{
+    checkStackSize();
+
+    if (const auto * column_node = node->as<ColumnNode>())
+        names.insert(column_node->getColumnName());
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectColumnNames(child.get(), names);
+}
+
+/// Finds the conditions that would be sent to Oracle as they are, but are not valid there.
+/// The conditions that are combined with `AND` are sent independently of each other.
+void findInvalidConditions(const IQueryTreeNode * node, FilterAnalysis & res)
+{
+    checkStackSize();
+
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionName() == "and")
+    {
+        for (const auto & argument : function_node->getArguments().getNodes())
+            findInvalidConditions(argument.get(), res);
+        return;
+    }
+
+    if (!consistsOfPushableFunctions(node) || isValidCondition(node, true))
+        return;
+
+    NameSet names;
+    collectColumnNames(node, names);
+    if (names.empty())
+        res.has_invalid_condition_without_columns = true;
+    else
+        res.columns_of_invalid_conditions.insert(names.begin(), names.end());
+}
 
 FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
 {
@@ -237,9 +340,15 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
 
     std::vector<const IQueryTreeNode *> nodes; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: a short-lived stack of pointers
     if (query_node->hasWhere())
+    {
         nodes.push_back(query_node->getWhere().get());
+        findInvalidConditions(query_node->getWhere().get(), res);
+    }
     if (query_node->hasPrewhere())
+    {
         nodes.push_back(query_node->getPrewhere().get());
+        findInvalidConditions(query_node->getPrewhere().get(), res);
+    }
 
     while (!nodes.empty())
     {
@@ -363,6 +472,25 @@ private:
         const DateLUTImpl & session_time_zone = DateLUT::instance();
         const FilterAnalysis filter = analyzeFilter(query_info);
 
+        if (filter.has_invalid_condition_without_columns)
+        {
+            /// The whole filter is executed by ClickHouse, so there is no limit for Oracle either.
+            Names names = required_source_columns;
+            if (names.empty())
+                names.push_back(physical_columns.front().name);
+
+            WriteBufferFromOwnString out;
+            out << "SELECT ";
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                if (i)
+                    out << ", ";
+                out << quoteIdentifier(names[i]);
+            }
+            out << " FROM " << table_name;
+            return out.str();
+        }
+
         NameSet local_only = local_only_columns;
         for (const auto & column : physical_columns)
         {
@@ -389,6 +517,9 @@ private:
                         safe = false;
                 }
             }
+            if (filter.columns_of_invalid_conditions.contains(column.name))
+                safe = false;
+
             if (!safe)
                 local_only.insert(column.name);
         }
@@ -808,6 +939,11 @@ void registerStorageOracle(StorageFactory & factory)
 {
     factory.registerStorage("Oracle", [](const StorageFactory::Arguments & args)
     {
+        /// The setting is for creating a table: a table that exists is attached without it.
+        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_oracle])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Oracle` table engine is experimental. Set the setting `enable_oracle` to enable it");
+
         OracleSettings oracle_settings;
 
         auto configuration = StorageOracle::getConfiguration(
@@ -842,6 +978,13 @@ void registerStorageOracle(StorageFactory & factory)
 The Oracle engine allows `SELECT` and `INSERT` queries on data stored in an Oracle Database.
 
 ClickHouse connects to the database with its own implementation of the Oracle Net protocol. Neither the Oracle client libraries (OCI), nor ODBC or JDBC drivers and bridges are needed.
+
+<Info>
+This is an experimental feature that may change in backwards-incompatible ways in future releases.
+Enable the `Oracle` table engine and the `oracle` table function with the setting [enable_oracle](/reference/settings/session-settings/enable#enable_oracle):
+
+`SET enable_oracle = 1`.
+</Info>
 
 <Note>
 Oracle Database 12.1 and newer is supported. The engine is tested with Oracle Database 23ai.
@@ -905,7 +1048,7 @@ The settings are specified in the `SETTINGS` clause of the table, or as keys of 
 | Setting | Default | Description |
 |---|---|---|
 | `connection_pool_size` | `16` | The maximum number of idle connections that are kept for reuse. The number of connections in use is not limited. |
-| `connect_timeout` | `10` | The timeout in seconds of establishing a connection: of the TCP connection, and then of everything up to the end of the authentication as a whole. A server that does not confirm the cancellation of a query in this time is disconnected. |
+| `connect_timeout` | `10` | The time in seconds for establishing a connection as a whole: the attempts to connect to all the addresses of the host (the time that is left is divided between the addresses that are not tried yet), the TLS handshake, the authentication, and the same again if the listener redirects to another address. The resolution of the host name is not included. A server that does not confirm the cancellation of a query in this time is disconnected. |
 | `read_write_timeout` | `300` | The timeout in seconds of a wait for a response of the server. A query that Oracle executes longer before it returns the first rows needs a larger value. The requests for the description of a table or of a query, which are sent while a query is planned, are limited by this time as a whole. |
 | `fetch_size` | `8192` | The maximum number of rows that are requested from the server in one round trip. |
 | `insert_batch_size` | `8192` | The maximum number of rows that are sent to the server in one round trip on `INSERT`. |
@@ -957,7 +1100,7 @@ ClickHouse asks Oracle for the types of the columns before the first row is sent
 
 `SELECT` queries read the rows with array fetch in batches of `fetch_size` rows. Large objects (`CLOB`, `BLOB`) are transferred along with the rows, not by locators.
 
-`INSERT` queries are executed with array binds in batches of `insert_batch_size` rows, in one transaction that is committed at the end of the `INSERT` query.
+`INSERT` queries are executed with array binds in batches of `insert_batch_size` rows, in one transaction that is committed at the end of the `INSERT` query. If the query fails before that, Oracle rolls the transaction back, and no rows are inserted. If the connection is lost after the commit is sent and before its confirmation arrives, it is unknown whether the rows are inserted, and a repeated query may insert them twice.
 
 The session uses the time zone `UTC`, binary comparison of strings (`NLS_COMP = BINARY`), and the formats of dates of ClickHouse (`NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'` and similar).
 
@@ -971,7 +1114,7 @@ Simple conditions of the `WHERE` clause (`=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, 
 
 The column must be either `Nullable` in ClickHouse or `NOT NULL` in Oracle. `IN` with more than 1000 elements, and `IN` with the `transform_null_in` setting are not sent to Oracle.
 
-All other conditions are executed by ClickHouse after the rows are read. In particular, this applies to all the conditions on strings: an empty string is `NULL` in Oracle, `CHAR` values are compared with blank padding, and the order of strings depends on the character set of the database. To filter by a string in Oracle, [pass a query](#passing-a-query).
+All other conditions are executed by ClickHouse after the rows are read. This includes the conditions that are not conditions in the SQL of Oracle before the version 23, such as a comparison that is used as a value (`(a > 1) = (b > 2)`) or a column that is used as a condition (`WHERE flag`). In particular, this applies to all the conditions on strings: an empty string is `NULL` in Oracle, `CHAR` values are compared with blank padding, and the order of strings depends on the character set of the database. To filter by a string in Oracle, [pass a query](#passing-a-query).
 
 `LIMIT` is sent to Oracle (as `FETCH FIRST n ROWS ONLY`) if all the conditions of the query are executed by Oracle and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled. Joins, aggregations and sorting are executed by ClickHouse.
 

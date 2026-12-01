@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -13,6 +14,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool enable_oracle;
+}
+
 namespace OracleSetting
 {
     extern const OracleSettingsUInt64 fetch_size;
@@ -23,6 +29,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -85,6 +92,10 @@ ColumnsDescription TableFunctionOracle::getActualTableStructure(ContextPtr conte
 
 void TableFunctionOracle::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
+    if (!context->getSettingsRef()[Setting::enable_oracle])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `oracle` table function is experimental. Set the setting `enable_oracle` to enable it");
+
     const auto & func_args = ast_function->as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'oracle' must have arguments.");
@@ -124,6 +135,13 @@ void registerTableFunctionOracle(TableFunctionFactory & factory)
 Allows `SELECT` and `INSERT` queries on data stored in an Oracle Database.
 
 ClickHouse connects to the database with its own implementation of the Oracle Net protocol. Neither the Oracle client libraries, nor ODBC or JDBC drivers and bridges are needed.
+
+<Info>
+This is an experimental feature that may change in backwards-incompatible ways in future releases.
+Enable the `oracle` table function and the `Oracle` table engine with the setting [enable_oracle](/reference/settings/session-settings/enable#enable_oracle):
+
+`SET enable_oracle = 1`.
+</Info>
 
 ## Syntax {#syntax}
 
