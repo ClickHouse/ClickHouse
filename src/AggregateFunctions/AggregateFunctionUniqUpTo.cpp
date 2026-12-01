@@ -196,6 +196,9 @@ struct AggregateFunctionUniqUpToData<UInt512> : AggregateFunctionUniqUpToData<UI
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
     {
+        if (count > threshold)
+            return;
+
         UInt512 value = assert_cast<const ColumnVector<UInt512> &>(column).getData()[row_num];
         insert(sipHash64(value), threshold);
     }
@@ -207,6 +210,9 @@ struct AggregateFunctionUniqUpToData<Int512> : AggregateFunctionUniqUpToData<UIn
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
     {
+        if (count > threshold)
+            return;
+
         Int512 value = assert_cast<const ColumnVector<Int512> &>(column).getData()[row_num];
         insert(sipHash64(value), threshold);
     }

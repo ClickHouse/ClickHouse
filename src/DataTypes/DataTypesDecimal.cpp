@@ -857,7 +857,7 @@ Some functions on Decimal return result as Float64 (for example, var or stddev).
 During calculations on Decimal, integer overflows might happen. Excessive digits in a fraction are discarded (not rounded). Excessive digits in integer part will lead to an exception.
 
 <Warning>
-The overflow of multiplication and division is not checked for Decimal128, Decimal256 and Decimal512: an incorrect result is returned, and no exception is thrown. Addition and subtraction are checked.
+For Decimal128, Decimal256 and Decimal512, the overflow is not checked in multiplication and division, and in the multiplication that brings the operands of an addition or a subtraction to a common scale: an incorrect result is returned, and no exception is thrown. The addition and the subtraction of operands of the same scale are checked.
 </Warning>
 
 ```sql

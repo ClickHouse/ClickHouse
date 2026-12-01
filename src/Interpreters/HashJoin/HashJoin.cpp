@@ -2339,6 +2339,7 @@ void HashJoin::publishSharedRuntimeFilters()
         if (!target_type->isValueRepresentedByInteger()
             || target_which.isInt128() || target_which.isUInt128()
             || target_which.isInt256() || target_which.isUInt256()
+            || target_which.isInt512() || target_which.isUInt512()
             || target_which.isIPv4()
             || target_which.isLowCardinality())
             continue;

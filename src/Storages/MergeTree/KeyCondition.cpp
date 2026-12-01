@@ -3020,10 +3020,13 @@ static bool fieldsHoldTheSameValue(const Field & left, const Field & right)
             case Field::Types::Int128:
             case Field::Types::UInt256:
             case Field::Types::Int256:
+            case Field::Types::UInt512:
+            case Field::Types::Int512:
             case Field::Types::Decimal32:
             case Field::Types::Decimal64:
             case Field::Types::Decimal128:
             case Field::Types::Decimal256:
+            case Field::Types::Decimal512:
             case Field::Types::Bool:
                 return true;
             default:

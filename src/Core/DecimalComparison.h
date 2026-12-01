@@ -379,7 +379,9 @@ public:
 
     static bool compare(A a, B b, UInt32 scale_a, UInt32 scale_b, bool check_overflow)
     {
-        static const UInt32 max_scale = DecimalUtils::max_precision<Decimal512>;
+        static const UInt32 max_scale = (sizeof(A) > sizeof(Int256) || sizeof(B) > sizeof(Int256))
+            ? DecimalUtils::max_precision<Decimal512>
+            : DecimalUtils::max_precision<Decimal256>;
         if (scale_a > max_scale || scale_b > max_scale)
             throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Bad scale of decimal field");
 

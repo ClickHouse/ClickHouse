@@ -5223,7 +5223,7 @@ See also:
     )";
     FunctionDocumentation::Syntax syntax_toInt512OrZero = "toInt512OrZero(x)";
     FunctionDocumentation::Arguments arguments_toInt512OrZero = {
-        {"x", "Input value to convert.", {"String", "FixedString", "Float*", "Decimal", "(U)Int*", "Date", "DateTime"}}
+        {"x", "A String representation of a number.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toInt512OrZero = {"Returns the converted input value, otherwise `0` if conversion fails.", {"Int512"}};
     FunctionDocumentation::Examples examples_toInt512OrZero = {
@@ -5257,11 +5257,11 @@ Converts an input value to a value of type [Decimal(153, S)](/reference/data-typ
 Like [`toDecimal512`](#toDecimal512) but returns `0` instead of throwing an exception on conversion errors.
 
 Supported arguments:
-- Values or string representations of type (U)Int*.
-- Values or string representations of type Float*.
+- String representations of type (U)Int*.
+- String representations of type Float*.
 
 Unsupported arguments (return `0`):
-- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
 - String representations of binary and hexadecimal values.
 
 <Note>
@@ -5275,7 +5275,7 @@ See also:
     )";
     FunctionDocumentation::Syntax syntax_toDecimal512OrZero = "toDecimal512OrZero(expr, S)";
     FunctionDocumentation::Arguments arguments_toDecimal512OrZero = {
-        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
+        {"expr", "A String representation of a number.", {"String"}},
         {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrZero = {"Returns a Decimal(153, S) value if successful, otherwise `0`.", {"Decimal512(S)"}};
@@ -5401,11 +5401,11 @@ Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-t
 Like [`toDecimal512`](#toDecimal512) but returns `NULL` instead of throwing an exception on conversion errors.
 
 Supported arguments:
-- Values or string representations of type (U)Int*.
-- Values or string representations of type Float*.
+- String representations of type (U)Int*.
+- String representations of type Float*.
 
 Unsupported arguments (return `NULL`):
-- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
 - String representations of binary and hexadecimal values.
 - Values that exceed the bounds of `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
 
@@ -5417,7 +5417,7 @@ See also:
     FunctionDocumentation::Syntax syntax_toDecimal512OrNull = "toDecimal512OrNull(expr, S)";
     FunctionDocumentation::Arguments arguments_toDecimal512OrNull =
     {
-        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
+        {"expr", "A String representation of a number.", {"String"}},
         {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrNull = {"Returns a Decimal(153, S) value if successful, otherwise `NULL`.", {"Decimal512(S)", "NULL"}};

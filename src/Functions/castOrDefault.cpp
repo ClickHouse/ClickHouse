@@ -594,7 +594,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     };
     FunctionDocumentation::ReturnedValue toUInt512OrDefault_returned_value = {"Returns a value of type UInt512 if successful, otherwise returns the default value if passed, or 0 if not.", {"UInt512"}};
     FunctionDocumentation::Examples toUInt512OrDefault_examples = {
-        {"Successful conversion", "SELECT toUInt512OrDefault('-512', CAST('0', 'UInt512'))", "0"},
+        {"Successful conversion", "SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))", "512"},
         {"Failed conversion", "SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))", "0"}
     };
     FunctionDocumentation::Category toUInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
