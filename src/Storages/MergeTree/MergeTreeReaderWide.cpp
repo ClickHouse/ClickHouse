@@ -448,15 +448,16 @@ void MergeTreeReaderWide::startColumnsCacheRange(size_t from_mark, size_t end_ma
     /// quadratic in the length of the range for the whole-part ranges of in-order reads.
     const bool reentry = end_mark == range_end_mark && range_first_mark <= from_mark && from_mark < range_end_mark;
 
-    /// Lets a test invalidate the cache between two ranges of one reader.
-    if (columns_cache_range_started && !reentry)
+    /// Lets a test invalidate the cache between two ranges of one reader. The name is made a `String` only once a
+    /// fail point is enabled: a point read begins a range per granule.
+    if (columns_cache_range_started && !reentry && FailPointInjection::hasAnyFailPointBeenRegistered())
         FailPointInjection::pauseFailPoint(FailPoints::columns_cache_reader_pause_before_later_range);
     columns_cache_range_started = true;
 
     /// The rows read so far are over. The granules that were read to their end but not written
     /// yet - the range ended or rows were skipped inside a stripe - are written now.
     finishAccumulatedGranules();
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWrites();
 
     cursor_mark = from_mark;
     cursor_offset = 0;
@@ -468,7 +469,38 @@ void MergeTreeReaderWide::startColumnsCacheRange(size_t from_mark, size_t end_ma
 
     range_first_mark = from_mark;
     range_end_mark = end_mark;
-    range_first_stripe = stripes.stripeOf(from_mark);
+
+    /// A range that lies in the stripes looked up for an earlier range of this reader takes their entries from that
+    /// lookup, unless this reader has written to the cache since: point reads begin a range per granule, several in
+    /// a stripe, and a lookup costs a lock of a shard per column. The entries found then are what the cache held a
+    /// moment earlier, as for the later granules of one range; another query's writes in between are not seen, but
+    /// the rows of an entry never change.
+    const size_t first_stripe = stripes.stripeOf(from_mark);
+    const size_t end_stripe = end_mark > from_mark ? stripes.stripeOf(end_mark - 1) + 1 : first_stripe;
+    if (columns_cache_reads_possible && looked_up_stripes_valid && lookup_writes == columns_cache_writes
+        && range_first_stripe <= first_stripe && end_stripe <= looked_up_end_stripe)
+    {
+        granule_cached_columns.assign(end_mark - from_mark, 0);
+        for (size_t pos = 0; pos < cached_entries.size(); ++pos)
+        {
+            const auto & entries = cached_entries[pos];
+            for (size_t stripe = first_stripe; stripe < end_stripe && stripe - range_first_stripe < entries.size(); ++stripe)
+            {
+                const auto & entry = entries[stripe - range_first_stripe];
+                if (!entry)
+                    continue;
+                for (size_t mark = std::max(entry->first_mark, from_mark); mark < std::min(entry->end_mark, end_mark); ++mark)
+                    ++granule_cached_columns[mark - from_mark];
+            }
+        }
+        range_read_from_part_only = isRangeReadFromPartOnly();
+        return;
+    }
+
+    range_first_stripe = first_stripe;
+    looked_up_end_stripe = end_stripe;
+    looked_up_stripes_valid = columns_cache_reads_possible;
+    lookup_writes = columns_cache_writes;
 
     cached_entries.clear();
     granule_cached_columns.clear();
@@ -481,6 +513,78 @@ void MergeTreeReaderWide::startColumnsCacheRange(size_t from_mark, size_t end_ma
             num_regular_columns ? std::count(granule_cached_columns.begin(), granule_cached_columns.end(), num_regular_columns) : 0,
             granule_cached_columns.size());
     }
+    range_read_from_part_only = isRangeReadFromPartOnly();
+}
+
+bool MergeTreeReaderWide::isRangeReadFromPartOnly() const
+{
+    /// A range in one stripe of which no granule is in the cache, and whose granules would not be written to it:
+    /// the cache does not take them (see `isColumnsCacheRunDropped`) or writes are off. Its rows are read from the
+    /// part as without the cache, without going granule by granule. This is what a point read mostly is once the
+    /// cache holds a run of granules of the stripe: one granule per range, a miss that is not written.
+    if (!columns_cache_reads_possible || !num_regular_columns || range_first_mark >= range_end_mark
+        || stripes.stripeOf(range_first_mark) != stripes.stripeOf(range_end_mark - 1)
+        || granule_cached_columns.size() != range_end_mark - range_first_mark
+        || std::any_of(granule_cached_columns.begin(), granule_cached_columns.end(), [](UInt32 cached) { return cached != 0; }))
+        return false;
+
+    if (!columns_cache_writes_possible || !canWriteToColumnsCache())
+        return true;
+
+    for (size_t pos = 0; pos < column_kinds.size(); ++pos)
+    {
+        if (column_kinds[pos].regular && !isColumnsCacheRunDropped(cachedEntryFor(pos, range_first_mark), range_first_mark, range_end_mark))
+            return false;
+    }
+    return true;
+}
+
+size_t MergeTreeReaderWide::readRowsFromPartOnly(size_t max_rows_to_read, MutableColumns & res_columns, Columns & shared_columns)
+{
+    const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
+    const size_t rows_in_range = cursor_mark < range_end_mark
+        ? index_granularity.getRowsCountInRange(cursor_mark, range_end_mark) - cursor_offset : 0;
+    if (rows_in_range == 0 || max_rows_to_read == 0)
+        return 0;
+
+    /// The same calls as `readRowsWithColumnsCache` makes when no column of a granule is served.
+    const bool continue_reading_from_part_only = partial_columns_started;
+    const size_t read_rows = readSegmentFromDisk(cursor_mark, std::min(max_rows_to_read, rows_in_range), res_columns, shared_columns,
+        [&](size_t pos) -> std::optional<bool>
+        {
+            if (isColumnAbsentFromPart(pos))
+                return std::nullopt;
+            if (isColumnReadOnlyFromPart(pos))
+                return continue_reading_from_part_only;
+            if (!column_kinds[pos].regular)
+                return std::nullopt;
+            return static_cast<bool>(disk_positioned[pos]);
+        });
+    partial_columns_started = true;
+    for (size_t pos = 0; pos < column_kinds.size(); ++pos)
+    {
+        if (column_kinds[pos].regular)
+            disk_positioned[pos] = true;
+    }
+
+    /// Move the cursor over the rows read, counting a miss per regular column of every granule read to its end.
+    size_t misses = 0;
+    for (size_t left = read_rows; left > 0 && cursor_mark < range_end_mark;)
+    {
+        const size_t granule_rows = index_granularity.getMarkRows(cursor_mark);
+        const size_t rows = std::min(left, granule_rows - cursor_offset);
+        cursor_offset += rows;
+        left -= rows;
+        if (cursor_offset >= granule_rows)
+        {
+            misses += num_regular_columns;
+            ++cursor_mark;
+            cursor_offset = 0;
+        }
+    }
+    if (misses)
+        ProfileEvents::increment(ProfileEvents::ColumnsCacheMisses, misses);
+    return read_rows;
 }
 
 bool MergeTreeReaderWide::canServeFirstRangeFromCache()
@@ -565,6 +669,9 @@ bool MergeTreeReaderWide::isGranuleColumnCached(size_t pos, size_t mark) const
 
 size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, MutableColumns & res_columns, Columns & shared_columns)
 {
+    if (range_read_from_part_only)
+        return readRowsFromPartOnly(max_rows_to_read, res_columns, shared_columns);
+
     const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
     const size_t num_columns = res_columns.size();
 
@@ -600,7 +707,7 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
     if (segments.empty())
     {
         finishAccumulatedGranules();
-        flushPendingColumnsCacheWrites();
+        flushColumnsCacheWrites();
         return 0;
     }
 
@@ -798,7 +905,7 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
     if (cursor_mark >= range_end_mark)
         finishAccumulatedGranules();
 
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWrites();
     return read_rows;
 }
 
@@ -830,6 +937,13 @@ void MergeTreeReaderWide::resetAccumulation()
 {
     accumulating = false;
     accumulated_columns.clear();
+}
+
+void MergeTreeReaderWide::flushColumnsCacheWrites()
+{
+    if (!pending_entries.empty())
+        ++columns_cache_writes;
+    flushPendingColumnsCacheWrites();
 }
 
 bool MergeTreeReaderWide::writeStripeToColumnsCache(

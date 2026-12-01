@@ -313,8 +313,10 @@ private:
     /// Whether `startColumnsCacheRange` has begun a range of this reader already.
     bool columns_cache_range_started = false;
 
-    /// The contiguous mark range being read, [range_first_mark, range_end_mark), the stripe it
-    /// starts in, and the position of the next row to produce: the granule and the offset in it.
+    /// The contiguous mark range being read, [range_first_mark, range_end_mark), the first stripe
+    /// that `cached_entries` were looked up for (the stripe the range starts in, or an earlier one,
+    /// see `startColumnsCacheRange`), and the position of the next row to produce: the granule and
+    /// the offset in it.
     size_t range_first_mark = 0;
     size_t range_end_mark = 0;
     size_t range_first_stripe = 0;
@@ -333,6 +335,23 @@ private:
     /// stripe has no entry), and per granule how many regular columns of it are cached.
     std::vector<std::vector<ColumnsCache::MappedPtr>> cached_entries;
     std::vector<UInt32> granule_cached_columns;
+
+    /// The stripes [range_first_stripe, looked_up_end_stripe) that `cached_entries` were looked up for, valid if
+    /// the lookup was made; and how many writes to the cache this reader had made by then, out of
+    /// `columns_cache_writes`. A later range in those stripes takes its entries from the lookup, see
+    /// `startColumnsCacheRange`.
+    size_t looked_up_end_stripe = 0;
+    bool looked_up_stripes_valid = false;
+    size_t lookup_writes = 0;
+    size_t columns_cache_writes = 0;
+
+    /// `flushPendingColumnsCacheWrites`, counting the writes in `columns_cache_writes`.
+    void flushColumnsCacheWrites();
+
+    /// Whether the current range is read from the part as without the cache, see `isRangeReadFromPartOnly`.
+    bool range_read_from_part_only = false;
+    bool isRangeReadFromPartOnly() const;
+    size_t readRowsFromPartOnly(size_t max_rows_to_read, MutableColumns & res_columns, Columns & shared_columns);
 
     const ColumnsCache::MappedPtr & cachedEntryFor(size_t pos, size_t mark) const;
     bool isGranuleColumnCached(size_t pos, size_t mark) const;
