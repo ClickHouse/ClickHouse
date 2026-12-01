@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest, no-replicated-database
+
+# `DataLakeCatalog('url', s3_collection)` sends the keys of the collection to the endpoint of the database,
+# so `CREATE DATABASE` and a user `ATTACH DATABASE` need the access to the secrets of the collection,
+# the same as reading them. The check is before the catalog is contacted, so it does not need a catalog.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+NC_NAME="test_datalake_s3_nc_${CLICKHOUSE_DATABASE}"
+DB_NAME="${CLICKHOUSE_DATABASE}_datalake"
+USER_NAME="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
+# ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which can clone a statement
+# that works with the named collection.
+CLIENT="$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1"
+
+function cleanup()
+{
+    $CLIENT -q "DROP DATABASE IF EXISTS ${DB_NAME}"
+    $CLIENT -q "DROP USER IF EXISTS ${USER_NAME}"
+    $CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
+}
+
+cleanup
+
+$CLIENT -q "CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'key', secret_access_key = 'secret'"
+$CLIENT -q "CREATE USER ${USER_NAME}"
+$CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${USER_NAME}"
+$CLIENT -q "GRANT NAMED COLLECTION ON ${NC_NAME} TO ${USER_NAME}"
+
+DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) SETTINGS catalog_type = 'rest', warehouse = 'demo'"
+
+# Prints OK if the query of the user `$1` is denied because of the secrets of the collection.
+function check_denied()
+{
+    local error
+    error=$($CLIENT --user "${USER_NAME}" -q "$1 ${DB_NAME} ${DEFINITION}" 2>&1)
+    if [[ "$error" == *"ACCESS_DENIED"* && "$error" == *"SHOW NAMED COLLECTIONS SECRETS"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
+}
+
+echo "Only the access to the collection: CREATE DATABASE"
+check_denied "CREATE DATABASE"
+
+echo "Only the access to the collection: ATTACH DATABASE"
+check_denied "ATTACH DATABASE"
+
+# With the access to the secrets the query passes the check. The catalog is not reachable, so the database
+# is either created or the query fails for that reason, but not with `ACCESS_DENIED`.
+$CLIENT -q "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${NC_NAME} TO ${USER_NAME}"
+
+echo "The access to the collection and to its secrets"
+error=$($CLIENT --user "${USER_NAME}" -q "CREATE DATABASE ${DB_NAME} ${DEFINITION}" 2>&1)
+if [[ "$error" == *"ACCESS_DENIED"* ]]; then echo "FAIL: $error"; else echo "OK"; fi
+
+cleanup

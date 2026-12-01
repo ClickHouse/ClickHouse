@@ -505,10 +505,68 @@ def test_s3_named_collection_credentials(started_cluster):
         assert collection in show_result
         assert minio_secret_key not in show_result
 
+        # The definition of a table does not contain the collection, so it can be shown and copied.
+        show_table = node.query(f"SHOW CREATE TABLE {db_name}.`{namespace[0]}.{table_name}`")
+        assert collection not in show_table
+        assert minio_secret_key not in show_table
+
         # The database works after it is attached again.
         node.query(f"DETACH DATABASE {db_name}")
         node.query(f"ATTACH DATABASE {db_name}")
         assert node.query(f"SELECT count() FROM {db_name}.`{namespace[0]}.{table_name}`") == "3\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name}")
+        node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+
+
+def test_s3_named_collection_credentials_rotation_with_compaction(started_cluster):
+    """A table with compaction is cached, and a key of the collection that is changed after a successful read applies as well."""
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_s3_collection_cached_{uuid.uuid4().hex[:8]}"
+    namespace = (f"{test_ref}_namespace",)
+    table_name = f"{test_ref}_table"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    schema = Schema(
+        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
+        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
+    )
+    table = catalog.create_table(
+        namespace + (table_name,),
+        schema=schema,
+        properties={"write.metadata.compression-codec": "none"},
+    )
+    table.append(pa.Table.from_pandas(pd.DataFrame({"id": [1.0, 2.0, 3.0], "data": ["a", "b", "c"]})))
+
+    db_name = f"{test_ref}_db"
+    collection = f"{test_ref}_collection"
+    full_table_name = f"{db_name}.`{namespace[0]}.{table_name}`"
+
+    try:
+        node.query(
+            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/', "
+            f"access_key_id = '{minio_access_key}', secret_access_key = '{minio_secret_key}'"
+        )
+        node.query(
+            f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', {collection}) "
+            "SETTINGS catalog_type = 'rest', warehouse = 'demo', allow_experimental_iceberg_compaction = 1, "
+            "storage_endpoint = 'http://minio1:9001/warehouse-rest'",
+            settings={"allow_database_iceberg": 1},
+        )
+
+        # The first read succeeds, and the table is cached.
+        assert node.query(f"SELECT count() FROM {full_table_name}") == "3\n"
+
+        # The key is changed to a wrong one: the cached table must not keep the old key.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = 'wrong_secret_key'")
+        with pytest.raises(Exception):
+            node.query(f"SELECT count() FROM {full_table_name}")
+
+        # The key is changed back, and the table is read again.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = '{minio_secret_key}'")
+        assert node.query(f"SELECT count() FROM {full_table_name}") == "3\n"
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name}")
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")

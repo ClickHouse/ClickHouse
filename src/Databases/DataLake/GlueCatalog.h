@@ -37,6 +37,7 @@ public:
         DB::ContextPtr context_,
         const CatalogSettings & settings_,
         const DB::SecretString & table_engine_definition_,
+        const String & storage_credentials_collection_,
         bool allow_server_credentials_in_user_queries_);
 
     ~GlueCatalog() override;
@@ -130,6 +131,8 @@ private:
     std::string region;
     CatalogSettings settings;
     DB::SecretString table_engine_definition;
+    /// The S3 named collection that gives the storage credentials of the tables, or an empty string.
+    String storage_credentials_collection;
 
     [[nodiscard]] DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
     [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;

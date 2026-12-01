@@ -1,0 +1,6 @@
+Only the access to the collection: CREATE DATABASE
+OK
+Only the access to the collection: ATTACH DATABASE
+OK
+The access to the collection and to its secrets
+OK

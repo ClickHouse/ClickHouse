@@ -45,6 +45,7 @@
 
 
 #include <Databases/DataLake/Common.h>
+#include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -132,6 +133,7 @@ GlueCatalog::GlueCatalog(
     DB::ContextPtr context_,
     const CatalogSettings & settings_,
     const DB::SecretString & table_engine_definition_,
+    const String & storage_credentials_collection_,
     bool allow_server_credentials_in_user_queries_)
     : ICatalog("")
     , DB::WithContext(context_)
@@ -139,6 +141,7 @@ GlueCatalog::GlueCatalog(
     , region(settings_.region)
     , settings(settings_)
     , table_engine_definition(table_engine_definition_)
+    , storage_credentials_collection(storage_credentials_collection_)
 {
     DB::S3::CredentialsConfiguration creds_config;
     creds_config.use_environment_credentials = true;
@@ -583,7 +586,12 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
 
     if (args.size() == 1)
     {
-        if (table_metadata.hasStorageCredentials())
+        /// As for the tables of the database, the credentials of the named collection are authoritative.
+        if (!storage_credentials_collection.empty())
+        {
+            getS3CredentialsFromNamedCollection(storage_credentials_collection)->addCredentialsToEngineArgs(args);
+        }
+        else if (table_metadata.hasStorageCredentials())
         {
             table_metadata.getStorageCredentials()->addCredentialsToEngineArgs(args);
         }
