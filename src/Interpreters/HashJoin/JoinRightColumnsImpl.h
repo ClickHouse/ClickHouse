@@ -10,7 +10,11 @@
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Common/HashTable/Hash.h>
+#include <Common/HashTable/HashSet.h>
 
+#include <limits>
+#include <optional>
 #include <type_traits>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
@@ -894,6 +898,112 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
     UNREACHABLE();
 }
 
+/// The number of cells from the smallest to the largest sampled key, or 0 if more than 1 of 16 sampled rows looks up no key in
+/// the range, a key repeats, or at most 1 sampled pair in 8 steps against the others: the cells of repeated keys stay cached,
+/// and the CPU prefetches a table that the probe walks in order. It samples a pseudo-random pair of adjacent rows per stratum,
+/// so that periodic keys do not bias it and a run of equal keys or keys in order show within a pair.
+template <typename KeyGetter>
+size_t sampledKeySpan(
+    const KeyGetter & key_getter, const JoinOnKeyColumns & keys, const ScatteredBlock::Selector::Range & range, Arena & pool)
+{
+    /// 128 keys: 64 did not see a repeat among 2048 to 8192 keys spread over the range.
+    static constexpr size_t max_pairs = 64;
+    /// A row that reads no cell gains nothing from its prefetch. With 120 of 128, 0.2% of the blocks with 85% of the keys in range
+    /// prefetch, 81% with 95%.
+    static constexpr size_t min_in_range_per_16 = 15;
+    /// The second key of a pair in order is smaller only across a wrap-around or a group boundary, of random keys every second time.
+    static constexpr size_t max_pairs_per_pair_against = 8;
+    const size_t rows = ScatteredBlock::Selector::size(range);
+    const size_t pairs = std::min(rows / 2, max_pairs);
+    if (pairs == 0)
+        return 0;
+    size_t in_range = 0;
+    size_t ascending = 0;
+    size_t descending = 0;
+    bool repeated = false;
+    UInt64 min_key = std::numeric_limits<UInt64>::max();
+    UInt64 max_key = 0;
+    HashSetWithStackMemory<UInt64, HashCRC32<UInt64>, 8> sampled_keys;
+    const auto sample = [&](size_t row) -> std::optional<UInt64>
+    {
+        if ((keys.null_map && (*keys.null_map)[row]) || keys.join_mask_column.isRowFiltered(row))
+            return {};
+        const auto [key, key_in_range] = key_getter.getKeyHolderInRange(row, pool);
+        if (!key_in_range)
+            return {};
+        repeated |= !sampled_keys.insert(key).second;
+        min_key = std::min<UInt64>(min_key, key);
+        max_key = std::max<UInt64>(max_key, key);
+        ++in_range;
+        return key;
+    };
+    for (size_t pair = 0; pair < pairs; ++pair)
+    {
+        const size_t begin = pair * rows / pairs;
+        const size_t end = (pair + 1) * rows / pairs;
+        const size_t row = range.first + begin + intHash64(pair) % (end - begin - 1);
+        const auto first = sample(row);
+        const auto second = sample(row + 1);
+        if (repeated)
+            return 0;
+        if (first && second)
+        {
+            ascending += *second > *first;
+            descending += *second < *first;
+        }
+    }
+    if (16 * in_range < min_in_range_per_16 * 2 * pairs
+        || max_pairs_per_pair_against * std::min(ascending, descending) <= ascending + descending)
+        return 0;
+    return max_key - min_key + 1;
+}
+
+/// Once per block: whether a hash table holding every value of the range, and one holding every value from the smallest to the
+/// largest sampled key, would prefetch (they have at least 2 cells per key), and nearly all rows look up a key in the range, in no
+/// order and with no key repeated.
+template <HashJoin::Type TYPE, typename Maps>
+NO_INLINE bool rangeProbePrefetches(
+    const HashJoinTable & table, const JoinOnKeyColumns & keys, const ScatteredBlock::Selector::Range & range, bool enable_prefetch)
+{
+    using Map = const JoinMapOf<TYPE, Maps>;
+    using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+    static constexpr size_t cell_size = sizeof(typename std::remove_const_t<Map>::cell_type);
+
+    if (!enable_prefetch || 2 * table.keyRange().size * cell_size <= getMinBytesForPrefetchInJoin())
+        return false;
+    Arena pool;
+    const KeyGetter key_getter
+        = createJoinKeyGetter<KeyGetter, /*is_asof_join=*/false>(keys.key_columns, table.keySizes(), table.keyRange());
+    return 2 * sampledKeySpan(key_getter, keys, range, pool) * cell_size > getMinBytesForPrefetchInJoin();
+}
+
+/// The pass that prefetches the range table, if `rangeProbePrefetches` says so for the block, or null. It checks for NULL keys
+/// and the ON-section mask, so one copy serves both values of `fast_path`.
+template <typename Handling>
+AddMatchesFn selectRangePrefetchingPass(
+    HashJoin::Type key_type,
+    const HashJoinTable & table,
+    const JoinOnKeyColumns & keys,
+    const ScatteredBlock::Selector::Range & range,
+    bool enable_prefetch)
+{
+    using Maps = typename Handling::Maps;
+    switch (key_type)
+    {
+#define M(TYPE) \
+    case HashJoin::Type::TYPE: \
+        if constexpr (RangePrefetchingLookup::supports<HashJoin::Type::TYPE, Maps>) \
+        { \
+            if (rangeProbePrefetches<HashJoin::Type::TYPE, Maps>(table, keys, range, enable_prefetch)) \
+                return &findKeysAndAddMatches<HashJoin::Type::TYPE, /*fast_path=*/false, Handling, RangePrefetchingLookup>; \
+        } \
+        return nullptr;
+        APPLY_FOR_JOIN_VARIANTS(M)
+#undef M
+    }
+    UNREACHABLE();
+}
+
 /// With several disjuncts, the most rows of a batch of `runProbe`.
 constexpr size_t max_disjunct_batch_rows = 8192;
 
@@ -901,7 +1011,16 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
 /// build filled the tables.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
+Functions selectFunctions(
+    HashJoin::Type key_type,
+    size_t num_disjuncts,
+    bool has_additional_filter,
+    bool fast_path,
+    bool need_filter,
+    Tables tables,
+    const LeftBlockState & left_block_state,
+    const ScatteredBlock::Selector & selector,
+    bool enable_prefetch)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
@@ -959,6 +1078,13 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
+    if (selector.isContinuousRange())
+    {
+        functions.add_matches = selectRangePrefetchingPass<typename Rules::Handling>(
+            key_type, *tables[0], left_block_state.disjuncts[0].columns, selector.getRange(), enable_prefetch);
+        if (functions.add_matches)
+            return functions;
+    }
     functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type)
                                        : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type);
     return functions;
@@ -980,7 +1106,11 @@ size_t probeBlock(
         tables.size(),
         added_columns.additional_filter_expression != nullptr,
         canUseFastPath(left_block_state),
-        added_columns.need_filter);
+        added_columns.need_filter,
+        tables,
+        left_block_state,
+        selector,
+        added_columns.enable_prefetch);
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }
 }

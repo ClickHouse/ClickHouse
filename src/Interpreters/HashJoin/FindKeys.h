@@ -10,12 +10,35 @@
 namespace DB::JoinProbe
 {
 
-/// Looks the keys up in row order, with the adaptive software prefetch of the probe.
-struct PrefetchingLookup
+/// A range table with mapped values. An `ASOF` table is never a range table, a `range8` table of at most 256 cells always fits
+/// in the cache, and a range set has 1-byte cells, so it is at most 256 KiB.
+template <HashJoin::Type TYPE, typename Maps>
+constexpr bool range_prefetch_supported = !std::is_same_v<Maps, HashJoin::MapsAsof> && TYPE != HashJoin::Type::range8_key32
+    && TYPE != HashJoin::Type::range8_key64
+    && ColumnsHashing::IsHashMethodInRange<typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type>::value
+    && !std::is_void_v<typename JoinMappedType<const JoinMapOf<TYPE, Maps>>::Type>;
+
+/// A range lookup rejects a key outside the range without reading the table. Such a key prefetches cell 0, which stays cached.
+template <typename KeyGetter, typename Map>
+ALWAYS_INLINE void prefetchJoinKey(const Map & map, KeyGetter & key_getter, size_t row, Arena & pool)
+{
+    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
+    {
+        const auto [key, in_range] = key_getter.getKeyHolderInRange(row, pool);
+        map.prefetchCell(in_range ? key : 0);
+    }
+    else
+        map.prefetch(key_getter.getKeyHolder(row, pool));
+}
+
+/// Looks the keys up in row order, with the adaptive software prefetch of the probe. With `prefetch_range`, it prefetches the
+/// cells of a range table, see `rangeProbePrefetches`.
+template <bool prefetch_range>
+struct PrefetchingLookupImpl
 {
     static constexpr bool retires_rows_in_order = true;
-    template <HashJoin::Type, typename>
-    static constexpr bool supports = true;
+    template <HashJoin::Type TYPE, typename Maps>
+    static constexpr bool supports = !prefetch_range || range_prefetch_supported<TYPE, Maps>;
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
     ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
@@ -50,10 +73,12 @@ struct PrefetchingLookup
 
         Arena pool;
 
-        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+        constexpr bool can_prefetch = prefetch_range || join_prefetch_supported<KeyGetter, Map>;
 
         bool use_prefetch = false;
-        if constexpr (can_prefetch)
+        if constexpr (prefetch_range)
+            use_prefetch = true;
+        else if constexpr (can_prefetch)
             use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
 
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
@@ -85,7 +110,7 @@ struct PrefetchingLookup
                     const size_t row = row_of(k);
                     if (prepared && !fast_path && skip_data[row])
                         return;
-                    map.prefetch(key_getter.getKeyHolder(row, pool));
+                    prefetchJoinKey(map, key_getter, row, pool);
                 }
             });
 
@@ -112,6 +137,9 @@ struct PrefetchingLookup
         return size;
     }
 };
+
+using PrefetchingLookup = PrefetchingLookupImpl</*prefetch_range=*/false>;
+using RangePrefetchingLookup = PrefetchingLookupImpl</*prefetch_range=*/true>;
 
 template <typename Maps, typename FindResult>
 ALWAYS_INLINE MatchWord matchWordOf(const FindResult & result)
