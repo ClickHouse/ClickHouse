@@ -1395,7 +1395,8 @@ namespace
 /// the `mutate` retry loop so validation is bound to the exact metadata version
 /// that will be written, closing the TOCTOU gap where a concurrent writer commits
 /// incompatible files after a pre-check. See issue #102508 and the PR #105893 review.
-/// A data file with a legacy truncate partition value is refused too: a delete file would not be paired with it.
+/// Without deletion vectors, a data file with a legacy truncate partition value is refused too: a position delete file
+/// gets a recomputed partition value and would not be paired with it, while a deletion vector copies the stored one.
 void validateSnapshotForMutation(
     Poco::JSON::Object::Ptr metadata,
     ObjectStoragePtr object_storage,
@@ -1445,6 +1446,9 @@ void validateSnapshotForMutation(
                     "but data file `{}` has format `{}`",
                     file_entry->parsed_entry->file_path_key.serialize(),
                     file_format);
+
+            if (allow_deletion_vectors)
+                continue;
 
             const auto & partition_value = file_entry->normalized_partition_key_value;
             for (const auto & partition_field : *file_entry->common_partition_specification)

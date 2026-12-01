@@ -65,7 +65,7 @@ SELECT ProfileEvents['IcebergPartitionPrunedManifestFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_list_probe';
 
--- Mutations are refused on a table holding such a value. The predicates match no row, so even
+-- Mutations are refused on a format-version 2 table holding such a value. The predicates match no row, so even
 -- without the refusal nothing would be written and the shared fixture stays untouched.
 SET allow_insert_into_iceberg = 1;
 ALTER TABLE t_legacy DELETE WHERE s = '05366 no such row'; -- { serverError NOT_IMPLEMENTED }
@@ -73,6 +73,32 @@ ALTER TABLE t_legacy UPDATE s = 'x' WHERE s = '05366 no such row'; -- { serverEr
 SELECT count() FROM t_legacy SETTINGS use_iceberg_partition_pruning = 0;
 
 DROP TABLE t_legacy;
+
+-- The same writer with iceberg_format_version = 3, rows -1 and -2, both in partition {-6}. Mutations of a
+-- format-version 3 table write deletion vectors, which keep the stored partition value of their data file, so
+-- they are allowed. They run on a copy of the fixture.
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_v3/' || currentDatabase() || '/data/data-48d36111-df0e-4314-a3ea-65e76470bdf8.parquet', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/data/data-48d36111-df0e-4314-a3ea-65e76470bdf8.parquet', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_v3/' || currentDatabase() || '/metadata/333b23fc-9805-4e24-891d-afdfd1e6dae8.avro', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/metadata/333b23fc-9805-4e24-891d-afdfd1e6dae8.avro', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_v3/' || currentDatabase() || '/metadata/snap-878245368363776918-3-7fddebb2-0846-4231-aa33-ae08d0604cd1.avro', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/metadata/snap-878245368363776918-3-7fddebb2-0846-4231-aa33-ae08d0604cd1.avro', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_v3/' || currentDatabase() || '/metadata/v1.metadata.json', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/metadata/v1.metadata.json', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_v3/' || currentDatabase() || '/metadata/v2.metadata.json', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_v3/metadata/v2.metadata.json', format = 'RawBLOB');
+
+DROP TABLE IF EXISTS t_v3;
+CREATE TABLE t_v3 ENGINE = IcebergS3(s3_conn, filename = '05366_v3/' || currentDatabase());
+ALTER TABLE t_v3 DELETE WHERE k = -1;
+ALTER TABLE t_v3 UPDATE v = 'x' WHERE k = -2;
+SELECT k, v FROM t_v3 ORDER BY k SETTINGS use_iceberg_partition_pruning = 0;
+SELECT 'v3 k = -2',
+    (SELECT count() FROM t_v3 WHERE k = -2 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
+    (SELECT count() FROM t_v3 WHERE k = -2 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
+    (SELECT count() FROM t_v3 WHERE k = -2 SETTINGS use_iceberg_partition_pruning = 0);
+SELECT content, partition FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_v3' ORDER BY content, partition;
+DROP TABLE t_v3;
 
 -- The same writer, then the two manifests were merged into one by OPTIMIZE TABLE ... MANIFEST with
 -- iceberg_insert_single_manifest_for_all_partitions = 1: partitions {-9223372036854775806} (i64 = -9223372036854775806)

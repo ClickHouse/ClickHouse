@@ -18,6 +18,11 @@ i32 = 23	1	1	1
 1
 5
 5
+-2	x
+v3 k = -2	1	1	1
+DATA	{-10}
+DATA	{-6}
+POSITION_DELETE	{-6}
 compacted i64 = -9223372036854775806	1	1	1
 compacted icebergTruncate(10, i64) = 9223372036854775806	1	1	1
 {-10}
