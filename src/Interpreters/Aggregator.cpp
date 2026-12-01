@@ -897,14 +897,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.bucket_top_k)
     {
         const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (params.bucket_top_k_extremum)
+        if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
         {
-            /// A `max` ordered descending or a `min` ordered ascending of an integer-like argument (see
-            /// `tryPushBucketTopKIntoAggregation`), ranked by the order-preserving key of its result.
             bucket_top_k_rank = BucketTopKRank::Extremum;
-            const WhichDataType which(rank_function.getResultType());
-            bucket_top_k_extremum_signed = which.isNativeInt() || which.isDate32();
-            bucket_top_k_extremum_inverted = rank_function.getName() == "min";
+            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
         }
         else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
@@ -1043,8 +1040,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
         /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
         /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
-        /// row. The count bins and the count-first units add the rows that each record carries.
-        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        /// row. The count bins and the count-first units add the rows that each record carries. An `Extremum`
+        /// rank is the value of the record's best row instead.
+        chassert(
+            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
+            || bucket_top_k_rank == BucketTopKRank::Extremum);
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,
@@ -3364,7 +3364,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, ColumnUInt64::create().get(), arena), TableKey{}, null_key_place);
+            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -3679,7 +3679,7 @@ UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scra
         if (!scratch.empty())
             scratch.popBack(scratch.size());
         aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
-        return extremumRankKeyAt(scratch, 0);
+        return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
     }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
@@ -3700,8 +3700,9 @@ std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedP
     if (bucket_top_k_rank == BucketTopKRank::Extremum)
     {
         keys.resize(column.size());
-        for (size_t i = 0; i < keys.size(); ++i)
-            keys[i] = extremumRankKeyAt(column, i);
+        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
+        for (auto & key : keys)
+            key = extremumRankKey(static_cast<Int64>(key));
         return {keys.data(), keys.size()};
     }
     return assert_cast<const ColumnUInt64 &>(column).getData();
@@ -3724,7 +3725,7 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// The top-K threshold merge produces the bucket's k best groups directly, merging only the
     /// groups that can rank among them, and counts only those for the group limit. It is not used when:
     /// - dataflow statistics are collected (`updater`): they must describe the merge of every group;
-    /// - the only aggregate is the rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
+    /// - the only aggregate is the count rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
     /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
     ///   the cell instead of a state, and the merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.

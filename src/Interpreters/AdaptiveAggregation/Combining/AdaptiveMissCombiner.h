@@ -313,7 +313,7 @@ private:
             misses.addReplaced({.key_bytes = tail.key_bytes, .record_bytes = tail.record_bytes});
             /// The rows of the rolled-back record leave the count bins with it, and the descriptor that
             /// replaces it brings them back with its multiplicity when its batch is accounted.
-            if (adaptive.count_bins.isAllocated())
+            if (adaptive.count_bins.holdsRowCounts())
                 adaptive.count_bins.remove(hash, multiplicity);
             addDescriptor(partition, row, hash, key, multiplicity + rows);
             pending = true;
@@ -340,7 +340,7 @@ private:
         }
         /// The rows of a descriptor reach the count bins with its multiplicity when its batch is accounted,
         /// and the rows that grow a written record reach them here.
-        if (adaptive.count_bins.isAllocated())
+        if (adaptive.count_bins.holdsRowCounts())
             adaptive.count_bins.add(hash, rows);
         return true;
     }

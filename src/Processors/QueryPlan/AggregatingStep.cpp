@@ -1069,8 +1069,11 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
     }
     settings.out << prefix << "Skip merging: " << skip_merging << '\n';
 
+    /// The key of a `min` rank is inverted, so its top-K is descending by the key and ascending by the `min`.
+    const bool bucket_top_k_sort_ascending
+        = params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min;
     if (params.bucket_top_k)
-        settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (params.bucket_top_k_ascending ? " ascending" : " descending")
+        settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (bucket_top_k_sort_ascending ? " ascending" : " descending")
                      << '\n';
 
     if (params.result_bucket_top_k)
@@ -1096,7 +1099,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
     {
         auto bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
         bucket_top_k_map->add("Limit", params.bucket_top_k);
-        bucket_top_k_map->add("Ascending", params.bucket_top_k_ascending);
+        bucket_top_k_map->add(
+            "Ascending", params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min);
         map.add("Bucket Top-K", std::move(bucket_top_k_map));
     }
     if (params.result_bucket_top_k)

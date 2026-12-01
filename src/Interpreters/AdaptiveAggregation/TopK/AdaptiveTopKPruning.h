@@ -56,6 +56,9 @@ public:
     /// `Aggregator::Params::bucket_top_k_extremum`).
     [[nodiscard]] bool isExtremum() const { return extremes != nullptr; }
 
+    /// Whether the bins hold row counts.
+    [[nodiscard]] bool holdsRowCounts() const { return bins != nullptr; }
+
     /// Allocates the zeroed bins: row counts, or the largest rank keys for an extremum rank.
     void allocate(bool extremum = false)
     {

@@ -1,9 +1,7 @@
 #include <algorithm>
 #include <optional>
 
-#include <Columns/ColumnsNumber.h>
 #include <Common/FailPoint.h>
-#include <Common/typeid_cast.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -11,6 +9,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/HashTablesStatistics.h>
 
@@ -87,64 +86,17 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
         > state_bytes * frozen.staged_records * state_cost_multiplier;
 }
 
-namespace
-{
-
-template <typename T>
-void addExtremumKeysOfVector(
-    const PaddedPODArray<T> & values, const UInt32 * rows, const UInt64 * hashes, size_t total, bool inverted, AdaptiveTopKCountBins & bins)
-{
-    /// The key of `Aggregator::extremumRankKey`, specialized for the type: a signed value flips its sign bit after the sign
-    /// extension, and the key of a `min` is inverted.
-    const UInt64 invert_mask = inverted ? ~UInt64{0} : 0;
-    for (size_t i = 0; i < total; ++i)
-    {
-        UInt64 key;
-        if constexpr (is_signed_v<T>)
-            key = static_cast<UInt64>(static_cast<Int64>(values[rows[i]])) ^ (1ULL << 63);
-        else
-            key = static_cast<UInt64>(values[rows[i]]);
-        bins.addExtreme(hashes[i], key ^ invert_mask);
-    }
-}
-
-}
-
 void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
 {
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
     const UInt64 * hashes = misses.getHashes().data();
-    const UInt32 * rows = misses.getSourceRows().data();
     const IColumn & column = *columns[aggregates_positions[params.bucket_top_k_rank_index][0]];
-    const bool inverted = bucket_top_k_extremum_inverted;
-    auto & bins = adaptive.count_bins;
-
-    bool done = false;
-    const auto try_vector = [&]<typename T>(std::type_identity<T>)
-    {
-        if (done)
-            return;
-        if (const auto * vector = typeid_cast<const ColumnVector<T> *>(&column))
-        {
-            addExtremumKeysOfVector(vector->getData(), rows, hashes, total, inverted, bins);
-            done = true;
-        }
-    };
-    try_vector(std::type_identity<UInt8>{});
-    try_vector(std::type_identity<UInt16>{});
-    try_vector(std::type_identity<UInt32>{});
-    try_vector(std::type_identity<UInt64>{});
-    try_vector(std::type_identity<Int8>{});
-    try_vector(std::type_identity<Int16>{});
-    try_vector(std::type_identity<Int32>{});
-    try_vector(std::type_identity<Int64>{});
-    if (done)
-        return;
-
-    /// Any other representation of the argument, such as a constant or a sparse column, reads each value on its own.
+    auto & images = adaptive.extremum_images;
+    images.resize(total);
+    fillOrderedImages(bucket_top_k_extremum_type, column, misses.getSourceRows().data(), total, images.data());
     for (size_t i = 0; i < total; ++i)
-        bins.addExtreme(hashes[i], extremumRankKeyAt(column, rows[i]));
+        adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
 }
 
 void Aggregator::accountStagedBatch(
@@ -168,7 +120,7 @@ void Aggregator::accountStagedBatch(
     /// key of the record's argument instead.
     if (adaptive.count_bins.isExtremum())
         addExtremumRanksToBins(columns, adaptive);
-    else if (adaptive.count_bins.isAllocated())
+    else if (adaptive.count_bins.holdsRowCounts())
     {
         const bool has_multiplicities = misses.hasMultiplicities();
         const auto & multiplicities = misses.getMultiplicities();

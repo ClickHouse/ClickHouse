@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -55,7 +56,8 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// or more pass-through expressions over a final aggregation, and the sort column is one of
     /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`. `HAVING`,
+    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, or of a `max`
+    /// descending or `min` ascending of an integer-like argument. `HAVING`,
     /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
     /// own steps and break the adjacency.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
@@ -179,22 +181,23 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             && WhichDataType(function.getResultType()).isUInt64();
         if (!lone_count && !distinct_count)
         {
-            /// A `max` ordered descending or a `min` ordered ascending of one integer-like argument that holds no NULL is
-            /// ranked by the order-preserving key of its result (see `Aggregator::Params::bucket_top_k_extremum`), which the
-            /// adaptive aggregation bounds by the largest key of the rows of a bin. The `max` of a group is the largest value
-            /// of its rows, so the key of a row bounds the rank of its group from above. Floating point is excluded, because
-            /// the order of NaN depends on the direction, and so are the types whose order is not that of their integer.
+            /// A `max` ordered descending or a `min` ordered ascending of one argument that holds no NULL, of a type stored
+            /// as an integer of up to 64 bits, is ranked by the order-preserving key of its value (see
+            /// `Aggregator::Params::bucket_top_k_extremum`). The `max` of a group is the largest value of its rows, so the
+            /// key of a row bounds the rank of its group from above. Floating point is excluded: the order of NaN depends
+            /// on the direction.
             if ((name == "max" && !ascending) || (name == "min" && ascending))
             {
                 const auto & arguments = function.getArgumentTypes();
-                const WhichDataType which(function.getResultType());
-                const bool integer_like = which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32()
-                    || which.isDateTime();
                 if (aggregate.parameters.empty() && arguments.size() == 1 && !canContainNull(*arguments.front())
-                    && !function.getNestedFunction() && integer_like && !description.front().collator
-                    && !settings.make_distributed_plan)
+                    && !function.getNestedFunction() && isRowSelectionOrderingType(function.getResultType()->getTypeId())
+                    && !description.front().collator && !settings.make_distributed_plan)
                 {
-                    aggregating->enableBucketTopK(n, /*ascending=*/false, i, /*extremum=*/true);
+                    aggregating->enableBucketTopK(
+                        n,
+                        /*ascending=*/false,
+                        i,
+                        name == "max" ? Aggregator::Params::BucketTopKExtremum::Max : Aggregator::Params::BucketTopKExtremum::Min);
                     return 0;
                 }
             }

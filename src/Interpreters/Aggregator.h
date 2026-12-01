@@ -188,11 +188,17 @@ public:
         size_t bucket_top_k = 0;
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
-        /// The rank of `bucket_top_k` is a `max` of an integer-like argument ordered descending, or a `min` ordered
-        /// ascending, read as an order-preserving `UInt64` key of its result, inverted for `min` so that the top-K is
+        /// The rank of `bucket_top_k` is a `max` ordered descending or a `min` ordered ascending of an integer-like
+        /// argument, read as an order-preserving `UInt64` key of its value, inverted for `min` so that the top-K is
         /// descending either way (`bucket_top_k_ascending` is false). The adaptive aggregation bounds it by the largest
-        /// key of the rows of each bin instead of their count (see `AdaptiveTopKPruning`).
-        bool bucket_top_k_extremum = false;
+        /// key of each bin (see `AdaptiveTopKPruning`).
+        enum class BucketTopKExtremum : UInt8
+        {
+            None,
+            Max,
+            Min,
+        };
+        BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -936,23 +942,16 @@ private:
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
 
-    /// How the `Extremum` rank maps a value to its key: a signed value flips its sign bit, and the key of a `min` is
-    /// inverted, so that the keys order like the values in the direction of the top-K. Set when the rank is `Extremum`.
-    bool bucket_top_k_extremum_signed = false;
+    /// The type of the `Extremum` rank's value, and whether its key is inverted, for a `min`. Set when the rank is
+    /// `Extremum`.
+    TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
 
-    /// The `Extremum` key of `value`, read as `getUInt` or `getInt` of the column by `bucket_top_k_extremum_signed`.
-    ALWAYS_INLINE UInt64 extremumRankKey(UInt64 value) const
+    /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
+    ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
     {
-        const UInt64 key = bucket_top_k_extremum_signed ? value ^ (1ULL << 63) : value;
+        const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
-    }
-
-    /// The `Extremum` key of the value at `row` of `column`.
-    ALWAYS_INLINE UInt64 extremumRankKeyAt(const IColumn & column, size_t row) const
-    {
-        return extremumRankKey(
-            bucket_top_k_extremum_signed ? static_cast<UInt64>(column.getInt(row)) : column.getUInt(row));
     }
 
     /// A column for `finalizeBucketTopKRank`: `UInt64` for a count rank, the result type for an `Extremum` rank.
