@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T11:17:33.748Z",
+          "updatedAt": "2026-12-01T11:19:52.318Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T11:17:33.952Z",
+          "updatedAt": "2026-12-01T11:19:52.518Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T11:17:34.148Z",
+          "updatedAt": "2026-12-01T11:19:52.710Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T11:17:34.050Z",
+          "updatedAt": "2026-12-01T11:19:52.613Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T11:17:33.639Z",
+          "updatedAt": "2026-12-01T11:19:52.221Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T11:17:33.851Z",
+          "updatedAt": "2026-12-01T11:19:52.420Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T11:17:33.425Z",
+          "updatedAt": "2026-12-01T11:19:52.029Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T11:17:33.530Z",
+          "updatedAt": "2026-12-01T11:19:52.127Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -10682,47 +10682,47 @@
     },
     {
       "fileId": "06ea41dae05e5c405efc810a021e46fd33934b6de46e305c78e1276be3268772",
-      "versionId": "d6df225ac6e05e19c64a561856543b8fffc1d0d21e1594ff7a85cbf371d8db19",
+      "versionId": "5a7a78cefcd5f8ec221f1b4fa4d26538562fc2abe065eb0fd0eda528ae8b31f7",
       "translations": {
-        "es": {
-          "updatedAt": "2026-09-24T10:24:03.660Z",
-          "fileName": "es/get-started/quickstarts/home.mdx",
-          "postProcessHash": "8fb463f759d4033e2b3c866ea97e8269704a305879e207f596cfa7b57154db8b"
-        },
-        "ja": {
-          "updatedAt": "2026-09-24T10:24:03.660Z",
-          "fileName": "ja/get-started/quickstarts/home.mdx",
-          "postProcessHash": "b9ea8ed8a98f541d31970a93882bc7d0a5a2808d752c2ce30ffe56f454642c4e"
-        },
-        "ko": {
-          "updatedAt": "2026-09-24T10:24:03.661Z",
-          "fileName": "ko/get-started/quickstarts/home.mdx",
-          "postProcessHash": "924d0f2503390af04e6d6b6914ed95d9057f0b95251e551a390df240c2c4b31a"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-09-24T10:24:03.661Z",
-          "fileName": "pt-BR/get-started/quickstarts/home.mdx",
-          "postProcessHash": "b2213465a008331a081f3f4c9e3fd03612b35febfb91e6d1a22f94fec8289652"
-        },
-        "ru": {
-          "updatedAt": "2026-09-24T10:24:03.662Z",
-          "fileName": "ru/get-started/quickstarts/home.mdx",
-          "postProcessHash": "d7fea1c51f34f959a4ab21dcdb1adb0b41b52cedf0006e22b8bb02457a644ec2"
+        "ar": {
+          "updatedAt": "2026-12-01T11:19:57.805Z",
+          "fileName": "ar/get-started/quickstarts/home.mdx",
+          "postProcessHash": "9511840b136f56cea8621ae771774ae036ad248572c0251f8b0d0ac465f4f001"
         },
         "zh": {
-          "updatedAt": "2026-09-24T10:24:03.662Z",
+          "updatedAt": "2026-12-01T11:19:57.806Z",
           "fileName": "zh/get-started/quickstarts/home.mdx",
-          "postProcessHash": "b00add99d5bf120e1c6437bdf95862ba4837bb77c66ae111e1b823a1dc5a278e"
+          "postProcessHash": "81925b44a6ce31ab38c598fc4abc4509d280cef2e6ee062075fe4ac59b6adc7a"
         },
-        "ar": {
-          "updatedAt": "2026-09-24T10:24:03.662Z",
-          "fileName": "ar/get-started/quickstarts/home.mdx",
-          "postProcessHash": "7c36ed1291445454d2db2f265d8b349b484220e36318f184a419765818f6e1bf"
+        "ko": {
+          "updatedAt": "2026-12-01T11:19:57.806Z",
+          "fileName": "ko/get-started/quickstarts/home.mdx",
+          "postProcessHash": "59af243af4187de51e80b0fbb2fd966d93c9fa57dd9c9ce1e32abeb6bc3f74e9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T11:19:57.807Z",
+          "fileName": "ru/get-started/quickstarts/home.mdx",
+          "postProcessHash": "10cbf24ad81c93f194fd4d9a1963752c02efcd49bbc4889d5394694e91649e5d"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T11:19:57.808Z",
+          "fileName": "es/get-started/quickstarts/home.mdx",
+          "postProcessHash": "2191f459b4f8979ae0e8c1da957858a5eedba6d585d5101ef54bfafe4b8d43b6"
         },
         "fr": {
-          "updatedAt": "2026-09-24T10:24:03.663Z",
+          "updatedAt": "2026-12-01T11:19:57.808Z",
           "fileName": "fr/get-started/quickstarts/home.mdx",
-          "postProcessHash": "e08c432999c22c2f49fa257b23563fac56d4c28295ae48906738a19d5d22eacd"
+          "postProcessHash": "e304b2f8b0eef684f519958774ceaa683045b0862137ee04e7247b1522744d7e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T11:19:57.808Z",
+          "fileName": "pt-BR/get-started/quickstarts/home.mdx",
+          "postProcessHash": "e2934693de796029ae9f334514f3235f3938c4929f846aed98e96999c5e8378f"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T11:19:57.809Z",
+          "fileName": "ja/get-started/quickstarts/home.mdx",
+          "postProcessHash": "d168e82ba0af8935f87ee59e0aae08b739592df48cac7cb859f31dad9b18e28d"
         }
       },
       "fileName": "get-started/quickstarts/home.mdx"
@@ -27496,51 +27496,50 @@
     },
     {
       "fileId": "ba4758ac04b5f8ada127e435c2ef585e873c88ba8f29001bb013618176d511ff",
-      "versionId": "bdaaeedb861c94049ffb8735d681243ab819457648f73fb64d1a85f5e1970bbf",
+      "versionId": "427e7462966f85986b939623b1c4a22239170c918fd71468f545b21dea65dc44",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.270Z",
-          "fileName": "es/resources/support-center/home.mdx",
-          "postProcessHash": "d10b0a25dedc6ad47e8e3bc18871c175248db2f5e9a40492383f84039e6bcac5"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.270Z",
-          "fileName": "ja/resources/support-center/home.mdx",
-          "postProcessHash": "7e15c9b78b4b0c2f7bdff574cfd2b2101e3a734cf072c139cfec021c66c58762"
+        "zh": {
+          "updatedAt": "2026-12-01T11:19:57.802Z",
+          "fileName": "zh/resources/support-center/home.mdx",
+          "postProcessHash": "330cd4e22822cd9cb2e0988363cbf4168e7c29618c53fca97710a93e0ebdc2bd"
         },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
+          "updatedAt": "2026-12-01T11:19:57.803Z",
           "fileName": "ko/resources/support-center/home.mdx",
-          "postProcessHash": "cff1a9cc8b1dd4e96bab8d939f65a4b8f9a81f6fa29985e4977c8a86a0c4cc8b"
+          "postProcessHash": "e3f982881961b833a34856e0c5f9d8ede88e03099594e29e3001e70b2b9595b8"
         },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
-          "fileName": "pt-BR/resources/support-center/home.mdx",
-          "postProcessHash": "aa6ea2e468831bf0aacfdc149e7396a8bac93e6e6438bc56cd47eddde3e00b4f"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
-          "fileName": "ru/resources/support-center/home.mdx",
-          "postProcessHash": "6cfe23b5742c248201a63f8e9c5e0e9b55eb05de40b2275ea18ce02849d558df"
-        },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
-          "fileName": "zh/resources/support-center/home.mdx",
-          "postProcessHash": "e04fb902c87d4a6c27631067d7220191c70bd47ba3110e74c4eab70980cc1071"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
-          "fileName": "ar/resources/support-center/home.mdx",
-          "postProcessHash": "4181ebf1131c4b4ff15f67420c2a10cb7128239ce4b176e115e6cca1db06a116"
+        "es": {
+          "updatedAt": "2026-12-01T11:19:57.803Z",
+          "fileName": "es/resources/support-center/home.mdx",
+          "postProcessHash": "72d85929cb5eaa8ad644004cf8f092bbc99c85909d5d0914e3de4bc22736df03"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.271Z",
+          "updatedAt": "2026-12-01T11:19:57.804Z",
           "fileName": "fr/resources/support-center/home.mdx",
-          "postProcessHash": "48045ed7e142c71de16c2c38ccf8c803c54a886183ec127e4eb6d9b25064ec6d"
+          "postProcessHash": "126ff38515fb9df5fa364e5d8461a04ab864839285a8fe80d08eaa45d13b37fc"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T11:19:57.804Z",
+          "fileName": "pt-BR/resources/support-center/home.mdx",
+          "postProcessHash": "9fcbb45b464553dc9c213c1729e8d680183561f69e9d5a9af2ecb04ab3329821"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T11:19:57.805Z",
+          "fileName": "ar/resources/support-center/home.mdx",
+          "postProcessHash": "abc4e64d8f59cd73a15b6e08d89ca941a05fd2ef9b7bd6349770921550a911f2"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T11:19:57.806Z",
+          "fileName": "ja/resources/support-center/home.mdx",
+          "postProcessHash": "e48a4bcecf3647d62872c5b72b036bc2bd6f055f28f9ca8cacc7b28c34860afb"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T11:19:57.807Z",
+          "fileName": "ru/resources/support-center/home.mdx",
+          "postProcessHash": "a910e0fa009fef989d74948007a9920c00260777cfd9af2cb669fd570a43b615"
         }
       },
-      "fileName": "resources/support-center/home.mdx",
-      "staged": false
+      "fileName": "resources/support-center/home.mdx"
     },
     {
       "fileId": "473dddabbf42e2d36d1e3d2eb38f12614c112b26872113e5068e482fc3810444",
