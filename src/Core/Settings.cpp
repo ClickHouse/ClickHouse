@@ -10208,10 +10208,11 @@ Set to 1 to accept any amount of duplicated reading, which restores the behaviou
 )", 0, \
         {"26.10", 1.0, 0.5, "Automatic parallel replicas now declines a query that would repeat more than half of its reading on every replica. Previously there was no limit, which is what 1 still asks for."}) \
     DECLARE(UInt64, automatic_parallel_replicas_max_counted_ranges, 1'000'000, R"(
-The maximum number of ranges of compressed blocks automatic parallel replicas keep to measure the bytes a query reads
-while collecting its statistics, 24 bytes each. When it is reached, the bytes of the ranges kept are counted, the ranges
-are freed, and the counting goes on from nothing, so a block read both before and after is counted twice. 0 means no
-limit.
+The number of ranges of compressed blocks, 24 bytes each, that automatic parallel replicas keep to measure the bytes a
+query reads while collecting its statistics, counted by the storage reserved for them. It is checked after each batch
+of ranges a reader adds, so what is kept can exceed it by a batch of each reader. When it is exceeded, the bytes of the
+ranges kept are counted, the ranges are freed, and the counting goes on from nothing, so a block read both before and
+after is counted twice. 0 means no limit.
 )", 0, \
         {"26.12", 0, 1'000'000, "New setting."}) \
     DECLARE(Float, automatic_parallel_replicas_statistics_drift_ratio, 1.5, R"(
