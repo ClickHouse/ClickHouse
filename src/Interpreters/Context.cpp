@@ -3439,6 +3439,12 @@ std::shared_ptr<const ContextTimeSeriesTagsCollector> Context::getTimeSeriesTags
     return const_cast<Context *>(this)->getTimeSeriesTagsCollector();
 }
 
+bool Context::hasTimeSeriesTagsCollector() const
+{
+    SharedLockGuard lock(mutex);
+    return time_series_tags_collector != nullptr;
+}
+
 
 void Context::addQueryAccessInfo(
     const String & quoted_database_name,
