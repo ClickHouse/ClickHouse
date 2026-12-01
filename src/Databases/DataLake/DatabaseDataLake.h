@@ -140,28 +140,28 @@ private:
 
     mutable std::mutex catalog_mutex;
     mutable std::shared_ptr<DataLake::ICatalog> catalog_impl TSA_GUARDED_BY(catalog_mutex);
-    /// Set when `catalog_impl` could not be built because its server-managed credentials are restricted on
-    /// load; `getCatalog` then throws this so every query against the database reports a clear error.
-    mutable String catalog_unavailable_reason TSA_GUARDED_BY(catalog_mutex);
+    /// Incremented by `resetCatalog`. A catalog that `getCatalog` started to build before a reset was built with the
+    /// previous settings, so it is not cached.
+    mutable UInt64 catalog_version TSA_GUARDED_BY(catalog_mutex) = 0;
 
     void validateSettings(bool is_existing_definition);
 
-    /// Builds `catalog_impl` based on the configured catalog type. Constructing a catalog can
+    /// Builds the catalog based on the configured catalog type. Constructing a catalog can
     /// validate credentials and perform network I/O (e.g. RestCatalog reads the catalog config),
     /// so on ATTACH (server startup) it is deferred to the first access via `getCatalog` instead
     /// of running eagerly in the constructor. That keeps one misconfigured or unreachable database
     /// from blocking server startup. On CREATE it still runs eagerly so problems are reported up
-    /// front. Guarded by `catalog_mutex` because lazy initialization can race concurrent readers.
-    void initialize() const TSA_REQUIRES(catalog_mutex);
+    /// front. It does not need `catalog_mutex`, and it must not be called under it: a slow catalog
+    /// would block every other user of the database.
+    std::shared_ptr<DataLake::ICatalog> createCatalog() const;
 
-    /// `initialize`, but when loading from existing metadata a catalog that resolves the now-restricted server
-    /// identity is left unavailable (its reason recorded) instead of propagating, so server startup is not
-    /// aborted; a user-initiated create/attach stays fail-closed and the `ACCESS_DENIED` propagates.
-    void initializeOrLeaveUnavailable() const TSA_REQUIRES(catalog_mutex);
+    /// `createCatalog`, but when loading from existing metadata a catalog that resolves the now-restricted server
+    /// identity is left unavailable instead of propagating, so server startup is not aborted: returns nullptr and
+    /// sets `unavailable_reason`. A user-initiated create/attach stays fail-closed and the `ACCESS_DENIED` propagates.
+    std::shared_ptr<DataLake::ICatalog> createCatalogOrLeaveUnavailable(String & unavailable_reason) const;
 
-    /// Drop the cached catalog so the next `getCatalog` rebuilds it from the current settings,
-    /// recording `reason` when it is dropped because it could not be built (empty otherwise).
-    void resetCatalog(String reason) const TSA_REQUIRES(catalog_mutex);
+    /// Drop the cached catalog so the next `getCatalog` rebuilds it from the current settings.
+    void resetCatalog() const TSA_REQUIRES(catalog_mutex);
 
     std::shared_ptr<StorageObjectStorageConfiguration> getConfiguration(
         DatabaseDataLakeStorageType type,
