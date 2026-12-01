@@ -2,8 +2,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/GraceHashJoin.h>
+#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -109,6 +113,28 @@ static bool canStopReadingInput(const IQueryPlanStep & step)
     return false;
 }
 
+/// A parent that stops filling its right side can close the probe of a join in that subtree.
+static bool parentCanStopReadingBuildInput(const Stack & stack)
+{
+    if (stack.size() < 2)
+        return false;
+    const auto & parent = *stack[stack.size() - 2].node;
+    const auto * step = typeid_cast<const JoinStep *>(parent.step.get());
+    if (!step || parent.children[step->swap_streams ? 0 : 1] != stack.back().node)
+        return false;
+
+    const auto & join = step->getJoin();
+    const auto & limits = join->getTableJoin().sizeLimits();
+    if (!limits.hasLimits() || limits.overflow_mode != OverflowMode::BREAK)
+        return false;
+
+    /// A legacy grace join uses these limits to repartition. A switcher or partial merge join
+    /// uses them to change algorithm or spill, and continues consuming its build input.
+    return typeid_cast<const HashJoin *>(join.get()) || typeid_cast<const SpillingHashJoin *>(join.get())
+        || typeid_cast<const ConstantJoin *>(join.get())
+        || (typeid_cast<const GraceHashJoin *>(join.get()) && !join->getTableJoin().legacyJoinSizeLimitsTriggerSpilling());
+}
+
 static void invalidateAutoFingerprintProbeEstimates(QueryPlan::Node & root, bool result_can_stop_early)
 {
     /// A downstream limit can stop a join before it consumes its probe. A filter on that
@@ -117,7 +143,7 @@ static void invalidateAutoFingerprintProbeEstimates(QueryPlan::Node & root, bool
     size_t early_stop_depth = 0;
     traverseQueryPlan(stack, root, [&](auto & node)
     {
-        if (!early_stop_depth && canStopReadingInput(*node.step))
+        if (!early_stop_depth && (canStopReadingInput(*node.step) || parentCanStopReadingBuildInput(stack)))
             early_stop_depth = stack.size();
 
         auto invalid = [&](size_t probe_index)
