@@ -306,7 +306,8 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception()))
+            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception())
+                || isQueryCancellation(std::current_exception()))
                 throw;
 
             throw Exception(
@@ -513,7 +514,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isRetryableException(std::current_exception()))
+            if (isRetryableException(std::current_exception()) || isQueryCancellation(std::current_exception()))
                 throw;
 
             is_broken_projection = true;

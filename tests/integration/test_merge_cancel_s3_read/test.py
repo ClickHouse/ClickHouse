@@ -1099,6 +1099,74 @@ def test_cancelled_attach_keeps_projection(cluster, broken_s3):
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
+def test_cancelled_check_table_keeps_part(cluster, broken_s3):
+    """A `CHECK TABLE` cancelled while reading a replicated part from S3 must fail, not detach the part
+    or mark its projection broken."""
+    node = cluster.instances["node"]
+    table = "t_cancelled_check"
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (id UInt64, PROJECTION p (SELECT id ORDER BY id)) "
+        f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/{table}', 'r1') ORDER BY tuple() "
+        f"SETTINGS storage_policy = 'broken_s3'"
+    )
+    try:
+        node.query(f"INSERT INTO {table} SELECT number FROM numbers(10)")
+        uuid = node.query(
+            f"SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+        ).strip()
+        part = node.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase() AND table = '{table}' AND active"
+        ).strip()
+        part_keys = node.query(
+            f"SELECT remote_path FROM system.remote_data_paths WHERE disk_name = 'broken_s3' "
+            f"AND position(local_path, '{uuid}/{part}/') > 0"
+        ).split()
+        projection_keys = node.query(
+            f"SELECT remote_path FROM system.remote_data_paths WHERE disk_name = 'broken_s3' "
+            f"AND position(local_path, '{uuid}/{part}/p.proj/') > 0"
+        ).split()
+        serialization_keys = node.query(
+            f"SELECT remote_path FROM system.remote_data_paths WHERE disk_name = 'broken_s3' "
+            f"AND endsWith(local_path, '{uuid}/{part}/serialization.json')"
+        ).split()
+        assert projection_keys and serialization_keys
+
+        # Each read the check classifies separately: the projection, then `serialization.json` (read
+        # after `columns.txt`), then the whole part.
+        for keys in (projection_keys, serialization_keys, part_keys):
+            for key in keys:
+                broken_s3.setup_at_object_get(count=1000000, action="slow_down", key=key)
+            throttled_before = get_throttled(node)
+            error = node.query_and_get_error(
+                f"CHECK TABLE {table}", settings={"max_execution_time": 2}
+            )
+            assert "TIMEOUT_EXCEEDED" in error, error
+            assert (
+                get_throttled(node) > throttled_before
+            ), "the part was not read from S3, so the assertions below would be vacuous"
+
+            broken_s3.reset()
+            assert (
+                node.query(
+                    f"SELECT name, is_broken FROM system.projection_parts "
+                    f"WHERE database = currentDatabase() AND table = '{table}' AND active"
+                )
+                == "p\t0\n"
+            )
+            assert (
+                node.query(
+                    f"SELECT name FROM system.detached_parts "
+                    f"WHERE database = currentDatabase() AND table = '{table}'"
+                )
+                == ""
+            )
+            assert int(node.query(f"SELECT count() FROM {table}")) == 10
+    finally:
+        broken_s3.reset()
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 def test_cancelled_restore_does_not_report_damaged_backup(cluster, broken_s3):
     """A `RESTORE` cancelled while loading a restored part from S3 must fail with the cancellation,
     not report the backup as damaged."""
