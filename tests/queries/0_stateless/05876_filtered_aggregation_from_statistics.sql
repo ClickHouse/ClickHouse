@@ -224,7 +224,7 @@ FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AN
       SETTINGS min_marks_per_part_to_load_statistics = 0);
 DROP TABLE t_filt_stats_cold;
 
-SELECT '12. Single-element IN uses statistics; multi-element IN fast-rejects cleanly';
+SELECT '12. Unready and multi-element IN sets fast-reject cleanly';
 SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2);
 SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2)
 SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0;
