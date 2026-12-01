@@ -691,6 +691,10 @@ fi
 
 if [[ "$USE_PARALLEL_REPLICAS_PLAN_BASED" == "1" ]]; then
     ln -sf $SRC_PATH/users.d/enable_parallel_replicas_plan_based.xml $DEST_SERVER_PATH/users.d/
+elif [[ "$USE_PARALLEL_REPLICAS" == "1" || "$USE_AUTOMATIC_PARALLEL_REPLICAS" == "1" ]]; then
+    # The other parallel replicas jobs cover query-based parallel replicas and apply its blacklist, also when
+    # plan-based parallel replicas is the default.
+    ln -sf $SRC_PATH/users.d/parallel_replicas_query_based.xml $DEST_SERVER_PATH/users.d/
 fi
 
 # The `parallel_replicas` cluster this profile points at is defined in config.d/clusters.xml,
