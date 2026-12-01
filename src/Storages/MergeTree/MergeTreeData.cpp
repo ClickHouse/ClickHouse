@@ -14616,6 +14616,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & sour
                         "Table {} supports attachPartitionFrom only for MergeTree family of table engines. Got {}",
                         source_table.getStorageID().getNameForLogs(), source_table.getName());
 
+    /// The cluster ids of a table organized by IVF (ClusteredVectorMergeTree) refer to its own centroids, so its parts can not be
+    /// used by another table.
+    if (src_data != this && (my_snapshot->hasOrganization() || src_snapshot->hasOrganization()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Partitions can not be attached, replaced or moved between tables when one of them is a ClusteredVectorMergeTree table");
+
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 

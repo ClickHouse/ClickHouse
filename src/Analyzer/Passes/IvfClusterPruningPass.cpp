@@ -10,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 
@@ -63,6 +64,38 @@ bool referencesTable(const QueryTreeNodePtr & node, const ITableExpressionNode *
     for (const auto & child : node->getChildren())
     {
         if (child && referencesTable(child, table_expression, column_name))
+            return true;
+    }
+
+    return false;
+}
+
+/// True if the subtree of node reads a column of any table expression, including one of an outer query (a correlated reference).
+/// Constants (including folded expressions, whose source expression is kept as a child) read nothing, and only columns whose source is
+/// a table expression are read from a table (the arguments of a lambda, for example, are not). Uncorrelated subqueries are self-contained and are not looked into.
+bool readsColumns(const QueryTreeNodePtr & node)
+{
+    if (node->as<ConstantNode>())
+        return false;
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        const auto source = column->getColumnSourceOrNull();
+        if (!source)
+            return true;
+        const auto source_type = source->getNodeType();
+        return source_type == QueryTreeNodeType::TABLE || source_type == QueryTreeNodeType::TABLE_FUNCTION
+            || source_type == QueryTreeNodeType::QUERY || source_type == QueryTreeNodeType::UNION
+            || source_type == QueryTreeNodeType::JOIN || source_type == QueryTreeNodeType::CROSS_JOIN
+            || source_type == QueryTreeNodeType::ARRAY_JOIN;
+    }
+    if (const auto * subquery = node->as<QueryNode>())
+        return subquery->isCorrelated();
+    if (const auto * union_node = node->as<UnionNode>())
+        return union_node->isCorrelated();
+
+    for (const auto & child : node->getChildren())
+    {
+        if (child && readsColumns(child))
             return true;
     }
 
@@ -195,15 +228,15 @@ public:
             return;
 
         /// arg0 = the data table's vector column; arg1 = the query vector. The query vector is copied into the centroids
-        /// subquery, so it must not depend on the table, and must be deterministic: otherwise the clusters would be chosen for
-        /// another vector than the one of the ORDER BY.
+        /// subquery, so it must not read columns (neither of the table nor of an outer query, which the centroids subquery can not
+        /// see), and must be deterministic: otherwise the clusters would be chosen for another vector than the one of the ORDER BY.
         const auto * vec_column = dist_arguments[0]->as<ColumnNode>();
         if (!vec_column || vec_column->getColumnName() != vec_column_name)
             return;
 
         auto data_table_expression = query_node->getJoinTreeNodeTyped();
         QueryTreeNodePtr query_vector = dist_arguments[1];
-        if (referencesTable(query_vector, data_table_expression.get()) || !isDeterministicInScopeOfQuery(query_vector))
+        if (readsColumns(query_vector) || !isDeterministicInScopeOfQuery(query_vector))
             return;
 
         /// A filter on the cluster id column already chooses the clusters; intersecting it with the nearest clusters could

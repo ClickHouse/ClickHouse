@@ -930,24 +930,25 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
 namespace
 {
 
-/// The pipeline of a CREATE query of a table organized by IVF: trains the centroids, then creates the table, and returns one status
-/// row per phase. Running as a pipeline (rather than inside the interpreter) is what lets the client of the query keep the connection
+/// The pipeline of a CREATE query of a table organized by IVF: trains the centroids, then adds the table to its database and starts it,
+/// and returns one status row per phase. Running as a pipeline (rather than inside the interpreter) is what lets the client of the query keep the connection
 /// and see progress, however long training takes: the server sends progress packets while the pipeline runs. If a phase fails, the
 /// hidden objects are dropped again and the table is not created.
 class IvfCreateSource final : public ISource
 {
 public:
-    IvfCreateSource(IvfTraining training_, std::function<void()> publish_table_, ContextPtr context_)
+    IvfCreateSource(IvfTraining training_, std::function<void()> add_table_, std::function<void()> start_table_, ContextPtr context_)
         : ISource(std::make_shared<const Block>(getHeader()), /*enable_auto_progress=*/ false)
         , training(std::move(training_))
-        , publish_table(std::move(publish_table_))
+        , add_table(std::move(add_table_))
+        , start_table(std::move(start_table_))
         , context(std::move(context_))
     {
     }
 
     ~IvfCreateSource() override
     {
-        if (published)
+        if (added)
             return;
         try
         {
@@ -970,53 +971,45 @@ public:
     }
 
 protected:
+    /// All the work is done by the first call, and the status rows are returned only once the table exists: a limit on the result
+    /// (e.g. max_result_rows with result_overflow_mode = 'break') may stop the pipeline after any chunk.
     Chunk generate() override
     {
-        if (phase == Phase::Done)
+        if (done)
             return {};
+        done = true;
 
-        Stopwatch watch;
-        String name;
-        String details;
-        if (phase == Phase::Train)
-        {
-            phase = Phase::Done;
-            const UInt64 rows = runIvfTraining(training, context);
-            name = "training";
-            details = fmt::format("{} clusters of {} dimensions", training.num_clusters, training.dimensions);
-            if (rows > training.num_clusters)
-                details += fmt::format(", {} coarse centroids", rows - training.num_clusters);
-            phase = Phase::Create;
-        }
-        else
-        {
-            phase = Phase::Done;
-            publish_table();
-            published = true;
-            name = "created";
-            details = fmt::format("table {} is ready", training.table_id.getFullTableName());
-        }
+        Stopwatch training_watch;
+        const UInt64 rows = runIvfTraining(training, context);
+        const Float64 training_seconds = training_watch.elapsedSeconds();
+        String training_details = fmt::format("{} clusters of {} dimensions", training.num_clusters, training.dimensions);
+        if (rows > training.num_clusters)
+            training_details += fmt::format(", {} coarse centroids", rows - training.num_clusters);
+
+        Stopwatch create_watch;
+        add_table();
+        /// From here on the table owns its hidden objects, even if starting it fails (the table stays, as with any CREATE).
+        added = true;
+        start_table();
+        const Float64 create_seconds = create_watch.elapsedSeconds();
 
         MutableColumns columns = getHeader().cloneEmptyColumns();
-        columns[0]->insert(name);
-        columns[1]->insert(watch.elapsedSeconds());
-        columns[2]->insert(details);
-        return Chunk(std::move(columns), 1);
+        columns[0]->insert("training");
+        columns[1]->insert(training_seconds);
+        columns[2]->insert(training_details);
+        columns[0]->insert("created");
+        columns[1]->insert(create_seconds);
+        columns[2]->insert(fmt::format("table {} is ready", training.table_id.getFullTableName()));
+        return Chunk(std::move(columns), 2);
     }
 
 private:
-    enum class Phase : uint8_t
-    {
-        Train,
-        Create,
-        Done,
-    };
-
     IvfTraining training;
-    std::function<void()> publish_table;
+    std::function<void()> add_table;
+    std::function<void()> start_table;
     ContextPtr context;
-    Phase phase = Phase::Train;
-    bool published = false;
+    bool done = false;
+    bool added = false;
 };
 
 }
@@ -1030,9 +1023,11 @@ ASTPtr makeIvfOrganization(const ASTCreateQuery & create)
     return organization;
 }
 
-QueryPipeline makeIvfCreatePipeline(IvfTraining training, std::function<void()> publish_table, ContextPtr context)
+QueryPipeline makeIvfCreatePipeline(
+    IvfTraining training, std::function<void()> add_table, std::function<void()> start_table, ContextPtr context)
 {
-    return QueryPipeline(std::make_shared<IvfCreateSource>(std::move(training), std::move(publish_table), std::move(context)));
+    return QueryPipeline(std::make_shared<IvfCreateSource>(
+        std::move(training), std::move(add_table), std::move(start_table), std::move(context)));
 }
 
 bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns)

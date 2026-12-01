@@ -163,10 +163,11 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
 /// the dictionary. Returns the number of centroids written (leaves and coarse centroids).
 UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context);
 
-/// The pipeline of CREATE TABLE ... ENGINE = ClusteredVectorMergeTree: trains the centroids, then calls `publish_table`, which adds the
-/// already built table to its database, and returns a status row per phase. The hidden objects must exist; they are dropped again
-/// unless the table is published (a phase failed or the query was cancelled).
-QueryPipeline makeIvfCreatePipeline(IvfTraining training, std::function<void()> publish_table, ContextPtr context);
+/// The pipeline of CREATE TABLE ... ENGINE = ClusteredVectorMergeTree: trains the centroids, then calls `add_table`, which adds the already
+/// built table to its database, and `start_table`, and returns a status row per phase once the table exists. The hidden objects must
+/// exist; they are dropped again unless the table was added (training or adding failed, or the query was cancelled).
+QueryPipeline makeIvfCreatePipeline(
+    IvfTraining training, std::function<void()> add_table, std::function<void()> start_table, ContextPtr context);
 
 /// Drops the hidden objects of an IVF table.
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context);

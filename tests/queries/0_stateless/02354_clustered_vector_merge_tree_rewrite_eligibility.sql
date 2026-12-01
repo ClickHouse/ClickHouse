@@ -1,6 +1,6 @@
 -- Tests that the IVF rewrite (reading only the nearest clusters) applies only to queries which return the first rows of the order:
 -- queries whose result depends on other rows (a negative or fractional LIMIT or OFFSET, window functions, aggregation, DISTINCT,
--- LIMIT BY, WITH TIES) read all rows.
+-- LIMIT BY, WITH TIES) read all rows, and so do queries whose reference vector reads a column (e.g. of an outer query).
 
 SET allow_experimental_clustered_vector_merge_tree = 1;
 
@@ -28,7 +28,9 @@ SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id, count() FROM tab GROUP BY id, vec ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT DISTINCT id, vec FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 BY id LIMIT 3);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, arrayMap(x -> toFloat32(id), range(2))) LIMIT 1);
 
 SELECT 'Results of queries which are not rewritten';
 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT -1;
 SELECT id, count() OVER () FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1;
+SELECT q.id, (SELECT id FROM tab ORDER BY L2Distance(vec, q.vec) LIMIT 1) FROM tab AS q WHERE q.id IN (0, 9) ORDER BY q.id;

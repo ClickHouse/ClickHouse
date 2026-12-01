@@ -2953,6 +2953,8 @@ struct InterpreterCreateQuery::UnpublishedTable
     DatabasePtr database;
     /// Keeps other queries from taking the UUID until the table is added to the database.
     TemporaryLockForUUIDDirectory uuid_lock;
+    /// Held from adding the table to the database until it is started.
+    DDLGuardPtr ddl_guard;
     bool clear_caches = false;
     bool published = false;
 
@@ -2991,7 +2993,16 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
     StorageInMemoryMetadata metadata;
     metadata.organization = makeIvfOrganization(create);
-    createIvfInnerObjects(table_id, metadata, getContext());
+    try
+    {
+        createIvfInnerObjects(table_id, metadata, getContext());
+    }
+    catch (...)
+    {
+        /// E.g. the limit on the number of tables of the database can be reached after the centroids table was created.
+        dropIvfInnerObjects(table_id, getContext());
+        throw;
+    }
 
     /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
     /// the training; it is added to the database after the training.
@@ -3017,10 +3028,10 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
         throw;
     }
 
-    auto publish_table = [table, query = query_ptr, context = getContext()]
+    auto add_table = [table, query = query_ptr, context = getContext()]
     {
         auto & create_query = query->as<ASTCreateQuery &>();
-        auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
+        table->ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
         if (table->database->isTableExist(create_query.getTable(), context))
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} was created while its centroids were trained",
                 backQuoteIfNeed(create_query.getDatabase()), backQuoteIfNeed(create_query.getTable()));
@@ -3028,14 +3039,18 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
             context->clearCaches();
         table->database->createTable(context, create_query.getTable(), table->storage, query);
         table->published = true;
+    };
+    auto start_table = [table, query = query_ptr, context = getContext()]
+    {
         /// As in doCreateTable, the table is started under the DDL guard.
         table->storage->startup();
-        ddl_guard.reset();
+        table->ddl_guard.reset();
+        auto & create_query = query->as<ASTCreateQuery &>();
         addTableDependencies(create_query, query, context);
     };
 
     BlockIO io;
-    io.pipeline = makeIvfCreatePipeline(std::move(*training), std::move(publish_table), getContext());
+    io.pipeline = makeIvfCreatePipeline(std::move(*training), std::move(add_table), std::move(start_table), getContext());
     return io;
 }
 
