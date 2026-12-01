@@ -1199,7 +1199,7 @@ bool ArrowIPCBlockInputFormat::readStreamBatch()
             in->eof();
             return false;
         }
-        /// Declared sizes, not `in->count()`: `readBody` seeks over unrequested buffers, which does not advance `count()`.
+        /// `readBody` can seek over unrequested buffers, and a seek past the working buffer moves `in->count()` backwards.
         batch_bytes += static_cast<size_t>(msg.metadata_length) + static_cast<size_t>(msg.body_length);
 
         switch (msg.header->header_type())
