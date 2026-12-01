@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 MATCHERS=$(yes '* REPLACE (c AS c)' | head -n 3000 | paste -sd, -)
 
-${CLICKHOUSE_CLIENT} --enable_analyzer 1 --query "
+${CLICKHOUSE_CLIENT} --query "
     SELECT count() FROM (
         SELECT ${MATCHERS}
         FROM (SELECT number AS c FROM numbers(1)) AS t
