@@ -23,7 +23,7 @@ void FunctionAccessCheck::checkNoRowPolicy(std::string_view function_name, const
     auto row_policy_filter = access->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
     if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
         throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot use {} because a row policy is applied on table {}.{}", function_name, backQuoteIfNeed(database), backQuoteIfNeed(table));
+            "Cannot call function '{}' because a row policy is applied on table {}.{}", function_name, backQuoteIfNeed(database), backQuoteIfNeed(table));
 }
 
 }

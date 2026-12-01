@@ -29,9 +29,6 @@ class FunctionGetMergeTreeSetting final : public IFunction, WithContext
 public:
     static constexpr auto name = "getMergeTreeSetting";
 
-    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
-    /// row policies on `system.merge_tree_settings`, so it is rejected if one applies.
     static FunctionPtr create(ContextPtr context_)
     {
         return std::make_shared<FunctionGetMergeTreeSetting>(context_);
@@ -40,6 +37,9 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
+    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.merge_tree_settings`, so it is rejected if one applies.
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
@@ -109,7 +109,7 @@ REGISTER_FUNCTION(GetMergeTreeSetting)
 Returns the current value of a MergeTree setting.
 
 Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
-Throws `ACCESS_DENIED` if a `SELECT` row policy that is not always true applies to `system.merge_tree_settings` for the current user.
+Requires either no row policy on `system.merge_tree_settings` or one that is always true (such as `USING 1`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMergeTreeSetting(setting_name)";
     FunctionDocumentation::Arguments arguments = {
