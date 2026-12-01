@@ -10,6 +10,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <DataTypes/IDataType.h>
 
@@ -243,11 +244,12 @@ public:
         if (result && tryReplaceWithArgument(node, (*arguments)[*result], is_key_copy))
             return;
 
+        /// Only a window function needs steps of its own in the plan; other arguments cost what they did before.
         /// The function keeps the number, the types and the constness of its arguments, and thus its result type.
         for (const size_t i : unreachable)
         {
             auto & argument = (*arguments)[i];
-            if (!argument->as<ConstantNode>() && !isNotCreatable(argument->getResultType()))
+            if (hasWindowFunctionNodes(argument) && !isNotCreatable(argument->getResultType()))
                 argument = makePlaceholder(argument->getResultType(), getContext());
         }
     }

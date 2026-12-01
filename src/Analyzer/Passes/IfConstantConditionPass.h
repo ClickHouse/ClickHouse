@@ -14,10 +14,10 @@ class QueryNode;
   * Example: SELECT multiIf(1, a, x, b, c);
   * Result: SELECT a;
   *
-  * Otherwise each unreachable argument becomes a column of default values of its type.
+  * Otherwise each unreachable argument with a window function becomes a column of default values of its type.
   * The function keeps the number and the types of its arguments, and thus its result type.
-  * Example: SELECT multiIf(0, a, x, b, c);
-  * Result: SELECT multiIf(0, materialize(defaultValueOfTypeName('T')), x, b, c), where T is the type of a;
+  * Example: SELECT multiIf(0, w, x, b, c), where w has a window function;
+  * Result: SELECT multiIf(0, materialize(defaultValueOfTypeName('T')), x, b, c), where T is the type of w;
   */
 class IfConstantConditionPass final : public IQueryTreePass
 {

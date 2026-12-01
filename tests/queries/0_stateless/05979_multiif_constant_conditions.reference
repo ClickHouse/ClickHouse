@@ -1,7 +1,7 @@
 first condition is true
 SELECT toUInt64(7) AS x\nFROM numbers(3) AS __table1
 middle condition is true
-SELECT multiIf(equals(__table1.number, 0), toUInt64(7), 1, toUInt64(8), materialize(defaultValueOfTypeName(\'UInt8\')), materialize(defaultValueOfTypeName(\'UInt64\')), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
+SELECT multiIf(equals(__table1.number, 0), toUInt64(7), 1, toUInt64(8), equals(__table1.number, 2), materialize(defaultValueOfTypeName(\'UInt64\')), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
 false conditions
 SELECT multiIf(0, materialize(defaultValueOfTypeName(\'UInt64\')), equals(__table1.number, 0), toUInt64(7), 0, toUInt64(8), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
 all conditions are false
@@ -58,3 +58,5 @@ a condition reads a key
 1	7	2
 
 0	8	2
+an unreachable branch without a window function stays
+65536

@@ -87,3 +87,7 @@ WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), co
 WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH ROLLUP ORDER BY k NULLS LAST
 SETTINGS group_by_use_nulls = 1;
 WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH TOTALS;
+
+SELECT 'an unreachable branch without a window function stays';
+SELECT sum(length(multiIf(number % 2 = 0, 'a', 0, toFixedString(toString(number), 4096), 'b'))) FROM numbers(65536)
+SETTINGS max_block_size = 65536, max_memory_usage = '64Mi', short_circuit_function_evaluation = 'enable';
