@@ -277,7 +277,6 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
     return smallest_type;
 }
 
-/// `Point`, `Ring`, `LineString` and the other alternatives of `Geometry`.
 const std::unordered_set<String> & getGeometryTypeNames()
 {
     static const std::unordered_set<String> names = []
