@@ -112,8 +112,7 @@ public:
             *  then convert them to full columns.
             */
 
-        /// One prepared `CAST` per distinct argument type. Its wrappers read the `FunctionCast` that created them,
-        /// so both are kept until the end of the call.
+        /// `CAST` wrappers read the `FunctionCast` that created them, so both are kept until the end of the call.
         struct PreparedCast
         {
             FunctionBasePtr function;
