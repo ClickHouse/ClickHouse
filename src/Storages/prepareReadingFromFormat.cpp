@@ -565,6 +565,14 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         if (!available.columns())
             available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
 
+        /// A default that reads an unread column is never evaluated by a query that succeeds.
+        RequiredSourceColumnsVisitor::Data columns_context;
+        auto expression = column.default_desc.expression->clone();
+        RequiredSourceColumnsVisitor(columns_context).visit(expression);
+        const auto required_columns = columns_context.requiredColumns();
+        if (std::ranges::any_of(required_columns, [&](const String & input) { return !available.findColumnOrSubcolumnByName(input); }))
+            continue;
+
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
             return true;

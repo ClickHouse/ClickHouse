@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# - no-fasttest: reads Parquet files, uses S3
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+DIR=$(mktemp -d "${CLICKHOUSE_TMP}/05979_parquet_top_k_XXXXXX")
+trap 'rm -rf "${DIR}"' EXIT
+
+# The file stores `g`, the queries read `g` but not `v` that its default reads.
+DATA="SELECT number AS k, number AS v, number * 10 AS g FROM numbers(10)"
+SETTINGS="use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000,
+    enable_group_by_top_k_optimization = 1, enable_group_by_top_k_dynamic_filtering = 1"
+
+schemas=(
+    "k UInt64, v UInt64, g UInt64 DEFAULT v % 7"
+    "k UInt64, v UInt64, g UInt64 DEFAULT v + rowNumberInBlock()"
+)
+
+QUERIES="SELECT k, g FROM t ORDER BY k LIMIT 3 SETTINGS ${SETTINGS};
+    SELECT k, sum(g) FROM t GROUP BY k ORDER BY k LIMIT 2 SETTINGS ${SETTINGS};"
+
+echo "-- file"
+${CLICKHOUSE_LOCAL} --query "INSERT INTO FUNCTION file('${DIR}/t.parquet', Parquet) ${DATA}"
+for schema in "${schemas[@]}"; do
+    echo "${schema}"
+    ${CLICKHOUSE_LOCAL} --query "CREATE TABLE t (${schema}) ENGINE = File(Parquet, '${DIR}/t.parquet'); ${QUERIES}"
+done
+
+echo "-- s3"
+S3_PATH="${CLICKHOUSE_DATABASE}/05979_top_k_default_reads_unread_column.parquet"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_PATH}', format = Parquet) ${DATA} SETTINGS s3_truncate_on_insert = 1"
+for schema in "${schemas[@]}"; do
+    echo "${schema}"
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (${schema}) ENGINE = S3(s3_conn, filename = '${S3_PATH}', format = Parquet)"
+    ${CLICKHOUSE_CLIENT} --query "${QUERIES}"
+done
+
+echo "-- url"
+for schema in "${schemas[@]}"; do
+    echo "${schema}"
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (${schema}) ENGINE = URL('http://localhost:11111/test/${S3_PATH}', Parquet)"
+    ${CLICKHOUSE_CLIENT} --query "${QUERIES}"
+done
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"

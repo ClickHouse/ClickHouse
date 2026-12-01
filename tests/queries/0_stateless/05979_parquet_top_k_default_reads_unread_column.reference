@@ -1,0 +1,39 @@
+-- file
+k UInt64, v UInt64, g UInt64 DEFAULT v % 7
+0	0
+1	10
+2	20
+0	0
+1	10
+k UInt64, v UInt64, g UInt64 DEFAULT v + rowNumberInBlock()
+0	0
+1	10
+2	20
+0	0
+1	10
+-- s3
+k UInt64, v UInt64, g UInt64 DEFAULT v % 7
+0	0
+1	10
+2	20
+0	0
+1	10
+k UInt64, v UInt64, g UInt64 DEFAULT v + rowNumberInBlock()
+0	0
+1	10
+2	20
+0	0
+1	10
+-- url
+k UInt64, v UInt64, g UInt64 DEFAULT v % 7
+0	0
+1	10
+2	20
+0	0
+1	10
+k UInt64, v UInt64, g UInt64 DEFAULT v + rowNumberInBlock()
+0	0
+1	10
+2	20
+0	0
+1	10
