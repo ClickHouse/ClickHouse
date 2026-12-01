@@ -1,10 +1,11 @@
 import logging
+import os
 import time
 from multiprocessing.dummy import Pool
 
 import pytest
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, get_docker_compose_path, run_and_check
 from helpers.config_cluster import pg_pass
 from helpers.postgres_utility import get_postgres_conn
 
@@ -45,6 +46,28 @@ def setup_teardown():
     yield  # run test
     node1.query("DROP DATABASE test")
     node1.query("CREATE DATABASE test")
+
+
+@pytest.fixture(scope="module")
+def postgres13(started_cluster):
+    """A PostgreSQL 13 server in the cluster's network, started only for the tests that request it."""
+    compose = os.path.join(get_docker_compose_path(), "docker_compose_postgres_13.yml")
+    try:
+        run_and_check(started_cluster.compose_cmd("-f", compose, "up", "-d", "--no-build"))
+        ip = started_cluster.get_instance_ip("postgres13")
+        deadline = time.time() + 120
+        while True:  # the image restarts the server once after initdb
+            try:
+                conn = get_postgres_conn(ip, 5432)
+                break
+            except Exception:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.5)
+        yield conn
+        conn.close()
+    finally:
+        run_and_check(started_cluster.compose_cmd("-f", compose, "rm", "--stop", "--force", "-v"))
 
 
 def test_postgres_select_insert(started_cluster):
@@ -1451,6 +1474,34 @@ def test_postgres_unqualified_pg_catalog_relation(started_cluster):
     finally:
         cursor.execute("DROP TABLE public.pg_type")
         started_cluster.postgres_conn.commit()
+
+
+def test_postgres13_schema_inference(started_cluster, postgres13):
+    """Structure discovery without a schema works against PostgreSQL 13, whose `array_position` is (anyarray, anyelement)."""
+    cursor = postgres13.cursor()
+    cursor.execute("SHOW server_version_num")
+    assert cursor.fetchone()[0].startswith("13")
+    cursor.execute("DROP TABLE IF EXISTS pg13_items")
+    cursor.execute(
+        "CREATE TABLE pg13_items (id integer, value text, doubled integer GENERATED ALWAYS AS (id * 2) STORED)"
+    )
+    cursor.execute("INSERT INTO pg13_items (id, value) VALUES (1, 'a'), (2, 'b')")
+
+    args = f"'postgres13:5432', 'postgres', 'pg13_items', 'postgres', '{pg_pass}'"
+    expected = "1\ta\t2\n2\tb\t4\n"
+    assert node1.query(f"SELECT id, value, doubled FROM postgresql({args}) ORDER BY id") == expected
+
+    node1.query(f"CREATE TABLE test.pg13_items ENGINE = PostgreSQL({args})")
+    assert node1.query("SELECT id, value, doubled FROM test.pg13_items ORDER BY id") == expected
+
+    node1.query("DROP DATABASE IF EXISTS pg13")
+    node1.query(
+        f"CREATE DATABASE pg13 ENGINE = PostgreSQL('postgres13:5432', 'postgres', 'postgres', '{pg_pass}')"
+    )
+    try:
+        assert node1.query("SELECT id, value, doubled FROM pg13.pg13_items ORDER BY id") == expected
+    finally:
+        node1.query("DROP DATABASE pg13")
 
 
 def test_postgres_cancel_propagates_mid_stream(started_cluster):
