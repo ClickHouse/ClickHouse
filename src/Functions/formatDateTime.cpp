@@ -74,10 +74,10 @@ constexpr size_t MAX_JODA_TIMEZONE_NAME_LENGTH = 32;
 
 template <typename DataType> struct InstructionValueTypeMap {};
 /// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME:
-/// signed narrow types and UInt64 use DateLUTImpl::Time (Int64) so negatives keep their sign and
-/// UInt64 values >= 2^63 / past the LUT year range take the signed out-of-range path (with
-/// saturation above Int64::max). UInt8/UInt16/UInt32 stay on UInt32: their full range is already
-/// valid for that path. Date / DateTime column types keep their native storage widths.
+/// UInt64 uses DateLUTImpl::Time (Int64) with saturation above Int64::max.
+/// Int8/Int16/Int32 keep negatives on the Int64 path at runtime (see executeType dual path) and use
+/// the UInt32 instruction path for non-negative values so in-range formatting stays fast.
+/// UInt8/UInt16/UInt32 stay on UInt32. Date / DateTime column types keep their native widths.
 template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = Int64; };
@@ -1164,10 +1164,30 @@ public:
             ? containsOnlyFixedWidthMySQLFormatters(format, mysql_M_is_month_name, mysql_format_ckl_without_leading_zeros, mysql_e_with_space_padding)
             : false;
 
+        /// Narrow signed unix-time integers: non-negative rows use the fast UInt32 instruction path;
+        /// negative rows use Int64 so the sign is preserved. Building both instruction lists once keeps
+        /// the per-row choice to a single branch (see the clickhouse-gh Int32/UInt64 perf note on #135465).
+        constexpr bool use_signed_unix_dual_path = support_integer == SupportInteger::Yes
+            && (std::is_same_v<DataType, DataTypeInt8> || std::is_same_v<DataType, DataTypeInt16>
+                || std::is_same_v<DataType, DataTypeInt32>);
+
         using T = typename InstructionValueTypeMap<DataType>::InstructionValueType;
         VectorWithMemoryTracking<Instruction<T>> instructions;
+        VectorWithMemoryTracking<Instruction<UInt32>> instructions_nonneg;
+        VectorWithMemoryTracking<Instruction<Int64>> instructions_neg;
         String out_template;
-        size_t out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        size_t out_template_size = 0;
+        if constexpr (use_signed_unix_dual_path)
+        {
+            String unused_template;
+            out_template_size = parseFormat(format, instructions_nonneg, scale, mysql_with_only_fixed_length_formatters, out_template);
+            size_t neg_template_size = parseFormat(format, instructions_neg, scale, mysql_with_only_fixed_length_formatters, unused_template);
+            chassert(out_template_size == neg_template_size);
+        }
+        else
+        {
+            out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        }
 
         if (castType(arguments[0].type.get(), [&]([[maybe_unused]] const auto & type) { return true; }))
         {
@@ -1248,10 +1268,25 @@ public:
                 for (auto & instruction : instructions)
                     instruction.perform(pos, static_cast<Int64>(c.whole), c.fractional, scale, *time_zone);
             }
+            else if constexpr (use_signed_unix_dual_path)
+            {
+                if (vec[i] < 0)
+                {
+                    for (auto & instruction : instructions_neg)
+                        instruction.perform(pos, static_cast<Int64>(vec[i]), 0, 0, *time_zone);
+                }
+                else
+                {
+                    for (auto & instruction : instructions_nonneg)
+                        instruction.perform(pos, static_cast<UInt32>(vec[i]), 0, 0, *time_zone);
+                }
+            }
             else
             {
+                /// Convert once per row. UInt64→Int64 saturation must not repeat per formatter.
+                const T instruction_value = toInstructionValue<T>(vec[i]);
                 for (auto & instruction : instructions)
-                    instruction.perform(pos, toInstructionValue<T>(vec[i]), 0, 0, *time_zone);
+                    instruction.perform(pos, instruction_value, 0, 0, *time_zone);
             }
             res_offsets[i] = pos - begin;
         }
