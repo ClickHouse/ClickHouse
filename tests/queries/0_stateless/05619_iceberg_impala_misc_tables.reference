@@ -13,6 +13,8 @@ iceberg_with_key_metadata
 2	y
 3	z
 iceberg_uppercase_col
+region	Nullable(String)					
+Nested_Struct	Tuple(A Int32, B Array(Int32), C Tuple(D Array(Array(Tuple(E Int32, F String)))), G Map(String, Tuple(H Tuple(I Array(Float64)))))					
 0
 iceberg_column_case_sensitivity_issue
 1	impala

@@ -29,8 +29,11 @@ SELECT sum(i), count() FROM icebergLocal('hadoop_catalog/ice/iceberg_v2_no_delet
 SELECT 'iceberg_with_key_metadata';
 SELECT * FROM icebergLocal('hadoop_catalog/ice/iceberg_with_key_metadata') ORDER BY ALL;
 
--- An empty table with upper case column names, including nested fields.
+-- An empty table with upper case column names, including nested fields. It has no rows, so the names are checked
+-- with the schema: the case of the current schema in the metadata is kept (\`region\`, \`Nested_Struct\` and its
+-- fields \`A\` to \`I\`), while Impala reports all of them in lower case.
 SELECT 'iceberg_uppercase_col';
+DESCRIBE TABLE icebergLocal('hadoop_catalog/ice/iceberg_uppercase_col') SETTINGS print_pretty_type_names = 0;
 SELECT * FROM icebergLocal('hadoop_catalog/ice/iceberg_uppercase_col');
 SELECT count() FROM icebergLocal('hadoop_catalog/ice/iceberg_uppercase_col');
 
