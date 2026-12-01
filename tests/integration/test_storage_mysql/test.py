@@ -2407,6 +2407,43 @@ def test_no_backslash_escapes_sql_mode(started_cluster):
         node1.query("DROP TABLE IF EXISTS nbse_data")
 
 
+
+def test_insert_ignores_values_quoting_settings(started_cluster):
+    # With `output_format_values_escape_quote_with_quote` the `Values` format writes backslashes as is,
+    # so a value starting with `\'` would end the literal in the `INSERT` sent to MySQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        cursor.execute("CREATE TABLE clickhouse.quote_sink (v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.quote_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.quote_secret VALUES ('TOP_SECRET')")
+    conn.commit()
+
+    value = "\\' ), ((SELECT s FROM quote_secret)) #"
+    query = (
+        f"INSERT INTO FUNCTION mysql('mysql80:3306', 'clickhouse', 'quote_sink', 'root', '{mysql_pass}') "
+        r"VALUES ('\\\' ), ((SELECT s FROM quote_secret)) #')"
+    )
+    try:
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"clickhouse local --output_format_values_escape_quote_with_quote=1 --query {shlex.quote(query)}",
+            ]
+        )
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT v FROM clickhouse.quote_sink")
+            assert cursor.fetchall() == ((value,),)
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        conn.commit()
+        conn.close()
+
+
 if __name__ == "__main__":
     with contextmanager(started_cluster)() as cluster:
         for name, instance in list(cluster.instances.items()):
