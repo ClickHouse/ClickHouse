@@ -212,9 +212,18 @@ TemporaryTableHolder::~TemporaryTableHolder()
     {
         try
         {
+            const String global_name = "_tmp_" + toString(id);
             auto table = getTable();
+
+            /// A temporary view (or a temporary table with a `dictGet` default, etc.) registers dependencies
+            /// under its internal name; remove them, otherwise its sources can never be dropped or renamed.
+            DatabaseCatalog::instance().removeDependencies(
+                StorageID(DatabaseCatalog::TEMPORARY_DATABASE, global_name),
+                /*check_referential_dependencies=*/ false,
+                /*check_loading_dependencies=*/ false);
+
             table->flushAndShutdown(/*is_drop=*/ true);
-            getDatabase()->dropTable(getContext(), "_tmp_" + toString(id));
+            getDatabase()->dropTable(getContext(), global_name);
         }
         catch (...)
         {

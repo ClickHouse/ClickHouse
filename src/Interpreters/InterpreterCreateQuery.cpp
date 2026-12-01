@@ -3807,7 +3807,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
                                                                 const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode)
 {
     /// Bare `REPLACE` requires the target to exist, so it never adds a table.
-    if (create.create_or_replace)
+    /// `CREATE OR REPLACE TEMPORARY VIEW` sets only `replace_view`, and it may add one.
+    if (create.create_or_replace || create.replace_view)
         checkTemporaryTablesLimit(getContext(), create.getTable());
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(DatabaseCatalog::TEMPORARY_DATABASE);
@@ -3836,6 +3837,12 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
         session_context->addOrUpdateExternalTable(temporary_table_name, std::move(temporary_table));
     else
         session_context->updateExternalTable(temporary_table_name, std::move(temporary_table));
+
+    /// `TemporaryTableHolder` has renamed the query to the internal `_temporary_and_external_tables._tmp_<uuid>` name,
+    /// so the dependencies are registered under it, the same as in the plain `CREATE TEMPORARY` path. The dependencies
+    /// of the replaced holder are removed by its destructor.
+    addTableDependencies(create, query_ptr, getContext());
+
     /// Note, until BlockIO will be "executed" - the table is empty, so it is not atomic, but this is OK, since concurrent access from the same session to a temporary table is not possible
     return fillTableIfNeeded(create);
 }
