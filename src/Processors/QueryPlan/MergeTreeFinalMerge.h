@@ -19,7 +19,7 @@ namespace DB
 /// sorted by `sort_description`. For `Replacing` with `enable_vertical_final`, appends the
 /// `SelectByIndicesTransform` that materializes the vertical-final result. `read_in_reverse` means
 /// the input streams are read in the reverse order relative to the storage order (supported only
-/// for `Replacing`, see `ReplacingSortedAlgorithm`).
+/// for `Replacing`, see `ReplacingSortedAlgorithm`, which also describes `emit_long_waiting_selections`).
 void addMergingFinal(
     Pipe & pipe,
     const SortDescription & sort_description,
@@ -27,7 +27,8 @@ void addMergingFinal(
     const StorageMetadataPtr & metadata_snapshot,
     size_t max_block_size_rows,
     bool enable_vertical_final,
-    bool read_in_reverse = false);
+    bool read_in_reverse = false,
+    bool emit_long_waiting_selections = true);
 
 /// One lane of a distributed task's read: the marks it reads. When `needs_merge` it is a FINAL intersecting
 /// layer (read in order, trimmed to `(borders[index-1], borders[index]]`, then merge-deduplicated); otherwise
@@ -79,6 +80,7 @@ Pipe buildDistributedFinalPipe(
     ContextPtr context,
     std::optional<ActionsDAG> & out_projection,
     const DistributedFinalReadStepGetter & read_lane_in_order,
-    const DistributedFinalReadStepGetter & read_non_intersecting);
+    const DistributedFinalReadStepGetter & read_non_intersecting,
+    bool emit_long_waiting_selections = true);
 
 }

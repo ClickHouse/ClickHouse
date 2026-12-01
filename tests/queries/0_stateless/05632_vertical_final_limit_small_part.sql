@@ -24,6 +24,10 @@ SELECT count(), sum(cityHash64(k, v, ver)) FROM t_vf_limit FINAL SETTINGS enable
 SELECT count(), sum(cityHash64(k, v, ver)) FROM t_vf_limit FINAL SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64;
 SELECT count(), sum(cityHash64(k, v, ver)) FROM t_vf_limit FINAL SETTINGS enable_vertical_final = 1, max_threads = 4, max_block_size = 64;
 SELECT v, count() FROM t_vf_limit FINAL GROUP BY v ORDER BY v SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64;
+-- Under a LIMIT the merge still emits the selections of chunks that waited too long; an aggregation alone reads till the end.
+SELECT count(), sum(cityHash64(k, v, ver)) FROM (SELECT k, v, ver FROM t_vf_limit FINAL LIMIT 1000000) SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64;
+SELECT count(), sum(cityHash64(k, v, ver)) FROM (SELECT k, v, ver FROM t_vf_limit FINAL LIMIT 1000000) SETTINGS enable_vertical_final = 1, max_threads = 4, max_block_size = 64;
+SELECT v, count() FROM (SELECT v FROM t_vf_limit FINAL LIMIT 1000000) GROUP BY v ORDER BY v SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64;
 DROP TABLE t_vf_limit;
 
 -- A one-row part: its only row is selected and its input ends at once, while the other inputs are still merged.
@@ -34,4 +38,19 @@ INSERT INTO t_vf_last SELECT number * 2, 1 FROM numbers(2500);
 INSERT INTO t_vf_last SELECT number * 2 + 1, 1 FROM numbers(2500);
 INSERT INTO t_vf_last VALUES (0, 2);
 SELECT count(), sum(k), sum(ver) FROM t_vf_last FINAL SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000;
+SELECT count(), sum(k), sum(ver) FROM (SELECT k, ver FROM t_vf_last FINAL LIMIT 1000000) SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000;
 DROP TABLE t_vf_last;
+
+-- An aggregation reads the whole FINAL output, so the small part's selection leaves the merge in one block. Under a LIMIT, in several.
+DROP TABLE IF EXISTS t_vf_blocks;
+CREATE TABLE t_vf_blocks (k String, v String, ver UInt64) ENGINE = ReplacingMergeTree(ver) ORDER BY k SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+SYSTEM STOP MERGES t_vf_blocks;
+INSERT INTO t_vf_blocks SELECT toString(number), 'x', 1 FROM numbers(1000);
+INSERT INTO t_vf_blocks SELECT toString(number), 'y', 2 FROM numbers(10);
+SELECT uniqExactIf(bn, v = 'y') FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
+SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 0;
+SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL LIMIT 1000000)
+SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 0;
+SELECT uniqExactIf(bn, v = 'y') > 1 FROM (SELECT blockNumber() AS bn, v FROM t_vf_blocks FINAL)
+SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 64, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 1000000, group_by_overflow_mode = 'break';
+DROP TABLE t_vf_blocks;

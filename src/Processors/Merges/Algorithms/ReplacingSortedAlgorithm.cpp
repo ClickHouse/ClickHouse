@@ -44,9 +44,11 @@ ReplacingSortedAlgorithm::ReplacingSortedAlgorithm(
     bool use_average_block_sizes,
     bool cleanup_,
     bool enable_vertical_final_,
-    bool read_in_reverse_)
+    bool read_in_reverse_,
+    bool emit_long_waiting_selections_)
     : IMergingAlgorithmWithSharedChunks(header_, num_inputs, std::move(description_), out_row_sources_buf_, max_row_refs, std::make_unique<MergedData>(use_average_block_sizes, max_block_size_rows, max_block_size_bytes, max_dynamic_subcolumns_))
     , cleanup(cleanup_), enable_vertical_final(enable_vertical_final_), read_in_reverse(read_in_reverse_)
+    , emit_long_waiting_selections(enable_vertical_final_ && emit_long_waiting_selections_)
 {
     if (!is_deleted_column.empty())
         is_deleted_column_number = header_->getPositionByName(is_deleted_column);
@@ -203,7 +205,7 @@ IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
             if (merged_data->hasEnoughRows())
                 return Status(merged_data->pull());
 
-            if (enable_vertical_final && num_selected_rows >= next_waiting_selections_check)
+            if (emit_long_waiting_selections && num_selected_rows >= next_waiting_selections_check)
             {
                 next_waiting_selections_check = num_selected_rows + merged_data->maxBlockSize();
                 emitLongWaitingSelections();

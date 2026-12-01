@@ -57,7 +57,8 @@ public:
         bool use_average_block_sizes = false,
         bool cleanup = false,
         bool enable_vertical_final_ = false,
-        bool read_in_reverse_ = false);
+        bool read_in_reverse_ = false,
+        bool emit_long_waiting_selections_ = true);
 
     [[nodiscard]] const char * getName() const override { return "ReplacingSortedAlgorithm"; }
     void initialize(Inputs inputs) override;
@@ -90,6 +91,9 @@ private:
     VectorWithMemoryTracking<SourceKeyRuns> source_key_runs;
 
     QueueWithMemoryTracking<detail::SharedChunkPtr> to_be_emitted;   /// To save chunks when using skipping final
+
+    /// Off when the output is read till the end anyway: each chunk then leaves the vertical FINAL merge in one piece.
+    bool emit_long_waiting_selections = true;
 
     /// Vertical FINAL: rows selected so far and the selections of chunks still being merged that waited too long.
     size_t num_selected_rows = 0;

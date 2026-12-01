@@ -47,7 +47,8 @@ void addMergingFinal(
     const StorageMetadataPtr & metadata_snapshot,
     size_t max_block_size_rows,
     bool enable_vertical_final,
-    bool read_in_reverse)
+    bool read_in_reverse,
+    bool emit_long_waiting_selections)
 {
     auto header = pipe.getSharedHeader();
     size_t num_outputs = pipe.numOutputPorts();
@@ -84,7 +85,7 @@ void addMergingFinal(
 
             case MergeTreeData::MergingParams::Replacing:
                 return std::make_shared<ReplacingSortedTransform>(header, num_outputs,
-                            sort_description, merging_params.is_deleted_column, merging_params.version_column, max_block_size_rows, /*max_block_size_bytes=*/0, /*max_dynamic_subcolumns*/std::nullopt, /*out_row_sources_buf_*/ nullptr, /*use_average_block_sizes*/ false, /*cleanup*/ !merging_params.is_deleted_column.empty(), enable_vertical_final, read_in_reverse);
+                            sort_description, merging_params.is_deleted_column, merging_params.version_column, max_block_size_rows, /*max_block_size_bytes=*/0, /*max_dynamic_subcolumns*/std::nullopt, /*out_row_sources_buf_*/ nullptr, /*use_average_block_sizes*/ false, /*cleanup*/ !merging_params.is_deleted_column.empty(), enable_vertical_final, read_in_reverse, emit_long_waiting_selections);
 
             case MergeTreeData::MergingParams::VersionedCollapsing:
                 return std::make_shared<VersionedCollapsingTransform>(header, num_outputs,
@@ -195,7 +196,8 @@ Pipe buildDistributedFinalPipe(
     ContextPtr context,
     std::optional<ActionsDAG> & out_projection,
     const DistributedFinalReadStepGetter & read_lane_in_order,
-    const DistributedFinalReadStepGetter & read_non_intersecting)
+    const DistributedFinalReadStepGetter & read_non_intersecting,
+    bool emit_long_waiting_selections)
 {
     const auto & settings = context->getSettingsRef();
     auto sorting_expr = metadata_snapshot->getSortingKey().expression;
@@ -236,7 +238,9 @@ Pipe buildDistributedFinalPipe(
         addLayerRangeFilterToPipe(pipe, primary_key, lane.borders, lane.index, *in_reverse_order, context);
         if (!out_projection)
             out_projection = createProjection(pipe.getHeader());
-        addMergingFinal(pipe, sort_description, merging_params, metadata_snapshot, max_block_size_rows, enable_vertical_final);
+        addMergingFinal(
+            pipe, sort_description, merging_params, metadata_snapshot, max_block_size_rows, enable_vertical_final,
+            /*read_in_reverse=*/ false, emit_long_waiting_selections);
         final_merge_pipes.emplace_back(std::move(pipe));
     }
 

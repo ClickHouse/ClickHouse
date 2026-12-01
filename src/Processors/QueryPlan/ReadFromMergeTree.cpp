@@ -711,6 +711,7 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     parallel_replicas_step->read_in_order_requested_by_plan_optimizer = read_in_order_requested_by_plan_optimizer;
     parallel_replicas_step->query_task_size_limit = query_task_size_limit;
     parallel_replicas_step->enable_vertical_final = enable_vertical_final;
+    parallel_replicas_step->output_read_till_end = output_read_till_end;
     parallel_replicas_step->virtual_row_conversion = virtual_row_conversion;
     parallel_replicas_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
     parallel_replicas_step->index_read_tasks = index_read_tasks;
@@ -3003,7 +3004,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
         return buildDistributedFinalPipe(
             distributed_read_task_buckets, storage_snapshot->metadata, data.merging_params,
             block_size.max_block_size_rows, enable_vertical_final, context, out_projection,
-            read_lane_in_order, read_non_intersecting);
+            read_lane_in_order, read_non_intersecting, /*emit_long_waiting_selections=*/ !output_read_till_end);
     }
 
     for (size_t range_index = 0; range_index < parts_to_merge_ranges.size() - 1; ++range_index)
@@ -3232,7 +3233,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                 storage_snapshot->metadata,
                 block_size.max_block_size_rows,
                 enable_vertical_final,
-                read_in_reverse);
+                read_in_reverse,
+                /*emit_long_waiting_selections=*/ !output_read_till_end);
 
             if (use_virtual_row && pipes_virtual_rows[i])
             {
@@ -5468,6 +5470,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->read_in_order_requested_by_plan_optimizer = read_in_order_requested_by_plan_optimizer;
     cloned_step->query_task_size_limit = query_task_size_limit;
     cloned_step->enable_vertical_final = enable_vertical_final;
+    cloned_step->output_read_till_end = output_read_till_end;
     cloned_step->virtual_row_conversion = virtual_row_conversion;
     cloned_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
     cloned_step->distributed_read_bucket_count = distributed_read_bucket_count;

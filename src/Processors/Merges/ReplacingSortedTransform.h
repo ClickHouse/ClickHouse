@@ -26,7 +26,8 @@ public:
         bool use_average_block_sizes = false,
         bool cleanup = false,
         bool enable_vertical_final = false,
-        bool read_in_reverse = false)
+        bool read_in_reverse = false,
+        bool emit_long_waiting_selections = true)
         : IMergingTransform(
             num_inputs, header, header, /*have_all_inputs_=*/ true, /*limit_hint_=*/ 0, /*always_read_till_end_=*/ false,
             header,
@@ -41,7 +42,8 @@ public:
             use_average_block_sizes,
             cleanup,
             enable_vertical_final,
-            read_in_reverse)
+            read_in_reverse,
+            emit_long_waiting_selections)
     {
     }
 

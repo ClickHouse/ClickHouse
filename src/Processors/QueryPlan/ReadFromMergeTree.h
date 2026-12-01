@@ -454,6 +454,8 @@ public:
     void setReadInOrderRequestedByPlanOptimizer() { read_in_order_requested_by_plan_optimizer = true; }
     bool isReadInOrderRequestedByPlanOptimizer() const { return read_in_order_requested_by_plan_optimizer; }
 
+    void setOutputReadTillEnd() { output_read_till_end = true; }
+
     void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
     UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
 
@@ -1044,6 +1046,9 @@ private:
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
     std::optional<MergeTreeReadTaskCallback> read_task_callback;
     bool enable_vertical_final = false;
+    /// An aggregation reads this read's output till the end, so vertical FINAL gains nothing from emitting early
+    /// (set by `markFinalReadingConsumedByAggregation`).
+    bool output_read_till_end = false;
     bool allow_query_condition_cache = true;
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;

@@ -724,6 +724,8 @@ void optimizeTreeSecondPass(
             if (optimization_settings.distinct_in_order && !cascades_active)
                 optimizeDistinctInOrder(stack, nodes, optimization_settings);
 
+            markFinalReadingConsumedByAggregation(stack);
+
             if (optimization_settings.limit_by_in_order)
                 optimizeLimitByInOrder(frame_node, nodes, optimization_settings);
 
