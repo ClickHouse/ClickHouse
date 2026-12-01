@@ -9,6 +9,7 @@
 #include <Core/LogsLevel.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -342,7 +343,10 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
 
     /// A rewrite renames an expression, it does not change what it computes: the rewritten form
     /// of every key column must have the same type and read the same storage columns. This
-    /// rejects the forms that the checks of the folded constants cannot see.
+    /// rejects the forms that the checks of the folded constants cannot see. `LowCardinality` is
+    /// only a representation of the same values, and index analysis uses the type of the original
+    /// key column, so it is ignored (e.g. `if` of string constants returns `LowCardinality(String)`,
+    /// but its form after `IfTransformStringsToEnumPass` is `toString` of an enum, a `String`).
     NameSet storage_columns;
     for (const auto & column : expression->getRequiredColumns())
         storage_columns.insert(column);
@@ -353,7 +357,7 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
         /// keeps its source columns), so look the key column up by name.
         const auto * original_output = expression->getActionsDAG().tryFindInOutputs(column_names[i]);
         if (!original_output
-            || !outputs[i]->result_type->equals(*original_output->result_type)
+            || !removeLowCardinality(outputs[i]->result_type)->equals(*removeLowCardinality(original_output->result_type))
             || getRequiredStorageColumns(outputs[i], storage_columns) != getRequiredStorageColumns(original_output, storage_columns))
             return nullptr;
     }
