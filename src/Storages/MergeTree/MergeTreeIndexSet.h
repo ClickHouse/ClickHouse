@@ -109,7 +109,13 @@ public:
 
     [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
 
-    [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const override;
+    [[nodiscard]] FilteredGranules getPossibleGranules(
+        const MergeTreeIndexBulkGranulesPtr & idx_granules,
+        const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const override;
+
+    /// A `set(N)` granule with more than N values is stored empty, after which `mayBeTrueOnGranule` keeps
+    /// the rest of the part unevaluated (#101832), so only `set(0)` gives the per-granule result in bulk.
+    [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override { return max_rows == 0; }
 
     [[nodiscard]] std::string getDescription() const override;
 
