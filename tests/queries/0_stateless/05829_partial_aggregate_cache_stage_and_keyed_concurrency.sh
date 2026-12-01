@@ -8,6 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 SETTINGS="use_partial_aggregate_cache = 1, optimize_aggregation_in_order = 0, max_rows_to_group_by = 0, group_by_overflow_mode = 'throw'"
+# The radix case sets `optimize_uniq_exact_radix_partitioning` explicitly in both stages: an explicitly changed setting
+# is a part of the cache key even when it equals the default, so the warm-up and the repeat must set the same ones.
+RADIX_SETTINGS="$SETTINGS, optimize_uniq_exact_radix_partitioning = 1"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM DROP AGGREGATE CACHE"
 
@@ -21,8 +24,10 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO t_pac_radix SELECT number FROM numbers(1000);
     INSERT INTO t_pac_radix SELECT number + 500 FROM numbers(1000);
 "
-$CLICKHOUSE_CLIENT --stage with_mergeable_state --format Null -q "SELECT uniqExact(v) FROM t_pac_radix SETTINGS $SETTINGS"
-$CLICKHOUSE_CLIENT -q "SELECT uniqExact(v) FROM t_pac_radix SETTINGS $SETTINGS, optimize_uniq_exact_radix_partitioning = 1"
+$CLICKHOUSE_CLIENT --stage with_mergeable_state --format Null -q "SELECT uniqExact(v) FROM t_pac_radix SETTINGS $RADIX_SETTINGS"
+# The warm-up must have populated the cache, otherwise the next query does not test anything.
+$CLICKHOUSE_CLIENT -q "SELECT value > 0 FROM system.metrics WHERE metric = 'PartialAggregateCacheEntries'"
+$CLICKHOUSE_CLIENT -q "SELECT uniqExact(v) FROM t_pac_radix SETTINGS $RADIX_SETTINGS"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_pac_radix"
 
 # Concurrent queries merge the same cached keyed `uniqExact` states that are large enough to be two-level sets.
