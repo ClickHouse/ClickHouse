@@ -22,6 +22,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool allow_lossy_numeric_supertype;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool optimize_truncate_order_by_after_group_by_keys;
@@ -111,6 +112,20 @@ public:
             {
                 has_merged_keys = true;
                 collectColumns(key, columns_of_merged_keys);
+            }
+        }
+
+        /// `map` is declared injective, but with this setting it can round different keys to the same value.
+        if (getSettings()[Setting::allow_lossy_numeric_supertype])
+        {
+            for (size_t i = 0; i < truncate_after; ++i)
+            {
+                const auto & expression = order_by_nodes[i]->as<SortNode &>().getExpression();
+                if (hasFunctionNode(expression, "map"))
+                {
+                    has_merged_keys = true;
+                    collectColumns(expression, columns_of_merged_keys);
+                }
             }
         }
 

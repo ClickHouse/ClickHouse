@@ -29,6 +29,11 @@ SELECT arrayJoin(arrayMap(u -> reinterpretAsFloat64(0x7FF8000000000000 + u), mat
 
 SELECT '-';
 SELECT number = 0 AS x, number = 1 AS y, number = 2 AS z, toFloat64(number) AS f FROM numbers(4) GROUP BY x, y, z, f ORDER BY x, y, z, f, if(x OR y OR z, count(), 0) SETTINGS optimize_min_equality_disjunction_chain_length = 3;
+SELECT '-';
+SELECT k, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY map('k', k, 'f', 0.0), c LIMIT 1 SETTINGS allow_lossy_numeric_supertype = 1;
+SELECT k, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY map('k', k, 'f', 0.0), c DESC LIMIT 1 SETTINGS allow_lossy_numeric_supertype = 1;
+SELECT k, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY map('k', k, 'f', 0.0), k LIMIT 1 SETTINGS allow_lossy_numeric_supertype = 1;
+SELECT k, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY map('k', k, 'f', 0.0), k DESC LIMIT 1 SETTINGS allow_lossy_numeric_supertype = 1;
 
 SELECT 'stateful functions';
 SELECT number % 3 AS x, rowNumberInAllBlocks() AS r, count() AS c FROM numbers(6) GROUP BY x ORDER BY x, r DESC FORMAT Null;
