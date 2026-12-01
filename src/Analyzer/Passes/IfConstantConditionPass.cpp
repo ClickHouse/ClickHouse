@@ -52,6 +52,21 @@ QueryTreeNodePtr cloneForComparison(const QueryTreeNodePtr & node)
     return result;
 }
 
+/// The value of the condition, if it is a constant number.
+std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
+{
+    const auto * constant_node = node->as<ConstantNode>();
+    if (!constant_node)
+        return {};
+
+    const auto & value = constant_node->getValue();
+    if (value.getType() == Field::Types::Int64)
+        return value.safeGet<Int64>() != 0;
+    if (value.getType() == Field::Types::UInt64)
+        return value.safeGet<UInt64>() != 0;
+    return {};
+}
+
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
 {
 public:
@@ -80,32 +95,64 @@ public:
         if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
             return;
 
-        if (function_node->getArguments().getNodes().size() != 3)
-            return;
-
-        auto & first_argument = function_node->getArguments().getNodes()[0];
-        const auto * first_argument_constant_node = first_argument->as<ConstantNode>();
-        if (!first_argument_constant_node)
-            return;
-
-        const auto & condition_value = first_argument_constant_node->getValue();
-
-        bool condition_boolean_value = false;
-
-        if (condition_value.getType() == Field::Types::Int64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<Int64>());
-        else if (condition_value.getType() == Field::Types::UInt64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<UInt64>());
-        else
-            return;
-
         const auto & arguments = function_node->getArguments().getNodes();
-        QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
-        const auto & dropped_node = arguments[condition_boolean_value ? 2 : 1];
-
-        /// Aggregate functions and `arrayJoin` decide the number of rows, so a branch with them must not be dropped.
-        if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
+        if (arguments.size() < 3 || arguments.size() % 2 == 0)
             return;
+
+        /// A false condition drops its branch, and a true condition makes its branch the last one.
+        std::vector<bool> is_kept(arguments.size());
+        size_t else_index = arguments.size() - 1;
+        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
+        {
+            auto condition = tryGetConstantCondition(arguments[i]);
+            if (!condition)
+            {
+                is_kept[i] = true;
+                is_kept[i + 1] = true;
+            }
+            else if (*condition)
+            {
+                else_index = i + 1;
+                break;
+            }
+        }
+        is_kept[else_index] = true;
+
+        const size_t kept_count = std::ranges::count(is_kept, true);
+        if (kept_count == arguments.size())
+            return;
+
+        /// Aggregate functions and `arrayJoin` decide the number of rows, so an argument with them must not be dropped.
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            if (!is_kept[i] && !isQueryOrUnionNode(arguments[i])
+                && (hasAggregateFunctionNodes(arguments[i]) || hasFunctionNode(arguments[i], "arrayJoin")))
+                return;
+        }
+
+        if (kept_count > 1)
+        {
+            auto argument_columns = function_node->getArgumentColumns();
+            QueryTreeNodes kept_arguments;
+            ColumnsWithTypeAndName kept_columns;
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                if (!is_kept[i])
+                    continue;
+                kept_arguments.push_back(arguments[i]);
+                kept_columns.push_back(std::move(argument_columns[i]));
+            }
+
+            auto function = FunctionFactory::instance().get("multiIf", getContext())->build(kept_columns);
+            if (function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
+            {
+                function_node->getArguments().getNodes() = std::move(kept_arguments);
+                function_node->resolveAsFunction(std::move(function));
+            }
+            return;
+        }
+
+        QueryTreeNodePtr argument_node = arguments[else_index];
 
         if (node->getResultType()->equals(*argument_node->getResultType()))
         {

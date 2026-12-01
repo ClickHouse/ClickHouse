@@ -5217,11 +5217,15 @@ void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, Ident
         return;
 
     const auto & arguments = function_node->getArguments().getNodes();
-    if (arguments.size() != 3)
+    if (arguments.size() < 3 || arguments.size() % 2 == 0)
         return;
 
-    for (size_t i = 1; i < 3; ++i)
+    for (size_t i = 1; i < arguments.size(); ++i)
     {
+        const bool is_condition = i % 2 == 0 && i + 1 != arguments.size();
+        if (is_condition)
+            continue;
+
         if (arguments[i]->getNodeType() == QueryTreeNodeType::COLUMN)
             scope.nullable_collapsed_group_by_key_columns.insert(arguments[i]->clone());
         else
