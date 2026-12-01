@@ -5177,13 +5177,17 @@ jobs:
     - stateless_tests_arm_binary_sequential_1_2
     - stateless_tests_arm_binary_sequential_2_2
     - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
     - unit_tests_arm_debug
-    - unit_tests_asan_ubsan
-    - unit_tests_asan_ubsan_function_prop_fuzzer
-    - unit_tests_msan
-    - unit_tests_msan_function_prop_fuzzer
-    - unit_tests_tsan
-    - unit_tests_tsan_function_prop_fuzzer
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBjbG9jayBvZmZzZXQsIHBhcmFsbGVsKQ==') }}
     name: "Stateless tests (arm_binary, clock offset, parallel)"
     outputs:
@@ -5240,13 +5244,17 @@ jobs:
     - stateless_tests_arm_binary_sequential_1_2
     - stateless_tests_arm_binary_sequential_2_2
     - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
     - unit_tests_arm_debug
-    - unit_tests_asan_ubsan
-    - unit_tests_asan_ubsan_function_prop_fuzzer
-    - unit_tests_msan
-    - unit_tests_msan_function_prop_fuzzer
-    - unit_tests_tsan
-    - unit_tests_tsan_function_prop_fuzzer
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBjbG9jayBvZmZzZXQsIHNlcXVlbnRpYWwp') }}
     name: "Stateless tests (arm_binary, clock offset, sequential)"
     outputs:
