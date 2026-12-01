@@ -492,19 +492,32 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     if (is_aggregate)
     {
         NameSet required(result.required_columns.begin(), result.required_columns.end());
-        std::vector<const IAST *> pending{&query};
+        /// Each node with the names bound by the lambdas around it, which do not refer to columns.
+        std::vector<std::pair<const IAST *, NameSet>> pending;
+        pending.emplace_back(&query, NameSet{});
         while (!pending.empty())
         {
-            const auto * ast = pending.back();
+            auto [ast, bound_names] = std::move(pending.back());
             pending.pop_back();
             if (const auto * identifier = ast->as<ASTIdentifier>())
             {
                 const auto & name = identifier->name();
-                if (columns.hasPhysical(name) && required.insert(name).second)
+                if (!bound_names.contains(name) && columns.hasPhysical(name) && required.insert(name).second)
                     result.required_columns.push_back(name);
             }
+            else if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda" && function->arguments
+                     && function->arguments->children.size() == 2)
+            {
+                /// `lambda(tuple(x, y), body)`: the parameters are not columns, and they hide the columns of the same names in the body.
+                if (const auto * parameters = function->arguments->children[0]->as<ASTFunction>(); parameters && parameters->arguments)
+                    for (const auto & parameter : parameters->arguments->children)
+                        if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                            bound_names.insert(parameter_identifier->name());
+                pending.emplace_back(function->arguments->children[1].get(), std::move(bound_names));
+                continue;
+            }
             for (const auto & child : ast->children)
-                pending.push_back(child.get());
+                pending.emplace_back(child.get(), bound_names);
         }
     }
     /// the calculation counts the rows of the block, so the block needs a column

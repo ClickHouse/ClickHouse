@@ -2855,24 +2855,14 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
         if (alter_cmd.type == AlterCommand::DROP_COLUMN && !alter_cmd.clear && !alter_cmd.ignore)
         {
             /// A drop followed by an add can preserve the declaration but change the meaning of stored states.
-            /// Inspect the original declaration AST as well as `required_columns`, which can lose inputs through folding.
+            /// `required_columns` of an aggregate projection also holds the columns its analysis folded away.
             for (const auto & projection : original_metadata.projections)
             {
                 auto is_dropped_column = [&](const String & name)
                 {
                     return name == alter_cmd.column_name || name.starts_with(alter_cmd.column_name + '.');
                 };
-                bool affected = std::ranges::any_of(projection.required_columns, is_dropped_column);
-                ASTs pending{projection.definition_ast};
-                while (!affected && !pending.empty())
-                {
-                    auto ast = std::move(pending.back());
-                    pending.pop_back();
-                    if (const auto * identifier = ast->as<ASTIdentifier>())
-                        affected = is_dropped_column(identifier->name());
-                    pending.insert(pending.end(), ast->children.begin(), ast->children.end());
-                }
-                if (affected)
+                if (std::ranges::any_of(projection.required_columns, is_dropped_column))
                     projections_to_clear.insert(projection.name);
             }
         }
