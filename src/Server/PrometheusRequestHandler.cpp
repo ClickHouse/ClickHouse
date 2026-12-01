@@ -47,13 +47,11 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
-#if USE_PROMETHEUS_PROTOBUFS
-#include <Parsers/Prometheus/TimeSeriesVersion.h>
-#include <prompb/io/prometheus/write/v2/types.pb.h>
-#endif
 
 #if USE_PROMETHEUS_PROTOBUFS
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <google/protobuf/arena.h>
+#include <prompb/io/prometheus/write/v2/types.pb.h>
 #endif
 
 
@@ -415,71 +413,69 @@ public:
         PrometheusRemoteWriteProtocol protocol{table, context};
 
         google::protobuf::Arena arena;
+        io::prometheus::write::v2::Request * v2_request = nullptr;
+        prometheus::WriteRequest * write_request = nullptr;
 
         {
             ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
 
-            if (is_v2)
+            try
             {
-                io::prometheus::write::v2::Request & v2_request = *google::protobuf::Arena::Create<io::prometheus::write::v2::Request>(&arena);
-                try
+                if (is_v2)
                 {
-                    if (!v2_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream)
-                        || v2_request.symbols().empty()
-                        || !v2_request.symbols(0).empty())
+                    v2_request = google::protobuf::Arena::Create<io::prometheus::write::v2::Request>(&arena);
+                    if (!v2_request->ParsePartialFromZeroCopyStream(&zero_copy_input_stream)
+                        || v2_request->symbols().empty()
+                        || !v2_request->symbols(0).empty())
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
                 }
-                catch (const Exception & e)
+                else
                 {
-                    /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                    /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                    if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                    throw;
-                }
-                try
-                {
-                    const auto written = protocol.write(v2_request);
-                    set_v2_written_headers(written);
-                    if (written.dropped_histograms > 0)
-                        throw Exception(
-                            ErrorCodes::BAD_ARGUMENTS,
-                            "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
-                            written.dropped_histograms,
-                            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
-                }
-                catch (const Exception & e)
-                {
-                    if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT)
-                    {
-                        response.erase("X-Prometheus-Remote-Write-Samples-Written");
-                        response.erase("X-Prometheus-Remote-Write-Histograms-Written");
-                        response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
-                    }
-                    throw;
-                }
-            }
-            else
-            {
-                prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-                try
-                {
-                    if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream)
-                        || (write_request.timeseries().empty()
-                            && write_request.metadata().empty()
-                            && write_request.unknown_fields().field_count()))
+                    write_request = google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
+                    if (!write_request->ParsePartialFromZeroCopyStream(&zero_copy_input_stream)
+                        || (write_request->timeseries().empty()
+                            && write_request->metadata().empty()
+                            && write_request->unknown_fields().field_count()))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
                 }
-                catch (const Exception & e)
-                {
-                    /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                    /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                    if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                    throw;
-                }
-                protocol.write(write_request.timeseries(), write_request.metadata());
             }
+            catch (const Exception & e)
+            {
+                /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
+                /// The decoders' own codes also cover reading stored files, so only this request retags them.
+                if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+                throw;
+            }
+        }
+
+        if (is_v2)
+        {
+            try
+            {
+                const auto written = protocol.write(*v2_request);
+                set_v2_written_headers(written);
+                if (written.dropped_histograms > 0)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
+                        written.dropped_histograms,
+                        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT)
+                {
+                    response.erase("X-Prometheus-Remote-Write-Samples-Written");
+                    response.erase("X-Prometheus-Remote-Write-Histograms-Written");
+                    response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
+                }
+                throw;
+            }
+        }
+        else
+        {
+            protocol.write(write_request->timeseries(), write_request->metadata());
         }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);

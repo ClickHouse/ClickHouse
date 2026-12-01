@@ -86,50 +86,56 @@ std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricT
     return metricTypeToString(static_cast<prometheus::MetricMetadata::MetricType>(metric_type));
 }
 
-class TimeSeriesBlockBuilder
+template <typename TimeSeriesProto, typename ForEachLabel>
+Block makeTimeSeriesBlock(
+    std::span<const TimeSeriesProto * const> time_series,
+    size_t num_metadata_rows,
+    const StorageInMemoryMetadata & metadata,
+    const String & samples_column_name,
+    ForEachLabel && for_each_label,
+    int missing_metric_name_error_code = ErrorCodes::ILLEGAL_TIME_SERIES_TAGS)
 {
-public:
-    TimeSeriesBlockBuilder(size_t num_rows, const StorageInMemoryMetadata & metadata, const String & samples_column_name)
-        : metric_name_type(metadata.columns.get(TimeSeriesColumnNames::MetricName).type)
-        , metric_name_column(metric_name_type->createColumn())
-        , tags_type(typeid_cast<std::shared_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type))
-        , time_series_type(typeid_cast<std::shared_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type))
+    const size_t num_rows = time_series.size() + num_metadata_rows;
+
+    const auto metric_name_type = metadata.columns.get(TimeSeriesColumnNames::MetricName).type;
+    auto metric_name_column = metric_name_type->createColumn();
+    metric_name_column->reserve(num_rows);
+
+    const auto tags_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
+    if (!tags_type)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
+    auto tags_names = tags_type->getKeyType()->createColumn();
+    auto tags_values = tags_type->getValueType()->createColumn();
+    auto tags_offsets = ColumnArray::ColumnOffsets::create();
+    tags_offsets->reserve(num_rows);
+
+    const auto time_series_type
+        = typeid_cast<std::shared_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
+    if (!time_series_type)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
+    auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
+    auto timestamps = timestamp_type->createColumn();
+    auto values = value_type->createColumn();
+    auto time_series_offsets = ColumnArray::ColumnOffsets::create();
+    time_series_offsets->reserve(num_rows);
+
+    for (const auto * element : time_series)
     {
-        if (!tags_type)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
-        if (!time_series_type)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
-
-        metric_name_column->reserve(num_rows);
-        tags_names = tags_type->getKeyType()->createColumn();
-        tags_values = tags_type->getValueType()->createColumn();
-        tags_offsets->reserve(num_rows);
-
-        auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
-        timestamps = timestamp_type->createColumn();
-        values = value_type->createColumn();
-        time_series_offsets->reserve(num_rows);
-    }
-
-    void addLabel(std::string_view name, std::string_view value)
-    {
-        if (metric_name.empty() && name == TimeSeriesTagNames::MetricName && !value.empty())
-            metric_name = value;
-        else
+        std::string_view metric_name;
+        bool has_metric_name = false;
+        for_each_label(*element, [&](std::string_view name, std::string_view value)
         {
-            tags_names->insertData(name.data(), name.size());
-            tags_values->insertData(value.data(), value.size());
-        }
-    }
-
-    void addSample(Int64 timestamp, double value)
-    {
-        insertMillisecondsAsTimeSeriesTimestamp(timestamp, *timestamps);
-        values->insert(value);
-    }
-
-    void finishTimeSeries(int missing_metric_name_error_code)
-    {
+            if (!has_metric_name && name == TimeSeriesTagNames::MetricName && !value.empty())
+            {
+                metric_name = value;
+                has_metric_name = true;
+            }
+            else
+            {
+                tags_names->insertData(name.data(), name.size());
+                tags_values->insertData(value.data(), value.size());
+            }
+        });
         if (metric_name.empty())
             throw Exception(
                 missing_metric_name_error_code,
@@ -137,51 +143,40 @@ public:
                 TimeSeriesTagNames::MetricName);
         metric_name_column->insertData(metric_name.data(), metric_name.size());
         tags_offsets->insert(tags_names->size());
-        time_series_offsets->insert(timestamps->size());
-        metric_name = {};
-    }
 
-    Block finish(size_t num_metadata_rows, const String & samples_column_name)
-    {
-        metric_name_column->insertManyDefaults(num_metadata_rows);
-        for (size_t i = 0; i != num_metadata_rows; ++i)
+        for (const auto & sample : element->samples())
         {
-            tags_offsets->insert(tags_names->size());
-            time_series_offsets->insert(timestamps->size());
+            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
+            values->insert(sample.value());
         }
-
-        Columns tags_tuple_columns;
-        tags_tuple_columns.push_back(std::move(tags_names));
-        tags_tuple_columns.push_back(std::move(tags_values));
-        auto tags_column = ColumnMap::create(
-            ColumnArray::create(ColumnTuple::create(std::move(tags_tuple_columns)), std::move(tags_offsets)));
-
-        Columns time_series_tuple_columns;
-        time_series_tuple_columns.push_back(std::move(timestamps));
-        time_series_tuple_columns.push_back(std::move(values));
-        auto time_series_column = ColumnArray::create(
-            ColumnTuple::create(std::move(time_series_tuple_columns)), std::move(time_series_offsets));
-
-        Block block;
-        block.insert(ColumnWithTypeAndName{std::move(metric_name_column), metric_name_type, TimeSeriesColumnNames::MetricName});
-        block.insert(ColumnWithTypeAndName{std::move(tags_column), tags_type, TimeSeriesColumnNames::Tags});
-        block.insert(ColumnWithTypeAndName{std::move(time_series_column), time_series_type, samples_column_name});
-        return block;
+        time_series_offsets->insert(timestamps->size());
     }
 
-private:
-    DataTypePtr metric_name_type;
-    MutableColumnPtr metric_name_column;
-    std::shared_ptr<const DataTypeMap> tags_type;
-    MutableColumnPtr tags_names;
-    MutableColumnPtr tags_values;
-    MutableColumnPtr tags_offsets = ColumnArray::ColumnOffsets::create();
-    std::shared_ptr<const DataTypeArray> time_series_type;
-    MutableColumnPtr timestamps;
-    MutableColumnPtr values;
-    MutableColumnPtr time_series_offsets = ColumnArray::ColumnOffsets::create();
-    std::string_view metric_name;
-};
+    metric_name_column->insertManyDefaults(num_metadata_rows);
+    for (size_t i = 0; i != num_metadata_rows; ++i)
+    {
+        tags_offsets->insert(tags_names->size());
+        time_series_offsets->insert(timestamps->size());
+    }
+
+    Columns tags_tuple_columns;
+    tags_tuple_columns.push_back(std::move(tags_names));
+    tags_tuple_columns.push_back(std::move(tags_values));
+    auto tags_column = ColumnMap::create(
+        ColumnArray::create(ColumnTuple::create(std::move(tags_tuple_columns)), std::move(tags_offsets)));
+
+    Columns time_series_tuple_columns;
+    time_series_tuple_columns.push_back(std::move(timestamps));
+    time_series_tuple_columns.push_back(std::move(values));
+    auto time_series_column = ColumnArray::create(
+        ColumnTuple::create(std::move(time_series_tuple_columns)), std::move(time_series_offsets));
+
+    Block block;
+    block.insert(ColumnWithTypeAndName{std::move(metric_name_column), metric_name_type, TimeSeriesColumnNames::MetricName});
+    block.insert(ColumnWithTypeAndName{std::move(tags_column), tags_type, TimeSeriesColumnNames::Tags});
+    block.insert(ColumnWithTypeAndName{std::move(time_series_column), time_series_type, samples_column_name});
+    return block;
+}
 
 Block makeTimeSeriesBlock(
     std::span<const prometheus::TimeSeries * const> time_series,
@@ -189,28 +184,21 @@ Block makeTimeSeriesBlock(
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name)
 {
-    TimeSeriesBlockBuilder builder(time_series.size() + num_metadata_rows, metadata, samples_column_name);
-    for (const auto * element : time_series)
-    {
-        for (const auto & label : element->labels())
-            builder.addLabel(label.name(), label.value());
-        for (const auto & sample : element->samples())
-            builder.addSample(sample.timestamp(), sample.value());
-        builder.finishTimeSeries(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS);
-    }
-    return builder.finish(num_metadata_rows, samples_column_name);
+    return makeTimeSeriesBlock(
+        time_series,
+        num_metadata_rows,
+        metadata,
+        samples_column_name,
+        [](const prometheus::TimeSeries & element, const auto & add_label)
+        {
+            for (const auto & label : element.labels())
+                add_label(label.name(), label.value());
+        });
 }
 
-struct MetricsMetadata
-{
-    std::string_view metric_family_name;
-    std::string_view type;
-    std::string_view unit;
-    std::string_view help;
-};
-
+template <typename MetadataRange>
 Block makeMetricsMetadataBlock(
-    std::span<const MetricsMetadata> metrics_metadata,
+    const MetadataRange & metrics_metadata,
     size_t num_time_series_rows,
     const StorageInMemoryMetadata & metadata)
 {
@@ -236,10 +224,11 @@ Block makeMetricsMetadataBlock(
 
     for (const auto & element : metrics_metadata)
     {
-        metric_family_column->insertData(element.metric_family_name.data(), element.metric_family_name.size());
-        type_column->insertData(element.type.data(), element.type.size());
-        unit_column->insertData(element.unit.data(), element.unit.size());
-        help_column->insertData(element.help.data(), element.help.size());
+        const auto metric_type = metricTypeToString(element.type());
+        metric_family_column->insertData(element.metric_family_name().data(), element.metric_family_name().size());
+        type_column->insertData(metric_type.data(), metric_type.size());
+        unit_column->insertData(element.unit().data(), element.unit().size());
+        help_column->insertData(element.help().data(), element.help().size());
     }
 
     Block block;
@@ -271,14 +260,9 @@ Block makeBlock(
     }
     if (!metrics_metadata.empty())
     {
-        std::vector<MetricsMetadata> converted_metadata;
-        converted_metadata.reserve(metrics_metadata.size());
-        for (const auto & element : metrics_metadata)
-            converted_metadata.emplace_back(
-                element.metric_family_name(), metricTypeToString(element.type()), element.unit(), element.help());
         appendBlock(
             block,
-            makeMetricsMetadataBlock(converted_metadata, time_series.size(), metadata));
+            makeMetricsMetadataBlock(metrics_metadata, time_series.size(), metadata));
     }
     return block;
 }
@@ -301,12 +285,11 @@ std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
 }
 
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
-void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutablePtr & context, std::function<void()> on_accepted = {})
+void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutablePtr & context, std::function<void()> on_accepted)
 {
     if (!block.rows())
     {
-        if (on_accepted)
-            on_accepted();
+        on_accepted();
         return;
     }
 
@@ -356,8 +339,7 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
             executor.start();
             executor.push(std::move(block));
             executor.finish();
-            if (on_accepted)
-                on_accepted();
+            on_accepted();
         }
     }
     catch (...)
@@ -368,6 +350,19 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
 
     finishExecutedQuery(io, {});
 }
+
+struct V2MetricsMetadata
+{
+    std::string_view metric_family_name_value;
+    io::prometheus::write::v2::Metadata::MetricType type_value;
+    std::string_view unit_value;
+    std::string_view help_value;
+
+    [[nodiscard]] std::string_view metric_family_name() const { return metric_family_name_value; }
+    [[nodiscard]] io::prometheus::write::v2::Metadata::MetricType type() const { return type_value; }
+    [[nodiscard]] std::string_view unit() const { return unit_value; }
+    [[nodiscard]] std::string_view help() const { return help_value; }
+};
 
 }
 
@@ -443,7 +438,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
     WrittenCounts written;
     VectorWithMemoryTracking<const io::prometheus::write::v2::TimeSeries *> selected_time_series;
     selected_time_series.reserve(request.timeseries_size());
-    VectorWithMemoryTracking<MetricsMetadata> metrics_metadata;
+    VectorWithMemoryTracking<V2MetricsMetadata> metrics_metadata;
 
     for (const auto & element : request.timeseries())
     {
@@ -494,7 +489,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
             const auto & unit = lookup(element_metadata.unit_ref());
             const auto & help = lookup(element_metadata.help_ref());
             if (is_selected)
-                metrics_metadata.emplace_back(metric_name, metricTypeToString(element_metadata.type()), unit, help);
+                metrics_metadata.emplace_back(metric_name, element_metadata.type(), unit, help);
         }
     }
 
@@ -512,16 +507,19 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
     Block block;
     if (!selected_time_series.empty())
     {
-        TimeSeriesBlockBuilder builder(selected_time_series.size() + metrics_metadata.size(), *metadata, samples_column_name);
-        for (const auto * element : selected_time_series)
-        {
-            for (int i = 0; i < element->labels_refs_size(); i += 2)
-                builder.addLabel(lookup(element->labels_refs(i)), lookup(element->labels_refs(i + 1)));
-            for (const auto & sample : element->samples())
-                builder.addSample(sample.timestamp(), sample.value());
-            builder.finishTimeSeries(ErrorCodes::BAD_ARGUMENTS);
-        }
-        appendBlock(block, builder.finish(metrics_metadata.size(), samples_column_name));
+        appendBlock(
+            block,
+            makeTimeSeriesBlock(
+                std::span<const io::prometheus::write::v2::TimeSeries * const>(selected_time_series),
+                metrics_metadata.size(),
+                *metadata,
+                samples_column_name,
+                [&](const io::prometheus::write::v2::TimeSeries & element, const auto & add_label)
+                {
+                    for (int i = 0; i < element.labels_refs_size(); i += 2)
+                        add_label(lookup(element.labels_refs(i)), lookup(element.labels_refs(i + 1)));
+                },
+                ErrorCodes::BAD_ARGUMENTS));
     }
     if (!metrics_metadata.empty())
         appendBlock(block, makeMetricsMetadataBlock(metrics_metadata, selected_time_series.size(), *metadata));
@@ -530,7 +528,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
     else
         dropPrometheusHistograms(request.timeseries(), *time_series_storage);
 
-    insertBlock(std::move(block), *time_series_storage, getContext());
+    insertBlock(std::move(block), *time_series_storage, getContext(), [] {});
 
     LOG_TRACE(
         log,
