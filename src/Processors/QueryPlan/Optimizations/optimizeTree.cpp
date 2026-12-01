@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/MultiwayMergeJoinStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -85,6 +86,9 @@ static bool canStopReadingInput(const IQueryPlanStep & step)
 {
     if (typeid_cast<const LimitStep *>(&step))
         return true;
+    /// A multiway inner merge finishes when any sorted input is exhausted.
+    if (typeid_cast<const MultiwayMergeJoinStep *>(&step))
+        return true;
     if (const auto * range = typeid_cast<const LimitRangeStep *>(&step))
         return range->canStopReadingEarly();
     if (const auto * creating_set = typeid_cast<const CreatingSetStep *>(&step))
@@ -142,6 +146,11 @@ static bool parentCanStopReadingInput(const Stack & stack)
     const auto & join = step->getJoin();
     const auto & table_join = join->getTableJoin();
     const bool is_build_input = parent.children[step->swap_streams ? 0 : 1] == child;
+
+    /// A `PASTE JOIN` stops at the shorter input. A sorting-merge join only drains
+    /// the remaining cursor if unmatched rows from that side belong in the result.
+    if (join->pipelineType() == JoinPipelineType::YShaped)
+        return is_build_input ? !isRightOrFull(table_join.kind()) : !isLeftOrFull(table_join.kind());
 
     /// A rewritten `INTERSECT DISTINCT` can stop either input when the other is empty.
     /// A rewritten `EXCEPT DISTINCT` must consume its logical left input. Its logical right
