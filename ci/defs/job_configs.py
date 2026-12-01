@@ -199,6 +199,7 @@ darwin_fast_test_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/scripts/fast_test_darwin.sh",
         "./ci/jobs/vm_fast_test_job.py",
         "./ci/jobs/scripts/macos_vm.py",
+        "./ci/jobs/scripts/job_hooks/macos_vm_cleanup_hook.py",
     ],
 )
 
