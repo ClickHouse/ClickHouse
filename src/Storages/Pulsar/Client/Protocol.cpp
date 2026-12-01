@@ -386,6 +386,13 @@ DecodedPayload decodePayload(
         }
         rest.remove_prefix(4 + size + entry_metadata.payload_size());
     }
+    /// The declared entries must make up the whole payload. If something is left, the batch holds more
+    /// than its metadata declares, and acknowledging the declared messages would lose the rest silently.
+    if (!rest.empty())
+    {
+        res.error = PulsarProto::CommandAck::BatchDeSerializeError;
+        return res;
+    }
     res.batch.num_entries = declared;
     return res;
 }
