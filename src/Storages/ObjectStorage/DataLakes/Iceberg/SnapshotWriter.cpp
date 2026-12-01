@@ -15,6 +15,7 @@
 #include <base/arithmeticOverflow.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -22,6 +23,7 @@
 #include <ValidSchema.hh>
 
 #include <Poco/JSON/Array.h>
+#include <Poco/String.h>
 
 namespace DB::ErrorCodes
 {
@@ -36,6 +38,109 @@ namespace DB::Iceberg
 
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
 // Clang analyzer wrongly thinks the avro GenericDatum value can be uninitialized.
+
+namespace
+{
+
+/// Whether every field can get real bounds. A field summary with `contains_null = false` and no bounds
+/// claims the field holds no value, so a spec-compliant reader skips the whole manifest.
+bool canWritePartitionSummary(const std::vector<ManifestPartitionSummary::FieldSummary> & fields)
+{
+    for (const auto & field_summary : fields)
+        if (field_summary.bounds_unavailable)
+            return false;
+    return true;
+}
+
+/// Positions of the `bucket[N]` fields of partition spec `spec_id`, whose Iceberg type is `int`.
+VectorWithMemoryTracking<bool> bucketPartitionFields(const Poco::JSON::Object & metadata, Int32 spec_id)
+{
+    VectorWithMemoryTracking<bool> result;
+    const auto specs = metadata.getArray(Iceberg::f_partition_specs);
+    for (UInt32 i = 0; specs && i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        if (!spec || spec->optValue<Int32>(Iceberg::f_spec_id, -1) != spec_id)
+            continue;
+        const auto fields = spec->getArray(Iceberg::f_fields);
+        for (UInt32 j = 0; fields && j < fields->size(); ++j)
+        {
+            const auto field = fields->getObject(j);
+            result.push_back(field && Poco::toLower(field->optValue<String>(Iceberg::f_transform, "")).starts_with("bucket["));
+        }
+        break;
+    }
+    return result;
+}
+
+/// Narrows a `bucket[N]` bound written as an 8-byte `long` to the 4 bytes of an Iceberg `int`. False if the
+/// bound is a bucket number in neither width.
+template <typename Bytes>
+bool narrowBucketBound(Bytes & bound)
+{
+    if (bound.size() == 8 && static_cast<UInt8>(bound[3]) < 0x80
+        && std::all_of(bound.begin() + 4, bound.end(), [](auto byte) { return byte == 0; }))
+        bound.resize(4);
+    return bound.size() == 4;
+}
+
+/// The same check for summaries copied from an existing manifest-list entry, which also narrows their `bucket[N]` bounds.
+bool sanitizeCarriedForwardPartitionSummaries(PartitionFieldSummaries & fields, const VectorWithMemoryTracking<bool> & bucket_fields)
+{
+    for (size_t i = 0; i < fields.size(); ++i)
+    {
+        auto & field_summary = fields[i];
+        if (i < bucket_fields.size() && bucket_fields[i])
+            for (auto * bound : {&field_summary.lower_bound, &field_summary.upper_bound})
+                if (*bound && !narrowBucketBound(**bound))
+                    return false;
+        if (!field_summary.contains_null && !field_summary.contains_nan && !(field_summary.lower_bound && field_summary.upper_bound))
+            return false;
+    }
+    return true;
+}
+
+/// Whether a parent entry's `partitions` holds no such empty-range summary and can be copied, narrowing its
+/// `bucket[N]` bounds. Fails closed: `partitions` is optional, and its absence only makes the manifest unskippable.
+bool sanitizeCarriedForwardPartitionSummaries(avro::GenericDatum & partitions, const VectorWithMemoryTracking<bool> & bucket_fields)
+{
+    if (partitions.type() == avro::AVRO_NULL)
+        return true;
+    if (partitions.type() != avro::AVRO_ARRAY)
+        return false;
+
+    auto & summaries = partitions.value<avro::GenericArray>().value();
+    for (size_t i = 0; i < summaries.size(); ++i)
+    {
+        if (summaries[i].type() != avro::AVRO_RECORD)
+            return false;
+        auto & summary = summaries[i].value<avro::GenericRecord>();
+
+        if (!summary.hasField(Iceberg::f_contains_null) || !summary.hasField(Iceberg::f_lower_bound)
+            || !summary.hasField(Iceberg::f_upper_bound))
+            return false;
+        if (summary.field(Iceberg::f_contains_null).type() != avro::AVRO_BOOL)
+            return false;
+        if (i < bucket_fields.size() && bucket_fields[i])
+            for (const char * bound_name : {Iceberg::f_lower_bound, Iceberg::f_upper_bound})
+            {
+                auto & bound = summary.field(bound_name);
+                if (bound.type() == avro::AVRO_BYTES && !narrowBucketBound(bound.value<std::vector<uint8_t>>()))
+                    return false;
+            }
+        if (summary.field(Iceberg::f_contains_null).value<bool>())
+            continue;
+        if (summary.hasField(Iceberg::f_contains_nan) && summary.field(Iceberg::f_contains_nan).type() == avro::AVRO_BOOL
+            && summary.field(Iceberg::f_contains_nan).value<bool>())
+            continue;
+        if (summary.field(Iceberg::f_lower_bound).type() != avro::AVRO_BYTES
+            || summary.field(Iceberg::f_upper_bound).type() != avro::AVRO_BYTES)
+            return false;
+    }
+    return true;
+}
+
+}
 
 ManifestListEntry::ManifestListEntry(const Manifest & manifest)
     : path(manifest.getPath())
@@ -113,6 +218,9 @@ void Snapshot::writeManifestList(
     /// manifests. Left null when no summaries are supplied (unpartitioned table).
     auto write_partition_summary = [&](avro::GenericRecord & entry, const ManifestPartitionSummary & partition_summary)
     {
+        if (!canWritePartitionSummary(partition_summary.getFields()))
+            return;
+
         auto & partitions_field = entry.field(Iceberg::f_partitions);
         partitions_field.selectBranch(1);
         auto & summaries = partitions_field.value<avro::GenericArray>();
@@ -129,8 +237,7 @@ void Snapshot::writeManifestList(
                 contains_nan.selectBranch(1);
                 contains_nan.value<bool>() = true;
             }
-            /// A type whose bounds we cannot serialize (e.g. `UUID`) leaves the bounds null, matching the data-file statistics path.
-            if (!field_summary.bounds_unavailable && field_summary.lower_bound && field_summary.upper_bound)
+            if (field_summary.lower_bound && field_summary.upper_bound)
             {
                 auto & lower = summary_record.field(Iceberg::f_lower_bound);
                 lower.selectBranch(1);
@@ -298,7 +405,13 @@ void Snapshot::writeManifestList(
                         copy_count(Iceberg::f_added_rows_count, nullptr, avro::AVRO_LONG);
                         copy_count(Iceberg::f_existing_rows_count, nullptr, avro::AVRO_LONG);
                         copy_count(Iceberg::f_deleted_rows_count, nullptr, avro::AVRO_LONG);
-                        add_field_to_datum(Iceberg::f_partitions);
+                        if (old_entry.hasField(Iceberg::f_partitions))
+                        {
+                            avro::GenericDatum partitions = old_entry.field(Iceberg::f_partitions);
+                            const Int32 spec_id = new_entry.field(Iceberg::f_partition_spec_id).value<Int32>();
+                            if (sanitizeCarriedForwardPartitionSummaries(partitions, bucketPartitionFields(*metadata, spec_id)))
+                                new_entry.field(Iceberg::f_partitions) = std::move(partitions);
+                        }
                         add_field_to_datum(Iceberg::f_key_metadata);
                         if (version > 1)
                         {
@@ -401,13 +514,15 @@ void Snapshot::writeManifestList(
         {
             write_partition_summary(entry, *delete_manifest.partition_summary);
         }
-        else if (delete_manifest.serialized_partition_summary)
+        else if (auto serialized_partition_summary = delete_manifest.serialized_partition_summary; serialized_partition_summary
+                 && sanitizeCarriedForwardPartitionSummaries(
+                     *serialized_partition_summary, bucketPartitionFields(*metadata, delete_manifest.partition_spec_id)))
         {
             auto & partitions_field = entry.field(Iceberg::f_partitions);
             partitions_field.selectBranch(1);
             auto & summaries = partitions_field.value<avro::GenericArray>();
             auto summary_schema = summaries.schema()->leafAt(0);
-            for (const auto & field_summary : *delete_manifest.serialized_partition_summary)
+            for (const auto & field_summary : *serialized_partition_summary)
             {
                 avro::GenericDatum summary_datum(summary_schema);
                 auto & summary_record = summary_datum.value<avro::GenericRecord>();
