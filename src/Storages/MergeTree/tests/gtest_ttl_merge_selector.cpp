@@ -1,8 +1,6 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 #include <Storages/MergeTree/Compaction/PartitionStatistics.h>
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Core/Field.h>
 
 #include <gtest/gtest.h>
 
@@ -46,14 +44,6 @@ PartsRanges makeRanges()
     return {{makeExpiredPart("1_1_1_0")}, {makeExpiredPart("2_2_2_0")}};
 }
 
-MergeTreeSettings makeSettings(Int64 ttl_timeout = delete_timeout)
-{
-    MergeTreeSettings settings;
-    settings.set("merge_with_ttl_timeout", Field(ttl_timeout));
-    settings.set("merge_with_recompression_ttl_timeout", Field(recompress_timeout));
-    return settings;
-}
-
 std::vector<std::string> selectedPartitions(const ITTLMergeSelector & selector)
 {
     const PartsRanges ranges = makeRanges();
@@ -77,7 +67,7 @@ TEST(TTLMergeSelector, RowDeletePostponedByLastDeleteMerge)
     stats["1"].last_delete_ttl_merge_time = now - delete_timeout + 1;
     stats["2"].last_delete_ttl_merge_time = now - delete_timeout;
 
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, makeSettings(), now)), Partitions{"2"});
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), Partitions{"2"});
 }
 
 TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
@@ -86,17 +76,16 @@ TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
     stats["1"];
     stats["2"].last_recompression_ttl_merge_time = now;
 
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, makeSettings(), now)), (Partitions{"1", "2"}));
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), (Partitions{"1", "2"}));
 }
 
 TEST(TTLMergeSelector, RecompressPostponedOnlyByLastRecompressMerge)
 {
-    /// Partition `1` is postponed by the recompression timeout, which is longer than the delete timeout.
     PartitionsStatistics stats;
     stats["1"].last_recompression_ttl_merge_time = now - recompress_timeout + 1;
     stats["2"].last_delete_ttl_merge_time = now;
 
-    EXPECT_EQ(selectedPartitions(TTLRecompressMergeSelector(stats, makeSettings(), now)), Partitions{"2"});
+    EXPECT_EQ(selectedPartitions(TTLRecompressMergeSelector(stats, recompress_timeout, now)), Partitions{"2"});
 }
 
 TEST(TTLMergeSelector, DropIsNeverPostponed)
@@ -115,8 +104,7 @@ TEST(TTLMergeSelector, TimeoutOverflowPostponesForever)
     stats["1"].last_delete_ttl_merge_time = now;
     stats["2"];
 
-    const auto settings = makeSettings(std::numeric_limits<Int64>::max());
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, settings, now)), Partitions{"2"});
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, std::numeric_limits<Int64>::max(), now)), Partitions{"2"});
 }
 
 TEST(ApplyInMemoryTTLMergeTimes, UsesLatestOfStoredAndInMemoryTimes)

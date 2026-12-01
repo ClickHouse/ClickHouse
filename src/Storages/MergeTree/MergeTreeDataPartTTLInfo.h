@@ -93,11 +93,17 @@ struct MergeTreeDataPartTTLInfos
             part_max_ttl = ttl_info.max;
     }
 
-    [[nodiscard]] bool empty() const
+    /// Has the bounds of any TTL. `part_min_ttl` is the minimum of the rows, rows_where and group_by TTLs.
+    [[nodiscard]] bool hasAnyTTLBounds() const
     {
-        /// part_min_ttl in minimum of rows, rows_where and group_by TTLs
-        return !part_min_ttl && moves_ttl.empty() && recompression_ttl.empty() && columns_ttl.empty() && rows_where_ttl.empty()
-            && group_by_ttl.empty() && !last_delete_ttl_merge_time && !last_recompression_ttl_merge_time;
+        return part_min_ttl || !moves_ttl.empty() || !recompression_ttl.empty() || !columns_ttl.empty() || !rows_where_ttl.empty()
+            || !group_by_ttl.empty();
+    }
+
+    /// Has anything to store in `ttl.txt`: the TTL bounds or the times of the last TTL merges.
+    [[nodiscard]] bool needWriteTTLFile() const
+    {
+        return hasAnyTTLBounds() || last_delete_ttl_merge_time || last_recompression_ttl_merge_time;
     }
 };
 
