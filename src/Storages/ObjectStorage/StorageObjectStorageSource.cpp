@@ -160,7 +160,9 @@ namespace
         Names result;
 #if USE_AVRO
         const auto format = Poco::toLower(format_name);
-        if ((format != "parquet" && format != "orc" && format != "avro") || !dynamic_cast<const IcebergDataObjectInfo *>(&object_info))
+        const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(&object_info);
+        /// Without `first_row_id` the row lineage of every row is NULL, also where the data file stores it.
+        if ((format != "parquet" && format != "orc" && format != "avro") || !iceberg_info || !iceberg_info->info.first_row_id)
             return result;
 
         for (const auto * name : {"_row_id", "_last_updated_sequence_number"})
@@ -471,7 +473,9 @@ static constexpr size_t MAX_LIST_OBJECT_PARALLELISM = 1000;
 /// feeds the buffered-key cap (`page_size * parallelism * 2`) and the a-priori page byte bound, so an absurd
 /// value (e.g. set by a fuzzer) would overflow them. Listing services never return pages this large
 /// (`ListObjectsV2` returns at most 1000 keys, and the request narrows `MaxKeys` to `int`), so clamping
-/// both the requested page size and the derived caps loses nothing.
+/// both the requested page size and the derived caps loses nothing. The requests that the parallel listing
+/// shares with the serial one (the pages it starts with) are not clamped: they are sent as the serial
+/// listing sends them, so that they are allowed wherever the serial listing is.
 static constexpr size_t MAX_LIST_OBJECT_KEYS_SIZE = 10000;
 
 static void logIcebergFileStats(const ObjectInfoPtr & object_info, const LoggerPtr & log)
@@ -1929,7 +1933,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             {
                 auto metadata = tryGetObjectMetadataForRead(*object_storage, metadata_object, with_tags);
                 if (!metadata)
-                    return {};
+                    continue;
 
                 object_info->setObjectMetadata(metadata.value());
             }
@@ -2701,10 +2705,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             Names names_to_extract;
             NameSet seen_names;
-            auto add_name = [&](const String & name)
+            auto add_name = [&](const String & column_name)
             {
-                if (seen_names.insert(name).second)
-                    names_to_extract.push_back(name);
+                if (seen_names.insert(column_name).second)
+                    names_to_extract.push_back(column_name);
             };
             for (const auto & column : read_from_format_info.requested_columns)
                 add_name(column.getNameInStorage());
@@ -2822,10 +2826,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         if (read_from_format_info.columns_description.hasDefaults())
         {
+            auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+                read_from_format_info.hive_partition_columns_read_by_defaults,
+                getUniqueStoragePathIdentifier(*configuration, *object_info, false), format_settings, context_);
             builder.addSimpleTransform(
                 [&](const SharedHeader & header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(header, read_from_format_info.columns_description, *input_format, context_);
+                    return std::make_shared<AddingDefaultsTransform>(
+                        header, read_from_format_info.columns_description, *input_format, context_,
+                        read_from_format_info.hive_partition_columns_read_by_defaults, hive_columns);
                 });
         }
 
@@ -3330,20 +3339,69 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 if (auto bound = leastKeyAfterPrefixRegion(key_prefix))
                     root_range_end = std::move(*bound);
 
+            /// The serial listing requests only the fixed prefix of the glob, without a delimiter, and passes
+            /// the page size to the storage as it is set (zero stands for the default of the storage), while
+            /// `page_size`, which the budgets of the walk are derived from, is capped.
+            const size_t serial_max_keys = list_object_keys_size;
+            const size_t serial_page_size = list_object_keys_size ? list_object_keys_size : object_storage->getListObjectsDefaultPageSize();
+
+            /// A failure of a request that the serial listing would not send (e.g. under a bucket policy that
+            /// allows listing only that exact prefix, only without a delimiter, or only with a certain
+            /// `max-keys`) is specific to the parallel listing. The error is not worked around, but it says so.
+            auto add_note_about_serial_listing = [fixed_prefix = key_prefix, serial_page_size, parallelism]
+                (Exception & e, const std::string & prefix, const std::string & delimiter, size_t max_keys)
+            {
+                if (prefix == fixed_prefix && delimiter.empty() && max_keys == serial_page_size)
+                    return;
+                e.addMessage(
+                    "(the parallel listing requests the prefix '{}' {}, {} keys per page, "
+                    "while the serial listing requests only the prefix '{}' without a delimiter, {} keys per page: "
+                    "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
+                    prefix,
+                    delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
+                    max_keys,
+                    fixed_prefix,
+                    serial_page_size,
+                    parallelism);
+            };
+
             /// Capture the object storage by shared_ptr so it outlives the iterator's worker threads.
-            auto list_level = [storage = object_storage, page_size, with_tags]
+            auto list_level = [storage = object_storage, page_size, serial_max_keys, serial_page_size, with_tags,
+                               fixed_prefix = key_prefix, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, page_size, with_tags, start_after, continuation_token);
+                /// A recursive page of the fixed prefix that does not start after a key is a request of the
+                /// serial listing: one of the pages that the listing starts with, or one that goes on from
+                /// them by a continuation token. It is sent exactly as the serial listing sends it, with the
+                /// page size as it is set, so that it is allowed wherever the serial listing is.
+                const bool is_serial_request = prefix == fixed_prefix && delimiter.empty() && start_after.empty();
+                try
+                {
+                    return storage->listObjectsSingleLevel(
+                        prefix, delimiter, is_serial_request ? serial_max_keys : page_size, with_tags, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    add_note_about_serial_listing(e, prefix, delimiter, is_serial_request ? serial_page_size : page_size);
+                    throw;
+                }
             };
 
             /// The flat keyspace-split probe only checks whether any key exists past a boundary, so it lists a
             /// single key and never fetches tags: without this, enabling `s3_list_object_parallelism` on a
             /// `_tags` scan would eagerly `GetObjectTagging` for every object of a probe page it then discards.
-            auto probe_level = [storage = object_storage]
+            auto probe_level = [storage = object_storage, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                try
+                {
+                    return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    add_note_about_serial_listing(e, prefix, delimiter, /* max_keys */ 1);
+                    throw;
+                }
             };
 
             /// Make the parallel listing observe query cancellation: it waits on its own condition
@@ -3362,6 +3420,7 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
             /// more tags) cannot overshoot it once per concurrent listing.
             const size_t max_page_bytes_bound = ObjectStorageParallelListingIterator::pageBytesUpperBound(
                 page_size, object_storage->getListedObjectPayloadBytesUpperBound(with_tags));
+            const bool walk_starts_from_fixed_prefix = *listing_start_prefix == key_prefix;
             object_storage_iterator = std::make_shared<ObjectStorageParallelListingIterator>(
                 *listing_start_prefix,
                 parallelism,
@@ -3386,7 +3445,15 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// A range of sparse, unpruned sub-"directories" is listed recursively rather than with one
                 /// request per sub-"directory". Not for a `_tags` scan: it fetches the tags of every listed
                 /// object, including those under sub-"directories" the glob does not match.
-                /* allow_recursive_listing */ !with_tags);
+                /* allow_recursive_listing */ !with_tags,
+                /// Start as the serial listing does, with the first pages of the glob's fixed prefix. A
+                /// listing that ends within them is then the same as the serial one: the same requests, no
+                /// request with a delimiter or for a sub-"directory" (which a bucket policy can refuse while
+                /// allowing the serial listing), and the keys in the order the storage returns them.
+                /// Otherwise these pages are the beginning of the listing, and the walk lists only the keys
+                /// after them. Not for a walk that starts from a prefix wider than the fixed one: the serial
+                /// listing does not list that prefix.
+                /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
         else
         {
