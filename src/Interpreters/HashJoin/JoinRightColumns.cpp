@@ -275,7 +275,9 @@ ColumnPtr buildAdditionalFilter(
 
 }
 
-void addFoundRowAllWithFlagPerRow(
+/// Not inlined, even by ThinLTO across files: when it is inlined, the row loop of `addMatchesOfDisjuncts` spills registers,
+/// also for the rows without a match.
+NO_INLINE void addFoundRowAllWithFlagPerRow(
     const RowRefList & mapped,
     AddedColumns & added,
     IColumn::Offset & current_offset,
