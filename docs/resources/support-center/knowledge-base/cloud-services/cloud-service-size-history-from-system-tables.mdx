@@ -83,7 +83,7 @@ FROM
             GROUP BY t, hostname
         )
         GROUP BY t
-        ORDER BY t ASC WITH FILL STEP INTERVAL 1 MINUTE
+        ORDER BY t ASC WITH FILL FROM toStartOfMinute(start_time) TO end_time STEP INTERVAL 1 MINUTE
     )
 )
 WHERE (replicas, total_cpu_cores, total_memory_bytes) != previous
@@ -91,13 +91,15 @@ ORDER BY t ASC
 SETTINGS skip_unavailable_shards = 1;
 ```
 
-`WITH FILL` adds a row of zeros for every minute without data between the first and the last minute that have data, and [`lagInFrame`](/reference/functions/window-functions/lagInFrame) returns the values of the previous minute. The first row of the result is the size at the start of the period, and every following row is a change.
+`WITH FILL` adds a row of zeros for every minute of the period without data, including the minutes before the first and after the last row of the log, and [`lagInFrame`](/reference/functions/window-functions/lagInFrame) returns the values of the previous minute. The first row of the result is the size at the start of the period or, if the service was not running then, its first start. Every following row is a change, and a stop that lasts until the end of the period is the last row.
+
+In both queries, set `end_time` at least one minute before the current time. The server writes rows to the log tables with a delay of a few seconds, so later minutes have no rows yet, or not all of them, and the result would show them as a stop or as a smaller size.
 
 ## How to read the result {#how-to-read-the-result}
 
 - The numbers are totals over all replicas. To see every replica separately, run the inner `SELECT` of the first example together with its `WITH` clause.
 - ClickHouse Cloud scales and upgrades a service by adding new replicas before it removes the old ones, see [make before break](/products/cloud/features/autoscaling/make-before-break). While both exist, the result shows more replicas, CPU and memory than the service is configured for.
-- A row with zero replicas means that no replica wrote metrics in that minute, for example because the service was idle or stopped.
+- A row with zero replicas is not a measured size. It means that the log tables have no rows for that minute. Usually the service was idle or stopped, but the query cannot tell this apart from a minute in which running replicas wrote no metrics, and it reports the next minute with rows as a start.
 - The queries read the log tables of the replicas that exist when you run them. The make before break page says that 30 days of system table data are kept when replicas are replaced, so do not expect older history.
 - Queries on system tables [prevent the service from idling](/products/cloud/features/monitoring/system-tables#system-considerations), so do not run them on a tight schedule.
 

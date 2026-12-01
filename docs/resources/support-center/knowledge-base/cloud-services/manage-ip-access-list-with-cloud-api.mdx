@@ -15,7 +15,7 @@ To change the [IP access list](/products/cloud/guides/security/connectivity/sett
 
 You need:
 
-- An [API key](/products/cloud/features/admin-features/api/openapi) that is allowed to change the service. The API reference of this operation requires the `control-plane:service:manage` permission. A key with read-only permissions is not enough.
+- An [API key](/products/cloud/features/admin-features/api/openapi) that is allowed to read and to change the service. In the API reference, the `GET` request for a service ("Get service details") requires the `control-plane:service:view` permission, and the `PATCH` request ("Update service basic details") requires `control-plane:service:manage`. A key with the admin role has full read and write permissions. A key with read-only permissions is not enough for the `PATCH` request. The list of [console permissions](/products/cloud/reference/security/console-roles#console-permissions) also has a separate `control-plane:service:manage-ip-access-list` permission for IP access lists: if the `PATCH` request of a key with narrower permissions is rejected, check whether the key has it.
 - The ID of your organization and the ID of the service.
 - `curl`, and optionally `jq` to print parts of the response.
 

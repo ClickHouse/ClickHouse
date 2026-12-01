@@ -85,7 +85,7 @@ GRANT TABLE ENGINE ON * TO app_db_admin;
 
 - The role has no privileges that cannot be limited to a database, even if you hold them: for example creating users and roles, `KILL QUERY`, `CREATE FUNCTION`, or reading from external sources such as `S3` and `URL`. Grant them separately if the user needs them.
 - The role can drop `app_db` itself and create it again. To prevent this, run `REVOKE DROP DATABASE ON app_db.* FROM app_db_admin`.
-- The privileges are copied when you run the statement. If your own privileges change later, run `GRANT CURRENT GRANTS ON app_db.* TO app_db_admin` again.
+- The privileges are copied when you run the statement. If you get more privileges later, run `GRANT CURRENT GRANTS ON app_db.* TO app_db_admin` again to add them to the role. Running it again only adds privileges. A privilege that you have lost stays on the role until a user that holds it with the grant option revokes it, for example with `REVOKE DROP TABLE ON app_db.* FROM app_db_admin`.
 - Grants refer to the database by name. They stay in place if the database is dropped and created again.
 - To let the user grant these privileges to other users and roles, add `WITH GRANT OPTION` to the `GRANT CURRENT GRANTS` statement.
 

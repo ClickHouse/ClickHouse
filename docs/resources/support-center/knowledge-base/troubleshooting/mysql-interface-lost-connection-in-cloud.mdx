@@ -73,11 +73,13 @@ WHERE name LIKE 'mysql4%';
    └────────────────────┴─────────────────────┘
 ```
 
-Set the password again with the right type:
+Set the password again with the right type. Replace `<password>` with a password of your own:
 
 ```sql
-ALTER USER mysql4foobar_team1 IDENTIFIED WITH double_sha1_password BY 'YourPassword42$';
+ALTER USER mysql4foobar_team1 IDENTIFIED WITH double_sha1_password BY '<password>';
 ```
+
+`IDENTIFIED WITH` without `ADD` replaces all authentication methods of the user, see the examples for [`ALTER USER`](/reference/statements/alter/user#examples). After this statement, the user can sign in only with this password, on every interface. If other applications use the same user with a different password or authentication method, change them at the same time, or leave that user as it is and [create a separate user](/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#creating-multiple-mysql-users-in-clickhouse-cloud) for the MySQL interface.
 
 ## If the connection still fails {#if-the-connection-still-fails}
 

@@ -41,7 +41,9 @@ aws elbv2 describe-load-balancers \
     --query 'LoadBalancers[].[SecurityGroups, EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic]'
 ```
 
-If the load balancer has no security group, the cause is elsewhere. If it has one and the enforcement is `on`, run the connection step of the ClickPipe again and look at the CloudWatch metrics of the load balancer whose names start with `SecurityGroupBlockedFlowCount_Inbound`. They count the flows that the inbound rules of the load balancer security groups rejected. Blocked traffic does not appear in the other metrics of the load balancer, so a value above zero during the test confirms the cause.
+If the load balancer has no security group, the cause is elsewhere. If it has one and the enforcement is `on`, run the connection step of the ClickPipe again and look at the CloudWatch metrics of the load balancer whose names start with `SecurityGroupBlockedFlowCount_Inbound`. They count the flows that the inbound rules of the load balancer security groups rejected. Blocked traffic does not appear in the other metrics of the load balancer.
+
+AWS reports these [metrics](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-cloudwatch-metrics.html) for the load balancer and its Availability Zones, not for a single client. If the ClickPipe is the only client that opens connections through the load balancer during the test, a value above zero confirms the cause. If other clients use the same load balancer, the rejected flows can be theirs, so a value above zero is a hint and not a proof.
 
 ## Fix {#fix}
 
@@ -58,7 +60,9 @@ The command requires `--security-groups`. Pass the security groups that are atta
 
 If you manage the load balancer as code, the same switch is the `enforce_security_group_inbound_rules_on_private_link_traffic` argument of the load balancer resource in Terraform, and the `EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` property in CloudFormation. Set it to `off`.
 
-Then repeat the connection step of the ClickPipe.
+Then repeat the connection step of the ClickPipe. If it still times out, the security group was not the cause, or not the only one: go through the other steps of the setup guides in [Related pages](#related-pages).
+
+The option belongs to the load balancer, not to a single endpoint connection. With `off`, the inbound rules no longer filter any traffic that reaches this load balancer through PrivateLink, whether it comes from ClickPipes or from another consumer of the endpoint service. If other consumers share the load balancer and you rely on the inbound rules for them, consider a separate load balancer and endpoint service for ClickPipes.
 
 The inbound rules of the security group keep applying to traffic that does not arrive through PrivateLink. Access through the endpoint service remains limited by its allowed principals, where you added the ClickPipes account, and by the acceptance of connection requests if the endpoint service requires it.
 
