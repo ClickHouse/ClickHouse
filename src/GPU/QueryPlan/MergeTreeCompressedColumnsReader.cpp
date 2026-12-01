@@ -2,12 +2,16 @@
 
 #include <Common/Priority.h>
 
+#include <Compression/ICompressionCodec.h>
+
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
+
+#include <city.h>
 
 #include <algorithm>
 #include <optional>
@@ -18,11 +22,13 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SEEK_POSITION_OUT_OF_BOUND;
 }
 
 /// A stream of a column read by ranges of marks: of a range, from the block its first row is in, the rows before it left
 /// out. A stream of a fixed width takes the bytes of the rows of the range; that of the bytes of strings, whose rows are
-/// as long as their sizes say, the blocks up to the end of the range whole, of which the caller takes what it needs.
+/// as long as their sizes say, the blocks up to the one the mark after the range is in whole, of which the caller takes
+/// what it needs.
 struct MergeTreeCompressedColumnsReader::ColumnStream
 {
     ColumnStream(
@@ -35,28 +41,36 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         std::optional<size_t> element_size_)
         : stream(openStream(data_part, column_, settings, mark_ranges, which_ == Stream::Sizes ? stringSizesPath() : ISerialization::SubstreamPath{}))
         , name(column_.name)
+        , part_name(data_part.name)
         , column_index(column_index_)
         , which(which_)
         , element_size(element_size_)
         , rows_of_part(data_part.rows_count)
+        , marks_count(data_part.getMarksCount())
         , stream_bytes(element_size_ ? 0 : streamBytesOf(data_part, column_, {}))
     {
     }
 
     std::unique_ptr<MergeTreeReaderStream> stream;
     const String name;
+    const String part_name;
     const size_t column_index;
     const Stream which;
     /// The bytes of a row, of a stream of a fixed width.
     const std::optional<size_t> element_size;
     /// Of the bytes of strings, to count their rows by: the rows of the part, and the bytes of the stream in it.
     const size_t rows_of_part;
+    const size_t marks_count;
     const size_t stream_bytes;
 
     size_t range_bytes = 0;
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
     bool done = false;
+    /// Of the bytes of strings: where in the file the next block starts, and the blocks that start before `blocks_end`
+    /// are of the range, all of them up to the end of the file without it.
+    size_t block_start = 0;
+    std::optional<size_t> blocks_end;
 
     /// Of the bytes of strings, the rows they make were every row as long as the average one.
     size_t rowsRead() const
@@ -75,21 +89,50 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         range_bytes = num_rows * element_size.value_or(0);
         stream->adjustRightMark(range.end);
         stream->seekToMark(range.begin);
-        bytes_to_skip = stream->getMark(range.begin).offset_in_decompressed_block;
+        const MarkInCompressedFile begin = stream->getMark(range.begin);
+        bytes_to_skip = begin.offset_in_decompressed_block;
+        if (element_size)
+            return;
+
+        block_start = begin.offset_in_compressed_file;
+        blocks_end.reset();
+        if (range.end < marks_count)
+        {
+            /// The rows of the range end where the mark after it starts, in the block it is in, or before it.
+            const MarkInCompressedFile end = stream->getMark(range.end);
+            blocks_end = end.offset_in_compressed_file + (end.offset_in_decompressed_block == 0 ? 0 : 1);
+        }
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
     std::optional<ColumnBlock> readBlock()
     {
+        if (blocks_end && block_start >= *blocks_end)
+        {
+            done = true;
+            return {};
+        }
+
         const auto block = stream->readCompressedBlock();
         if (!block)
         {
             done = true;
             return {};
         }
+        block_start += sizeof(CityHash_v1_0_2::uint128) + ICompressionCodec::getHeaderSize() + block->payload.size();
 
-        const size_t skipped = std::min(bytes_to_skip, block->decompressed_bytes);
-        bytes_to_skip -= skipped;
+        /// Only the first block of a range skips bytes, those before the mark it starts at, which is in the block, as
+        /// `CompressedReadBufferFromFile` checks.
+        if (bytes_to_skip > block->decompressed_bytes)
+            throw Exception(
+                ErrorCodes::SEEK_POSITION_OUT_OF_BOUND,
+                "A mark of column {} of part {} is at byte {} of a block of {} bytes",
+                name,
+                part_name,
+                bytes_to_skip,
+                block->decompressed_bytes);
+        const size_t skipped = bytes_to_skip;
+        bytes_to_skip = 0;
         size_t kept = block->decompressed_bytes - skipped;
         if (element_size)
             kept = std::min(kept, range_bytes - bytes_read);

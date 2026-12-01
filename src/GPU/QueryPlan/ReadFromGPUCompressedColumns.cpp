@@ -307,7 +307,6 @@ protected:
             const auto piece = current->reader->readNext();
             if (!piece)
             {
-                progress(current->reader->rowsRead(), current->bytes);
                 current.reset();
                 continue;
             }
@@ -331,18 +330,18 @@ protected:
 private:
     using Reader = MergeTreeCompressedColumnsReader;
 
-    /// A part opened, and of its columns read, the bytes they expand to.
     struct OpenPart
     {
         DataPartPtr part;
         std::unique_ptr<Reader> reader;
-        size_t bytes = 0;
     };
 
     /// A batch of blocks in pinned memory, and while the device reads it, the check of what it found.
     struct Staged
     {
         GPU::GPUHostBatch host;
+        /// The bytes its blocks keep, as they expand.
+        size_t bytes = 0;
         std::optional<GPU::GPUFuture<GPU::GPUUploadCheck>> uploaded;
     };
 
@@ -355,6 +354,7 @@ private:
         staged.uploaded.reset();
         check.check();
         staged.host.clear();
+        staged.bytes = 0;
     }
 
     void stage(const Reader::ColumnBlock & block)
@@ -368,7 +368,7 @@ private:
         GPU::GPUHostColumn & column = staged.host.columns[block.column];
         (block.stream == Reader::Stream::Sizes ? column.sizes : column.values)
             .append(block.block.method, block.block.payload, block.block.decompressed_bytes, block.skipped, block.kept);
-        current->bytes += block.kept;
+        staged.bytes += block.kept;
     }
 
     Chunk upload(size_t rows)
@@ -376,6 +376,8 @@ private:
         Staged & staged = batches[filling];
         checkUploaded(staged);
         staged.host.rows = rows;
+        /// Each batch as it is read, so that the rows of a part read before the query ends early count.
+        progress(rows, staged.bytes);
         GPU::GPUUpload upload = GPU::copyHostToDevice(staged.host, stream);
         staged.uploaded.emplace(std::move(upload.check));
         filling = (filling + 1) % batches.size();
@@ -441,6 +443,9 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     read->reader_settings = MergeTreeReaderSettings::createFromContext(context);
     auto & remote_buffer_size = read->reader_settings.read_settings.remote_fs_settings.buffer_size;
     remote_buffer_size = std::max(remote_buffer_size, remote_read_buffer_bytes);
+    /// nvcomp does not check what it expands, and corrupted input of its decoders is undefined behavior: the checksum of a
+    /// block is the only check that it is as it was written.
+    read->reader_settings.checksum_on_read = true;
     for (const auto & column : *output_header)
     {
         read->columns.emplace_back(column.name, column.type);
