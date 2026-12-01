@@ -40,6 +40,8 @@ SELECT timeSeriesTopKMasks(1, toDate(n), v) FROM topk_generic_input WHERE n < 6;
 SELECT timeSeriesTopKMasks(1, toLowCardinality(toString(n)), v) FROM topk_generic_input WHERE n < 6;
 SELECT timeSeriesTopKMasks(1, toNullable(toString(n)), v) FROM topk_generic_input WHERE n < 6;
 SELECT timeSeriesTopKMasks(1, (n, toString(n)), v) FROM topk_generic_input WHERE n < 6;
+SELECT timeSeriesTopKMasks(1, toUInt32(n), v), toTypeName(timeSeriesTopKMasks(1, toUInt32(n), v)) FROM topk_generic_input WHERE n < 6;
+SELECT timeSeriesTopKMasks(1, -toInt64(n), v) FROM topk_generic_input WHERE n < 6;
 SELECT timeSeriesTopKMasks(1, n, v) FROM topk_generic_input WHERE n < 0;
 SELECT timeSeriesTopKMasks(1, tags, v) FROM topk_generic_input WHERE n < 0;
 -- As for other aggregate functions, Nullable and LowCardinality are removed from the key type and rows with a NULL key are skipped.
@@ -51,6 +53,7 @@ SELECT
     arrayMap(x -> (toUInt64(x.1[1].2), x.2), timeSeriesTopKMasks(3, tags, v)) = timeSeriesTopKMasks(3, n, v),
     arrayMap(x -> (toUInt64(x.1[1].2), x.2), timeSeriesBottomKMasks(3, tags, v)) = timeSeriesBottomKMasks(3, n, v),
     arrayMap(x -> (toUInt64(x.1[1].2), x.2), timeSeriesLimitKMasks(3, tags, cityHash64(n), v)) = timeSeriesLimitKMasks(3, n, cityHash64(n), v),
+    arrayMap(x -> (toUInt64(x.1), x.2), timeSeriesTopKMasks(3, toUInt32(n), v)) = timeSeriesTopKMasks(3, n, v),
     length(timeSeriesTopKMasks(3, n, v)) > 3
 FROM topk_generic_input;
 -- Grouped by a part of the tags.
@@ -77,7 +80,7 @@ SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(10000 - number)]) FRO
 
 SELECT '-- Wrong argument types';
 SELECT timeSeriesTopKMasks(1, n, v, v) FROM topk_generic_input; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT timeSeriesTopKMasks(1, toUInt32(n), v) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT timeSeriesTopKMasks(1, s, [1.0]) FROM (SELECT uniqState(1) AS s); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesTopKMasks(1, tags, 1) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesLimitKMasks(1, tags, tags, v) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 "
