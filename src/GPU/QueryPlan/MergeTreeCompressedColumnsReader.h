@@ -20,13 +20,14 @@ class MergeTreeReaderStream;
 /** Reads columns of a wide part by their marks, as `MergeTreeReaderWide` reads them but without the uncompressed cache,
   * for a caller that decompresses them elsewhere, such as a GPU: as the compressed blocks they are stored in.
   *
-  * It reads by ranges of marks, each range of every column from the block its first row is in, by the marks of the
-  * column's streams, so that the caller has every column of exactly the rows of a range at its `RangeEnd`. The columns
-  * of a range are read together, always the one that is furthest behind in rows.
+  * It reads the streams of the columns by ranges of marks, each range of every stream from the block its first row is in,
+  * by the marks of the stream, so that the caller has every column of exactly the rows of a range at its `RangeEnd`. The
+  * streams of a range are read together, always the one that is furthest behind in rows.
   *
   * A column of values of varying width - a `String` - is two streams: its bytes, in the column's own file, and their
-  * sizes, in the `.size` stream, which are read a little ahead of the bytes. Its sizes are of exactly the rows of a
-  * range; its bytes, whose ends the sizes tell, are the blocks of the range whole, past the end of the range in its last.
+  * sizes, in the `.size` stream. Its sizes are of exactly the rows of a range; its bytes, whose ends the sizes tell, are
+  * the blocks of the range whole, past the end of the range in its last, and their rows are counted as if every row were
+  * as long as the average one.
   */
 class MergeTreeCompressedColumnsReader
 {
@@ -91,24 +92,24 @@ public:
 
 private:
     struct ColumnStream;
-    struct ColumnReader;
 
     /// Starts the next range of rows, returns false if there is none.
     bool startNextRange();
-    /// The column of the current range furthest behind in rows, none once the range is read.
-    std::optional<size_t> columnBehind() const;
-    /// Checks that every column has exactly `num_rows` rows of the range read.
+    /// The stream of the current range furthest behind in rows, none once the range is read.
+    std::optional<size_t> streamBehind() const;
+    /// Checks that every stream of a fixed width has exactly `num_rows` rows of the range read.
     void checkRowsRead(size_t num_rows) const;
 
     const IMergeTreeDataPart & part;
     const MarkRanges ranges;
     const bool prefetches;
-    std::vector<std::unique_ptr<ColumnReader>> readers;
+    /// Of each column, its sizes, if it has, and its values.
+    std::vector<std::unique_ptr<ColumnStream>> streams;
 
     size_t next_range = 0;
     /// The rows of the range being read.
     std::optional<size_t> range_rows;
-    /// The column of the last block read, which gets its next piece in the background once the caller has taken it.
+    /// The stream of the last block read, which gets its next piece in the background once the caller has taken it.
     std::optional<size_t> to_prefetch;
     size_t rows_read = 0;
 };
