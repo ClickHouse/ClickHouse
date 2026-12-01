@@ -22,9 +22,6 @@
 05033_lazy_materialization_column_function_structure_equals
 05034_lazy_materialization_column_function_set_capture
 
-    A replica throws `UNKNOWN_IDENTIFIER` in `timeSeriesIdToGroup`
-05175_time_series_table_functions_parallel_replicas
-
     The test greps EXPLAIN, and ReadFromParallelReplicas prints the whole shipped fragment in its description
 05137_join_fixed_string_zero_bytes_runtime_filter
 05141_hypothetical_projection_verdict_rules
