@@ -19,13 +19,14 @@ namespace ErrorCodes
 namespace
 {
 
-/// These functions depend on the input row order or block boundaries.
+/// These functions depend on evaluation order, block boundaries, or block contents.
 bool mustStayBeforeSorting(const DB::IFunctionBase & function)
 {
     const auto name = function.getName();
-    return name == "blockNumber" || name == "blockSize" || name == "neighbor" || name == "rowNumberInAllBlocks"
-        || name == "rowNumberInBlock" || name == "runningAccumulate" || name == "runningConcurrency" || name == "runningDifference"
-        || name == "runningDifferenceStartingWithFirstValue";
+    return name == "blockNumber" || name == "blockSerializedSize" || name == "blockSize" || name == "generateSerialID"
+        || name == "getQueryProfileEvent" || name == "neighbor" || name == "nowInBlock" || name == "nowInBlock64"
+        || name == "rowNumberInAllBlocks" || name == "rowNumberInBlock" || name == "runningAccumulate" || name == "runningConcurrency"
+        || name == "runningDifference" || name == "runningDifferenceStartingWithFirstValue";
 }
 
 const DB::SharedHeader & getChildOutputHeader(DB::QueryPlan::Node & node)
