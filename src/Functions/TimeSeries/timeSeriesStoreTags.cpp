@@ -61,7 +61,7 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         return "(I : Any,"
-               " Array(Tuple(String, String)) | Nothing,"
+               " Array(Tuple(String, String)) | Map(String, String) | Nothing,"
                " [T1 : MaybeNullable(StringOrFixedString | IsNothing),"
                " V1 : MaybeNullable(StringOrFixedString | IsNothing)], ...) -> I";
     }
@@ -70,7 +70,7 @@ public:
     /// aren't expressible in the DSL yet (the `id` capture `I : Any` is looser than the
     /// helper-accepted set — any comparable non-`Nothing` type except `Variant` and types with
     /// dynamic subcolumns, plus their `Nullable` / `LowCardinality` wrappers — and the
-    /// `tags_array` matcher is narrower than the helper's `Map` / `FixedString`-element /
+    /// `tags_array` matcher is narrower than the helper's `FixedString`-element /
     /// `Nullable` / `LowCardinality` shapes). The
     /// `ColumnsWithTypeAndName` override below is authoritative (it runs the helpers). Route
     /// the types-only path to it too, so the base `IFunction::getReturnTypeImpl(DataTypes)`

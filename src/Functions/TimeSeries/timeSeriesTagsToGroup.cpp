@@ -61,13 +61,13 @@ public:
     /// `1 + 2 * N` and a call like `timeSeriesTagsToGroup([])` is valid.
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(Array(Tuple(String, String)) | Nothing,"
+        return "(Array(Tuple(String, String)) | Map(String, String) | Nothing,"
                " [T1 : MaybeNullable(StringOrFixedString | IsNothing),"
                " V1 : MaybeNullable(StringOrFixedString | IsNothing)], ...) -> UInt64";
     }
 
     /// The declarative signature above is documentation-only — the `tags_array` matcher is
-    /// narrower than the helper's accepted shapes (`Map` / `FixedString`-element / `Nullable` /
+    /// narrower than the helper's accepted shapes (`FixedString`-element / `Nullable` /
     /// `LowCardinality` wrappers), which the DSL cannot yet express. The `ColumnsWithTypeAndName`
     /// override below is authoritative (it runs the helper). Route the types-only path to it too,
     /// so the base `IFunction::getReturnTypeImpl(DataTypes)` fallback never applies the
