@@ -882,8 +882,7 @@ Names ColumnsDescription::getNamesOfPhysical() const
     return ret;
 }
 
-/// Returns the name whose `SELECT` grant the subcolumn inherits: the nearest subcolumn it is read through (`t.a` for
-/// `t.a.b`) that has a grant or revoke of its own, else its storage column.
+/// The nearest enclosing subcolumn (`t.a` for `t.a.b`) with its own `SELECT` grant or revoke, else the storage column.
 static String getInheritedNameForSelectAccessCheck(
     const ColumnsDescription & columns,
     const NameAndTypePair & subcolumn,
