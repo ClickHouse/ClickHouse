@@ -336,7 +336,9 @@ StoragePulsar::StoragePulsar(
     std::unique_ptr<PulsarSettings> pulsar_settings_,
     LoadingStrictnessLevel mode)
     : IStreamingStorage(table_id_)
-    , WithContext(context_)
+    /// The table outlives the query that creates it, and its background tasks read settings from this context,
+    /// so it is the global one whatever context the caller passes (the factory passes the global one already).
+    , WithContext(context_->getGlobalContext())
     , pulsar_settings(std::move(pulsar_settings_))
     , macros_info{.table_id = table_id_}
     , format_name(getContext()->getMacros()->expand((*pulsar_settings)[PulsarSetting::pulsar_format].value))
