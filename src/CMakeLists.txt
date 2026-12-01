@@ -149,8 +149,8 @@ endif()
 add_headers_and_sources(clickhouse_common_io Common)
 # Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
 # invalidate the ThinLTO cache entries of the modules that use them.
-set_source_files_properties(Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp
-    PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
+clickhouse_add_no_lto_sources(clickhouse_common_io
+    Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
@@ -296,8 +296,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
-# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
-set_source_files_properties(${CONFIG_INCLUDE_PATH}/config_version.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
+# Changes with every commit.
+clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)

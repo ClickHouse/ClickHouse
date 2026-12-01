@@ -679,9 +679,6 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
     # ThinLTO instead of being optimized in one serial regular LTO module. The name must be unique in a link.
     string (APPEND CMAKE_CXX_COMPILE_OBJECT " -funique-source-file-names -funique-source-file-identifier=<OBJECT>")
     set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -flto=thin -fwhole-program-vtables")
-    # For sources that many modules import from and that change often (see src/CMakeLists.txt): the key of a module
-    # in the ThinLTO cache includes the hash of every module it imports from, and native objects are not imported.
-    set (NO_LTO_COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables)
 
     if(LINKER_NAME MATCHES "lld")
         # Do not verify every module with debug info again on each load and import; the LTO pipeline still verifies each module.
@@ -720,9 +717,11 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
-        # Sources with NO_LTO_COMPILE_OPTIONS must define no polymorphic classes and make no virtual or indirect calls:
-        # CFI has nothing to check in them, and whole-program devirtualization misses no vtable.
-        list (APPEND NO_LTO_COMPILE_OPTIONS -fno-sanitize=cfi)
+        # For the check in clickhouse_add_no_lto_sources.
+        ch_find_program (LLVM_DIS_PATH NAMES "llvm-dis-${COMPILER_VERSION_MAJOR}" "llvm-dis")
+        if (NOT LLVM_DIS_PATH)
+            message (FATAL_ERROR "ENABLE_CFI requires llvm-dis.")
+        endif ()
         if (GLIBC_COMPATIBILITY)
             # Rust std finds `__pthread_get_minstack` with `dlsym` (see base/glibc-compatibility/pthread_get_minstack.c).
             set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--export-dynamic-symbol=__pthread_get_minstack")
@@ -731,6 +730,58 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
 elseif (ENABLE_THINLTO)
     message (${RECONFIGURE_MESSAGE_LEVEL} "Cannot enable ThinLTO")
 endif ()
+
+# Compiles the given sources of <target> without LTO. For sources that many modules import from and that change often:
+# the key of a module in the ThinLTO cache includes the hash of every module it imports from, and native objects are
+# not imported.
+function (clickhouse_add_no_lto_sources target)
+    if (NOT ENABLE_THINLTO OR ENABLE_TESTS OR SANITIZE)
+        return ()
+    endif ()
+    set (options -fno-lto -fno-whole-program-vtables)
+    if (ENABLE_CFI)
+        # Clang has no CFI without LTO. The check below fails the build if the CFI bitcode of the sources has a CFI
+        # check or a vtable, which compiling them without LTO would lose (cmake/check_no_lto_sources.cmake).
+        list (APPEND options -fno-sanitize=cfi)
+    endif ()
+    set_source_files_properties (${ARGN} PROPERTIES COMPILE_OPTIONS "${options}")
+    if (NOT ENABLE_CFI)
+        return ()
+    endif ()
+
+    list (GET ARGN 0 first_source)
+    get_filename_component (check "${first_source}" NAME_WE)
+    set (check "no_lto_check_${check}")
+    # The options of a source apply to every target in its directory, so the check compiles files that include it.
+    set (check_sources)
+    foreach (source IN LISTS ARGN)
+        get_filename_component (path "${source}" ABSOLUTE)
+        get_filename_component (name "${source}" NAME)
+        file (CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${check}/${name}" CONTENT "#include \"${path}\"\n")
+        list (APPEND check_sources "${CMAKE_CURRENT_BINARY_DIR}/${check}/${name}")
+    endforeach ()
+    add_library (${check} OBJECT EXCLUDE_FROM_ALL ${check_sources})
+    target_include_directories (${check} PRIVATE $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
+    target_compile_definitions (${check} PRIVATE $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>)
+    # Here the include directories of <target> are not marked as system ones, and only the bitcode is used.
+    target_compile_options (${check} PRIVATE -w)
+    # For the headers that the dependencies of <target> generate.
+    add_dependencies (${check} ${target})
+
+    set (stamp "${CMAKE_CURRENT_BINARY_DIR}/${check}.stamp")
+    set (script "${PROJECT_SOURCE_DIR}/cmake/check_no_lto_sources.cmake")
+    add_custom_command (OUTPUT "${stamp}"
+        COMMAND "${CMAKE_COMMAND}" "-DLLVM_DIS=${LLVM_DIS_PATH}" "-DOBJECTS=$<TARGET_OBJECTS:${check}>" "-DSTAMP=${stamp}" -P "${script}"
+        DEPENDS ${check} $<TARGET_OBJECTS:${check}> "${script}"
+        VERBATIM)
+    add_custom_target (${check}_run DEPENDS "${stamp}")
+    if (NOT TARGET check_no_lto_sources)
+        add_custom_target (check_no_lto_sources)
+        # `clickhouse` is defined later.
+        cmake_language (DEFER DIRECTORY "${PROJECT_SOURCE_DIR}" CALL add_dependencies clickhouse check_no_lto_sources)
+    endif ()
+    add_dependencies (check_no_lto_sources ${check}_run)
+endfunction ()
 
 if(COMPILER_PIPE)
     set(MAX_COMPILER_MEMORY 2500)
