@@ -4,14 +4,13 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeReaderParquet.h>
 #include <Access/ContextAccess.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
@@ -37,11 +36,6 @@ namespace Setting
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
     extern const SettingsUInt64 columns_cache_max_estimated_bytes_to_write_to_cache;
     extern const SettingsUInt64 columns_cache_max_bytes_to_write_to_cache;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ErrorCodes
@@ -301,36 +295,6 @@ static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & co
     return data_compressed_size ? data_compressed_size : part.getBytesOnDisk();
 }
 
-/// The column of a `Parquet` part that the reader reads for the offsets of `column_name`, a member of `Nested`
-/// (or its `size0` subcolumn) missing in the part, or null. This follows `MergeTreeReaderParquet::findColumnForOffsetsOfMissingNested`
-/// for one level of `Nested`: the first array of the same `Nested` in the part.
-static const String * findColumnForOffsetsOfMissingNestedInParquetPart(
-    const IMergeTreeDataPart & part, const String & column_name, const ColumnsDescription & storage_columns)
-{
-    if (!(*part.storage.getSettings())[MergeTreeSetting::share_nested_offsets])
-        return nullptr;
-
-    auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
-    if (!column)
-        return nullptr;
-
-    bool is_array = isArray(column->type);
-    bool is_offsets_subcolumn = isArray(column->getTypeInStorage()) && column->getSubcolumnName() == "size0";
-    if (!is_array && !is_offsets_subcolumn)
-        return nullptr;
-
-    const String name_in_storage = column->getNameInStorage();
-    const String table_name = Nested::extractTableName(name_in_storage);
-    if (table_name == name_in_storage)
-        return nullptr;
-
-    for (const auto & part_column : part.getColumns())
-        if (isArray(part_column.type) && Nested::extractTableName(part_column.name) == table_name)
-            return &part_column.name;
-
-    return nullptr;
-}
-
 /// Uncompressed size of `columns_to_read` in a part: the memory their deserialized data takes,
 /// which is what the columns cache is charged for, so the columns cache write estimate is made
 /// from it and not from the compressed size. With a well-compressing codec the two differ by a
@@ -339,58 +303,12 @@ static const String * findColumnForOffsetsOfMissingNestedInParquetPart(
 /// Returns 0 when nothing is known about the columns (they are absent from the part), so that
 /// such a read is not charged for the whole part. The sizes of the columns of a compact part are
 /// not known, so the whole part is charged: an overestimate, which only makes the gate stricter.
-/// `alter_conversions` resolves the pending renames of the columns of a `Parquet` part (may be null).
-static size_t getUncompressedSizeOfColumns(
-    const IMergeTreeDataPart & part,
-    const Names & columns_to_read,
-    const ColumnsDescription & storage_columns,
-    const AlterConversionsPtr & alter_conversions,
-    const Settings & settings)
+static size_t getUncompressedSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns_to_read, const Settings & settings)
 {
     if (part.getType() == MergeTreeDataPartType::Compact)
         return part.getBytesUncompressedOnDisk();
 
     size_t data_uncompressed_size = 0;
-
-    /// The reader of `Parquet` parts reads (and caches) the whole column for a subcolumn, see
-    /// `MergeTreeReaderParquet::fillColumns`, so it is charged for each parent column once.
-    if (part.getType() == MergeTreeDataPartType::Parquet)
-    {
-        NameSet columns_in_storage;
-        auto charge_column = [&](const String & name_in_storage)
-        {
-            if (columns_in_storage.insert(name_in_storage).second)
-                data_uncompressed_size += part.getColumnSize(name_in_storage).data_uncompressed;
-        };
-
-        for (const auto & col_name : columns_to_read)
-        {
-            /// `columns_to_read` has the names of the current metadata, and a column with a pending rename is stored
-            /// in the part under its old name, which the reader reads (and caches) instead, see
-            /// `IMergeTreeReader::getStorageAndSubcolumnNameInPart`.
-            String name_in_part = col_name;
-            if (alter_conversions)
-            {
-                auto column_in_storage = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, col_name);
-                String name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : col_name;
-                if (alter_conversions->isColumnRenamed(name_in_storage))
-                    name_in_part = alter_conversions->getColumnOldName(name_in_storage);
-            }
-
-            if (auto column = part.tryGetColumn(name_in_part))
-            {
-                charge_column(column->getNameInStorage());
-                continue;
-            }
-
-            /// A missing member of `Nested` takes its offsets from an existing sibling, which the reader reads and
-            /// caches as a whole, see `MergeTreeReaderParquet::findColumnForOffsetsOfMissingNested`.
-            if (const String * sibling = findColumnForOffsetsOfMissingNestedInParquetPart(part, col_name, storage_columns))
-                charge_column(*sibling);
-        }
-        return data_uncompressed_size;
-    }
-
     for (const auto & col_name : columns_to_read)
     {
         auto column = part.tryGetColumn(col_name);
@@ -406,23 +324,68 @@ static size_t getUncompressedSizeOfColumns(
     return data_uncompressed_size;
 }
 
-/// Estimate the uncompressed bytes a read pool will produce for `columns` from one part, per mark
-/// of that part. `getUncompressedSizeOfColumns` returns the size of the whole column in the part,
+/// The lists of columns of the readers of a part: of the main reader and of the readers of the steps of PREWHERE,
+/// or of the reader of a patch part.
+using ColumnsOfReaders = std::vector<const NamesAndTypesList *>;
+
+/// Uncompressed size of the columns that the readers of `part` read for `columns_of_readers`, see `getUncompressedSizeOfColumns`.
+static size_t getUncompressedSizeOfColumnsOfReaders(
+    const IMergeTreeDataPart & part,
+    [[maybe_unused]] const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const ColumnsOfReaders & columns_of_readers,
+    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
+    [[maybe_unused]] const MergeTreeReaderSettings & reader_settings,
+    const Settings & settings)
+{
+#if USE_PARQUET
+    /// A reader of a `Parquet` part reads (and writes to the cache) whole columns of the file, whichever subcolumns
+    /// are requested, and it tells which ones itself, see `MergeTreeReaderParquet::getNamesOfColumnsInFile`: the names
+    /// of the requested columns do not tell it, e.g. if a column has a pending rename or is a path of `JSON`.
+    /// A column that several readers of the part read is charged once: they write the same entries.
+    if (part.getType() == MergeTreeDataPartType::Parquet)
+    {
+        size_t data_uncompressed_size = 0;
+        NameSet columns_in_file;
+        for (const auto * columns : columns_of_readers)
+        {
+            const auto names = MergeTreeReaderParquet::getNamesOfColumnsInFile(
+                part_info, *columns, storage_snapshot, part_info->getStorageSettings(), reader_settings);
+            for (const auto & name : names)
+                if (columns_in_file.insert(name).second)
+                    data_uncompressed_size += part.getColumnSize(name).data_uncompressed;
+        }
+        return data_uncompressed_size;
+    }
+#endif
+
+    Names columns_to_read;
+    for (const auto * columns : columns_of_readers)
+        for (const auto & column : *columns)
+            columns_to_read.push_back(column.name);
+
+    return getUncompressedSizeOfColumns(part, columns_to_read, settings);
+}
+
+/// Estimate the uncompressed bytes a read pool will produce for the columns of the readers of one part,
+/// per mark of that part. `getUncompressedSizeOfColumns` returns the size of the whole column in the part,
 /// but a query that reads a few marks of a large part should not be charged for the entire part:
 /// that would trip the estimate budget on a tiny read and defeat the cache exactly where it
 /// helps. The caller multiplies this rate by the marks the query selected in the part.
 static double estimateUncompressedColumnsSizePerMark(
     const IMergeTreeDataPart & part,
-    const Names & columns,
-    const ColumnsDescription & storage_columns,
-    const AlterConversionsPtr & alter_conversions,
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const ColumnsOfReaders & columns_of_readers,
+    const StorageSnapshotPtr & storage_snapshot,
+    const MergeTreeReaderSettings & reader_settings,
     const Settings & settings)
 {
     const size_t total_marks = part.getMarksCount();
     if (total_marks == 0)
         return 0;
 
-    return static_cast<double>(getUncompressedSizeOfColumns(part, columns, storage_columns, alter_conversions, settings)) / static_cast<double>(total_marks);
+    const size_t uncompressed_size
+        = getUncompressedSizeOfColumnsOfReaders(part, part_info, columns_of_readers, storage_snapshot, reader_settings, settings);
+    return static_cast<double>(uncompressed_size) / static_cast<double>(total_marks);
 }
 
 /// Mirror the cache-write eligibility predicate in `IMergeTreeReader::initColumnsCache`: only parts
@@ -684,8 +647,13 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
         if (all_read_columns.empty())
             return;
 
+        ColumnsOfReaders columns_of_readers;
+        for (const auto & step_columns : read_task_info.task_columns.pre_columns)
+            columns_of_readers.push_back(&step_columns);
+        columns_of_readers.push_back(&read_task_info.task_columns.columns);
+
         bytes_per_mark += estimateUncompressedColumnsSizePerMark(
-            *part_with_ranges.data_part, all_read_columns, storage_snapshot->metadata->getColumns(), read_task_info.alter_conversions, settings);
+            *part_with_ranges.data_part, read_task_info.data_part_info, columns_of_readers, storage_snapshot, reader_settings, settings);
     }
 
     /// `getAllColumnNames` covers only the main and prewhere columns, which are read
@@ -702,10 +670,7 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
     const size_t base_part_marks = part_with_ranges.data_part->getMarksCount();
     for (size_t i = 0; i < read_task_info.patch_parts.size(); ++i)
     {
-        Names patch_column_names;
-        if (i < read_task_info.task_columns.patch_columns.size())
-            patch_column_names = read_task_info.task_columns.patch_columns[i].getNames();
-        if (patch_column_names.empty())
+        if (i >= read_task_info.task_columns.patch_columns.size() || read_task_info.task_columns.patch_columns[i].empty())
             continue;
 
         const auto * patch_part_info
@@ -725,7 +690,9 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
 
         if (base_part_marks != 0)
             bytes_per_mark
-                += static_cast<double>(getUncompressedSizeOfColumns(patch_part, patch_column_names, storage_snapshot->metadata->getColumns(), /*alter_conversions=*/ nullptr, settings))
+                += static_cast<double>(getUncompressedSizeOfColumnsOfReaders(
+                    patch_part, read_task_info.patch_parts[i].part, {&read_task_info.task_columns.patch_columns[i]},
+                    storage_snapshot, reader_settings, settings))
                 / static_cast<double>(base_part_marks);
     }
 

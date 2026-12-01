@@ -51,6 +51,21 @@ public:
     /// what it reads is not counted into the input bytes of the runtime dataflow statistics.
     void registerReadRanges() override {}
 
+    /// The names of the columns of the part, which a reader of `columns` reads from the file. Such a column is read,
+    /// and written to the columns cache, as a whole, whichever of its subcolumns are requested, so it is what
+    /// a read is charged for in the estimate of the writes to the columns cache.
+    ///
+    /// The names are resolved by the reader itself, so the estimate cannot diverge from what is read: it accounts
+    /// for the pending renames (including the renames of the elements of `Nested`), the subcolumns (including
+    /// the dynamic ones, e.g. the paths of `JSON`), the columns dropped by pending mutations, and the columns read
+    /// for the offsets of the missing elements of `Nested`. Nothing is read from the part.
+    [[nodiscard]] static Names getNamesOfColumnsInFile(
+        MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
+        NamesAndTypesList columns_,
+        const StorageSnapshotPtr & storage_snapshot_,
+        const MergeTreeSettingsPtr & storage_settings_,
+        MergeTreeReaderSettings settings_);
+
 private:
     /// How to obtain the requested column (an element of `columns_to_read`) from the columns read from the file.
     struct RequestedColumn

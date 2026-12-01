@@ -140,6 +140,35 @@ MergeTreeReaderParquet::MergeTreeReaderParquet(
 
 MergeTreeReaderParquet::~MergeTreeReaderParquet() = default;
 
+Names MergeTreeReaderParquet::getNamesOfColumnsInFile(
+    MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
+    NamesAndTypesList columns_,
+    const StorageSnapshotPtr & storage_snapshot_,
+    const MergeTreeSettingsPtr & storage_settings_,
+    MergeTreeReaderSettings settings_)
+{
+    /// The constructor resolves the requested columns to the columns of the file and does not open the file.
+    MergeTreeReaderParquet reader(
+        std::move(data_part_info_for_read_),
+        std::move(columns_),
+        /*virtual_fields_=*/ {},
+        storage_snapshot_,
+        storage_settings_,
+        /*uncompressed_cache_=*/ nullptr,
+        /*columns_cache_=*/ nullptr,
+        /*mark_cache_=*/ nullptr,
+        /*mark_ranges_=*/ {},
+        std::move(settings_),
+        /*avg_value_size_hints_=*/ {},
+        /*profile_callback_=*/ {});
+
+    Names names;
+    names.reserve(reader.columns_in_file.size());
+    for (const auto & column : reader.columns_in_file)
+        names.push_back(column.column_in_part.name);
+    return names;
+}
+
 size_t MergeTreeReaderParquet::addColumnInFile(const NameAndTypePair & column_in_part, size_t position_in_part)
 {
     for (size_t i = 0; i < columns_in_file.size(); ++i)
