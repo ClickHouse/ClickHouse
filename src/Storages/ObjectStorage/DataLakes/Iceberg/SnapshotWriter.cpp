@@ -15,6 +15,7 @@
 #include <base/arithmeticOverflow.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -52,9 +53,9 @@ bool canWritePartitionSummary(const std::vector<ManifestPartitionSummary::FieldS
 }
 
 /// Positions of the `bucket[N]` fields of partition spec `spec_id`, whose Iceberg type is `int`.
-std::vector<bool> bucketPartitionFields(const Poco::JSON::Object & metadata, Int32 spec_id)
+VectorWithMemoryTracking<bool> bucketPartitionFields(const Poco::JSON::Object & metadata, Int32 spec_id)
 {
-    std::vector<bool> result;
+    VectorWithMemoryTracking<bool> result;
     const auto specs = metadata.getArray(Iceberg::f_partition_specs);
     for (UInt32 i = 0; specs && i < specs->size(); ++i)
     {
@@ -84,7 +85,7 @@ bool narrowBucketBound(Bytes & bound)
 }
 
 /// The same check for summaries copied from an existing manifest-list entry, which also narrows their `bucket[N]` bounds.
-bool sanitizeCarriedForwardPartitionSummaries(PartitionFieldSummaries & fields, const std::vector<bool> & bucket_fields)
+bool sanitizeCarriedForwardPartitionSummaries(PartitionFieldSummaries & fields, const VectorWithMemoryTracking<bool> & bucket_fields)
 {
     for (size_t i = 0; i < fields.size(); ++i)
     {
@@ -101,7 +102,7 @@ bool sanitizeCarriedForwardPartitionSummaries(PartitionFieldSummaries & fields, 
 
 /// Whether a parent entry's `partitions` holds no such empty-range summary and can be copied, narrowing its
 /// `bucket[N]` bounds. Fails closed: `partitions` is optional, and its absence only makes the manifest unskippable.
-bool sanitizeCarriedForwardPartitionSummaries(avro::GenericDatum & partitions, const std::vector<bool> & bucket_fields)
+bool sanitizeCarriedForwardPartitionSummaries(avro::GenericDatum & partitions, const VectorWithMemoryTracking<bool> & bucket_fields)
 {
     if (partitions.type() == avro::AVRO_NULL)
         return true;

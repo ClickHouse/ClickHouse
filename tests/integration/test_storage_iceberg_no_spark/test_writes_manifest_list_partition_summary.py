@@ -590,9 +590,10 @@ def test_writes_manifest_list_partition_summary_carry_forward_sanitizes(
 def test_writes_manifest_list_partition_summary_carry_forward_narrows_bucket_bounds(
     started_cluster_iceberg_no_spark,
 ):
-    """26.10 and 26.11 wrote the bounds of a `bucket[N]` field as 8-byte `long`s, which a reader that
-    decodes them as the spec's `int` rejects. A later snapshot must carry such an entry forward with
-    4-byte bounds, so an existing table heals instead of republishing them."""
+    """26.10 and 26.11 wrote the manifest-list bounds of a `bucket[N]` field as 8-byte `long`s, which
+    a reader that decodes them as the spec's `int` rejects. A later snapshot must carry such an entry
+    forward with 4-byte bounds instead of republishing them. Only the list is rewritten here: the
+    manifests those releases wrote keep their own `long` partition type until they are rewritten."""
     instance = started_cluster_iceberg_no_spark.instances["node1"]
     TABLE_NAME = (
         "test_writes_manifest_list_partition_summary_narrows_bucket_" + get_uuid_str()
