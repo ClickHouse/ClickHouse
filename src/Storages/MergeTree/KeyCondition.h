@@ -140,12 +140,23 @@ public:
     /// granule is computed in MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions()
     using UpdatePartialDisjunctionResultFn = std::function<void (size_t position, bool result, bool is_unknown)>;
 
+    /// Whether a column of the analysed rows holds NULL. With it, the range of the column covers only its non-NULL values.
+    enum class NullState : uint8_t
+    {
+        NoNulls,
+        SomeNulls,
+        AllNulls,
+    };
+    using NullStates = VectorWithMemoryTracking<NullState>;
+
     /// Whether the condition and its negation are feasible in the direct product of single column ranges specified by `hyperrectangle`.
+    /// Without `null_states`, a NULL is the `+inf` bound of the range of its column.
     [[nodiscard]] BoolMask checkInHyperrectangle(
         const Hyperrectangle & hyperrectangle,
         const DataTypes & data_types,
         const ColumnIndexToBloomFilter & column_index_to_column_bf = {},
-        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr) const;
+        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr,
+        const NullStates * null_states = nullptr) const;
 
     /// Optimized overload. Instead of all/prefix of key columns, any subsequence of key column information (in order) can be given.
     /// `key_col_to_sparse_pos` maps key index to position in `sparse_hyperrectangle`, or -1 if not tracked.
@@ -574,7 +585,8 @@ private:
     /// Whether any atom reads a `Nullable` key column whose analysed range may hold a NULL value.
     /// A NULL satisfies neither a comparison nor its negation, which the two-valued range algebra of
     /// `checkInHyperrectangle` cannot express, so it costs the analysis its `can_be_false` claim.
-    [[nodiscard]] bool mayReadNullKeyValue(const Hyperrectangle & hyperrectangle, const DataTypes & key_types) const;
+    [[nodiscard]] bool mayReadNullKeyValue(
+        const Hyperrectangle & hyperrectangle, const DataTypes & key_types, const NullStates * null_states = nullptr) const;
     [[nodiscard]] bool mayReadNullKeyValue(
         const std::vector<int> & key_col_to_sparse_pos,
         const Hyperrectangle & sparse_hyperrectangle,
