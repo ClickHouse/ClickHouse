@@ -552,11 +552,12 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             const Int32 precision = column.precision;
             const Int32 scale = column.scale;
 
-            if (scale == NUMBER_SCALE_UNSPECIFIED && precision == 0)
+            if (precision == 0)
             {
                 /// A `NUMBER` without a precision and a scale holds any decimal floating point number with up to
-                /// 38 significant digits. There is no such type in ClickHouse; this one keeps the integers and
-                /// the numbers with a few fractional digits exact.
+                /// 38 significant digits. This is also the type of most numeric expressions; the scale is then
+                /// reported either as unspecified or as zero. There is no such type in ClickHouse; this one keeps
+                /// the integers and the numbers with a few fractional digits exact.
                 res = createDecimal<DataTypeDecimal>(UNBOUNDED_NUMBER_PRECISION, UNBOUNDED_NUMBER_SCALE);
             }
             else if (scale == NUMBER_SCALE_UNSPECIFIED)
@@ -567,7 +568,7 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             else if (scale <= 0)
             {
                 /// An integer of up to this number of digits.
-                const Int32 digits = (precision > 0 ? precision : static_cast<Int32>(UNBOUNDED_NUMBER_PRECISION)) - scale;
+                const Int32 digits = precision - scale;
                 if (digits <= 2)
                     res = std::make_shared<DataTypeInt8>();
                 else if (digits <= 4)
@@ -586,7 +587,7 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             else
             {
                 /// The scale may be greater than the precision: `NUMBER(2, 5)` holds numbers like 0.00012.
-                const UInt32 decimal_precision = static_cast<UInt32>(std::max(precision > 0 ? precision : static_cast<Int32>(UNBOUNDED_NUMBER_PRECISION), scale));
+                const UInt32 decimal_precision = static_cast<UInt32>(std::max(precision, scale));
                 if (decimal_precision <= MAX_DECIMAL_PRECISION)
                     res = createDecimal<DataTypeDecimal>(decimal_precision, static_cast<UInt32>(scale));
                 else
@@ -779,9 +780,11 @@ bool isPushdownSafe(const ColumnInfo & column, const DataTypePtr & type, const D
             if (which.isInteger())
                 return true;
 
-            /// The conversion to a fixed point number is exact if no digits are rounded.
+            /// The conversion to a fixed point number is exact if no digits are rounded,
+            /// which is known only for a column with a declared precision and scale.
             if (which.isDecimal())
-                return column.scale != NUMBER_SCALE_UNSPECIFIED && column.scale <= static_cast<Int32>(getDecimalScale(*nested));
+                return column.precision > 0 && column.scale != NUMBER_SCALE_UNSPECIFIED
+                    && column.scale <= static_cast<Int32>(getDecimalScale(*nested));
 
             return false;
         }

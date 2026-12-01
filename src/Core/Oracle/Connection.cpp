@@ -81,6 +81,9 @@ constexpr size_t MAX_SESSION_PARAMETERS = 1024;
 constexpr size_t MAX_REDIRECTS = 5;
 constexpr size_t MAX_RESENDS = 5;
 
+/// The packets that carry no data of a response are few. A server that sends them endlessly must not keep the client busy.
+constexpr size_t MAX_CONSECUTIVE_SERVICE_PACKETS = 1000;
+
 /// The character sets of the server in which a character takes more bytes than in UTF-8; the server
 /// uses the ratio to decide which bind variables are "long".
 UInt8 getStringExpansionRatio(UInt16 charset)
@@ -486,8 +489,12 @@ void Transport::readExact(char * to, size_t size)
 
 Transport::Packet Transport::receivePacket()
 {
-    while (true)
+    for (size_t num_control_packets = 0;; ++num_control_packets)
     {
+        if (num_control_packets > MAX_CONSECUTIVE_SERVICE_PACKETS)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "Too many control packets in a row from the Oracle server {}", peer_description);
+
         char header[PACKET_HEADER_SIZE];
         readExact(header, sizeof(header));
 
@@ -549,8 +556,12 @@ bool PacketReadBuffer::nextImpl()
     if (interrupted)
         return false;
 
-    while (true)
+    for (size_t num_skipped_packets = 0;; ++num_skipped_packets)
     {
+        if (num_skipped_packets > MAX_CONSECUTIVE_SERVICE_PACKETS)
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "Too many packets without data in a row from the Oracle server {}", transport.getPeerDescription());
+
         const auto packet = transport.receivePacket();
 
         if (packet.type == PacketType::MARKER)
@@ -1720,10 +1731,16 @@ void Connection::resetAfterMarker()
     transport.sendMarker(MarkerType::RESET);
 
     /// Everything up to the reset marker of the server is the rest of the interrupted response.
+    /// It is limited in time as a whole, not only by the timeout of every packet.
     UInt8 marker_type = in.getLastMarkerType();
     in.reset();
+    Stopwatch watch;
     while (marker_type != MarkerType::RESET)
     {
+        if (static_cast<Int64>(watch.elapsedMilliseconds()) > settings.read_write_timeout.totalMilliseconds())
+            throw Exception(ErrorCodes::SOCKET_TIMEOUT,
+                "Timeout exceeded while waiting for the Oracle server {} to reset an interrupted call", transport.getPeerDescription());
+
         const auto packet = transport.receivePacket();
         if (packet.type == PacketType::MARKER && packet.payload.size() >= 3)
             marker_type = static_cast<UInt8>(packet.payload[2]);

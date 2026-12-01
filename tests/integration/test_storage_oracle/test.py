@@ -122,6 +122,13 @@ def test_types(started_cluster):
         "3\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\n"
     )
 
+    # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
+    expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")
+    assert (
+        node.query(f"SELECT X, C, Y, toTypeName(X), toTypeName(C), toTypeName(Y) FROM {expression}")
+        == "0.125\t1\t6\tNullable(Decimal(38, 10))\tNullable(Decimal(38, 10))\tNullable(Decimal(38, 10))\n"
+    )
+
     # A value that does not fit the type of the column is an error, not a rounded or a clamped value.
     node.query("DROP TABLE IF EXISTS oracle_declared")
     node.query(
