@@ -15,3 +15,17 @@ SELECT (number % 2, number % 3) AS bc, count() FROM remote('127.0.0.1,localhost'
 SELECT ((number % 2, number % 3), number % 4) AS x, count() FROM remote('127.0.0.1,localhost', numbers(12)) GROUP BY tuple(x) WITH ROLLUP ORDER BY ALL;
 
 SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM remote('127.0.0.1,localhost', view(SELECT number % 3 AS a FROM numbers(10))) GROUP BY k WITH ROLLUP ORDER BY ALL;
+
+-- Such a key stays unfolded, but FROM, PREWHERE and WHERE are still folded.
+CREATE TABLE t_05893 (a UInt64) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_05893 SELECT number FROM numbers(10);
+
+SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM remote('127.0.0.1,localhost', currentDatabase(), t_05893) WHERE if(1, a < 3, a < 2) GROUP BY k ORDER BY k SETTINGS force_primary_key = 1;
+
+SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM remote('127.0.0.1,localhost', currentDatabase(), t_05893) WHERE if(1, a < 3, a < 2) GROUP BY k WITH ROLLUP ORDER BY ALL SETTINGS force_primary_key = 1;
+
+SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM t_05893 PREWHERE if(1, a < 3, a < 2) GROUP BY k ORDER BY k SETTINGS force_primary_key = 1;
+
+SELECT count() FROM (EXPLAIN actions = 1 SELECT if(1, tuple(l.a), tuple(0)) AS k, count() FROM t_05893 AS l JOIN t_05893 AS r ON if(1, l.a = r.a, 0) GROUP BY k) WHERE explain ILIKE '%Type: cross%';
+
+DROP TABLE t_05893;

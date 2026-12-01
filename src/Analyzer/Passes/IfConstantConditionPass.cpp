@@ -64,6 +64,18 @@ public:
             skip_query_folding.push_back(ifConstantConditionFoldingChangesGroupingKeys(*query_node, getContext()));
     }
 
+    /// The clauses that run before the aggregation never have to match a GROUP BY key, so they are folded anyway.
+    bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
+    {
+        const auto * query_node = parent->as<QueryNode>();
+        if (!query_node || !skip_query_folding.back()
+            || (child != query_node->getJoinTreeNode() && child != query_node->getPrewhere() && child != query_node->getWhere()))
+            return true;
+
+        IfConstantConditionVisitor(getContext()).visit(child);
+        return false;
+    }
+
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
     void leaveImpl(QueryTreeNodePtr & node)
     {
