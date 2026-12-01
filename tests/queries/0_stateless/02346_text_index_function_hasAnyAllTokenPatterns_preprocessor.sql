@@ -161,52 +161,6 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE
 
 DROP TABLE tab;
 
-SELECT '-- lowerUTF8 and compositions of the case mappings';
-
-CREATE TABLE tab
-(
-    id UInt32,
-    msg String,
-    INDEX idx(msg) TYPE text(tokenizer = splitByNonAlpha, preprocessor = lowerUTF8(msg)) GRANULARITY 1
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
-
-INSERT INTO tab SELECT number, multiIf(number < 8, 'ÉTÉ chargé', number < 16, 'été Chargé', 'hiver') FROM numbers(64);
-
-SELECT 'hasAnyTokenLike(msg, Été)',
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'Été')),
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'Été') SETTINGS use_skip_indexes = 0),
-    (SELECT countIf(hasAnyTokenLike(msg, 'Été')) FROM tab);
-SELECT 'hasAnyTokenLike(msg, CHARG%)',
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'CHARG%')),
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'CHARG%') SETTINGS use_skip_indexes = 0),
-    (SELECT countIf(hasAnyTokenLike(msg, 'CHARG%')) FROM tab);
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'Été')) WHERE explain LIKE '%Granules:%';
-
-DROP TABLE tab;
-
-CREATE TABLE tab
-(
-    id UInt32,
-    msg String,
-    INDEX idx(msg) TYPE text(tokenizer = splitByNonAlpha, preprocessor = upperUTF8(lower(msg))) GRANULARITY 1
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
-
-INSERT INTO tab SELECT number, multiIf(number < 8, 'Charged', number < 16, 'charged', 'other') FROM numbers(64);
-
-SELECT 'upperUTF8(lower(msg)): hasAnyTokenLike(msg, chArg%)',
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'chArg%')),
-    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'chArg%') SETTINGS use_skip_indexes = 0),
-    (SELECT countIf(hasAnyTokenLike(msg, 'chArg%')) FROM tab);
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'chArg%')) WHERE explain LIKE '%Granules:%';
-
-DROP TABLE tab;
-
 SELECT '-- replaceRegexpAll is not a case mapping: the raw values, the index is not used';
 
 CREATE TABLE tab

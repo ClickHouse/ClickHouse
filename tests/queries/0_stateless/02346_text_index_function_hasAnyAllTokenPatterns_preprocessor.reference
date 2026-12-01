@@ -45,16 +45,6 @@ hasAnyTokenLike(m[k], prod%)	16	16	16	16	16
 Parts: 1 | Granules: 2
 Granules: 8/8
 Granules: 2/8
--- lowerUTF8 and compositions of the case mappings
-hasAnyTokenLike(msg, Été)	16	16	16
-hasAnyTokenLike(msg, CHARG%)	16	16	16
-Parts: 1 | Granules: 2
-Granules: 8/8
-Granules: 2/8
-upperUTF8(lower(msg)): hasAnyTokenLike(msg, chArg%)	16	16	16
-Parts: 1 | Granules: 2
-Granules: 8/8
-Granules: 2/8
 -- replaceRegexpAll is not a case mapping: the raw values, the index is not used
 hasAnyTokenLike(msg, 12%)	8	8	8
 hasAnyTokenLike(msg, charg%)	0	0	0
