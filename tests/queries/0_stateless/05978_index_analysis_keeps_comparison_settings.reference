@@ -13,3 +13,4 @@ dynamic not equals	1
 isNotDistinctFrom	1
 Name: s
 Granules: 1/2
+isNotDistinctFrom skips granules	1

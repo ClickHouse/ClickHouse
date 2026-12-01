@@ -3,6 +3,7 @@
 SET session_timezone = 'UTC';
 SET use_query_condition_cache = 0;
 SET use_statistics_for_part_pruning = 0;
+-- The per-granule path checks a granule with `KeyCondition` first, which reads the literal with the basic parser (#120113).
 SET secondary_indices_enable_bulk_filtering = 1;
 
 DROP VIEW IF EXISTS v_basic;
@@ -61,6 +62,17 @@ SET decimal_check_overflow = 1;
 SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM v_basic WHERE d = '20260102' SETTINGS use_skip_indexes_on_data_read = 0)
 WHERE explain ILIKE '%Name: s%' OR explain ILIKE '%Granules: 1/2%';
 
+-- `coalesce(a, b) <=> c` is still split into per-column conditions, so the minmax indexes skip granules.
+DROP TABLE IF EXISTS t_null_safe;
+CREATE TABLE t_null_safe (id UInt64, a Nullable(Int64), b Int64, INDEX ia a TYPE minmax GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi';
+INSERT INTO t_null_safe SELECT number, if(number % 2, NULL, number), number FROM numbers(1000);
+SELECT 'isNotDistinctFrom skips granules', countIf(toUInt64(extract(explain, 'Granules: (\\d+)/')) < toUInt64(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+FROM (EXPLAIN indexes = 1 SELECT id FROM t_null_safe WHERE coalesce(a, b) <=> 505
+    SETTINGS allow_key_condition_coalesce_rewrite = 1, use_skip_indexes_for_disjunctions = 1, use_skip_indexes_on_data_read = 0)
+WHERE explain ILIKE '%Granules: %/%';
+
+DROP TABLE t_null_safe;
 DROP VIEW v_decimal_checked;
 DROP TABLE t_decimal;
 DROP VIEW v_variant_basic;
