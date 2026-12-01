@@ -380,7 +380,6 @@ static void writeDataFiles(
     const std::optional<FormatSettings> & format_settings,
     ContextPtr context,
     const String & write_format,
-    CompressionMethod write_compression_method,
     IcebergColumnSketches * column_sketches)
 {
     ColumnMapperPtr column_mapper;
@@ -443,7 +442,7 @@ static void writeDataFiles(
             parser_shared_resources,
             input_format_filter_info,
             object_storage->isRemote(),
-            chooseCompressionMethod(data_file->data_object_info->getPath(), toContentEncodingName(write_compression_method)),
+            chooseCompressionMethod(data_file->data_object_info->getPath(), "auto"),
             false);
 
         auto write_buffer = object_storage->writeObject(
@@ -1474,7 +1473,6 @@ void compactIcebergTable(
             format_settings_,
             context_,
             write_format,
-            persistent_table_components.metadata_compression_method,
             column_sketches ? &*column_sketches : nullptr);
         if (writeMetadataFiles(
                 plan,
