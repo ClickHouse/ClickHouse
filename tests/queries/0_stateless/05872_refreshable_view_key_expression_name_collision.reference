@@ -33,3 +33,5 @@ tgt_nn	k	UInt32
 tgt_nn	s	String
 rmv_nested	
 rmv_nn	
+tt	1
+toTime(toDateTime(\'2024-01-01 01:02:03\', \'UTC\'))

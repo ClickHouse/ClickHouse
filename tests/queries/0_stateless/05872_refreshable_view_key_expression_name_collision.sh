@@ -131,6 +131,15 @@ done
 $CLICKHOUSE_CLIENT -q "SELECT table, name, type FROM system.columns WHERE database = currentDatabase() AND table IN ('tgt_nested', 'tgt_nn') ORDER BY table, position"
 $CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_nested', 'rmv_nn') ORDER BY view"
 
+# `use_legacy_to_time` in the view's query does not rewrite the stored `toTime` of the recreated target into `toTimeWithFixedDate`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE tgt_tt (k UInt32, tm Time DEFAULT toTime(toDateTime('2024-01-01 01:02:03', 'UTC'))) ENGINE = MergeTree ORDER BY k;
+    CREATE MATERIALIZED VIEW rmv_tt REFRESH EVERY 1 YEAR TO tgt_tt EMPTY AS SELECT toUInt32(1) AS k SETTINGS use_legacy_to_time = 1;
+"
+$CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_tt; SYSTEM WAIT VIEW rmv_tt;"
+$CLICKHOUSE_CLIENT -q "SELECT 'tt', count() FROM tgt_tt"
+$CLICKHOUSE_CLIENT -q "SELECT default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'tgt_tt' AND name = 'tm'"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -158,6 +167,8 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_nested;
     DROP TABLE rmv_nn;
     DROP TABLE tgt_nn;
+    DROP TABLE rmv_tt;
+    DROP TABLE tgt_tt;
     DROP TABLE src_fv;
     DROP TABLE src;
     DROP TABLE src_kv;
