@@ -117,7 +117,7 @@ The tuples of the `histograms` column have the following elements:
 | `is_float` | `Bool` | Whether the histogram is a float histogram, with its counts in the `*_float` elements; an integer histogram has its counts in the `*_int` elements. The readers ignore the elements of the other flavour, which remote write leaves 0 and empty |
 | `counter_reset_hint` | `Enum8('unknown' = 0, 'reset' = 1, 'not_reset' = 2, 'gauge' = 3)` | The counter reset hint: `unknown`, `reset` (a counter reset happened), `not_reset` (no counter reset) or `gauge` (a gauge histogram) |
 | `schema` | `Int8` | The bucket schema: from -4 to 8 for exponential buckets, -53 for custom buckets |
-| `zero_threshold` | `Float64` | The width of the zero bucket |
+| `zero_threshold` | `Float64` | The absolute bound of the zero bucket: a threshold `t` covers `[-t, t]`, with width `2t` |
 | `sum` | `Float64` | The sum of the observations; the stale marker `NaN` when the series went stale |
 | `count_int` | `Int64` | The total count of the observations of an integer histogram, 0 for a float histogram |
 | `zero_count_int` | `Int64` | The count of the zero bucket of an integer histogram, 0 for a float histogram |

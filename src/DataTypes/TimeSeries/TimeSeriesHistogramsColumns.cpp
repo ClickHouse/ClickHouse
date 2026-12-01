@@ -53,7 +53,7 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
                 "The bucket schema: from -4 to 8 for exponential buckets, -53 for custom buckets"};
         case TimeSeriesHistogramsColumn::ZeroThreshold:
             return {"zero_threshold", "Float64", "CODEC(ZSTD(3))",
-                "The width of the zero bucket"};
+                "The absolute bound of the zero bucket: a threshold `t` covers `[-t, t]`, with width `2t`"};
         case TimeSeriesHistogramsColumn::Sum:
             return {"sum", "Float64", "CODEC(ZSTD(3))",
                 "The sum of the observations; the stale marker `NaN` when the series went stale"};
