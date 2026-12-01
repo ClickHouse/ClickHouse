@@ -2949,13 +2949,17 @@ class TestCase:
         rb"|use_concurrency_control)['\"\s=:]*([12]\b|true\b|\$)",
         re.IGNORECASE,
     )
+    # A test that turns `serialize_query_plan` off needs a plan built for local execution, which
+    # `make_distributed_plan` breaks the same way, e.g. by skipping `fuseFilterIntoArrayJoin`.
+    LOCAL_PLAN_RE = re.compile(rb"serialize_query_plan['\"\s=:]*(0\b|false\b)", re.IGNORECASE)
 
     def enables_setting_off_in_distributed_plan(self) -> bool:
         if self._enables_setting_off_in_distributed_plan is None:
             with open(self.case_file, "rb") as file:
-                self._enables_setting_off_in_distributed_plan = bool(
-                    self.SETTING_OFF_IN_DISTRIBUTED_PLAN_RE.search(file.read())
-                )
+                source = file.read()
+            self._enables_setting_off_in_distributed_plan = bool(
+                self.SETTING_OFF_IN_DISTRIBUTED_PLAN_RE.search(source) or self.LOCAL_PLAN_RE.search(source)
+            )
         return self._enables_setting_off_in_distributed_plan
 
     def choose_protocol(self, args) -> str:
