@@ -1988,7 +1988,7 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
                 disableFingerprintBucket(i);
         return false;
     }
-    bool use_ordinary_lookup = false;
+    size_t inactive_bucket_rows = 0;
     constexpr auto rows = AutoFingerprintPolicy::monitor_sample_rows;
     const size_t eligible = visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
     {
@@ -2002,12 +2002,12 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
                 return;
             disableFingerprintBucket(i);
         }
-        if (values.size() == source)
-            use_ordinary_lookup = true;
+        inactive_bucket_rows = values.size();
     });
-    /// If the sample found no eligible keys or saw only one inactive bucket, probe this block in the cells.
+    /// Each eligible key visits one bucket. Equality means that one inactive bucket accounts for the whole sample,
+    /// or that no key was eligible. Skipped NULLs and masked rows require no lookup in either case.
     /// Unsampled keys still go through their normal equality check. Later blocks can use the indexes.
-    return !eligible || use_ordinary_lookup;
+    return inactive_bucket_rows == eligible;
 }
 
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
