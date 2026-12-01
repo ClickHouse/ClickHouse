@@ -121,7 +121,9 @@ void MergeSortingTransform::consume(Chunk chunk)
     compactReplicatedColumns(chunk);
 
     sum_rows_in_blocks += chunk.getNumRows();
-    sum_bytes_in_blocks += chunk.allocatedBytes();
+    const size_t chunk_bytes = chunk.allocatedBytes();
+    sum_bytes_in_blocks += chunk_bytes;
+    largest_chunk_bytes = std::max(largest_chunk_bytes, chunk_bytes);
     chunks.push_back(std::move(chunk));
 
     /** If significant amount of data was accumulated, perform preliminary merging step.
@@ -265,6 +267,7 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     bytes_kept_by_remerge = 0;
     sort_input_rows = 0;
     rows_after_partial_sort = 0;
+    largest_chunk_bytes = 0;
     return sink;
 }
 
@@ -351,19 +354,21 @@ void MergeSortingTransform::generate()
 
 size_t MergeSortingTransform::remergeThreshold() const
 {
-    if (!sort_input_rows)
+    /// Nothing to lower: no chunk was cut, or the lowered threshold already did not pay off.
+    if (use_full_remerge_threshold || rows_after_partial_sort >= sort_input_rows)
         return max_bytes_before_remerge;
 
     /// A re-merge copies `limit` rows; with `rows_after_partial_sort` of `sort_input_rows` input rows reaching this
     /// transform since the previous re-merge, the same copy work per input row allows a proportionally lower threshold.
-    const size_t scaled = static_cast<size_t>(
+    const size_t scaled_bytes = static_cast<size_t>(
         static_cast<double>(max_bytes_before_remerge) * static_cast<double>(rows_after_partial_sort)
         / static_cast<double>(sort_input_rows));
-    /// At least a few chunks of `limit` rows or 1 MiB between re-merges: a re-merge cannot free more than the
-    /// threshold, and every one costs a merge and a log record.
+    /// At least a few chunks of `limit` rows, twice the largest chunk held (the rows a re-merge keeps may be the
+    /// widest ones, and the next re-merge must still lower the memory by the ratio) or 1 MiB between re-merges: a
+    /// re-merge cannot free more than that, and every one costs a merge and a log record.
     constexpr size_t min_bytes = 1024 * 1024;
     const size_t few_chunks = 4 * limit * (sum_bytes_in_blocks / std::max<size_t>(1, sum_rows_in_blocks));
-    return std::min(max_bytes_before_remerge, std::max({scaled, few_chunks, min_bytes}));
+    return std::min(max_bytes_before_remerge, std::max({scaled_bytes, few_chunks, 2 * largest_chunk_bytes, min_bytes}));
 }
 
 void MergeSortingTransform::remerge()
@@ -380,6 +385,7 @@ void MergeSortingTransform::remerge()
     /// The merged chunks release their spare capacity only when the partial sort cut the blocks of this
     /// re-merge down to `limit` rows: with full blocks the re-merge keeps its previous cost and benefit.
     const bool cut_by_partial_sort = rows_after_partial_sort < sort_input_rows;
+    const bool threshold_was_lowered = remergeThreshold() < max_bytes_before_remerge;
 
     while (auto chunk = remerge_sorter.read())
     {
@@ -402,14 +408,28 @@ void MergeSortingTransform::remerge()
         new_sum_bytes_in_blocks += chunk.allocatedBytes();
         new_chunks.emplace_back(std::move(chunk));
     }
+    largest_chunk_bytes = new_sum_bytes_in_blocks;
 
     LOG_DEBUG(log, "Memory usage is lowered from {} to {}", ReadableSize(sum_bytes_in_blocks), ReadableSize(new_sum_bytes_in_blocks));
 
     /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
     if (remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(sum_bytes_in_blocks)))
     {
-        remerge_is_useful = false;
-        LOG_DEBUG(log, "Re-merging is not useful (memory usage was not lowered by remerge_sort_lowered_memory_bytes_ratio={})", remerge_lowered_memory_bytes_ratio);
+        if (threshold_was_lowered)
+        {
+            /// The lowered threshold made this re-merge too early to pay off. Go on with the full threshold, as if it
+            /// had never been lowered; the next such result switches the re-merge off.
+            use_full_remerge_threshold = true;
+            LOG_DEBUG(log, "Re-merging at the lowered threshold is not useful, keeping the full threshold from now on");
+        }
+        else
+        {
+            remerge_is_useful = false;
+            LOG_DEBUG(
+                log,
+                "Re-merging is not useful (memory usage was not lowered by remerge_sort_lowered_memory_bytes_ratio={})",
+                remerge_lowered_memory_bytes_ratio);
+        }
     }
 
     chunks = std::move(new_chunks);

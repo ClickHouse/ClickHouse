@@ -73,6 +73,10 @@ private:
     /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;
+    /// The largest chunk held since the last spill: the rows a re-merge keeps may be its rows.
+    size_t largest_chunk_bytes = 0;
+    /// Set when a re-merge at the lowered threshold did not pay off; the full threshold is used from then on.
+    bool use_full_remerge_threshold = false;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
