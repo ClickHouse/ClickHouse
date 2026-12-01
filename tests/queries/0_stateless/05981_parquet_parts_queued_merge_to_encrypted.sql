@@ -15,13 +15,16 @@ CREATE TABLE t_parquet_queued_merge (id UInt64, n UInt64)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_parquet_queued_merge', 'r1') ORDER BY id
 SETTINGS min_rows_for_parquet_part = 1, default_compression_codec = 'LZ4';
 
+-- The merges are put into the log, but they are not executed. The names of the parts are not shown: the numbers
+-- of the blocks are not known in advance.
+SYSTEM STOP REPLICATION QUEUES t_parquet_queued_merge;
+
 INSERT INTO t_parquet_queued_merge SELECT number, number FROM numbers(1000);
 INSERT INTO t_parquet_queued_merge SELECT number + 1000, number FROM numbers(1000);
 
-SELECT name, part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_queued_merge' AND active ORDER BY name;
+SELECT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_queued_merge' AND active ORDER BY name;
 
--- The merge is put into the log with the Parquet format, but it is not executed.
-SYSTEM STOP REPLICATION QUEUES t_parquet_queued_merge;
+-- The merge is put into the log with the Parquet format (or it is already there, if it was assigned in background).
 OPTIMIZE TABLE t_parquet_queued_merge FINAL SETTINGS alter_sync = 0;
 
 ALTER TABLE t_parquet_queued_merge MODIFY SETTING default_compression_codec = 'AES_128_GCM_SIV';
@@ -29,7 +32,7 @@ ALTER TABLE t_parquet_queued_merge MODIFY SETTING default_compression_codec = 'A
 SYSTEM START REPLICATION QUEUES t_parquet_queued_merge;
 SYSTEM SYNC REPLICA t_parquet_queued_merge;
 
-SELECT name, part_type != 'Parquet' FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_queued_merge' AND active ORDER BY name;
+SELECT count(), countIf(part_type = 'Parquet') FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_queued_merge' AND active;
 SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = 't_parquet_queued_merge';
 SELECT count(), sum(n) FROM t_parquet_queued_merge;
 

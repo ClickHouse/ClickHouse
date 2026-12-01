@@ -16,25 +16,26 @@ SET preferred_block_size_bytes = 0;
 
 DROP TABLE IF EXISTS t_parquet_cc_memory_blocks;
 
+-- One row group of two blocks of 65537 rows: chunks of 65536, 65536 and 2 rows.
 CREATE TABLE t_parquet_cc_memory_blocks (id UInt64, s String)
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 0;
 
-INSERT INTO t_parquet_cc_memory_blocks SELECT number, repeat('x', 1024) FROM numbers(200000)
+INSERT INTO t_parquet_cc_memory_blocks SELECT number, repeat('x', 512) FROM numbers(131074)
 SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 
 SELECT part_type, marks FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_cc_memory_blocks' AND active;
 
--- A chunk of `s` takes 64 MiB, which is more than a quarter of the memory limit. The first block of 100000 rows
--- takes the whole first chunk and 34464 rows of the second one.
+-- A chunk of `s` takes 32 MiB, which is more than a quarter of the memory limit. The first block takes the whole
+-- first chunk and one row of the second one.
 SYSTEM DROP COLUMNS CACHE;
 SELECT count(), sum(length(s)) FROM t_parquet_cc_memory_blocks
-SETTINGS use_columns_cache = 1, max_block_size = 100000, max_memory_usage = 250000000;
+SETTINGS use_columns_cache = 1, max_block_size = 65537, max_memory_usage = 124000000;
 SELECT 'limited', count() FROM system.columns_cache WHERE database = currentDatabase() AND table = 't_parquet_cc_memory_blocks';
 
 -- Without the memory limit, the whole chunks are decoded and written to the cache.
 SELECT count(), sum(length(s)) FROM t_parquet_cc_memory_blocks
-SETTINGS use_columns_cache = 1, max_block_size = 100000;
+SETTINGS use_columns_cache = 1, max_block_size = 65537;
 SELECT 'unlimited', column, count(), sum(rows) FROM system.columns_cache
 WHERE database = currentDatabase() AND table = 't_parquet_cc_memory_blocks' GROUP BY column ORDER BY column;
 
