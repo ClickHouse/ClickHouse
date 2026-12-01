@@ -1485,23 +1485,24 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 
 方法字节还用于标识[列级编解码器](/zh/reference/statements/create/table/codec)。这些编解码器在 MergeTree 磁盘路径上按列应用，而不是作用于整流帧信息；但 `decompress=1` HTTP 输入路径会从每个帧的方法字节中读取编解码器，因此这些字节中的任何一个都可能合法地出现在输入中。所以，符合规范的解码器必须能够识别整个已分配的取值空间，遇到未实现的字节时应直接拒绝，而不是错误地解析请求正文。这些编解码器的请求正文格式各不相同，不在本通用帧约定的范围内：
 
-| 字节     | 方法                                                 |
-| ------ | -------------------------------------------------- |
-| `0x91` | `Multiple` (一种复合编解码器，包装一系列嵌套编解码器)                  |
-| `0x92` | `Delta`                                            |
-| `0x93` | `T64`                                              |
-| `0x94` | `DoubleDelta`                                      |
-| `0x95` | `Gorilla`                                          |
-| `0x96` | `AES_128_GCM_SIV` (加密)                             |
-| `0x97` | `AES_256_GCM_SIV` (加密)                             |
-| `0x98` | `FPC`                                              |
-| `0x9a` | `GCD`                                              |
-| `0x9c` | `ALP`                                              |
-| `0x9d` | `SZ3`                                              |
-| `0x9e` | `Quantized`                                        |
-| `0x9f` | `ZXC`                                              |
+| 字节     | 方法                                                          |
+| ------ | ----------------------------------------------------------- |
+| `0x91` | `Multiple` (一种复合编解码器，包装一系列嵌套编解码器)                           |
+| `0x92` | `Delta`                                                     |
+| `0x93` | `T64`                                                       |
+| `0x94` | `DoubleDelta`                                               |
+| `0x95` | `Gorilla`                                                   |
+| `0x96` | `AES_128_GCM_SIV` (加密)                                      |
+| `0x97` | `AES_256_GCM_SIV` (加密)                                      |
+| `0x98` | `FPC`                                                       |
+| `0x9a` | `GCD`                                                       |
+| `0x9c` | `ALP`                                                       |
+| `0x9d` | `SZ3`                                                       |
+| `0x9e` | `Quantized`                                                 |
+| `0x9f` | `ZXC`                                                       |
 | `0xa0` | `PCO` (参见[per-column 编解码器帧](#per-column-codec-frames))      |
 | `0xa1` | `GDeflate` (参见[per-column 编解码器帧](#per-column-codec-frames)) |
+| `0xa2` | `Wallaby`                                                   |
 
 `DoubleDelta` (`0x94`) 以 MSB 优先的前缀/符号/幅值位存储二阶差值。基于字的解码会保留这种编码、元素数量以及末字节填充。
 
@@ -1517,7 +1518,9 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 
 `0xa0` (`PCO`) 是一种适用于定宽数值列的 **beta** 无损编解码器，由 pcodec Rust 库实现。只有启用 `enable_pco_codec` 设置后，才能使用 `CODEC(PCO)` 创建表。在包含该库的构建中，解压时始终接受该方法字节，以确保先前写入的数据仍可读取。若服务器构建时未包含该库 (未启用 Rust，或设置了 `ENABLE_PCO=OFF`) ，则不会注册该编解码器，并会以 `UNKNOWN_CODEC` 错误拒绝 `0xa0` 帧。
 
-`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其数据块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+
+`0xa2` (`Wallaby`) 是一种适用于 `Float32` 和 `Float64` 列的 **Experimental** 无损编解码器：它将每个最多包含 16384 个值的块中的值转换为整数 (公分母的分子、某个常量的倍数或位模式) ，根据前面的值预测这些整数，再使用字母表针对该块拟合的熵编码器 (tANS) 对残差进行编码；该块以一个字节开头，其中保存格式版本和浮点宽度。只有启用 `enable_wallaby_codec` 设置后，才能使用 `CODEC(Wallaby)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
 ### 校验和 {#checksum}
 

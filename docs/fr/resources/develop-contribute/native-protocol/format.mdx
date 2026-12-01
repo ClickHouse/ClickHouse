@@ -1503,6 +1503,7 @@ L&#39;octet de méthode encode également les [codecs au niveau des colonnes](/f
 | `0x9f` | `ZXC`                                                                      |
 | `0xa0` | `PCO` (voir [Trames de codec par colonne](#per-column-codec-frames))       |
 | `0xa1` | `GDeflate` (voir [Trames de codec par colonne](#per-column-codec-frames))  |
+| `0xa2` | `Wallaby`                                                                  |
 
 `DoubleDelta` (`0x94`) stocke les différences secondes sous forme de bits préfixe/signe/magnitude, bit de poids fort en premier. Le décodage par mots préserve cet encodage, le nombre d&#39;éléments et le remplissage du dernier octet.
 
@@ -1519,6 +1520,8 @@ Les octets `0x99` (`DeflateQpl`) et `0x9b` (`ZSTD_QPL`) étaient assignés à de
 `0xa0` (`PCO`) est un codec sans perte en **bêta** pour les colonnes numériques à largeur fixe, implémenté par la bibliothèque Rust pcodec. Une table ne peut être créée avec `CODEC(PCO)` que si le paramètre `enable_pco_codec` est activé. Dans les versions compilées qui incluent cette bibliothèque, l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles. Un serveur compilé sans elle (sans Rust, ou avec `ENABLE_PCO=OFF`) n&#39;enregistre pas le codec et rejette les trames `0xa0` avec l&#39;erreur `UNKNOWN_CODEC`.
 
 `0xa1` (`GDeflate`) est une variante **expérimentale** de Deflate dont les fragments peuvent être décompressés en parallèle par un GPU. Une table ne peut être créée avec `CODEC(GDeflate)` que si le paramètre `enable_gdeflate_codec` est activé, mais l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles.
+
+`0xa2` (`Wallaby`) est un codec sans perte **expérimental** pour les colonnes `Float32` et `Float64` qui convertit les valeurs de chaque fragment (jusqu&#39;à 16384 valeurs) en entiers (numérateurs d&#39;un dénominateur commun, multiples d&#39;une constante ou motifs de bits), les prédit à partir des précédentes et encode les résidus avec un codeur entropique (tANS) dont l&#39;alphabet est ajusté au fragment ; le bloc commence par un octet contenant la version du format et la largeur des flottants. Une table ne peut être créée avec `CODEC(Wallaby)` que si le paramètre `enable_wallaby_codec` est activé, mais l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles.
 
 ### Somme de contrôle {#checksum}
 

@@ -1503,6 +1503,7 @@ El byte de método también codifica los [códecs a nivel de columna](/es/refere
 | `0x9f` | `ZXC`                                                                          |
 | `0xa0` | `PCO` (consulte [Tramas de códec por columna](#per-column-codec-frames))       |
 | `0xa1` | `GDeflate` (consulte [Tramas de códec por columna](#per-column-codec-frames))  |
+| `0xa2` | `Wallaby`                                                                      |
 
 `DoubleDelta` (`0x94`) almacena las segundas diferencias como bits de prefijo/signo/magnitud con el MSB primero. La decodificación basada en palabras conserva esta codificación, el número de elementos y el relleno del último byte.
 
@@ -1518,7 +1519,9 @@ Los bytes `0x99` (`DeflateQpl`) y `0x9b` (`ZSTD_QPL`) se asignaron a códecs que
 
 `0xa0` (`PCO`) es un códec sin pérdida en **beta** para columnas numéricas de ancho fijo, implementado mediante la biblioteca de Rust pcodec. Solo se puede crear una tabla con `CODEC(PCO)` cuando el ajuste `enable_pco_codec` está activado. En las compilaciones que incluyen la biblioteca, el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. Un servidor compilado sin ella (sin Rust o con `ENABLE_PCO=OFF`) no registra el códec y rechaza las tramas `0xa0` con `UNKNOWN_CODEC`.
 
-`0xa1` (`GDeflate`) es una variante **experimental** de Deflate cuyos bloques puede expandir una GPU en paralelo. Solo se puede crear una tabla con `CODEC(GDeflate)` cuando el ajuste `enable_gdeflate_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
+`0xa1` (`GDeflate`) es una variante **experimental** de Deflate cuyos fragmentos puede expandir una GPU en paralelo. Solo se puede crear una tabla con `CODEC(GDeflate)` cuando el ajuste `enable_gdeflate_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
+
+`0xa2` (`Wallaby`) es un códec sin pérdida **experimental** para columnas `Float32` y `Float64` que convierte los valores de cada fragmento de hasta 16384 valores en enteros (numeradores de un denominador común, múltiplos de una constante o patrones de bits), los predice a partir de los anteriores y codifica los residuos con un codificador de entropía (tANS) cuyo alfabeto se ajusta a cada fragmento; el bloque comienza con un byte que contiene la versión del formato y el ancho del tipo de coma flotante. Solo se puede crear una tabla con `CODEC(Wallaby)` cuando el ajuste `enable_wallaby_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
 
 ### Suma de comprobación {#checksum}
 
