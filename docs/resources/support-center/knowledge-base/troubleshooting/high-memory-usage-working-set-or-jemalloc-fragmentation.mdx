@@ -36,7 +36,21 @@ WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident');
 | `active - allocated` | Space inside active pages that no live allocation uses: fragmentation. The metric `jemalloc.fragmentation` contains this difference. |
 | `resident - active` | An upper bound of what a purge can return to the operating system. |
 
-Each server has its own allocator. On a cluster, query every replica with the [`clusterAllReplicas`](/reference/functions/table-functions/cluster) table function and add `hostName()` to the select list. In ClickHouse Cloud the cluster is named `default`: `FROM clusterAllReplicas(default, system.asynchronous_metrics)`.
+Each server has its own allocator, so on a cluster read the numbers of every replica separately. Query all replicas with the [`clusterAllReplicas`](/reference/functions/table-functions/cluster) table function and group by the server. Without the `GROUP BY`, the result is one row that mixes values of different servers:
+
+```sql
+SELECT
+    hostName() AS host,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM clusterAllReplicas('my_cluster', system.asynchronous_metrics)
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY host
+ORDER BY host;
+```
+
+In ClickHouse Cloud the cluster is named `default`: `FROM clusterAllReplicas(default, system.asynchronous_metrics)`.
 
 ## Look at the trend, not at one reading {#look-at-the-trend}
 
