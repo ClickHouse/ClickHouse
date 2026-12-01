@@ -154,7 +154,21 @@ T convertToInteger(const DecodedNumber & number, std::string_view column_name, c
     }
 
     const U magnitude = getScaledMagnitude<U>(number, 0, max, false, column_name, type);
-    return static_cast<T>(number.negative ? U(0) - magnitude : magnitude);
+    if (!number.negative)
+        return static_cast<T>(magnitude);
+
+    if constexpr (is_signed_v<T>)
+    {
+        /// The minimum value has no positive counterpart.
+        if (magnitude == max)
+            return std::numeric_limits<T>::min();
+        return static_cast<T>(-static_cast<T>(magnitude));
+    }
+    else
+    {
+        /// Only a zero gets here: a negative number is rejected above.
+        return T(0);
+    }
 }
 
 template <typename T>
@@ -164,8 +178,10 @@ T convertToDecimal(const DecodedNumber & number, UInt32 precision, UInt32 scale,
     using U = make_unsigned_t<NativeType>;
 
     const U max = static_cast<U>(DecimalUtils::scaleMultiplier<NativeType>(precision)) - U(1);
+    /// The magnitude is less than a power of ten that fits into the type, so the negation cannot overflow.
     const U magnitude = getScaledMagnitude<U>(number, static_cast<Int32>(scale), max, true, column_name, type);
-    return T(static_cast<NativeType>(number.negative ? U(0) - magnitude : magnitude));
+    const NativeType value = static_cast<NativeType>(magnitude);
+    return T(number.negative ? -value : value);
 }
 
 Float64 convertToFloat(const DecodedNumber & number)
