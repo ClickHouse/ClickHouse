@@ -3420,7 +3420,8 @@ class TestCase:
         same order, so the last one wins. The MergeTree settings are left out: the client applies
         them by rewriting `CREATE TABLE` queries, which only `clickhouse-client` does."""
         args = self.testcase_args
-        settings = [(name, str(value)) for name, value in self.effective_settings.items()]
+        explicit_names = {option.split("=", 1)[0] for option in args.client_option or []}
+        settings = [(name, str(value)) for name, value in self.settings_without_overridden_groups(explicit_names).items()]
         settings += [option.split("=", 1) for option in args.client_option or []]
         settings += [(name, str(value)) for name, value in self.feature_tag_override_settings().items()]
         settings.append(("log_comment", f"{args.testcase_basename}-{database}"))
@@ -3509,16 +3510,23 @@ class TestCase:
                     return True
         return False
 
+    def settings_without_overridden_groups(self, explicit_names):
+        """`effective_settings` without the drawn members of a group of `coupled_settings` that an explicit client
+        option overrides in part: the rest of the drawn group may not be valid with the explicit value, so the whole
+        group is left to the explicit option and the defaults. Settings passed with `--settings` are the user's own,
+        not drawn, and are kept as they are."""
+        settings = self.effective_settings
+        if not settings or self.testcase_args.fixed_settings:
+            return settings
+        for group in SettingsRandomizer.coupled_settings:
+            if explicit_names.intersection(group):
+                settings = {k: v for k, v in settings.items() if k not in group}
+        return settings
+
     def add_effective_settings(self, client_options):
         new_options = ""
-        effective_settings = self.effective_settings
-        if effective_settings:
-            # An explicit client option replaces one member of a group of `coupled_settings`, and the rest of the
-            # drawn group may not be valid with it, so leave the whole group to the explicit option and the defaults.
-            explicit = set(re.findall(r"--([A-Za-z0-9_]+)", f"{self.base_client_options} {client_options or ''}"))
-            for group in SettingsRandomizer.coupled_settings:
-                if explicit.intersection(group):
-                    effective_settings = {k: v for k, v in effective_settings.items() if k not in group}
+        effective_settings = self.settings_without_overridden_groups(
+            set(re.findall(r"--([A-Za-z0-9_]+)", f"{self.base_client_options} {client_options or ''}")))
         if effective_settings:
             http_params = self.http_format_settings(effective_settings)
             if len(self.base_url_params) == 0:
