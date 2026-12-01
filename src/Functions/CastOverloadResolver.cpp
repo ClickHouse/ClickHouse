@@ -544,6 +544,10 @@ Like [`accurateCast`](#accurateCast), but returns `NULL` instead of throwing an 
 
 This function combines the safety of [`accurateCast`](#accurateCast) with graceful error handling.
 
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown.
+To get `NULL` for it instead, use a `Nullable` element type, such as `Array(Nullable(UInt8))`.
+
 The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     )";
     FunctionDocumentation::Syntax accurateCastOrNull_syntax = "accurateCastOrNull(x, T)";
