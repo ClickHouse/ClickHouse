@@ -252,53 +252,73 @@ ALWAYS_INLINE inline void interleaveBytes(const Bytes * x, Bytes * out)
     }
 }
 
+/// The cost of transposing a batch of 8 planes of a 16-byte chunk, in plane bytes of the per-plane kernel.
+template <typename T>
+constexpr size_t batch_cost = 12 + 4 * sizeof(T);
+
+/// Lane `b` is byte `b` of the chunk; a partial chunk clears the lanes from `count` on.
+template <bool full>
+ALWAYS_INLINE inline Bytes loadChunk(const UInt8 * src, size_t count)
+{
+    static constexpr uint8_t lane_masks[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    Bytes x;
+    memcpy(&x, src, sizeof(x));
+    if constexpr (!full)
+    {
+        Bytes mask;
+        memcpy(&mask, lane_masks + 16 - count, sizeof(mask));
+        x &= mask;
+    }
+    return x;
+}
+
 /// Untransposes the groups of 8 dimensions [begin, begin + count) of one row; a full chunk is 16 groups.
 template <typename T, bool full>
 ALWAYS_INLINE inline void untransposeChunk(
     const UInt8 * const * planes, size_t offset, size_t precision, size_t bytes, size_t begin, size_t count, T * __restrict dst)
 {
     using Words = typename WordsOf<T>::Type;
+    using Lanes = bool __attribute__((ext_vector_type(16)));
+    static_assert(sizeof(Lanes) == sizeof(uint16_t));
     constexpr size_t word_bytes = sizeof(T);
     const size_t batches = (precision + 7) / 8;
     /// Byte `b` of a plane holds group `bytes - 1 - b`.
     const size_t first_byte = bytes - begin - count;
+
+    /// The per-plane kernel skips zero bytes, so it is faster on a chunk with few nonzero byte lanes (a sparse vector).
+    Bytes any{};
+    for (size_t plane = 0; plane < precision; ++plane)
+        any |= loadChunk<full>(planes[plane] + offset + first_byte, count);
+    uint32_t lanes = std::bit_cast<uint16_t>(__builtin_convertvector(any, Lanes));
+    if (2 * static_cast<size_t>(std::popcount(lanes)) * precision < batch_cost<T> * batches)
+    {
+        memset(dst + 8 * begin, 0, 8 * count * sizeof(T));
+        for (; lanes; lanes &= lanes - 1)
+        {
+            /// A bitcast of `Lanes` puts lane 0 in the most significant bit on a big-endian machine.
+            const auto zeros = static_cast<size_t>(std::countr_zero(lanes));
+            const size_t b = std::endian::native == std::endian::little ? zeros : 15 - zeros;
+            T * out = dst + 8 * (begin + count - 1 - b);
+            for (size_t plane = 0; plane < precision; ++plane)
+            {
+                const T bit_mask = static_cast<T>(T(1) << (8 * word_bytes - 1 - plane));
+                TargetSpecific::Default::untransposeBitPlaneImpl<T>(planes[plane] + offset + first_byte + b, out, 8, bit_mask);
+            }
+        }
+        return;
+    }
+
     /// Only a partial chunk collects its words here: a full one ORs each batch straight into `dst`.
     Words words[8] = {};
-    /// Zero planes (most of a sparse vector) set no bits: a full chunk is tested before its batches, a partial one after its loads.
-    if constexpr (full)
-    {
-        Bytes any{};
-        for (size_t plane = 0; plane < precision; ++plane)
-        {
-            Bytes loaded;
-            memcpy(&loaded, planes[plane] + offset + first_byte, sizeof(loaded));
-            any |= loaded;
-        }
-        if (__builtin_reduce_or(any) == 0)
-        {
-            memset(dst + 8 * begin, 0, 128 * sizeof(T));
-            return;
-        }
-    }
     for (size_t batch = 0; batch < batches; ++batch)
     {
         Bytes x[8];
         for (size_t r = 0; r < 8; ++r)
         {
             const size_t plane = batch * 8 + 7 - r;
-            x[r] = Bytes{};
-            if (plane < precision)
-            {
-                if constexpr (full)
-                    memcpy(&x[r], planes[plane] + offset + first_byte, sizeof(x[r]));
-                else
-                    memcpy(reinterpret_cast<uint8_t *>(&x[r]) + 16 - count, planes[plane] + offset + first_byte, count);
-            }
+            x[r] = plane < precision ? loadChunk<full>(planes[plane] + offset + first_byte, count) : Bytes{};
         }
-        if constexpr (!full)
-            if (__builtin_reduce_or(x[0] | x[1] | x[2] | x[3] | x[4] | x[5] | x[6] | x[7]) == 0)
-                continue;
-        /// Lane `m` holds group `begin + m`.
+        /// Lane `m` holds group `begin + m`, or `begin + m - (16 - count)` in a partial chunk.
         for (auto & v : x)
             v = __builtin_shufflevector(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
         transposeBitMatrices(x);
@@ -325,14 +345,13 @@ ALWAYS_INLINE inline void untransposeChunk(
         }
     }
     if constexpr (!full)
-        memcpy(dst + 8 * begin, words, 8 * count * sizeof(T));
+        memcpy(dst + 8 * begin, reinterpret_cast<const T *>(words) + 8 * (16 - count), 8 * count * sizeof(T));
 }
 
 }
 
-/// Same result as clearing `dst` and calling `untransposeBitPlaneImpl` for each of the `precision` planes, but writes each word once
-/// per batch of 8 planes.
-/// `planes[j] + offset` is the row's `stride_len / 8` bytes of plane `j`.
+/// Same result as clearing `dst` and calling `untransposeBitPlaneImpl` for each of the `precision` planes.
+/// `planes[j] + offset` is the row's `stride_len / 8` bytes of plane `j`; up to 15 bytes past them are read (`PaddedPODArray` padding).
 template <typename T>
 void untransposeBitPlanes(const UInt8 * const * planes, size_t offset, size_t precision, T * __restrict dst, size_t stride_len)
 {

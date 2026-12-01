@@ -66,8 +66,8 @@ ALWAYS_INLINE size_t hammingDistance(const UInt8 * __restrict a, const UInt8 * _
     return result;
 }
 
-/// The per-plane kernel costs about `precision * bytes_per_group`, `untransposeBitPlanes` about `12 + 4 * sizeof(Word)` per batch of 8
-/// planes and 16-byte chunk, where a partial chunk counts as two.
+/// The per-plane kernel costs about `precision * bytes_per_group`, `untransposeBitPlanes` about `batch_cost` per batch of 8 planes and
+/// 16-byte chunk, where a partial chunk counts as two.
 template <typename Word>
 bool untransposeAllPlanesIsFaster(size_t precision, size_t bytes_per_group)
 {
@@ -77,7 +77,7 @@ bool untransposeAllPlanesIsFaster(size_t precision, size_t bytes_per_group)
     size_t chunks = bytes_per_group / 16;
     if (bytes_per_group % 16 != 0)
         chunks += 2;
-    return precision * bytes_per_group >= (12 + 4 * sizeof(Word)) * batches * chunks;
+    return precision * bytes_per_group >= QBitUntranspose::batch_cost<Word> * batches * chunks;
 }
 
 }
