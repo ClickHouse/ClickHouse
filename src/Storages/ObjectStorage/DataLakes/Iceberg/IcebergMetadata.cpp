@@ -87,6 +87,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Mutations.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
@@ -172,6 +173,7 @@ extern const SettingsUInt64 iceberg_data_file_size_lower_threshold_compaction;
 extern const SettingsUInt64 iceberg_compaction_max_bytes_to_merge;
 extern const SettingsUInt64 iceberg_compaction_max_rows_to_merge;
 extern const SettingsBool use_iceberg_table_statistics_ndv;
+extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
 namespace
@@ -874,11 +876,11 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             /* use_uuid_in_metadata */ catalog != nullptr,
             compression_method,
             write_format);
-        filename_generator.setBaseMetadataFile(last_version, metadata_file_path);
+        filename_generator.setVersion(last_version + 1);
 
         auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
-        auto result = MetadataGenerator(metadata_object).generateNextMetadata(
+        auto result = MetadataGenerator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
             filename_generator, metadata_info.path, parent_snapshot_id,
             /* added_files */ 0, /* added_records */ 0, /* added_files_size */ 0,
             /* num_partitions */ 0, /* added_delete_files */ 0, /* num_deleted_rows */ 0,
@@ -905,16 +907,9 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
         bool commit_result_unknown = false;
         try
         {
-            auto write_settings = context->getWriteSettings();
-            auto buf = object_storage->writeObject(
-                StoredObject(storage_manifest_list_name),
-                WriteMode::Rewrite, std::nullopt,
-                DBMS_DEFAULT_BUFFER_SIZE, write_settings);
-
-            generateManifestList(
-                persistent_components.path_resolver, metadata_object, object_storage, context,
-                {}, result.snapshot, {}, *buf, Iceberg::FileContentType::DATA, /*use_previous_snapshots=*/false);
-            buf->finalize();
+            /// The new snapshot references no manifests, so the table is empty.
+            Iceberg::Snapshot snapshot(metadata_object, result.snapshot, result.manifest_list_path);
+            snapshot.writeManifestListToObjectStorage(object_storage, persistent_components.path_resolver, context);
 
             if (!catalog_writes_metadata_file)
             {
