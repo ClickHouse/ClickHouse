@@ -182,7 +182,8 @@ struct CPUSlotHolder : boost::noncopyable
         if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
         {
             lease->startConsumption();
-            setCurrentCPULease(lease);
+            if (lease->isParkingEnabled())
+                setCurrentCPULease(lease);
             if (preemptible)
                 renewable_lease = lease;
         }
