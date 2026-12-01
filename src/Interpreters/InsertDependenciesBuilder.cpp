@@ -6,6 +6,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Processors/ForkProcessor.h>
+#include <Processors/ISink.h>
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Transforms/ApplySquashingTransform.h>
 #include <Processors/Transforms/ShrinkColumnsTransform.h>
@@ -1024,10 +1025,72 @@ bool InsertDependenciesBuilder::forwardedInsertHidesDependentViewForwardingToSep
     return false;
 }
 
+bool InsertDependenciesBuilder::forwardedInsertHidesSerialDestination(
+    const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth)
+{
+    if (depth > max_insert_forwarding_depth)
+        return true;
+
+    /// Only the nested `INSERT` of an `AliasSink` expands its target's dependent-view graph, so the outer
+    /// builder never sees a destination inside it.
+    if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+    {
+        auto target = alias->tryGetTargetTable();
+        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+    }
+
+    /// `MaterializedView` and proxies pass the write through within this pipeline: look through them.
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+    {
+        auto target = materialized_view->tryGetTargetTable();
+        return !target || forwardedInsertHidesSerialDestination(target, context, preserve_input_order, depth + 1);
+    }
+    if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
+        return forwardedInsertHidesSerialDestination(proxy->getNested(), context, preserve_input_order, depth + 1);
+
+    return false;
+}
+
+bool InsertDependenciesBuilder::insertReachesSerialDestination(
+    const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth)
+{
+    if (depth > max_insert_forwarding_depth)
+        return true;
+
+    if (!storage->supportsParallelInsert() || (preserve_input_order && storage->isInsertOrderSensitive()))
+        return true;
+
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    {
+        auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+        const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr;
+        if (!materialized_view)
+            return true;
+        auto target = materialized_view->tryGetTargetTable();
+        if (!target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1))
+            return true;
+    }
+
+    if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+    {
+        auto target = alias->tryGetTargetTable();
+        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+    }
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+    {
+        auto target = materialized_view->tryGetTargetTable();
+        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+    }
+    if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
+        return insertReachesSerialDestination(proxy->getNested(), context, preserve_input_order, depth + 1);
+
+    return false;
+}
+
 InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
-    ContextPtr context)
+    ContextPtr context, bool preserve_input_order)
     : init_table_id(table->getStorageID())
     , init_storage(table)
     , init_query(query)
@@ -1055,8 +1118,15 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
 
     collectAllDependencies();
 
+    /// An `Alias` reports only its target's `supportsParallelInsert`, but each of its sinks runs a separate
+    /// nested `INSERT` that also writes the target's dependent views, so check the destinations hidden there.
     auto all_sinks_support_parallel_insert = std::ranges::all_of(storages, [&] (auto storage)
-        { return isView(storage.first) || storage.second->supportsParallelInsert();});
+    {
+        return isView(storage.first)
+            || (storage.second->supportsParallelInsert()
+                && (!preserve_input_order || !storage.second->isInsertOrderSensitive())
+                && !forwardedInsertHidesSerialDestination(storage.second, init_context, preserve_input_order));
+    });
 
     /// Fanning out the writing side to `max_insert_threads` sink chains also fans out the dependent
     /// materialized-view chains when `parallel_view_processing` is enabled. Each branch then gets its own
@@ -1133,6 +1203,105 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
 namespace
 {
 
+/// Receives the output of all the streams of an `INSERT` and commits its write sessions when they have finished.
+class InsertCommitSink final : public ISink
+{
+public:
+    struct Session
+    {
+        StorageIDMaybeEmpty view_id;
+        StorageWriteSessionPtr session;
+        /// The session of the target of a view with `materialized_views_ignore_errors`:
+        /// an error of its commit is an error of the view, like an error of its sinks.
+        bool ignore_errors = false;
+    };
+
+    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_)
+        : ISink(std::move(header))
+        , sessions(std::move(sessions_))
+    {
+    }
+
+    String getName() const override { return "InsertCommitSink"; }
+
+protected:
+    void consume(Chunk /*chunk*/) override {}
+
+    void onFinish() override
+    {
+        if (isCancelled())
+            return;
+
+        for (const auto & [view_id, session, ignore_errors] : sessions)
+        {
+            if (!ignore_errors)
+            {
+                session->commit();
+                continue;
+            }
+
+            try
+            {
+                session->commit();
+            }
+            catch (...)
+            {
+                tryLogException(
+                    addStorageToException(std::current_exception(), view_id),
+                    getLogger("InsertCommitSink"),
+                    "Cannot push to the storage. Error is ignored because the setting materialized_views_ignore_errors is enabled.",
+                    LogsLevel::warning);
+            }
+        }
+    }
+
+private:
+    std::vector<Session> sessions;
+};
+
+}
+
+StorageWriteSessionPtr InsertDependenciesBuilder::getWriteSession(const StorageIDMaybeEmpty & view_id) const
+{
+    if (auto it = write_sessions.find(view_id); it != write_sessions.end())
+        return it->second;
+
+    const auto & inner_table_id = inner_tables.at(view_id);
+    auto session = storages.at(inner_table_id)->beginWrite(
+        select_queries.at(view_id), metadata_snapshots.at(inner_table_id), insert_contexts.at(view_id), async_insert);
+
+    write_sessions.emplace(view_id, session);
+    return session;
+}
+
+ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) const
+{
+    /// The reversed post-order of the views: a view goes after all the views it depends on, even if it is reached by several paths.
+    std::vector<StorageIDMaybeEmpty> views_order;
+    StorageIDSet visited;
+    std::function<void(const StorageIDMaybeEmpty &)> visit = [&](const StorageIDMaybeEmpty & view_id)
+    {
+        if (!visited.insert(view_id).second)
+            return;
+        for (const auto & child_view_id : dependent_views.at(view_id) | std::views::reverse)
+            visit(child_view_id);
+        views_order.push_back(view_id);
+    };
+    visit(root_view);
+
+    std::vector<InsertCommitSink::Session> sessions;
+    sessions.reserve(write_sessions.size());
+    for (const auto & view_id : views_order | std::views::reverse)
+        if (auto it = write_sessions.find(view_id); it != write_sessions.end())
+            sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
+
+    chassert(sessions.size() == write_sessions.size());
+    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
+}
+
+namespace
+{
+
 struct SquashingTransformContext
 {
     size_t num_squashing_transforms = 0;
@@ -1199,7 +1368,7 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
     ///     we will connect processors created in first chain using the input and output port
     ///     of shrink and expand processors.
     /// We can create the chains only after processing all other chains because all ports need to be connected.
-    std::vector<std::pair<std::list<ProcessorPtr>, QueryPlanResourceHolder>> result_data;
+    std::vector<std::pair<Processors, QueryPlanResourceHolder>> result_data;
     result_data.reserve(insert_chains.size());
 
     for (auto && [chain, squashing_processors_for_chain] : std::views::zip(insert_chains, squashing_processor_maps))
@@ -1210,7 +1379,7 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
         for (const auto & [view_id, apply_squashing_processors] : squashing_processors_for_chain)
         {
             auto & squashing_context = views_to_squashing_context.at(view_id);
-            std::list<ProcessorPtr> squashing_processors_list;
+            Processors squashing_processors_list;
             /// First time we saw this destination table.
             /// Add required processors, connect it and store it's output and input port iterator so other
             /// chains with the same destination table can use it.
@@ -1354,6 +1523,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     const auto & metadata = metadata_snapshots.at(current);
     auto parent_select_context = select_contexts.at(path.parent(2));
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
+    /// The view query is stored SQL: read table names in it as written.
+    select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
     // Processing of blocks for MVs is done block by block, and there will
@@ -1897,7 +2068,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
-        auto sink = inner_storage->write(select_queries.at(view_id), metadata_snapshots.at(inner_table_id), insert_context, async_insert);
+        auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
         result.addSink(std::move(sink));
@@ -1947,7 +2118,7 @@ Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) con
     auto out = copying_data->getOutputs().begin();
     auto in = finalizing_views->getInputs().begin();
 
-    std::list<ProcessorPtr> processors;
+    Processors processors;
     QueryPlanResourceHolder resources;
     for (auto & chain : view_chains)
     {

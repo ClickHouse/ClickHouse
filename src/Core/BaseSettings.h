@@ -87,6 +87,10 @@ struct BaseSettingsHelpers
         /// of an object storage), so a change of the setting requires rebuilding that client.
         /// See `hasChangesAffectingClient`. Currently only used in S3RequestSettings.
         AFFECTS_CLIENT = 0x20,
+        /// Flag indicating that a setting of a table can also be set for a database, which applies it to all its tables.
+        /// See `isDatabaseAndTableSetting`. Currently only used in DataLakeStorageSettings, for the tables of a
+        /// `DataLakeCatalog` database.
+        DATABASE_AND_TABLE_SETTING = 0x40,
         /// Flag indicating that changes from config can be picked up without server restart.
         /// Currently only works in CoordinationSettings.
         HOT_RELOAD = 0x80,
@@ -1456,6 +1460,10 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             bool isImportant(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::IMPORTANT; } \
             bool isHotReload(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::HOT_RELOAD; } \
             bool affectsClient(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::AFFECTS_CLIENT; } \
+            bool isDatabaseAndTableSetting(size_t index) const \
+            { \
+                return field_infos[index].flags & BaseSettingsHelpers::Flags::DATABASE_AND_TABLE_SETTING; \
+            } \
             SettingsTierType getTier(size_t index) const { return BaseSettingsHelpers::getTier(field_infos[index].flags); } \
             \
             /* Value conversion utilities — use type-level ops (no Data instance needed) */ \
@@ -1576,10 +1584,15 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         /** Whether this traits allows custom settings */ \
         static constexpr bool allow_custom_settings = ALLOW_CUSTOM_SETTINGS; \
         \
-        /** Map of aliases to actual setting names */ \
-        static inline const AliasMap aliases_to_settings \
-            = {LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_) \
-                   LIST_OF_SETTINGS_WITH_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_)}; \
+        /** Map of aliases to actual setting names. Built on first use rather than by a static initializer */ \
+        /** in every translation unit that defines a settings traits. */ \
+        static const AliasMap & aliasesToSettings() \
+        { \
+            static const AliasMap aliases_to_settings \
+                = {LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_) \
+                       LIST_OF_SETTINGS_WITH_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_)}; \
+            return aliases_to_settings; \
+        } \
         \
         /** Reverse map: setting name -> list of aliases */ \
         using SettingsToAliasesMap = UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<std::string_view>>; \
@@ -1588,7 +1601,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             static SettingsToAliasesMap setting_to_aliases_mapping = [] \
             { \
                 UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<std::string_view>> map; \
-                for (const auto & [alias, destination] : aliases_to_settings) \
+                for (const auto & [alias, destination] : aliasesToSettings()) \
                     map[destination].push_back(alias); \
                 return map; \
             }(); \
@@ -1598,7 +1611,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         /** Resolve alias to actual setting name */ \
         static std::string_view resolveName(std::string_view name) \
         { \
-            if (auto it = aliases_to_settings.find(name); it != aliases_to_settings.end()) \
+            if (auto it = aliasesToSettings().find(name); it != aliasesToSettings().end()) \
                 return it->second; \
             return name; \
         }
@@ -1743,6 +1756,7 @@ struct SettingFieldInfoInit
         { \
             [[maybe_unused]] constexpr int IMPORTANT = 0x01; \
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
+            [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \
             [[maybe_unused]] constexpr int HOT_RELOAD = 0x80; \
             /* offsetof on non-standard-layout types is well-defined in Clang */ \
             _Pragma("clang diagnostic push") \
