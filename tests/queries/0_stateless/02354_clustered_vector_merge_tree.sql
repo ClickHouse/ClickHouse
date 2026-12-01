@@ -17,6 +17,7 @@ SET allow_experimental_clustered_vector_merge_tree = 1;
 
 SELECT 'Engine syntax';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ReplicatedClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_STORAGE }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id UNIQUE KEY id SETTINGS enable_unique_key = 1; -- { serverError NOT_IMPLEMENTED }
 
 SELECT 'Invalid positional arguments';
@@ -50,6 +51,12 @@ SELECT 'Invalid columns';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(no_such_column, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(id, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE tab (id UInt64, vec Array(String)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE tab (id UInt64, vec Array(Float32), CONSTRAINT _ivf_dimensions CHECK length(vec) = 2) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+
+SELECT 'Only Atomic databases';
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
 
 SELECT 'No CREATE OR REPLACE, REPLACE or CREATE ... AS SELECT';
@@ -114,6 +121,8 @@ SELECT 'Insert and merge';
 INSERT INTO tab (id, vec, cid) VALUES (1, [1, 2], 1); -- { serverError ILLEGAL_COLUMN }
 INSERT INTO tab (id, vec, cid) SELECT number, [toBFloat16(number), 0], number % 7 FROM numbers(10000) SETTINGS insert_allow_materialized_columns = 1;
 INSERT INTO tab (id, vec, cid) SELECT number, [toBFloat16(number), 1], number % 11 FROM numbers(10000) SETTINGS insert_allow_materialized_columns = 1;
+INSERT INTO tab (id, vec) VALUES (1, [1, 2, 3]); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH, VIOLATED_CONSTRAINT }
+INSERT INTO tab (id, vec, cid) SETTINGS insert_allow_materialized_columns = 1 VALUES (1, [1, 2, 3], 1); -- { serverError VIOLATED_CONSTRAINT }
 OPTIMIZE TABLE tab FINAL;
 SELECT count(), uniqExact(cid) FROM tab;
 SELECT cid, count() FROM tab WHERE cid IN (3, 9) GROUP BY cid ORDER BY cid;

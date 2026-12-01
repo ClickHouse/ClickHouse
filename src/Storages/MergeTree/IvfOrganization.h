@@ -26,9 +26,9 @@ struct StorageInMemoryMetadata;
 /// The engine arguments are stored in the metadata as IVF(<engine arguments>).
 ///
 /// The rows are organized into clusters of vectors: `cid` is the cluster of the vector `vec` (usually computed by
-/// `assignCentroid(vec, 'table')`) and is a column of the primary key, so clusters are ranges of the primary key. The table owns a
-/// hidden centroids table and a dictionary over it, which are trained in the background from the samples table, and a vector search
-/// `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to the reference vector.
+/// `__ivfAssign(vec, 'table')`) and is a column of the primary key, so clusters are ranges of the primary key. The table owns a
+/// hidden centroids table and a dictionary over it, which CREATE TABLE trains from the samples table before the table is created,
+/// and a vector search `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to the reference vector.
 struct IvfOrganization
 {
     String vector_column;
@@ -51,9 +51,10 @@ IvfOrganization parseIvfOrganization(const ASTPtr & organization);
 /// Whether the stored CREATE query is of a ClusteredVectorMergeTree table. Does not require loading the table.
 bool hasIvfOrganization(const ASTCreateQuery & create);
 
-/// For a new ClusteredVectorMergeTree table: adds the cluster id column (`cid UInt64 MATERIALIZED assignCentroid(vec, 'table')`, or the
-/// name given by the argument cluster_id_column) and puts it first in ORDER BY and in PRIMARY KEY (if given). Throws if the user
-/// declares that column or uses it in these keys. The query is changed in place and stored in this form, so it is not called on ATTACH.
+/// For a new ClusteredVectorMergeTree table: adds the cluster id column (`cid UInt64 MATERIALIZED __ivfAssign(vec, 'table')`, or the
+/// name given by the argument cluster_id_column) and puts it first in ORDER BY and in PRIMARY KEY (if given), and adds the constraint
+/// `_ivf_dimensions CHECK length(vec) = dimensions`. Throws if the user declares that column or constraint or uses the column in these
+/// keys. The query is changed in place and stored in this form, so it is not called on ATTACH.
 void addIvfClusterIdColumn(ASTCreateQuery & create);
 
 /// Checks the organization against its table: the vector column is Array(Float32|Float64|BFloat16), the cluster id column is UInt64
@@ -107,7 +108,7 @@ void registerIvfTable(const UUID & table_uuid);
 bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns);
 
 /// Creates the hidden objects of a newly created IVF table (not on ATTACH).
-void createIvfInnerObjects(const StorageID & table_id, const String & table_engine, const StorageInMemoryMetadata & metadata, ContextPtr context);
+void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);
 
 /// The organization of a table, as the metadata of the engine has it: IVF(<the arguments of ClusteredVectorMergeTree>).
 ASTPtr makeIvfOrganization(const ASTCreateQuery & create);

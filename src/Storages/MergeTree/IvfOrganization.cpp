@@ -43,6 +43,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTDropQuery.h>
@@ -93,6 +94,9 @@ constexpr size_t NUM_POSITIONAL_ARGUMENTS = 3;
 constexpr auto ARG_SAMPLES = "samples";
 constexpr auto ARG_CLUSTERING = "clustering";
 constexpr auto ARG_TARGET_CLUSTER_SIZE = "target_cluster_size";
+
+/// The CHECK constraint on the length of the vectors, added at CREATE.
+constexpr auto IVF_DIMENSIONS_CONSTRAINT = "_ivf_dimensions";
 constexpr auto ARG_CLUSTER_ID_COLUMN = "cluster_id_column";
 
 /// The name of the cluster id column, which the engine adds to the table, unless cluster_id_column is given.
@@ -368,6 +372,12 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
         if (declaration.name == arguments.vector_column)
             vector_declaration = &declaration;
     }
+    if (create.columns_list->constraints)
+        for (const auto & constraint : create.columns_list->constraints->children)
+            if (constraint->as<ASTConstraintDeclaration &>().name == IVF_DIMENSIONS_CONSTRAINT)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Constraint {} is added by the ClusteredVectorMergeTree engine, it must not be declared",
+                    backQuoteIfNeed(IVF_DIMENSIONS_CONSTRAINT));
     if (!vector_declaration)
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
             "Vector column {} of ClusteredVectorMergeTree is not a column of the table", backQuoteIfNeed(arguments.vector_column));
@@ -384,6 +394,18 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
     declaration->setDefaultExpression(makeASTFunction("__ivfAssign",
         make_intrusive<ASTIdentifier>(arguments.vector_column), make_intrusive<ASTLiteral>(create.getTable())));
     create.columns_list->columns->children.push_back(declaration);
+
+    /// CONSTRAINT _ivf_dimensions CHECK length(vec) = dimensions. __ivfAssign rejects vectors of another length, but precomputed
+    /// cluster ids bypass it.
+    auto constraint = make_intrusive<ASTConstraintDeclaration>();
+    constraint->name = IVF_DIMENSIONS_CONSTRAINT;
+    constraint->type = ASTConstraintDeclaration::Type::CHECK;
+    constraint->set(constraint->expr, makeASTOperator("equals",
+        makeASTFunction("length", make_intrusive<ASTIdentifier>(arguments.vector_column)),
+        make_intrusive<ASTLiteral>(arguments.dimensions)));
+    if (!create.columns_list->constraints)
+        create.columns_list->set(create.columns_list->constraints, make_intrusive<ASTExpressionList>());
+    create.columns_list->constraints->children.push_back(constraint);
 
     /// The clusters are ranges of the primary key.
     auto order_by = prependColumnToKey(cluster_id_column, storage.order_by, "ORDER BY");
@@ -670,7 +692,7 @@ bool isSharedCatalogReplay([[maybe_unused]] const ContextPtr & context)
 #endif
 }
 
-void createIvfInnerObjects(const StorageID & table_id, const String & table_engine, const StorageInMemoryMetadata & metadata, ContextPtr context)
+void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
     if (!metadata.hasOrganization() || isSharedCatalogReplay(context))
         return;
@@ -678,8 +700,6 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
     /// The internal objects are named after the table UUID, so that they survive RENAME of the table.
     if (table_id.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is only supported in databases with table UUIDs (e.g. Atomic)");
-
-    const String centroids_engine = table_engine.starts_with("Shared") ? "SharedMergeTree" : "MergeTree";
 
     /// Like the inner table of a materialized view, the hidden objects belong to the table: they are created without checking
     /// the grants of the user on them, and are used through the grants on the table.
@@ -712,8 +732,8 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
         "CREATE TABLE {} "
         "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, "
         "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now(){}) "
-        "ENGINE = {} PARTITION BY level ORDER BY (level, cityHash64(cid)) SETTINGS index_granularity = 256",
-        centroids_table_id.getFullTableName(), hnsw_index, centroids_engine), internal_context);
+        "ENGINE = MergeTree PARTITION BY level ORDER BY (level, cityHash64(cid)) SETTINGS index_granularity = 256",
+        centroids_table_id.getFullTableName(), hnsw_index), internal_context);
 
     /// Writes of the centroids reload the dictionary explicitly. In addition, every minute or two the dictionary checks a
     /// cheap summary of the table and reloads only if it changed: this catches up after a failed reload and on other replicas.

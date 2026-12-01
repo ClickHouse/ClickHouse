@@ -903,8 +903,8 @@ ORDER BY id;
 ```
 
 The engine adds the cluster id column `cid UInt64 MATERIALIZED __ivfAssign(vec, 'docs')` and puts it first in the sorting key, so the
-table is stored with `ORDER BY (cid, id)`; `SHOW CREATE TABLE` shows both. As a `MATERIALIZED` column, `cid` is computed for every
-inserted row and is not returned by `SELECT *`.
+table is stored with `ORDER BY (cid, id)`. It also adds the constraint `_ivf_dimensions CHECK length(vec) = 768`. `SHOW CREATE TABLE`
+shows all of them. As a `MATERIALIZED` column, `cid` is computed for every inserted row and is not returned by `SELECT *`.
 
 The engine arguments are:
 
@@ -912,7 +912,7 @@ The engine arguments are:
 |---|---|
 | `vec` | The vector column, of type `Array(Float32)`, `Array(Float64)` or `Array(BFloat16)`. |
 | `'cosineDistance'` or `'L2Distance'` | The distance function used for the search. |
-| `768` | The number of vector dimensions. Inserted vectors must have this length. |
+| `768` | The number of vector dimensions. Inserted vectors must have this length; an insert of a vector of another length fails. |
 | `samples` | The sample table. An unqualified name refers to the database of the IVF table. |
 | `clustering` | The aggregate function which trains the centroids, with its parameters. The first parameter is always the number of clusters. |
 | `cluster_id_column` | Optional. The name of the cluster id column the engine adds, `cid` by default. The table must not declare a column with this name, and `ORDER BY` and `PRIMARY KEY` must not contain it. |
@@ -925,25 +925,33 @@ In a tree, level 0 holds the `k` leaves, which are the clusters of the table, an
 Cluster ids are non-zero, and `parent` is 0 at the top level. ClickHouse replaces the ids of the leaves by its own: each leaf gets a range of cluster ids below 2<sup>55</sup>, the ids of the first training (later trainings get ids of their own, and all ids fit signed 64-bit integers), and clusters split from it later take their ids from this range, so that they are stored next to it.
 `hierarchicalKMeans` returns the first form.
 With 8192 or more clusters, training also derives a coarse level from the clusters returned as plain centroids: about the square root of their number of coarse centroids, stored as level 1 together with the clusters. A tree returned by the clustering function is kept as it is.
-If the result does not satisfy these rules, training fails and no centroids are stored.
+If the result does not satisfy these rules, `CREATE TABLE` fails and the table is not created.
 
 #### Training {#ivf-training}
 
-Training starts in the background when the table is created.
-Since training can run for minutes or hours, it should not be interrupted by an incidental connection drop or a client timeout.
-Therefore, `CREATE TABLE` returns right away while the training continues on the server.
-After issuing `CREATE TABLE`, check at a later time whether training has completed.
-Until then, inserts into the table fail.
+`CREATE TABLE` trains the centroids from the sample table and creates the table once training is complete, which can take from seconds
+to hours. The declaration of the table is checked before training starts, so a mistake in it fails at once.
 
-`CREATE TABLE` requires `SELECT` on the sample table. Training then runs internally with the settings of the user who created the table.
-It shows up in [system.query_log](/reference/system-tables/query_log) as an internal `INSERT` into the centroids table.
-The sample table is read when training starts, so do not drop or rename it until training completes; otherwise, training fails and the table must be recreated.
+While training runs, the client shows the progress of reading the sample table, and the connection stays open however long training
+takes. When the table has been created, the query returns one row per phase, for example:
+
+```text
+┌─phase────┬─elapsed_seconds─┬─details──────────────────────────────────────────────────┐
+│ training │          1835.2 │ 32768 clusters of 768 dimensions, 181 coarse centroids   │
+│ created  │            0.01 │ table default.docs is ready                              │
+└──────────┴─────────────────┴──────────────────────────────────────────────────────────┘
+```
+
+If training fails, for example because the clustering function returns centroids of another dimension, or if the query is cancelled
+or the connection is lost, the table is not created and its internal objects are dropped. Run `CREATE TABLE` again.
+
+`CREATE TABLE` requires `SELECT` on the sample table. Training reads the sample table with the grants, row policies and settings of the
+user who runs `CREATE TABLE`.
 
 #### Inserting data {#ivf-inserting}
 
 Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with the internal function
-`__ivfAssign` and the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)); it rejects the insert while
-training has not completed. `__ivfAssign` works like the dictionary form of `assignCentroid`, with cluster ids of the whole `UInt64` range.
+`__ivfAssign` and the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)). `__ivfAssign` works like the dictionary form of `assignCentroid`, with cluster ids of the whole `UInt64` range.
 With 8192 or more clusters, the dictionary also holds the coarse level, and a vector is compared with the coarse centroids first and then
 only with the clusters under the 16 nearest ones. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
 
@@ -984,7 +992,6 @@ Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids>
 | `ivf_epsilon` | 0 | If greater than 0, probe every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. |
 
 The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a `LIMIT` clause.
-Until the centroids are trained, queries read all rows.
 
 #### Internal objects {#ivf-internal-objects}
 
@@ -1004,7 +1011,7 @@ retired by splits and the coarse level.
 - The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types.
 - `ClusteredVectorMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
-- Training is not resumed after a server restart. If training fails or the server restarts before training completes, drop and recreate the table.
+- If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
 - Cluster ids supplied by `INSERT` are not checked against the centroids.
 
 ### References {#references}

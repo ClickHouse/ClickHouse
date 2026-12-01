@@ -2791,11 +2791,11 @@ A `MergeTree` table organized for approximate vector search with IVF (inverted f
 similar vectors, and a vector search `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to
 the reference vector.
 
-The engine adds the cluster id column `cid UInt64 MATERIALIZED assignCentroid(vec, 'table')` (another name can be given with
-`cluster_id_column`) and puts it first in `ORDER BY`. Precomputed cluster ids can be inserted with the setting
-`insert_allow_materialized_columns`. The centroids are trained in the background from the samples table when the table is
-created, and stored in hidden objects that belong to the table. Clusters with more than `target_cluster_size` rows are split in
-the background.
+The engine adds the cluster id column `cid UInt64 MATERIALIZED __ivfAssign(vec, 'table')` (another name can be given with
+`cluster_id_column`), puts it first in `ORDER BY`, and adds the constraint `_ivf_dimensions CHECK length(vec) = dimensions`.
+Precomputed cluster ids can be inserted with the setting `insert_allow_materialized_columns`. `CREATE TABLE` trains the centroids
+from the samples table, stores them in hidden objects that belong to the table, and creates the table once training is complete;
+it returns one row per phase. Clusters with more than `target_cluster_size` rows are split in the background.
 
 The engine is experimental: enable the setting `allow_experimental_clustered_vector_merge_tree` to use it.
 )DOCS_MD"),

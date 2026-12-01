@@ -2766,13 +2766,15 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for ClusteredVectorMergeTree tables");
 
-        /// The hidden objects are created by internal DDL, supported in Atomic and Shared (Cloud) databases only.
+        /// The hidden objects are created by internal DDL and named after the table UUID. Replicated and Shared databases would create
+        /// the table on every replica, each training its own centroids: replication needs a single owner of the centroids, which
+        /// is not implemented yet.
         if (create.isTemporary())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
         const String database_engine = database ? database->getEngineName() : "";
-        if (database_engine != "Atomic" && database_engine != "Shared")
+        if (database_engine != "Atomic")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "ClusteredVectorMergeTree is only supported in Atomic and Shared databases, not in {}", database_engine);
+                "ClusteredVectorMergeTree is only supported in Atomic databases, not in {}", database_engine);
     }
 
     if (create.replace_table
@@ -2975,7 +2977,7 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
     StorageInMemoryMetadata metadata;
     metadata.organization = makeIvfOrganization(create);
-    createIvfInnerObjects(table_id, create.storage->engine->name, metadata, getContext());
+    createIvfInnerObjects(table_id, metadata, getContext());
 
     /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
     /// the training; it is added to the database after the training.
