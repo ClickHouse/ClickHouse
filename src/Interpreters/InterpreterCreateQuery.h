@@ -146,7 +146,7 @@ private:
     /// `doCreateOrReplaceTable`, so the fill is authorized against `published_table_name` instead.
     BlockIO fillTableIfNeeded(const ASTCreateQuery & create, const String & published_table_name = {});
 
-    /// Creates the hidden objects owned by a newly created VectorSearchMergeTree table: the centroids
+    /// Creates the hidden objects owned by a newly created ClusteredVectorMergeTree table: the centroids
     /// table and dictionary. Must be called under the DDL guard of the table.
     void createIvfInnerObjectsIfNeeded(const ASTCreateQuery & create);
 

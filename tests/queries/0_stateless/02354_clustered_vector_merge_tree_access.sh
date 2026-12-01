@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Tests the grants needed for a VectorSearchMergeTree table. Inserting needs dictGet on its hidden centroids dictionary (the cluster
+# Tests the grants needed for a ClusteredVectorMergeTree table. Inserting needs dictGet on its hidden centroids dictionary (the cluster
 # id column is computed from it) and searching needs SELECT on its hidden centroids table, in addition to the grants on the table.
 # CREATE TABLE requires SELECT on the samples table, and training reads the samples with the row policies of the user who created
 # the table.
@@ -15,7 +15,7 @@ DB="${CLICKHOUSE_DATABASE}"
 
 # The hidden objects of a table are named after its UUID.
 function uuid_of() { $CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'"; }
-ENGINE="ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4))"
+ENGINE="ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4))"
 
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
@@ -28,8 +28,8 @@ CREATE USER $USER_CREATE IDENTIFIED WITH no_password;
 GRANT SELECT, INSERT ON $DB.tab TO $USER_RW;
 GRANT CREATE TABLE ON $DB.* TO $USER_CREATE;
 GRANT TABLE ENGINE ON MergeTree TO $USER_CREATE;
-GRANT TABLE ENGINE ON VectorSearchMergeTree TO $USER_CREATE;
-" --allow_experimental_vector_search_merge_tree 1
+GRANT TABLE ENGINE ON ClusteredVectorMergeTree TO $USER_CREATE;
+" --allow_experimental_clustered_vector_merge_tree 1
 
 UUID=$(uuid_of tab)
 DICTIONARY="$DB.\`_ivf_centroids_dict_$UUID\`"
@@ -55,7 +55,7 @@ $CLICKHOUSE_CLIENT --user "$USER_RW" -q "$SEARCH"
 $CLICKHOUSE_CLIENT --user "$USER_RW" -q "EXPLAIN indexes = 1 SELECT id FROM $DB.tab ORDER BY L2Distance(vec, [1., 1.]) LIMIT 3 SETTINGS ivf_nprobe = 2" | grep -o "cid in [0-9]*-element set"
 
 echo "CREATE TABLE requires SELECT on the samples table"
-$CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_vector_search_merge_tree 1 -q "
+$CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_clustered_vector_merge_tree 1 -q "
 CREATE TABLE $DB.tab2 (id UInt64, vec Array(Float32)) $ENGINE ORDER BY id" 2>&1 | grep -o "ACCESS_DENIED" | head -1
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE tab2"
 
@@ -63,7 +63,7 @@ echo "Training reads the samples with the row policies of the user who created t
 $CLICKHOUSE_CLIENT -q "
 GRANT SELECT ON $DB.samples TO $USER_CREATE;
 CREATE ROW POLICY ${DB}_hide_samples ON $DB.samples USING 0 TO $USER_CREATE;"
-$CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_vector_search_merge_tree 1 -q "
+$CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_clustered_vector_merge_tree 1 -q "
 CREATE TABLE $DB.tab3 (id UInt64, vec Array(Float32)) $ENGINE ORDER BY id"
 for _ in {1..600}; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"

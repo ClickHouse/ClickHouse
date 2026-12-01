@@ -16,8 +16,8 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(2000);
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 2000, 1)) ORDER BY id;
-" --allow_experimental_vector_search_merge_tree 1
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 2000, 1)) ORDER BY id;
+" --allow_experimental_clustered_vector_merge_tree 1
 
 for _ in {1..600}; do
     $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break

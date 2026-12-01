@@ -58,7 +58,7 @@ struct StorageInMemoryMetadata
     KeyDescription sampling_key;
     /// UNIQUE KEY expression. Supported for MergeTree only. Experimental.
     KeyDescription unique_key;
-    /// Organization of a VectorSearchMergeTree table: IVF(<engine arguments>), e.g. IVF(vec, cid, ...). Experimental.
+    /// Organization of a ClusteredVectorMergeTree table: IVF(<engine arguments>), e.g. IVF(vec, cid, ...). Experimental.
     ASTPtr organization;
     /// Separate ttl expressions for columns
     TTLColumnsDescription column_ttls_by_name;
@@ -302,7 +302,7 @@ struct StorageInMemoryMetadata
     /// Returns AST of unique key expression for storage or nullptr if there is none.
     ASTPtr getUniqueKeyAST() const { return unique_key.definition_ast; }
 
-    /// Returns the organization of a VectorSearchMergeTree table or nullptr for other tables.
+    /// Returns the organization of a ClusteredVectorMergeTree table or nullptr for other tables.
     ASTPtr getOrganizationAST() const { return organization; }
     bool hasOrganization() const { return organization != nullptr; }
     /// Storage has user-defined (in CREATE query) unique key.

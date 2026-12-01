@@ -10364,13 +10364,13 @@ Enables a two-stage approximate vector search without index (brute force scan) o
 )", 0, \
         {"26.7", false, false, "New setting to opt into the two-stage approximate vector-search optimization over a Quantize(...) column codec; queries stay exact by default."}) \
     DECLARE(UInt64, ivf_nprobe, 64, R"(
-Number of nearest clusters probed by a vector search on a `VectorSearchMergeTree` table. The query `ORDER BY <distance_function>(vec, reference) LIMIT k` is restricted to the rows of the probed clusters. Acts as a cap when `ivf_epsilon` > 0. 0 disables the restriction to the probed clusters.
+Number of nearest clusters probed by a vector search on a `ClusteredVectorMergeTree` table. The query `ORDER BY <distance_function>(vec, reference) LIMIT k` is restricted to the rows of the probed clusters. Acts as a cap when `ivf_epsilon` > 0. 0 disables the restriction to the probed clusters.
 )", 0, \
-        {"26.11", 0, 64, "New setting for `VectorSearchMergeTree` tables."}) \
+        {"26.11", 0, 64, "New setting for `ClusteredVectorMergeTree` tables."}) \
     DECLARE(Float, ivf_epsilon, 0, R"(
-If > 0, a vector search on a `VectorSearchMergeTree` table probes every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. 0 means probe exactly `ivf_nprobe` clusters.
+If > 0, a vector search on a `ClusteredVectorMergeTree` table probes every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. 0 means probe exactly `ivf_nprobe` clusters.
 )", 0, \
-        {"26.11", 0, 0, "New setting for `VectorSearchMergeTree` tables."}) \
+        {"26.11", 0, 0, "New setting for `ClusteredVectorMergeTree` tables."}) \
     DECLARE(Bool, mongodb_throw_on_unsupported_query, true, R"(
 If enabled, MongoDB tables will return an error when a MongoDB query cannot be built. Otherwise, ClickHouse reads the full table and processes it locally.
 )", 0, \
@@ -10980,10 +10980,10 @@ Enable the experimental XGBoost integration: the `XGBOOST` dictionary layout and
 Enable the experimental Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}) \
-    DECLARE(Bool, allow_experimental_vector_search_merge_tree, false, R"(
-Allow creating tables with the `VectorSearchMergeTree` engine, which organizes the rows of a table into clusters of vectors for approximate vector search.
+    DECLARE(Bool, allow_experimental_clustered_vector_merge_tree, false, R"(
+Allow creating tables with the `ClusteredVectorMergeTree` engine, which organizes the rows of a table into clusters of vectors for approximate vector search.
 )", EXPERIMENTAL, \
-        {"26.11", false, false, "New experimental setting for the `VectorSearchMergeTree` engine."}) \
+        {"26.11", false, false, "New experimental setting for the `ClusteredVectorMergeTree` engine."}) \
     DECLARE_WITH_ALIAS(Bool, enable_time_series_table, false, R"(
 Allows creation of tables with the [TimeSeries](/reference/engines/table-engines/integrations/time-series) table engine. Possible values:
 - 0 — the [TimeSeries](/reference/engines/table-engines/integrations/time-series) table engine is disabled.

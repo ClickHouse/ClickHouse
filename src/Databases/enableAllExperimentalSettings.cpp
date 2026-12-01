@@ -22,7 +22,7 @@ void enableAllExperimentalSettings(ContextMutablePtr context)
     context->setSetting("allow_experimental_hash_functions", 1);
     context->setSetting("enable_ipcrypt", 1);
     context->setSetting("allow_experimental_vector_similarity_index", 1);
-    context->setSetting("allow_experimental_vector_search_merge_tree", 1);
+    context->setSetting("allow_experimental_clustered_vector_merge_tree", 1);
     context->setSetting("allow_experimental_text_index_lazy_apply", 1);
     context->setSetting("allow_experimental_window_functions", 1);
     context->setSetting("allow_experimental_geo_types", 1);

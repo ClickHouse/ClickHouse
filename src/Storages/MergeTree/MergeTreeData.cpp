@@ -1724,7 +1724,7 @@ void MergeTreeData::checkProperties(
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
 
-    /// The organization of a VectorSearchMergeTree table is checked on every change of the metadata, e.g. ALTER of the vector or cluster id column. The samples
+    /// The organization of a ClusteredVectorMergeTree table is checked on every change of the metadata, e.g. ALTER of the vector or cluster id column. The samples
     /// table is checked only at CREATE (old and new metadata are the same object then), since on ATTACH it may not be loaded yet
     /// or may have been dropped later.
     if (new_metadata.hasOrganization())
@@ -14341,7 +14341,7 @@ void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
     const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
     if (metadata->hasOrganization())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "VectorSearchMergeTree table {} can not be moved to another database", getStorageID().getNameForLogs());
+            "ClusteredVectorMergeTree table {} can not be moved to another database", getStorageID().getNameForLogs());
 }
 
 void MergeTreeData::checkTableCanBeDropped(ContextPtr query_context) const

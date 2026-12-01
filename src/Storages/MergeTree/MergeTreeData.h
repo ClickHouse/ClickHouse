@@ -2150,7 +2150,7 @@ protected:
     bool canReplacePartition(const DataPartPtr & src_part) const;
     void checkTableCanBeDropped(ContextPtr query_context) const override;
 
-    /// VectorSearchMergeTree tables can not be moved to another database: their hidden objects stay in the old one.
+    /// ClusteredVectorMergeTree tables can not be moved to another database: their hidden objects stay in the old one.
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 

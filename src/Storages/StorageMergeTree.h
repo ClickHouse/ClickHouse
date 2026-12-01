@@ -59,7 +59,7 @@ public:
 
     ~StorageMergeTree() override;
 
-    std::string getName() const override { return (vector_search ? "VectorSearch" : merging_params.getModeName()) + "MergeTree"; }
+    std::string getName() const override { return (vector_search ? "ClusteredVector" : merging_params.getModeName()) + "MergeTree"; }
 
     bool supportsParallelInsert() const override { return true; }
 
@@ -136,7 +136,7 @@ public:
 
 private:
 
-    /// VectorSearchMergeTree: a table with an organization for vector search (see IvfOrganization.h), which can not be added
+    /// ClusteredVectorMergeTree: a table with an organization for vector search (see IvfOrganization.h), which can not be added
     /// or removed after CREATE.
     const bool vector_search;
 

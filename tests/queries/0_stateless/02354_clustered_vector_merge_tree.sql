@@ -1,5 +1,5 @@
--- Tests the declaration of VectorSearchMergeTree tables:
---     ENGINE = VectorSearchMergeTree(vec, 'distance_function', dimensions, samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n])
+-- Tests the declaration of ClusteredVectorMergeTree tables:
+--     ENGINE = ClusteredVectorMergeTree(vec, 'distance_function', dimensions, samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n])
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_copy;
@@ -11,102 +11,102 @@ CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT [toFloat32(number), toFloat32(number % 10)] FROM numbers(100);
 
 SELECT 'Experimental setting';
-SET allow_experimental_vector_search_merge_tree = 0;
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError SUPPORT_IS_DISABLED }
-SET allow_experimental_vector_search_merge_tree = 1;
+SET allow_experimental_clustered_vector_merge_tree = 0;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError SUPPORT_IS_DISABLED }
+SET allow_experimental_clustered_vector_merge_tree = 1;
 
 SELECT 'Engine syntax';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id UNIQUE KEY id SETTINGS enable_unique_key = 1; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id UNIQUE KEY id SETTINGS enable_unique_key = 1; -- { serverError NOT_IMPLEMENTED }
 
 SELECT 'Invalid positional arguments';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree() ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance') ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree('vec', 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'vec') ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 1) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 1, 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'dotProduct', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 0, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 'two', samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree() ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance') ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree('vec', 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'vec') ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 1) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 1, 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'dotProduct', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 0, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 'two', samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
 
 SELECT 'Invalid named arguments';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples') ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), nprobe = 8) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = '', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 1, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = 'hierarchicalKMeans') ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans()) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(0)) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(vec)) ORDER BY id; -- { serverError INCORRECT_QUERY }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 0) ORDER BY id; -- { serverError INCORRECT_DATA }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 'large') ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples') ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), nprobe = 8) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = '', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 1, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = 'hierarchicalKMeans') ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans()) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(0)) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(vec)) ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 0) ORDER BY id; -- { serverError INCORRECT_DATA }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 'large') ORDER BY id; -- { serverError INCORRECT_DATA }
 
 SELECT 'Invalid columns';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(no_such_column, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(id, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
-CREATE TABLE tab (id UInt64, vec Array(String)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(no_such_column, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(id, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE tab (id UInt64, vec Array(String)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError ILLEGAL_COLUMN }
 
 
 SELECT 'No CREATE OR REPLACE, REPLACE or CREATE ... AS SELECT';
-CREATE OR REPLACE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id AS SELECT 1, [1., 2.]; -- { serverError NOT_IMPLEMENTED }
+CREATE OR REPLACE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id AS SELECT 1, [1., 2.]; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = MergeTree ORDER BY id;
-REPLACE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+REPLACE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
 DROP TABLE tab;
 
 SELECT 'No CREATE TABLE ... AS or CLONE AS';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
 CREATE TABLE tab_copy AS tab; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE tab_copy CLONE AS tab; -- { serverError NOT_IMPLEMENTED }
 DROP TABLE tab;
 
 SELECT 'The engine adds the cluster id column and puts it first in the keys';
-CREATE TABLE tab (id UInt64, cid UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (cid, id); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (intHash32(cid), id); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY (tenant, cid) ORDER BY (tenant, id); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, cluster UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'cluster') ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4));
+CREATE TABLE tab (id UInt64, cid UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (cid, id); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (intHash32(cid), id); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY (tenant, cid) ORDER BY (tenant, id); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, cluster UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'cluster') ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4));
 SELECT name, type, default_kind, default_expression LIKE 'assignCentroid(vec, \'%.\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
-CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id);
+CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id);
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
-CREATE TABLE tab (id UInt64, cid String, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = cluster) ORDER BY (cid, id);
+CREATE TABLE tab (id UInt64, cid String, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = cluster) ORDER BY (cid, id);
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
 
 SELECT 'Samples table must exist';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'no_such_samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = no_such_database.samples, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = samples, clustering = hierarchicalKMeans(4)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'no_such_samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = no_such_database.samples, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = samples, clustering = hierarchicalKMeans(4)) ORDER BY id;
 DROP TABLE tab;
 
 SELECT 'Samples table must have the vector column';
 CREATE TABLE samples_other_column (embedding Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples_other_column', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_other_column', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
 
 SELECT 'Clustering function must accept the parameters and return the centroids';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = noSuchClusteringFunction(4)) ORDER BY id; -- { serverError UNKNOWN_AGGREGATE_FUNCTION }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 1)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 16, 20, 100, 42, 1, 7)) ORDER BY id; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = uniqUpTo(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = noSuchClusteringFunction(4)) ORDER BY id; -- { serverError UNKNOWN_AGGREGATE_FUNCTION }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 1)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4, 16, 20, 100, 42, 1, 7)) ORDER BY id; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = uniqUpTo(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'Samples table must have at least k rows';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(101, 16, 20, 1000)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(101, 16, 20, 1000)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 CREATE VIEW samples_view AS SELECT vec FROM samples;
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples_view', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 1000, 42, 1)) ORDER BY id;
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_view', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 1000, 42, 1)) ORDER BY id;
 DROP TABLE tab;
 
 SELECT 'Valid declaration';
-CREATE TABLE tab (id UInt64, vec Array(BFloat16)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY id SETTINGS index_granularity = 8192;
+CREATE TABLE tab (id UInt64, vec Array(BFloat16)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY id SETTINGS index_granularity = 8192;
 SELECT replaceRegexpAll(replaceRegexpAll(create_table_query, '_ivf_centroids_dict_[0-9a-f-]+', '<centroids dictionary>'), ' SETTINGS .*$', '') FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 
@@ -136,7 +136,7 @@ ALTER TABLE tab MODIFY SETTING max_parts_to_merge_at_once = 10;
 SELECT count() FROM tab;
 
 SELECT 'Previously created tables are attached without the experimental setting';
-SET allow_experimental_vector_search_merge_tree = 0;
+SET allow_experimental_clustered_vector_merge_tree = 0;
 DETACH TABLE tab;
 ATTACH TABLE tab;
 SELECT count() FROM tab;

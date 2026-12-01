@@ -22,9 +22,9 @@ CREATE TABLE tab
     id UInt64,
     vec Array(Float32)
 )
-ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42)) ORDER BY id
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42)) ORDER BY id
 SETTINGS index_granularity = 1024
-" --allow_experimental_vector_search_merge_tree 1
+" --allow_experimental_clustered_vector_merge_tree 1
 
 # Training runs in the background after CREATE TABLE returns; until it is complete, the centroids are not available.
 for _ in {1..600}; do

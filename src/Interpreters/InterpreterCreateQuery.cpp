@@ -1080,7 +1080,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.is_time_series_table && (mode <= LoadingStrictnessLevel::SECONDARY_CREATE))
         normalizeTimeSeriesDefinition(create, getContext(), mode, is_restore_from_backup);
 
-    /// A new VectorSearchMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is stored with them, so a
+    /// A new ClusteredVectorMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is stored with them, so a
     /// stored definition (ATTACH, a replica or RESTORE replaying it) already has them.
     if (mode <= LoadingStrictnessLevel::CREATE && !create.attach)
         addIvfClusterIdColumn(create);
@@ -2511,20 +2511,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the table.
         if (create.replace_table || create.isCreateQueryWithImmediateInsertSelect())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for VectorSearchMergeTree tables");
+                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for ClusteredVectorMergeTree tables");
 
         /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the assignCentroid references of the source.
         if (!as_table_saved.empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for VectorSearchMergeTree tables");
+                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for ClusteredVectorMergeTree tables");
 
         /// The hidden objects are created by internal DDL, supported in Atomic and Shared (Cloud) databases only.
         if (create.isTemporary())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "VectorSearchMergeTree is not supported for temporary tables");
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
         const String database_engine = database ? database->getEngineName() : "";
         if (database_engine != "Atomic" && database_engine != "Shared")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "VectorSearchMergeTree is only supported in Atomic and Shared databases, not in {}", database_engine);
+                "ClusteredVectorMergeTree is only supported in Atomic and Shared databases, not in {}", database_engine);
     }
 
     if (create.replace_table

@@ -15,8 +15,8 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT [toFloat32(number), 0, 1] FROM numbers(100);
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
-" --allow_experimental_vector_search_merge_tree 1
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
+" --allow_experimental_clustered_vector_merge_tree 1
 
 # Wait for the training to fail.
 for _ in {1..600}; do

@@ -1,4 +1,4 @@
--- Tests the hidden centroids table and dictionary created for a VectorSearchMergeTree table
+-- Tests the hidden centroids table and dictionary created for a ClusteredVectorMergeTree table
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_renamed;
@@ -7,10 +7,10 @@ DROP TABLE IF EXISTS samples;
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT [toFloat32(number), toFloat32(number % 10)] FROM numbers(100);
 
-SET allow_experimental_vector_search_merge_tree = 1;
+SET allow_experimental_clustered_vector_merge_tree = 1;
 
 CREATE TABLE tab (id UInt64, vec Array(Float32))
-ENGINE = VectorSearchMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
+ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
 
 SELECT 'Hidden objects';
 SELECT replaceOne(name, (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'tab'), '<uuid>') AS name, engine, partition_key, sorting_key
