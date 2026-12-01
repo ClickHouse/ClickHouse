@@ -12,6 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 NC_NAME="test_datalake_s3_nc_${CLICKHOUSE_DATABASE}"
 DB_NAME="${CLICKHOUSE_DATABASE}_datalake"
 USER_NAME="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+NO_GRANT_USER_NAME="user_no_grant_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 # ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which can clone a statement
 # that works with the named collection.
@@ -21,6 +22,7 @@ function cleanup()
 {
     $CLIENT -q "DROP DATABASE IF EXISTS ${DB_NAME}"
     $CLIENT -q "DROP USER IF EXISTS ${USER_NAME}"
+    $CLIENT -q "DROP USER IF EXISTS ${NO_GRANT_USER_NAME}"
     $CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
 }
 
@@ -30,22 +32,30 @@ $CLIENT -q "CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'key', secret_
 $CLIENT -q "CREATE USER ${USER_NAME}"
 $CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${USER_NAME}"
 $CLIENT -q "GRANT NAMED COLLECTION ON ${NC_NAME} TO ${USER_NAME}"
+$CLIENT -q "CREATE USER ${NO_GRANT_USER_NAME}"
+$CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${NO_GRANT_USER_NAME}"
 
 DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) SETTINGS catalog_type = 'rest', warehouse = 'demo'"
 
-# Prints OK if the query of the user `$1` is denied because of the secrets of the collection.
+# Prints OK if the query `$2` of the user `$1` is denied, and the error mentions the privilege `$3`.
 function check_denied()
 {
     local error
-    error=$($CLIENT --user "${USER_NAME}" -q "$1 ${DB_NAME} ${DEFINITION}" 2>&1)
-    if [[ "$error" == *"ACCESS_DENIED"* && "$error" == *"SHOW NAMED COLLECTIONS SECRETS"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
+    error=$($CLIENT --user "$1" -q "$2 ${DB_NAME} ${DEFINITION}" 2>&1)
+    if [[ "$error" == *"ACCESS_DENIED"* && "$error" == *"$3"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
 }
 
+echo "No access to the collection: CREATE DATABASE"
+check_denied "${NO_GRANT_USER_NAME}" "CREATE DATABASE" "NAMED COLLECTION"
+
+echo "No access to the collection: ATTACH DATABASE"
+check_denied "${NO_GRANT_USER_NAME}" "ATTACH DATABASE" "NAMED COLLECTION"
+
 echo "Only the access to the collection: CREATE DATABASE"
-check_denied "CREATE DATABASE"
+check_denied "${USER_NAME}" "CREATE DATABASE" "SHOW NAMED COLLECTIONS SECRETS"
 
 echo "Only the access to the collection: ATTACH DATABASE"
-check_denied "ATTACH DATABASE"
+check_denied "${USER_NAME}" "ATTACH DATABASE" "SHOW NAMED COLLECTIONS SECRETS"
 
 # With the access to the secrets the query passes the check. The catalog is not reachable, so the database
 # is either created or the query fails for that reason, but not with `ACCESS_DENIED`.

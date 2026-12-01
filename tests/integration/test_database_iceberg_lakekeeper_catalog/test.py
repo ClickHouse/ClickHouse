@@ -510,6 +510,16 @@ def test_s3_named_collection_credentials(started_cluster):
         assert collection not in show_table
         assert minio_secret_key not in show_table
 
+        # `CREATE TABLE ... AS` copies the definition of the table, and it must be a valid one.
+        copy_table = f"{test_ref}_copy"
+        try:
+            node.query(f"CREATE TABLE {copy_table} AS {db_name}.`{namespace[0]}.{table_name}`")
+        except QueryRuntimeException as e:
+            # The copy has no storage credentials, so it can fail to read the storage, but not to parse the definition.
+            assert "UNKNOWN_FORMAT" not in str(e), str(e)
+        finally:
+            node.query(f"DROP TABLE IF EXISTS {copy_table}")
+
         # The database works after it is attached again.
         node.query(f"DETACH DATABASE {db_name}")
         node.query(f"ATTACH DATABASE {db_name}")
@@ -564,9 +574,10 @@ def test_s3_named_collection_credentials_rotation_with_compaction(started_cluste
         with pytest.raises(Exception):
             node.query(f"SELECT count() FROM {full_table_name}")
 
-        # The key is changed back, and the table is read again.
+        # The key is changed back, new data is added, and the table reads it.
         node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = '{minio_secret_key}'")
-        assert node.query(f"SELECT count() FROM {full_table_name}") == "3\n"
+        table.append(pa.Table.from_pandas(pd.DataFrame({"id": [4.0], "data": ["d"]})))
+        assert node.query(f"SELECT count() FROM {full_table_name}") == "4\n"
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name}")
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")

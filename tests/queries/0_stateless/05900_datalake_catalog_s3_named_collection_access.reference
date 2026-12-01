@@ -1,3 +1,7 @@
+No access to the collection: CREATE DATABASE
+OK
+No access to the collection: ATTACH DATABASE
+OK
 Only the access to the collection: CREATE DATABASE
 OK
 Only the access to the collection: ATTACH DATABASE

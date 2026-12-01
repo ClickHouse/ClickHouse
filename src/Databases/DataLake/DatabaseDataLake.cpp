@@ -882,6 +882,16 @@ namespace
 /// `DataLakeCatalog('url', s3_collection)`: the second argument of the engine is an identifier, the name of a named collection.
 bool isNamedCollectionArgument(const ASTPtr & arg) { return arg->as<ASTIdentifier>() != nullptr; }
 
+/// Endpoints that differ only by the slash at the end are the same.
+bool isSameEndpoint(std::string_view lhs, std::string_view rhs)
+{
+    while (lhs.ends_with('/'))
+        lhs.remove_suffix(1);
+    while (rhs.ends_with('/'))
+        rhs.remove_suffix(1);
+    return lhs == rhs;
+}
+
 /// Tells a changed key of the S3 named collection from an unchanged one, without keeping the keys themselves.
 UInt64 getCredentialsFingerprint(const DataLake::S3Credentials & credentials)
 {
@@ -2228,6 +2238,13 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 const auto collection = tryGetNamedCollectionWithOverrides(ASTs{engine_args[1]}, args.context);
                 args.context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection->getName());
                 std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection);
+
+                /// The `storage_endpoint` setting replaces the `url` of the collection as the destination of the keys,
+                /// so it is an override of `url` like in the table engines and functions: refused if `url` is `NOT OVERRIDABLE`.
+                const std::string_view storage_endpoint = database_settings[DatabaseDataLakeSetting::storage_endpoint].value;
+                if (!storage_endpoint.empty() && collection->has("url")
+                    && !isSameEndpoint(collection->getOrDefault<String>("url", ""), storage_endpoint))
+                    checkNamedCollectionOverride(*collection, "url", args.context);
             }
             storage_credentials_collection = engine_args[1]->as<ASTIdentifier &>().name();
             engine_args.pop_back();

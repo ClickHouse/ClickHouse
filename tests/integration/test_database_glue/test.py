@@ -206,7 +206,7 @@ def generate_arrow_data(num_rows=5):
     return table
 
 def create_clickhouse_glue_database(
-    started_cluster, node, name, additional_settings={}, query_settings={}, with_credentials=True, url=BASE_URL
+    started_cluster, node, name, additional_settings={}, query_settings={}, with_credentials=True, url=BASE_URL, s3_named_collection=None
 ):
     settings = {
         "catalog_type": "glue",
@@ -225,6 +225,8 @@ def create_clickhouse_glue_database(
     settings.update(additional_settings)
 
     credential_args = f",'{minio_access_key}', '{minio_secret_key}'" if with_credentials else ""
+    if s3_named_collection:
+        credential_args = f", {s3_named_collection}"
 
     node.query(
         f"""
@@ -1783,10 +1785,12 @@ def test_typo_hint_does_not_trigger_heavyweight_fetch(started_cluster):
             pass
 
 
-def test_table_without_metadata_location(started_cluster):
+@pytest.mark.parametrize("use_named_collection", [False, True])
+def test_table_without_metadata_location(started_cluster, use_named_collection):
     """
     Test that ClickHouse can read Iceberg tables from Glue when 'metadata_location' is not present in Glue parameters.
     Glue's Location field is used to deduce the metadata location.
+    The storage credentials are the engine arguments of the database or an S3 named collection.
     """
     node = started_cluster.instances["node1"]
 
@@ -1843,7 +1847,15 @@ def test_table_without_metadata_location(started_cluster):
     assert "metadata_location" not in updated_table["Table"].get("Parameters", {}), "Failed to remove metadata_location"
     assert updated_table["Table"]["StorageDescriptor"]["Location"], "Location should still be present"
 
-    create_clickhouse_glue_database(started_cluster, node, db_name)
+    collection = f"collection_{test_ref.replace('-', '_')}"
+    if use_named_collection:
+        node.query(
+            f"CREATE NAMED COLLECTION {collection} AS "
+            f"access_key_id = '{minio_access_key}', secret_access_key = '{minio_secret_key}'"
+        )
+    create_clickhouse_glue_database(
+        started_cluster, node, db_name, s3_named_collection=collection if use_named_collection else None
+    )
 
     # Verify SHOW TABLES FROM works
     tables_result = node.query(f"SHOW TABLES FROM {db_name} LIKE '%{table_name}%'")
@@ -1856,8 +1868,10 @@ def test_table_without_metadata_location(started_cluster):
     # Also verify SHOW CREATE TABLE works
     create_table_result = node.query(f"SHOW CREATE TABLE {db_name}.`{root_namespace}.{table_name}`")
     assert "Iceberg" in create_table_result, f"Expected Iceberg engine in: {create_table_result}"
+    assert collection not in create_table_result, f"The collection must not be in the table definition: {create_table_result}"
 
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+    node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
 
 
 def test_location_not_a_uri(started_cluster):
