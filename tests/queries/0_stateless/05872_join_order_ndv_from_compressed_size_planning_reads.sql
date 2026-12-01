@@ -16,7 +16,7 @@ DROP TABLE IF EXISTS t;
 -- `k` has 16 distinct values and gets an estimate; `r` and `s` are unique and take far more than 10 bits per row.
 CREATE TABLE t (id UInt32, k UInt32 CODEC(ZSTD(1)), r UInt64 CODEC(LZ4), s String CODEC(LZ4))
 ENGINE = MergeTree ORDER BY id
-SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 
 SYSTEM STOP MERGES t;
 

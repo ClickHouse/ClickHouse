@@ -55,9 +55,10 @@ SETTINGS log_comment = '05985_3_join_on_k';
 
 SYSTEM FLUSH LOGS query_log;
 
--- The beginning of the first frame of a file, read to tell its codecs, is at most 281 bytes: at most 2810 bytes for the
--- ten files of `k`. The files of the eight other columns would be eight times that.
-SELECT log_comment, ProfileEvents['ReadBufferFromFileDescriptorReadBytes'] <= if(log_comment = '05985_3_join_on_k', 4096, 1024)
+-- The beginning of the first frame of a file, read to tell its codecs, is at most 281 bytes. `k` has a file in each
+-- of the ten parts, and two files with the sparse serialization: at most 5620 bytes. The files of the eight other
+-- columns would be eight times that.
+SELECT log_comment, ProfileEvents['ReadBufferFromFileDescriptorReadBytes'] <= if(log_comment = '05985_3_join_on_k', 10 * 1024, 1024)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05985_%' AND query LIKE '%EXPLAIN%'
 ORDER BY log_comment;

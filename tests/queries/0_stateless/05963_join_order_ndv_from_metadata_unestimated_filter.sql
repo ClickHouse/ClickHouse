@@ -17,7 +17,7 @@ DROP TABLE IF EXISTS dim;
 -- one row of 1000. No statistics and wide parts, so that the sizes of the columns are known.
 CREATE TABLE facts (id UInt32 CODEC(LZ4), x UInt8 CODEC(LZ4), fk UInt8 CODEC(ZSTD(1)))
 ENGINE = MergeTree ORDER BY id
-SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 
 -- A dimension table of 16 rows with a unique key, which gets no estimate.
 CREATE TABLE dim (key UInt8 CODEC(LZ4), name String)

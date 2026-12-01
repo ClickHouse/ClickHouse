@@ -15,10 +15,10 @@ DROP TABLE IF EXISTS dim;
 
 -- `k` has 16 equally frequent values in random order, compressed by `ZSTD`, whose entropy coding brings it to a few bits per
 -- row (`LZ4` takes about 3 bytes for each 4-byte value in random order). No statistics and wide parts, so that the size of
--- the column is known.
+-- the column is known, and no adaptive codec selection, with which a table gets no estimate.
 CREATE TABLE facts (id UInt32 CODEC(LZ4), k UInt32 CODEC(ZSTD(1)), fk UInt32 CODEC(LZ4))
 ENGINE = MergeTree ORDER BY id
-SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 
 -- The same data, compressed by the order of the values.
 CREATE TABLE facts_delta (id UInt32, k UInt32 CODEC(Delta, ZSTD(1)), fk UInt32 CODEC(Delta, LZ4))
