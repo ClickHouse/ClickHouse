@@ -3,6 +3,7 @@
 #include <Core/Types.h>
 #include <Common/PODArray.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -71,8 +72,17 @@ public:
     /// @param total_rows         Actual row count of the part (from part metadata)
     /// @param probability        Sampling probability in (0, 1)
     /// @param part_seed          Deterministic seed for this part
-    static std::shared_ptr<BernoulliGranuleFilter>
-    build(const MergeTreeIndexGranularity & index_granularity, size_t total_rows, Float64 probability, UInt64 part_seed);
+    /// @param check_cancelled    If set, called every `CANCELLATION_CHECK_STRIDE` marks; it is expected to throw
+    ///                           when the query is cancelled, so the walk over a large part can be interrupted
+    static std::shared_ptr<BernoulliGranuleFilter> build(
+        const MergeTreeIndexGranularity & index_granularity,
+        size_t total_rows,
+        Float64 probability,
+        UInt64 part_seed,
+        const std::function<void()> & check_cancelled = {});
+
+    /// How often `build` calls its `check_cancelled` callback, in marks.
+    static constexpr size_t CANCELLATION_CHECK_STRIDE = 64;
 
 private:
     /// Which granules contain at least one sampled row.

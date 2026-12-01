@@ -75,8 +75,12 @@ bool BernoulliGranuleFilter::canSkipMark(size_t mark) const
     return mark < granules_selected.size() && !granules_selected.test(mark);
 }
 
-std::shared_ptr<BernoulliGranuleFilter>
-BernoulliGranuleFilter::build(const MergeTreeIndexGranularity & index_granularity, size_t total_rows, Float64 probability, UInt64 part_seed)
+std::shared_ptr<BernoulliGranuleFilter> BernoulliGranuleFilter::build(
+    const MergeTreeIndexGranularity & index_granularity,
+    size_t total_rows,
+    Float64 probability,
+    UInt64 part_seed,
+    const std::function<void()> & check_cancelled)
 {
     auto filter = std::make_shared<BernoulliGranuleFilter>();
 
@@ -102,6 +106,11 @@ BernoulliGranuleFilter::build(const MergeTreeIndexGranularity & index_granularit
     size_t cumulative_row = 0;
     for (size_t mark = 0; mark < num_marks; ++mark)
     {
+        /// The walk draws one random number per sampled row of the whole part, which can take a while for a
+        /// large part, so let the query be cancelled (`KILL QUERY`, `max_execution_time`) in the middle of it.
+        if (check_cancelled && mark % CANCELLATION_CHECK_STRIDE == 0)
+            check_cancelled();
+
         /// Save a sparse checkpoint at the start of every CHECKPOINT_STRIDE marks.
         /// Replay binary-searches for the latest checkpoint at-or-before its
         /// `starting_row` and walks the geometric-skip sequence forward from there.

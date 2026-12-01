@@ -46,6 +46,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/PredicateStatisticsLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -6764,6 +6765,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         UInt64 base_seed = *result.sampling.bernoulli_seed;
 
+        /// Building the filters walks every selected part serially before any source starts, so it has to
+        /// observe the cancellation of the query itself.
+        std::function<void()> check_cancelled;
+        if (QueryStatusPtr process_list_element = context->getProcessListElement())
+            check_cancelled = [process_list_element] { process_list_element->checkTimeLimit(); };
+
         for (auto & part_with_ranges : result.parts_with_ranges)
         {
             UInt64 part_seed = intHash64(base_seed ^ part_with_ranges.part_index_in_query);
@@ -6771,7 +6778,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 *part_with_ranges.data_part->index_granularity,
                 part_with_ranges.data_part->rows_count,
                 result.sampling.bernoulli_probability,
-                part_seed);
+                part_seed,
+                check_cancelled);
         }
     }
 
