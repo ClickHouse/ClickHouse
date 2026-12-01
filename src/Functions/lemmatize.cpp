@@ -128,7 +128,7 @@ Set `allow_experimental_nlp_functions = 1` to enable it.
 </Warning>
 
 Performs lemmatization on a given word.
-The English model (`en`) is built in. It is the LemmaGen model trained on the MULTEXT English lexicon,
+The English model (`en`) is built in. It is the English LemmaGen model of [lemmagen3](https://github.com/vpodpecan/lemmagen3),
 licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Models for other languages can be obtained from [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
 and specified in the server configuration, which also overrides the built-in model:
