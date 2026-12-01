@@ -590,8 +590,11 @@ void SettingsConstraints::checkOrClamp(const Settings & current_settings, Settin
         /// marked as changed gains nothing from it, and applying the change again can lose state that its `Field`
         /// does not carry: the client sends back every setting it changed, and a `SettingFieldMaxThreads` value
         /// arrives as the number of threads, so an automatic `max_threads` would become an explicit one.
+        /// For the same reason not a `SettingFieldMaxThreads` setting at all: a fresh session passed `max_threads=auto`
+        /// receives it as a number too, and keeping it would replace the automatic value by a fixed one.
         const bool keep_unchanged = ignore_unchanged_settings
-            || (reaction == THROW_ON_VIOLATION && !current_settings.isChanged(change.name));
+            || (reaction == THROW_ON_VIOLATION && !current_settings.isChanged(change.name)
+                && !(Settings::hasBuiltin(change.name) && current_settings.getTypeName(change.name) == "MaxThreads"));
         return !checkImpl(current_settings, change, reaction, source, keep_unchanged);
     });
 }
