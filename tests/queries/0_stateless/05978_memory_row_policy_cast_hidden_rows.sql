@@ -1,6 +1,10 @@
--- The values of the rows hidden by a row policy or filtered out by PREWHERE must not be cast to the type set by
--- MODIFY COLUMN, otherwise the conversion error discloses them.
+-- Tags: memory-engine
 
+-- The rows of a `Memory` table hidden by a row policy, filtered out by `PREWHERE` or not picked by lazy materialization
+-- must not be cast to the type set by `ALTER TABLE ... MODIFY COLUMN`: the conversion error would disclose them.
+
+DROP ROW POLICY IF EXISTS policy_05978 ON t_memory_cast;
+DROP ROW POLICY IF EXISTS policy_05978 ON t_memory_cast_compressed;
 DROP TABLE IF EXISTS t_memory_cast;
 DROP TABLE IF EXISTS t_memory_cast_compressed;
 
@@ -18,23 +22,28 @@ ALTER TABLE t_memory_cast_compressed MODIFY COLUMN v UInt64;
 
 SELECT 'prewhere';
 SELECT k, v, w FROM t_memory_cast PREWHERE k = 1;
+SELECT k, w FROM t_memory_cast PREWHERE k = 1;
 SELECT k, v FROM t_memory_cast_compressed PREWHERE k = 1;
 SELECT k, v FROM t_memory_cast PREWHERE k = 2; -- { serverError CANNOT_PARSE_TEXT }
 
-CREATE ROW POLICY p_05978 ON t_memory_cast USING k = 1 TO ALL;
-CREATE ROW POLICY p_05978 ON t_memory_cast_compressed USING k = 1 TO ALL;
+CREATE ROW POLICY policy_05978 ON t_memory_cast FOR SELECT USING k = 1 TO CURRENT_USER;
+CREATE ROW POLICY policy_05978 ON t_memory_cast_compressed FOR SELECT USING k = 1 TO CURRENT_USER;
 
 SELECT 'row policy';
 SELECT k, v, w FROM t_memory_cast;
 SELECT k, v FROM t_memory_cast_compressed;
 SELECT k, v, w FROM t_memory_cast WHERE v = 3 SETTINGS optimize_move_to_prewhere = 0;
+SELECT k, v FROM t_memory_cast ORDER BY v LIMIT 1 SETTINGS use_top_k_dynamic_filtering = 1;
 
 SELECT 'lazy materialization';
-SELECT k, v, w FROM t_memory_cast ORDER BY k LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
-SELECT k, v FROM t_memory_cast_compressed ORDER BY k LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+SELECT k, v, w FROM t_memory_cast ORDER BY k LIMIT 1
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+SELECT k, w FROM t_memory_cast ORDER BY k LIMIT 1
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+SELECT k, v FROM t_memory_cast_compressed ORDER BY k LIMIT 1
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
 
-DROP ROW POLICY p_05978 ON t_memory_cast;
-DROP ROW POLICY p_05978 ON t_memory_cast_compressed;
-
+DROP ROW POLICY policy_05978 ON t_memory_cast;
+DROP ROW POLICY policy_05978 ON t_memory_cast_compressed;
 DROP TABLE t_memory_cast;
 DROP TABLE t_memory_cast_compressed;

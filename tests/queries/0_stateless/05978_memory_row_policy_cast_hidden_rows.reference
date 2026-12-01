@@ -1,10 +1,13 @@
 prewhere
 1	3	0
+1	0
 1	3
 row policy
 1	3	0
 1	3
 1	3	0
+1	3
 lazy materialization
 1	3	0
+1	0
 1	3

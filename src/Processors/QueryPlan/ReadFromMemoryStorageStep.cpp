@@ -282,7 +282,8 @@ static Columns readColumnsFromBlock(const Block & src, const NamesAndTypesList &
 
 /// Reads the columns only for the rows of the block that `cut` keeps. The stored columns are cut before they are
 /// converted to the types of the read, because a conversion can fail on a value, and its exception must not disclose
-/// a row that the row-level security filter hides (e.g. a `String` value stored before `MODIFY COLUMN` to `UInt64`).
+/// a row that the read skips, e.g. one hidden by the row-level security filter (a `String` value stored before
+/// `ALTER TABLE ... MODIFY COLUMN` to `UInt64`).
 static Columns readColumnsFromBlockRows(
     const Block & src, const NamesAndTypesList & columns_to_read, const Names & nested_arrays, const std::function<ColumnPtr(const IColumn &)> & cut)
 {
@@ -585,7 +586,8 @@ private:
 
             Columns columns = combined_mask.empty()
                 ? readColumnsFromBlock(src, missing, nested_arrays)
-                : readColumnsFromBlockRows(src, missing, nested_arrays, [&](const IColumn & column) { return column.filter(combined_mask, num_rows); });
+                : readColumnsFromBlockRows(
+                    src, missing, nested_arrays, [&](const IColumn & column) { return column.filter(combined_mask, num_rows); });
 
             auto column_it = columns.begin();
             for (const auto & name_and_type : missing)
@@ -1202,10 +1204,23 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
     auto result = std::make_shared<MemorySourceFilter>();
     ExpressionActionsSettings actions_settings(context);
 
+    /// The row-level security filter runs first, so the other steps never evaluate expressions
+    /// (or read the columns converted to the current types) on the rows the policy hides.
+    if (query_info.row_level_filter)
+    {
+        const auto & row_level_filter = *query_info.row_level_filter;
+        result->steps.push_back({
+            .actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings),
+            .filter_column_name = row_level_filter.column_name,
+            .remove_filter_column = row_level_filter.do_remove_column,
+            .input_columns = {},
+        });
+    }
+
     /// Drop the rows that cannot enter the top-K heap of the query. The comparison is cheap and, once
-    /// the threshold is set, usually the most selective of the filters, so it goes first: the columns
-    /// of the later steps are then read only for the few remaining rows, and a block where no row is
-    /// within the threshold is skipped after reading only the sort column.
+    /// the threshold is set, usually the most selective of the filters, so it goes right after the
+    /// row-level security filter: the columns of the later steps are then read only for the few remaining
+    /// rows, and a block where no row is within the threshold is skipped after reading only the sort column.
     if (use_top_k_filter)
     {
         const auto sort_column = physical_columns.tryGetByName(top_k_filter->column_name);
@@ -1229,19 +1244,6 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
                 .input_columns = {},
             });
         }
-    }
-
-    /// The row-level security filter runs first, so PREWHERE expressions are never evaluated
-    /// on the rows the policy hides.
-    if (query_info.row_level_filter)
-    {
-        const auto & row_level_filter = *query_info.row_level_filter;
-        result->steps.push_back({
-            .actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings),
-            .filter_column_name = row_level_filter.column_name,
-            .remove_filter_column = row_level_filter.do_remove_column,
-            .input_columns = {},
-        });
     }
 
     if (query_info.prewhere_info)
