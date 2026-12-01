@@ -4008,12 +4008,33 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// requires quite a lot of work. By now let's simply use try/catch.
         /// First, check that we can create a wrapper.
         WrapperType wrapper = prepareUnpackDictionaries(from, to, report_failures_as_null);
-        /// Second, check if we can perform a conversion on a column with the default value of the type (an Enum may have no 0).
+        /// Second, check if we can perform a conversion on column with default value.
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        from->insertDefaultInto(*test_col);
+        test_col->insertDefault();
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        wrapper(column_from, to, nullptr, 1);
+        try
+        {
+            wrapper(column_from, to, nullptr, 1);
+        }
+        catch (const Exception &)
+        {
+            /// 0 is not a value of an Enum without a 0 element, the first element of the Enum is.
+            const auto is_enum_without_zero = [](const IDataType & type)
+            {
+                if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(&type))
+                    return !enum8->hasValue(0);
+                if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(&type))
+                    return !enum16->hasValue(0);
+                return false;
+            };
+            if (!anyInTypeTree(*from, is_enum_without_zero))
+                throw;
+            auto type_default_col = from->createColumn();
+            from->insertDefaultInto(*type_default_col);
+            column_from = {{type_default_col->getPtr(), from, ""}};
+            wrapper(column_from, to, nullptr, 1);
+        }
         return wrapper;
     }
     catch (const Exception &)

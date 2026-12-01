@@ -24,4 +24,8 @@ SELECT 'mixed or default', accurateCastOrDefault(v, 'String', 'fallback') FROM (
 
 -- Controls: an Enum with a 0 element, and an alternative that cannot be converted.
 SELECT 'zero element', accurateCastOrNull(CAST(materialize('a'::Enum8('z' = 0, 'a' = 1)), 'Dynamic'), 'String');
+SELECT 'zero element fixed string', accurateCastOrNull(CAST(materialize('a'::Enum8('long' = -1, 'a' = 0)), 'Dynamic'), 'FixedString(1)');
+SELECT 'zero element fixed string too long', accurateCastOrNull(CAST(materialize('long'::Enum8('a' = -1, 'long' = 0)), 'Dynamic'), 'FixedString(1)');
+SELECT 'zero element date', accurateCastOrNull(d, 'Date'), accurateCastOrDefault(d, 'Date', toDate('2000-01-01')) FROM (SELECT CAST(materialize('epoch'::Enum8('before' = -1, 'epoch' = 0)), 'Dynamic') AS d) SETTINGS date_time_overflow_behavior = 'throw';
+SELECT 'no zero element date', accurateCastOrNull(CAST(materialize('after'::Enum8('before' = -1, 'after' = 1)), 'Dynamic'), 'Date') SETTINGS date_time_overflow_behavior = 'throw';
 SELECT 'not convertible', accurateCastOrNull(v, 'UInt64') FROM (SELECT arrayJoin([CAST([1]::Array(UInt8), 'Variant(Array(UInt8), Enum8(\'a\' = 1))'), CAST('a'::Enum8('a' = 1), 'Variant(Array(UInt8), Enum8(\'a\' = 1))')]) AS v);
