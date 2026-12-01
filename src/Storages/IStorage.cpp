@@ -36,7 +36,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool parallelize_output_from_storages;
-    extern const SettingsBool push_external_roles_in_interserver_queries;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsNonZeroUInt64 max_distributed_connections;
@@ -631,12 +630,13 @@ bool isModificationHashIntrospection()
     return modification_hash_introspection;
 }
 
-bool clusterReaderHasCallerRoles(const ContextPtr & context, bool cluster_has_secret)
+bool clusterReaderHasCallerRoles(const ContextPtr & context)
 {
-    if (cluster_has_secret
-        && context->getSettingsRef()[Setting::push_external_roles_in_interserver_queries]
-        && context->getGlobalContext()->getSettingsRef()[Setting::push_external_roles_in_interserver_queries])
-        return true;
+    /// With an inter-server secret and `push_external_roles_in_interserver_queries` the current roles are
+    /// forwarded, but only to a peer of a protocol revision that supports it
+    /// (`DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES`). An older peer ignores them and enables the
+    /// default roles of the initial user, and the peer's revision is not known before connecting. So do not
+    /// trust the forwarding: whatever the peer is, it enables the caller's roles when they are the default ones.
 
     /// A context without a user (e.g. `SQL SECURITY NONE`) has no roles to compare.
     const auto user = context->getAccess()->tryGetUser();

@@ -2262,7 +2262,7 @@ static std::optional<UInt128> getModificationHashOfRemoteTableInShard(
                 || std::ranges::any_of(*shard_addresses, [&](const Cluster::Address & address) { return address.user != caller; }))
                 return {};
         }
-        if (!clusterReaderHasCallerRoles(context, cluster_has_secret))
+        if (!clusterReaderHasCallerRoles(context))
             return {};
     }
 

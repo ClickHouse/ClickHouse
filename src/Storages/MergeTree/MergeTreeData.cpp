@@ -16592,7 +16592,7 @@ static bool mayReadThroughRemoteParallelReplicas(const ContextPtr & context)
                     return true;
     }
 
-    return !clusterReaderHasCallerRoles(context, cluster_has_secret);
+    return !clusterReaderHasCallerRoles(context);
 }
 
 std::optional<UInt128> MergeTreeData::getModificationHash(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
