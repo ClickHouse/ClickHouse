@@ -81,3 +81,9 @@ SETTINGS group_by_use_nulls = 1;
 SELECT multiIf(1, toUInt64(4), number) AS a, count() FROM numbers(2) GROUP BY a WITH ROLLUP ORDER BY a NULLS LAST
 SETTINGS group_by_use_nulls = 1, optimize_multiif_to_if = 0;
 SELECT multiIf(1, toUInt64(4), number = 0, toUInt64(3), toUInt64(2)) AS a, count() FROM numbers(2) GROUP BY a WITH TOTALS;
+
+SELECT 'a condition reads a key';
+WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH ROLLUP ORDER BY k DESC;
+WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH ROLLUP ORDER BY k NULLS LAST
+SETTINGS group_by_use_nulls = 1;
+WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH TOTALS;

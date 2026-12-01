@@ -14,8 +14,8 @@
 #include <DataTypes/IDataType.h>
 
 #include <algorithm>
-#include <array>
 #include <ranges>
+#include <unordered_set>
 
 namespace DB
 {
@@ -84,18 +84,9 @@ struct Reachability
     std::optional<size_t> result;
 };
 
-Reachability getReachability(const QueryTreeNodes & arguments);
-
-/// The value of the condition, if it is a constant integer, or a function that returns a constant integer.
-/// Such a function stays in a query where a key must stay an expression.
+/// The value of the condition, if it is a constant integer.
 std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
 {
-    if (const auto * arguments = tryGetConditionalArguments(node))
-    {
-        const auto result = getReachability(*arguments).result;
-        return result ? tryGetConstantCondition((*arguments)[*result]) : std::nullopt;
-    }
-
     const auto * constant_node = node->as<ConstantNode>();
     if (!constant_node)
         return {};
@@ -150,29 +141,49 @@ bool isSameType(const DataTypePtr & lhs, const DataTypePtr & rhs)
     return lhs->getName() == rhs->getName();
 }
 
-/// How much the expressions of a query can fold.
-enum class Folding : uint8_t
+/// Find the copies of the `if` and `multiIf` keys of a query whose result has rows without a key value.
+/// In such a row, a copy of a key does not have the value of its expression.
+void collectKeyCopies(const QueryNode & query_node, std::unordered_set<QueryTreeNodePtr> & key_copies)
 {
-    Full,
-    /// The result has rows without a key value. A key must stay an expression, and its Nullable copies must fold like the key.
-    KeysStayExpressions,
-    /// The folding would merge keys of different grouping sets.
-    None,
-};
+    if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets()
+        && !query_node.isGroupByWithTotals())
+        return;
 
-bool hasRowsWithoutKeyValue(const QueryNode & query_node)
-{
-    return query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
-        || query_node.isGroupByWithTotals();
+    QueryTreeNodePtrWithHashIgnoreAliasesSet keys;
+    for (const auto & node : query_node.getGroupBy().getNodes())
+    {
+        const auto * grouping_set = node->as<ListNode>();
+        for (const auto & key : grouping_set ? grouping_set->getNodes() : QueryTreeNodes{node})
+        {
+            if (tryGetConditionalArguments(key))
+                keys.emplace(key);
+        }
+    }
+    if (keys.empty())
+        return;
+
+    auto nodes = query_node.getChildren();
+    while (!nodes.empty())
+    {
+        auto node = std::move(nodes.back());
+        nodes.pop_back();
+        if (!node || isQueryOrUnionNode(node))
+            continue;
+
+        if (tryGetConditionalArguments(node) && keys.contains(node))
+            key_copies.insert(node);
+        nodes.append_range(node->getChildren());
+    }
 }
 
 /// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
-bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument, Folding folding)
+bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument, bool is_key_copy)
 {
     const auto argument_node_type = argument->getNodeType();
     const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
         || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
-    if (folding == Folding::KeysStayExpressions && !argument_can_be_nullable)
+    /// A copy of a key must stay an expression, and all the copies must fold in the same way.
+    if (is_key_copy && !argument_can_be_nullable)
         return false;
 
     if (isSameType(node->getResultType(), argument->getResultType()))
@@ -200,16 +211,14 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        const auto * query_node = node->as<QueryNode>();
-        if (!query_node)
-            return;
-
-        if (ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()))
-            query_folding.push_back(Folding::None);
-        else if (hasRowsWithoutKeyValue(*query_node))
-            query_folding.push_back(Folding::KeysStayExpressions);
-        else
-            query_folding.push_back(Folding::Full);
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            /// False if the folding would merge keys of different grouping sets.
+            queries_can_fold.push_back(!ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()));
+            /// Before the pass changes the nodes of the query.
+            if (queries_can_fold.back())
+                collectKeyCopies(*query_node, key_copies);
+        }
     }
 
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
@@ -217,20 +226,21 @@ public:
     {
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
-            query_folding.pop_back();
+            queries_can_fold.pop_back();
             return;
         }
 
-        const auto folding = query_folding.empty() ? Folding::Full : query_folding.back();
-        if (folding == Folding::None)
+        if (!queries_can_fold.empty() && !queries_can_fold.back())
             return;
 
         auto * arguments = tryGetConditionalArguments(node);
         if (!arguments)
             return;
 
+        /// With `group_by_use_nulls`, the analyzer converts the copies of a key to Nullable.
+        const bool is_key_copy = node->as<FunctionNode &>().isConvertedToNullable() || key_copies.contains(node);
         const auto [unreachable, result] = getReachability(*arguments);
-        if (result && tryReplaceWithArgument(node, (*arguments)[*result], folding))
+        if (result && tryReplaceWithArgument(node, (*arguments)[*result], is_key_copy))
             return;
 
         /// The function keeps the number, the types and the constness of its arguments, and thus its result type.
@@ -244,7 +254,8 @@ public:
 
 private:
     /// For the expressions of each enclosing query; nested queries decide for themselves.
-    std::vector<Folding> query_folding;
+    std::vector<bool> queries_can_fold;
+    std::unordered_set<QueryTreeNodePtr> key_copies;
 };
 
 }

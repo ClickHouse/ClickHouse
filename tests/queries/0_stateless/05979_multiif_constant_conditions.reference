@@ -50,3 +50,11 @@ a key stays an expression with ROLLUP and with totals
 4	2
 
 0	2
+a condition reads a key
+1	7	2
+0	8	2
+1	7	2
+\N	8	2
+1	7	2
+
+0	8	2
