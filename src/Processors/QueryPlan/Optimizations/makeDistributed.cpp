@@ -577,6 +577,18 @@ static size_t getKeylessScatterBucketCount(const QueryPlan::Node * source, const
     return optimization_settings.distributed_plan_default_shuffle_join_bucket_count;
 }
 
+/// A row count assumed for a filter that nothing estimates serves the join order only: an exchange is not chosen by it.
+static RelationStats estimateRowsWithoutAssumedSelectivity(QueryPlan::Node & node)
+{
+    auto stats = estimateReadRowsCount(node);
+    if (stats.source == RowEstimateSource::AssumedSelectivity)
+    {
+        stats.estimated_rows.reset();
+        stats.source = RowEstimateSource::NoStatistics;
+    }
+    return stats;
+}
+
 /// Replaces LogicalJoin step with a subtree like this:
 ///
 ///   GatherExchange
@@ -612,7 +624,7 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     QueryPlan::Node * source_a = node.children[0];
     QueryPlan::Node * source_b = node.children[1];
 
-    auto row_count_b = estimateReadRowsCount(*source_b).estimated_rows;
+    auto row_count_b = estimateRowsWithoutAssumedSelectivity(*source_b).estimated_rows;
 
     enum DistributedJoinStrategy
     {
@@ -837,7 +849,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     /// Choose Shuffle when the estimated number of groups is high.
     if (!aggregation_keys.empty())
     {
-        auto input_stats = estimateReadRowsCount(*source);
+        auto input_stats = estimateRowsWithoutAssumedSelectivity(*source);
 
         /// Use max NDV among GROUP BY keys as a lower-bound estimate for groups.
         std::optional<UInt64> estimated_groups;
