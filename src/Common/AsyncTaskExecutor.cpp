@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
 #include <Common/AsyncTaskExecutor.h>
 #include <base/scope_guard.h>
 #include <fmt/format.h>
@@ -71,6 +74,37 @@ void AsyncTaskExecutor::restart()
     routine_is_finished = false;
 }
 
+namespace
+{
+
+/// EXPERIMENT: uses the given amount of the coroutine stack, to test what happens when a coroutine
+/// needs more stack than it has. Controlled by CLICKHOUSE_EXPERIMENT_COROUTINE_BURN_STACK_KB.
+NO_INLINE size_t experimentBurnStackImpl(size_t kilobytes)
+{
+    char buffer[1024];
+    memset(buffer, static_cast<int>(kilobytes), sizeof(buffer));
+    /// The optimizer must not shrink the buffer to the bytes that are read below.
+    __asm__ __volatile__("" : : "r"(buffer) : "memory");
+    if (kilobytes <= 1)
+        return static_cast<size_t>(buffer[1023]);
+    return experimentBurnStackImpl(kilobytes - 1) + static_cast<size_t>(buffer[0]);
+}
+
+void experimentBurnStack()
+{
+    static const size_t kilobytes = []
+    {
+        const char * value = getenv("CLICKHOUSE_EXPERIMENT_COROUTINE_BURN_STACK_KB"); // NOLINT(concurrency-mt-unsafe)
+        return value ? static_cast<size_t>(std::strtoull(value, nullptr, 10)) : 0;
+    }();
+    /// With a trigger file, the stack is burnt only while the file exists, so that the server can be warmed up first.
+    static const char * trigger_file = getenv("CLICKHOUSE_EXPERIMENT_COROUTINE_BURN_TRIGGER_FILE"); // NOLINT(concurrency-mt-unsafe)
+    if (kilobytes && (!trigger_file || 0 == access(trigger_file, F_OK)))
+        experimentBurnStackImpl(kilobytes);
+}
+
+}
+
 struct AsyncTaskExecutor::Routine
 {
     AsyncTaskExecutor & executor;
@@ -98,6 +132,8 @@ struct AsyncTaskExecutor::Routine
             trace_context_guard.emplace(*executor.external_trace_context);
         else
             trace_context_holder.emplace(executor.operation_name, executor.parent_trace_context);
+
+        experimentBurnStack();
 
         auto async_callback = AsyncCallback{executor, suspend_callback};
         try
