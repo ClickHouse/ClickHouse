@@ -128,7 +128,7 @@ void writeCompressedBlock(WriteBuffer & out, const ICompressionCodec & codec, co
 /// between two blocks, while a codec for a specific type (`ALP`, `Gorilla`, `Delta`, ...) only
 /// accepts blocks of whole values. The bytes of such a split value are carried over to the next
 /// block. Fills `positions` and returns the checksum of the written file. `check_cancelled` is
-/// invoked before every block.
+/// invoked before every source block is read and before every block is written.
 MergeTreeDataPartChecksum recompressBinFile(
     const IDataPartStorage & source_storage,
     IDataPartStorage & new_storage,
@@ -166,6 +166,8 @@ MergeTreeDataPartChecksum recompressBinFile(
     {
         while (size > 0)
         {
+            /// One oversized source block can be split into many chunks.
+            check_cancelled();
             const size_t chunk_size = std::min(size, max_block_size);
             positions.new_block_starts.emplace_back(new_position, bin_hashing.count());
             new_position += chunk_size;
@@ -233,7 +235,8 @@ MergeTreeDataPartChecksum recompressBinFile(
 /// Rewrites the marks file `mrk_name`: every mark's `offset_in_compressed_file` and
 /// `offset_in_decompressed_block` are remapped through `positions` (they only change when
 /// `recompressBinFile` moved a block boundary); the per-granule row count is copied verbatim.
-/// Returns the checksum of the written file.
+/// Returns the checksum of the written file. `check_cancelled` is invoked periodically while the
+/// marks are processed.
 MergeTreeDataPartChecksum rewriteMarksFile(
     const IDataPartStorage & source_storage,
     IDataPartStorage & new_storage,
@@ -245,7 +248,8 @@ MergeTreeDataPartChecksum rewriteMarksFile(
     const BlockPositions & positions,
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
-    bool need_sync)
+    bool need_sync,
+    const std::function<void()> & check_cancelled)
 {
     /// The rest of the mark after the compressed and the decompressed offsets: the row count of
     /// the granule, for adaptive granularity.
@@ -256,11 +260,12 @@ MergeTreeDataPartChecksum rewriteMarksFile(
 
     /// The marks are remapped one by one while they are read from the source file and written to the
     /// new one, so the memory usage does not depend on the number of marks.
-    auto file = source_storage.readFile(mrk_name, read_settings, std::nullopt);
-    std::unique_ptr<ReadBuffer> compressed_marks_in;
+    std::unique_ptr<ReadBuffer> marks_in_holder;
     if (compressed_marks)
-        compressed_marks_in = std::make_unique<CompressedReadBufferFromFile>(std::move(file));
-    ReadBuffer & marks_in = compressed_marks ? *compressed_marks_in : *file;
+        marks_in_holder = std::make_unique<CompressedReadBufferFromFile>(source_storage.readFile(mrk_name, read_settings, std::nullopt));
+    else
+        marks_in_holder = source_storage.readFile(mrk_name, read_settings, std::nullopt);
+    ReadBuffer & marks_in = *marks_in_holder;
 
     auto out = new_storage.writeFile(mrk_name, 4096, write_settings);
     HashingWriteBuffer file_hashing(*out);
@@ -274,8 +279,13 @@ MergeTreeDataPartChecksum rewriteMarksFile(
     WriteBuffer & marks_out = compressed_marks ? static_cast<WriteBuffer &>(*uncompressed_hashing) : file_hashing;
 
     char mark[sizeof(UInt64) * 2 + sizeof(tail)];
+    /// How often to check for cancellation while processing the marks.
+    static constexpr size_t check_cancelled_every_marks = 8192;
     for (size_t i = 0;; ++i)
     {
+        if (i % check_cancelled_every_marks == 0)
+            check_cancelled();
+
         const size_t read_size = marks_in.read(mark, mark_size);
         if (read_size == 0)
             break;
@@ -481,10 +491,9 @@ void recompressColumnStreams(
             need_sync, check_cancelled, positions);
 
         const String mrk_name = stream_name + marks_extension;
-        check_cancelled();
         checksums.files[mrk_name] = rewriteMarksFile(
             source_storage, new_storage, mrk_name, mark_size, compressed_marks, marks_codec, marks_compress_block_size,
-            positions, read_settings, write_settings, need_sync);
+            positions, read_settings, write_settings, need_sync, check_cancelled);
     });
 }
 
