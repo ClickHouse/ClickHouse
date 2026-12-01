@@ -58,6 +58,14 @@ public:
 
     [[nodiscard]] bool isStalled() const { return polled_messages.empty(); }
 
+    /// Whether the message returned last is followed by other messages of the same batch of the producer.
+    /// The client acknowledges a batch to the broker only when all its messages are acknowledged, so a
+    /// reader that stops here leaves the batch unacknowledged even after `commit`.
+    [[nodiscard]] bool isInsideBatch() const
+    {
+        return next_message != polled_messages.begin() && !next_message[-1].id().isLastInBatch();
+    }
+
     /// A consumer that hit a receive error, failed to
     /// acknowledge messages, or was rolled back must not be returned to the pool: the storage
     /// drops it and recreates the slot instead.

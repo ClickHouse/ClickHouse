@@ -2085,6 +2085,67 @@ def test_stream_error_mode_uses_type_defaults(pulsar_cluster):
         instance.query(f"DROP TABLE IF EXISTS {writer} SYNC")
 
 
+def test_read_ends_at_producer_batch_boundary(pulsar_cluster):
+    # A producer may send several messages as one batch, and the broker takes an
+    # acknowledgement only for a whole batch. So a read must not stop inside a batch:
+    # the batch would stay unacknowledged after the read is committed, and closing
+    # the consumer would bring back the messages that were already returned.
+    suffix = uuid.uuid4().hex[:8]
+    reader = f"test.pulsar_batch_reader_{suffix}"
+    topic = f"producer_batch_topic_{suffix}"
+    batch_size = 20
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    try:
+        instance.query(
+            pulsar_table(
+                reader,
+                topic,
+                f"producer_batch_group_{suffix}",
+                extra_settings=", pulsar_commit_on_select = 1, pulsar_poll_timeout_ms = 200",
+            )
+        )
+
+        def in_broker(command):
+            return subprocess.check_output(
+                ["docker", "exec", pulsar_cluster.pulsar_docker_id, "bash", "-c", command]
+            )
+
+        # `pulsar-perf` sends asynchronously, so with a long batching window it sends
+        # batches of `batch_size` messages. It stops only when the receipts arrive, so
+        # it may publish more than one batch: ask the broker how many messages it got.
+        in_broker(
+            f"""echo '{{"key":1,"value":1}}' > /tmp/payload_{suffix}"""
+            f" && bin/pulsar-perf produce -m {batch_size} -r 200 -b 10000"
+            f" -bm {batch_size} -f /tmp/payload_{suffix} {topic}"
+        )
+        published = json.loads(in_broker(f"bin/pulsar-admin topics stats {topic}"))[
+            "msgInCounter"
+        ]
+        assert published >= batch_size
+
+        # A direct SELECT returns one block per consumer. It used to hold one message.
+        query = f"SELECT count() FROM {reader}"
+        deadline = time.monotonic() + 120
+        first = 0
+        while time.monotonic() < deadline and first == 0:
+            first = int(instance.query(query))
+        assert first > 1, f"the first read returned {first} of {published} messages"
+
+        # Closing the consumer makes the broker deliver again whatever is not acknowledged.
+        instance.query(f"DETACH TABLE {reader}")
+        instance.query(f"ATTACH TABLE {reader}")
+
+        total = first
+        while time.monotonic() < deadline:
+            count = int(instance.query(query))
+            if count == 0:
+                break
+            total += count
+        assert total == published, f"{total} messages were read, {published} were published"
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS {reader} SYNC")
+
+
 def test_repeated_broker_identity_setting_rejected(pulsar_cluster):
     # The last occurrence of a repeated setting wins, while the value unfolded from
     # the {database}/{table} macros replaces the first one in the stored definition.
