@@ -816,17 +816,23 @@ IStorage::ColumnSizeByName StorageMemory::getColumnSizes() const
 {
     auto current_data = data.get();
 
-    ColumnSizeByName column_sizes;
-    for (const auto & block : current_data->blocks)
+    std::lock_guard lock(column_sizes_mutex);
+    if (column_sizes_data.lock() != current_data)
     {
-        for (const auto & elem : block)
+        ColumnSizeByName new_column_sizes;
+        for (const auto & block : current_data->blocks)
         {
-            /// For a table with `compress = true` the stored columns are `ColumnCompressed`,
-            /// whose `byteSize` is the compressed size - the amount of data a read of the
-            /// column has to decompress, which is exactly the weight the WHERE -> PREWHERE
-            /// optimization orders conditions by.
-            column_sizes[elem.name].data_compressed += elem.column->byteSize();
+            for (const auto & elem : block)
+            {
+                /// For a table with `compress = true` the stored columns are `ColumnCompressed`,
+                /// whose `byteSize` is the compressed size - the amount of data a read of the
+                /// column has to decompress, which is exactly the weight the WHERE -> PREWHERE
+                /// optimization orders conditions by.
+                new_column_sizes[elem.name].data_compressed += elem.column->byteSize();
+            }
         }
+        column_sizes = std::move(new_column_sizes);
+        column_sizes_data = current_data;
     }
 
     return column_sizes;
