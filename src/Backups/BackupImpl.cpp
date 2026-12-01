@@ -1708,7 +1708,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
 void BackupImpl::checkDataFileNamesDoNotCollideIgnoringCase()
 {
     /// The checksum generator names data files in lowercase hex.
-    if (params.deduplicate_files && (data_file_name_generator == BackupDataFileNameGeneratorType::Checksum))
+    if (params.deduplicate_files && (params.data_file_name_generator == BackupDataFileNameGeneratorType::Checksum))
         return;
 
     if (!writer->isCaseInsensitive())
