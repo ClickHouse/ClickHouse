@@ -470,8 +470,8 @@ bool StorageObjectStorage::parallelizeOutputAfterReading(ContextPtr context) con
 {
     /// The files of a data lake snapshot can have other formats than the one new files are written in.
     if (configuration->isDataLakeConfiguration())
-        return FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context);
-    return FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
+        return FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context, format_settings);
+    return FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context, format_settings);
 }
 
 size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
@@ -969,6 +969,7 @@ void StorageObjectStorage::read(
         local_context,
         max_block_size,
         num_streams);
+    read_step->setParallelizeOutputAfterReading(parallelizeOutputAfterReading(local_context));
 
     query_plan.addStep(std::move(read_step));
 
@@ -1034,6 +1035,50 @@ SinkToStoragePtr StorageObjectStorage::write(
         getPartitionedWriteAccessCheck());
 }
 
+StorageWriteSessionPtr StorageObjectStorage::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = createWriteSession(configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
+}
+
+static void checkWriteIsPossible(const StorageObjectStorageConfiguration & configuration)
+{
+    if (configuration.isArchive())
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
+    }
+
+    if (configuration.getRawPath().hasGlobsIgnorePlaceholders())
+    {
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
+    }
+
+    if (!configuration.supportsWrites())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+}
+
+StorageWriteSessionPtr StorageObjectStorage::createWriteSession(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage,
+    const StorageID & storage_id,
+    const std::optional<FormatSettings> & format_settings,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const StorageMetadataPtr & metadata_snapshot,
+    const ContextPtr & local_context)
+{
+    if (!configuration->isDataLakeConfiguration())
+        return nullptr;
+
+    checkWriteIsPossible(*configuration);
+    const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
+    return configuration->beginWrite(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
+}
+
 SinkToStoragePtr StorageObjectStorage::createSink(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage,
@@ -1049,18 +1094,7 @@ SinkToStoragePtr StorageObjectStorage::createSink(
 
     const auto raw_path = configuration->getRawPath();
 
-    if (configuration->isArchive())
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
-    }
-
-    if (raw_path.hasGlobsIgnorePlaceholders())
-    {
-        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
-    }
-
-    if (!configuration->supportsWrites())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+    checkWriteIsPossible(*configuration);
 
     if (configuration->isDataLakeConfiguration() && configuration->supportsWrites())
         return configuration->write(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
