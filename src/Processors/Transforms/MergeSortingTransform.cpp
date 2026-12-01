@@ -375,20 +375,26 @@ void MergeSortingTransform::remerge()
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
 
+    /// The merged chunks release their spare capacity only when the partial sort cut the blocks down to
+    /// `limit` rows: with full blocks the re-merge keeps its previous cost and benefit.
+    const bool cut_by_partial_sort = rows_after_partial_sort < sort_input_rows;
+
     while (auto chunk = remerge_sorter.read())
     {
-        /// Release the power-of-two over-allocation: the chunk is kept and judged by its allocated bytes.
         const size_t num_rows = chunk.getNumRows();
-        Columns columns = chunk.detachColumns();
-        for (auto & column : columns)
+        if (cut_by_partial_sort)
         {
-            if (auto mutable_column = IColumn::mutate(std::move(column)))
+            Columns columns = chunk.detachColumns();
+            for (auto & column : columns)
             {
-                mutable_column->shrinkToFit();
-                column = std::move(mutable_column);
+                if (auto mutable_column = IColumn::mutate(std::move(column)))
+                {
+                    mutable_column->shrinkToFit();
+                    column = std::move(mutable_column);
+                }
             }
+            chunk.setColumns(std::move(columns), num_rows);
         }
-        chunk.setColumns(std::move(columns), num_rows);
 
         new_sum_rows_in_blocks += num_rows;
         new_sum_bytes_in_blocks += chunk.allocatedBytes();
