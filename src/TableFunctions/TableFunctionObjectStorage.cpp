@@ -1615,7 +1615,7 @@ ClickHouse supports time travel for Iceberg tables, allowing you to query histor
 
 ClickHouse supports Iceberg tables with [position deletes](https://iceberg.apache.org/spec/#position-delete-files) and [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files). Equality deletes are supported from v25.8.
 
-ClickHouse also supports [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3): it reads them, and `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` of an Iceberg format-version 3 table write them. ClickHouse does not compact deletion vectors.
+ClickHouse also supports [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3): it reads them. `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` require a `Parquet` write format and `Parquet` data files in the current snapshot. For format-version 2 tables, they write position delete files. For format-version 3 tables, they write deletion vectors. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 
