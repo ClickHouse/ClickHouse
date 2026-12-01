@@ -70,10 +70,23 @@ bool isSharedCatalogReplay(const ContextPtr & context);
 /// Internal objects of an IVF table : the centroids table (level, cid, cid_end, parent, vec, active, radius, generation,
 /// generation_size, split_from, created_at = the time of the write) and a dictionary over it. Level 0 holds the leaves; each write
 /// (training, split) is a generation with its expected size. A leaf is retired if it is not active or another leaf has it as
-/// split_from. Every leaf owns the range of cluster ids [cid, cid_end): training spreads the leaves over the ids below 2^63, and the
-/// children of a split take the two halves of the rest of the range of their parent, so that a cluster and all clusters split from
-/// it are one range of the primary key.
+/// split_from. Every leaf owns the range of cluster ids [cid, cid_end): training spreads the leaves over the ids of its epoch (see
+/// below), and the children of a split take the two halves of the rest of the range of their parent, so that a cluster and all
+/// clusters split from it are one range of the primary key.
 StorageID getIvfCentroidsTableID(const StorageID & table_id);
+
+/// A cluster id is (epoch << IVF_EPOCH_ID_BITS) | id within the epoch, and stays below 2^63 so that it also fits signed 64-bit
+/// integers. An epoch is one training of the centroids: a retraining would start a new epoch, whose clusters get ids disjoint from
+/// those of the earlier epochs, so that rows assigned in different epochs can be in the table at the same time. Every epoch has
+/// 2^55 ids: with 10 million leaves, a leaf can still be split about 30 times in a row. Not to be confused with the `generation`
+/// column of the centroids table, which numbers the writes (the training, then every round of splits) within the table.
+constexpr UInt64 IVF_EPOCH_BITS = 8;
+constexpr UInt64 IVF_EPOCH_ID_BITS = 63 - IVF_EPOCH_BITS;
+
+/// The cluster ids of an epoch are [ivfFirstClusterIdOfEpoch(epoch), ivfEndClusterIdOfEpoch(epoch)); 0 is never a cluster id.
+constexpr UInt64 ivfFirstClusterIdOfEpoch(UInt64 epoch) { return (epoch << IVF_EPOCH_ID_BITS) + 1; }
+constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return (epoch + 1) << IVF_EPOCH_ID_BITS; }
+constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
 /// Registers a table with an IVF organization for the background task which splits overgrown clusters, and starts the task (once

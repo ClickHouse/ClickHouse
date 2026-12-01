@@ -754,11 +754,13 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
     /// The result is checked as a whole before anything is written, so the table keeps reading all rows instead of using
     /// wrong centroids: k leaves (level 0), the declared dimensions, unique non-zero ids per level, and every centroid below
     /// the top level has its parent one level up (0 = no parent). All rows are generation 0. The leaves, ordered by parent,
-    /// get ranges of cluster ids of equal size spread over the ids below 2^63 (see getIvfCentroidsTableID), so
-    /// that cluster ids also fit signed 64-bit integers, e.g. in clients; the leaf ids of the clustering function are not kept.
+    /// get ranges of cluster ids of equal size spread over the ids of epoch 0 (see IVF_EPOCH_ID_BITS), so that a later epoch
+    /// gets ids of its own; the leaf ids of the clustering function are not kept.
     const UInt64 num_clusters = arguments.clustering_parameters[0].safeGet<UInt64>();
-    const UInt64 max_cluster_id = static_cast<UInt64>(std::numeric_limits<Int64>::max());
-    const UInt64 leaf_range = max_cluster_id / num_clusters;
+    constexpr UInt64 epoch = 0;
+    const UInt64 first_cluster_id = ivfFirstClusterIdOfEpoch(epoch);
+    const UInt64 end_cluster_id = ivfEndClusterIdOfEpoch(epoch);
+    const UInt64 leaf_range = (end_cluster_id - first_cluster_id) / num_clusters;
 
     /// With many leaves, a coarse level is derived from them, so that a vector is compared with the coarse centroids and then only
     /// with the leaves under the nearest ones. It is written as level 1 together with the leaves, in the same generation. The
@@ -776,8 +778,8 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
     }
 
     const String select_query = fmt::format(
-        "SELECT node.2, if(node.2 = 0, 1 + (leaf - 1) * {9}, node.3), "
-        "if(node.2 = 0, if(leaf = {8}, {10}, 1 + leaf * {9}), 0), node.4, {1}, true, node.5, 0, length(all_nodes) "
+        "SELECT node.2, if(node.2 = 0, {12} + (leaf - 1) * {9}, node.3), "
+        "if(node.2 = 0, if(leaf = {8}, {10}, {12} + leaf * {9}), 0), node.4, {1}, true, node.5, 0, length(all_nodes) "
         "FROM (SELECT all_nodes, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
         "FROM (SELECT {11} AS all_nodes FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
         "FROM (SELECT {3}({4})({5}) AS result FROM {6}) "
@@ -794,7 +796,7 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
         centroids_table_id.getFullTableName(), centroid, nodes,
         backQuoteIfNeed(arguments.clustering_function), fmt::join(clustering_parameters, ", "),
         backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName(),
-        arguments.dimensions, num_clusters, leaf_range, max_cluster_id, all_nodes);
+        arguments.dimensions, num_clusters, leaf_range, end_cluster_id, all_nodes, first_cluster_id);
     const String insert_query = fmt::format(
         "INSERT INTO {} (level, cid, cid_end, parent, vec, active, radius, generation, generation_size) VALUES",
         centroids_table_id.getFullTableName());
@@ -947,7 +949,7 @@ void trySplitLargeClusters(const StorageID & table_id, const StorageInMemoryMeta
         return;
 
     /// The children of a cluster with the ids [cid, cid_end) get [cid + 1, middle) and [middle, cid_end). A cluster whose range has
-    /// fewer than 3 ids can not be split (this needs about 40 consecutive splits of one cluster with 10 million initial clusters).
+    /// fewer than 3 ids can not be split (this needs about 30 consecutive splits of one cluster with 10 million initial clusters).
     auto log = getLogger("IvfMaintenance");
     Strings clusters;
     Strings parents;
