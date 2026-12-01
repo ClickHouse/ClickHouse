@@ -262,9 +262,9 @@ ALWAYS_INLINE inline void untransposeChunk(
     const size_t batches = (precision + 7) / 8;
     /// Byte `b` of a plane holds group `bytes - 1 - b`.
     const size_t first_byte = bytes - begin - count;
+    /// Only a partial chunk collects its words here: a full one ORs each batch straight into `dst`.
     Words words[8] = {};
     /// Zero planes (most of a sparse vector) set no bits: a full chunk is tested before its batches, a partial one after its loads.
-    bool nonzero = true;
     if constexpr (full)
     {
         Bytes any{};
@@ -274,9 +274,13 @@ ALWAYS_INLINE inline void untransposeChunk(
             memcpy(&loaded, planes[plane] + offset + first_byte, sizeof(loaded));
             any |= loaded;
         }
-        nonzero = __builtin_reduce_or(any) != 0;
+        if (__builtin_reduce_or(any) == 0)
+        {
+            memset(dst + 8 * begin, 0, 128 * sizeof(T));
+            return;
+        }
     }
-    for (size_t batch = 0; nonzero && batch < batches; ++batch)
+    for (size_t batch = 0; batch < batches; ++batch)
     {
         Bytes x[8];
         for (size_t r = 0; r < 8; ++r)
@@ -303,17 +307,31 @@ ALWAYS_INLINE inline void untransposeChunk(
         /// Batch 0 holds the most significant planes.
         const unsigned shift = static_cast<unsigned>(8 * (word_bytes - 1 - batch));
         for (size_t o = 0; o < 8; ++o)
-            words[o] |= __builtin_convertvector(interleaved[o], Words) << shift;
+        {
+            Words v = __builtin_convertvector(interleaved[o], Words) << shift;
+            if constexpr (full)
+            {
+                T * out = dst + 8 * begin + 16 * o;
+                if (batch != 0)
+                {
+                    Words prev;
+                    memcpy(&prev, out, sizeof(prev));
+                    v |= prev;
+                }
+                memcpy(out, &v, sizeof(v));
+            }
+            else
+                words[o] |= v;
+        }
     }
-    if constexpr (full)
-        memcpy(dst + 8 * begin, words, sizeof(words));
-    else
+    if constexpr (!full)
         memcpy(dst + 8 * begin, words, 8 * count * sizeof(T));
 }
 
 }
 
-/// Same result as clearing `dst` and calling `untransposeBitPlaneImpl` for each of the `precision` planes, but writes each word once.
+/// Same result as clearing `dst` and calling `untransposeBitPlaneImpl` for each of the `precision` planes, but writes each word once
+/// per batch of 8 planes.
 /// `planes[j] + offset` is the row's `stride_len / 8` bytes of plane `j`.
 template <typename T>
 void untransposeBitPlanes(const UInt8 * const * planes, size_t offset, size_t precision, T * __restrict dst, size_t stride_len)
