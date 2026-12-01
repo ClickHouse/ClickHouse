@@ -59,6 +59,7 @@ class Target:
     # Guest files to create empty. Without /etc/ld.so.cache in the sysroot, QEMU hands the guest loader the host's,
     # which a big-endian guest misreads and crashes on when it looks for a library by the cache (s390x).
     empty_files: tuple = ()
+    reserved_va: str = ""  # size of the guest address space, QEMU's -R
 
 
 # Build types that are cross-compiled and then run here. Adding one takes an entry, a toolchain in cmake/linux/ and a sysroot;
@@ -75,6 +76,9 @@ TARGETS = {
     BuildTypes.RISCV64: Target(
         qemu="qemu-riscv64-static",
         sysroot="contrib/sysroot/linux-riscv64",
+        # Without -R the guest gets the host's mmap addresses, which on a 48-bit host can have bit 47 set, and jemalloc,
+        # built with LG_VADDR 48 for riscv64, sign-extends its pointers from that bit.
+        reserved_va="0x400000000000",
     ),
     BuildTypes.S390X: Target(
         qemu="qemu-s390x-static",
@@ -121,6 +125,8 @@ def overlay_sysroot(sysroot, links, empty_files, work):
 
 def qemu_command(target, sysroot, binary, *args):
     command = [target.qemu, "-L", sysroot]
+    if target.reserved_va:
+        command += ["-R", target.reserved_va]
     if target.loader:
         command += [f"{sysroot}/{target.loader}", "--library-path", target.library_path]
     return [*command, binary, *args]
