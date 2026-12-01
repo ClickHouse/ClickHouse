@@ -205,6 +205,12 @@ CREATE TABLE azure_blob_storage_table (name String, value UInt32)
     [PARTITION BY expr]
     [SETTINGS ...]
 
+-- Public container: unsigned requests
+CREATE TABLE azure_blob_storage_table (name String, value UInt32)
+    ENGINE = AzureBlobStorage(storage_account_url, container_name, blobpath, NOSIGN [, format, compression, partition_strategy, partition_columns_in_data_file])
+    [PARTITION BY expr]
+    [SETTINGS ...]
+
 -- Workload identity (mutually exclusive with account_name / account_key)
 CREATE TABLE azure_blob_storage_table (name String, value UInt32)
     ENGINE = AzureBlobStorage(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression, partition_strategy, partition_columns_in_data_file])
@@ -221,6 +227,7 @@ CREATE TABLE azure_blob_storage_table (name String, value UInt32)
 - `blobpath` - file path. Supports following wildcards in readonly mode: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc'`, `'def'` — strings.
 - `account_name` - if storage_account_url is used, then account name can be specified here
 - `account_key` - if storage_account_url is used, then account key can be specified here
+- `NOSIGN` - if this keyword is provided in place of `account_name` and `account_key`, the requests are not signed. Use it for a container with anonymous (public) read access. Requires `storage_account_url` (not `connection_string`).
 - `format` — The [format](/reference/formats/index) of the file.
 - `compression` — Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. By default, it will autodetect compression by file extension. (same as setting to `auto`). For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
 - `partition_strategy` – Options: `wildcard` or `hive`. `wildcard` requires a `{_partition_id}` in the path, which is replaced with the partition key. `hive` does not allow wildcards, assumes the path is the table root, and generates Hive-style partitioned directories with Snowflake IDs as filenames and the file format as the extension. Without an explicit strategy, a path with `{_partition_id}` uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
@@ -257,10 +264,13 @@ SELECT * FROM test_table;
 
 ## Authentication {#authentication}
 
-Currently there are 3 ways to authenticate:
+Currently there are 4 ways to authenticate:
 - `Managed Identity` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`.
 - `SAS Token` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`. It is identified by presence of '?' in the url. See [azureBlobStorage](/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) for examples.
 - `Workload Identity` - Can be used by providing an `endpoint` or `storage_account_url`. If `use_workload_identity` parameter is set in config, ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) is used for authentication.
+- `NOSIGN` - No authentication: the requests are not signed. Can be used by providing a `storage_account_url` of a container with anonymous (public) read access.
+
+Without credentials, the requests are unsigned if the session may use the server's own identity (`allow_server_credentials_in_user_queries`, or `clickhouse-local`) and the environment does not configure a workload identity (`AZURE_FEDERATED_TOKEN_FILE` is not set).
 
 ### Data cache {#data-cache}
 

@@ -101,7 +101,7 @@ bool isAzureCollectionKey(std::string_view key)
 {
     static const std::unordered_set<std::string_view> keys = {"blob_path", "container", "format", "compression", "structure",
         "compression_method", "account_name", "account_key", "connection_string", "storage_account_url", "partition_strategy",
-        "partition_columns_in_data_file", "client_id", "tenant_id"};
+        "partition_columns_in_data_file", "client_id", "tenant_id", "no_sign_request"};
     return keys.contains(key);
 }
 
@@ -270,6 +270,12 @@ std::optional<size_t> azureCredentialArgument(const FunctionSecretArgumentsFinde
     String fourth_arg;
     if (count <= url_arg_idx + 7 && finder.tryGetStringFromArgument(slot_arguments[url_arg_idx + 3], &fourth_arg)
         && (fourth_arg == "auto" || KnownFormatNames::instance().exists(fourth_arg)))
+        return {};
+    /// (..., NOSIGN, format, ...) has no credential. Anything else after `NOSIGN` is not known to be a format, so it is hidden.
+    String fifth_arg;
+    if (finder.tryGetStringFromArgument(slot_arguments[url_arg_idx + 3], &fourth_arg) && equalsCaseInsensitive(fourth_arg, "NOSIGN")
+        && finder.tryGetStringFromArgument(slot_arguments[url_arg_idx + 4], &fifth_arg)
+        && (fifth_arg == "auto" || KnownFormatNames::instance().exists(fifth_arg)))
         return {};
     return slot_arguments[url_arg_idx + 4];
 }

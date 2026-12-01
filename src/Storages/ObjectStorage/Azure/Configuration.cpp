@@ -30,6 +30,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/scope_guard.h>
+#include <boost/algorithm/string/predicate.hpp>
 
 namespace DB
 {
@@ -75,6 +76,7 @@ namespace ErrorCodes
     "partition_columns_in_data_file",
     "client_id",
     "tenant_id",
+    "no_sign_request",
 };
 
 void StorageAzureConfiguration::check(ContextPtr context)
@@ -132,6 +134,25 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
         /*common_key_prefix*/ "");
 }
 
+/// A connection string with nothing but the endpoint makes the Azure SDK send unsigned requests.
+static String getAnonymousConnectionString(const String & storage_account_url)
+{
+    return "BlobEndpoint=" + storage_account_url + ";";
+}
+
+static String getNoSignConnectionString(const String & connection_url, bool has_credentials)
+{
+    if (has_credentials)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`NOSIGN` cannot be combined with credentials");
+
+    if (!connection_url.starts_with("http") || connection_url.find_first_of("?;") != String::npos)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "`NOSIGN` requires a storage account URL without a SAS token, not a connection string");
+
+    return getAnonymousConnectionString(connection_url);
+}
+
 AzureBlobStorage::ConnectionParams getAzureConnectionParams(
     const String & connection_url,
     const String & container_name,
@@ -181,7 +202,8 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
         connection_params.auth_method = std::make_shared<Azure::Storage::StorageSharedKeyCredential>(*account_name, *account_key);
     }
 
-    if (connection_params.auth_method.index() == 0)
+    const bool url_without_credentials = connection_params.auth_method.index() == 0;
+    if (url_without_credentials)
     {
         AzureBlobStorage::processURL(connection_url, container_name, connection_params.endpoint, connection_params.auth_method);
     }
@@ -191,6 +213,13 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
     /// Captured here because the client is built later, sometimes from the global context.
     connection_params.forbid_implicit_credentials = local_context->shouldRestrictUserQueryS3Credentials();
     connection_params.follows_session_restriction = true;
+
+    /// Like in `s3`: with no credentials in the query and none in the environment, the requests are unsigned.
+    if (url_without_credentials && !connection_params.forbid_implicit_credentials
+        && std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(connection_params.auth_method)
+        && Azure::Identity::WorkloadIdentityCredentialOptions{}.TokenFilePath.empty()
+        && connection_url.find(';') == String::npos)
+        connection_params.auth_method = AzureBlobStorage::ConnectionString{getAnonymousConnectionString(connection_url)};
 
     return connection_params;
 }
@@ -301,6 +330,9 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
     else
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
 
+    if (collection.getOrDefault<bool>("no_sign_request", false))
+        connection_url = getNoSignConnectionString(connection_url, account_name || account_key || client_id || tenant_id);
+
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
 }
 
@@ -332,6 +364,22 @@ static size_t countPositionalArguments(const ASTs & args)
         --count;
     }
     return count;
+}
+
+/// Takes `NOSIGN` out of the 4-th position. The remaining arguments have the shape of the connection string signatures.
+static ASTPtr extractNoSign(ASTs & args, size_t & count)
+{
+    if (count < 4)
+        return nullptr;
+
+    const auto * literal = args[3]->as<ASTLiteral>();
+    if (!literal || literal->value.getType() != Field::Types::Which::String || !boost::iequals(literal->value.safeGet<String>(), "NOSIGN"))
+        return nullptr;
+
+    auto no_sign = args[3];
+    args.erase(args.begin() + 3);
+    --count;
+    return no_sign;
 }
 
 bool AzureStorageParsedArguments::collectCredentials(
@@ -432,7 +480,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             engine_args.push_back(extra_credentials);
     });
 
-    const size_t count = countPositionalArguments(engine_args);
+    size_t count = countPositionalArguments(engine_args);
     /// Like the positional arguments, the key-value arguments are persisted with evaluated values.
     for (size_t i = count; i < engine_args.size(); ++i)
     {
@@ -490,6 +538,12 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
 
     std::unordered_map<std::string_view, size_t> engine_args_to_idx;
 
+    /// (storage_account_url, container_name, blobpath, NOSIGN, ...); `NOSIGN` stays in the persisted definition.
+    auto no_sign = extractNoSign(engine_args, count);
+    SCOPE_EXIT({
+        if (no_sign)
+            engine_args.insert(engine_args.begin() + 3, no_sign);
+    });
 
     String connection_url = checkAndGetLiteralArgument<String>(engine_args[0], "connection_string/storage_account_url");
     String container_name = checkAndGetLiteralArgument<String>(engine_args[1], "container");
@@ -783,6 +837,9 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
     if (key_value_args.contains("partition_strategy") && !partition_columns_in_data_file_was_set)
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
 
+    if (no_sign)
+        connection_url = getNoSignConnectionString(connection_url, account_name || account_key || client_id || tenant_id);
+
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
 }
 
@@ -817,7 +874,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
         auto extra_credentials = extractExtraCredentials(args);
 
         /// The trailing key-value arguments are appended back after the positional ones.
-        const size_t count = countPositionalArguments(args);
+        size_t count = countPositionalArguments(args);
         ASTs key_value_args(args.begin() + count, args.end());
         args.resize(count);
 
@@ -830,6 +887,9 @@ static void addStructureAndFormatToArgsIfNeededAzure(
 
         for (auto & arg : args)
             arg = evaluateConstantExpressionOrIdentifierAsLiteral(arg, context);
+
+        /// (storage_account_url, container_name, blobpath, NOSIGN, ...) is rewritten like the connection string signatures.
+        auto no_sign = extractNoSign(args, count);
 
         auto structure_literal = make_intrusive<ASTLiteral>(structure_);
         auto format_literal = make_intrusive<ASTLiteral>(format_);
@@ -965,6 +1025,8 @@ static void addStructureAndFormatToArgsIfNeededAzure(
                 args[7] = structure_literal;
         }
 
+        if (no_sign)
+            args.insert(args.begin() + 3, no_sign);
         args.insert(args.end(), key_value_args.begin(), key_value_args.end());
         if (extra_credentials)
             args.push_back(extra_credentials);

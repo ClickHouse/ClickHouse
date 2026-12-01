@@ -1,0 +1,17 @@
+--- signatures
+x	UInt8
+x	UInt16
+x	UInt32
+--- access
+restricted: no credentials
+allowed: NOSIGN
+allowed: NOSIGN without format
+--- no credentials in the environment
+unsigned
+--- table engine
+AzureBlobStorage(\'https://localhost:11111/nosign\', \'cont\', \'f.csv\', \'NOSIGN\', \'CSV\')
+allowed: table
+--- named collection
+restricted: collection
+allowed: collection with no_sign_request
+--- invalid

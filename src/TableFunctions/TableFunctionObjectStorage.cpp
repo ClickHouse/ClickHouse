@@ -1046,6 +1046,17 @@ azureBlobStorage(storage_account_url, container_name, blobpath, account_name, ac
 ```
 
 </Tab>
+<Tab title="Public container">
+
+`NOSIGN` in place of the credentials sends unsigned requests, for containers with anonymous (public) read access; requires `storage_account_url` (not `connection_string`):
+
+```sql
+azureBlobStorage(storage_account_url, container_name, blobpath, NOSIGN [, format, compression, partition_strategy, structure])
+```
+
+Without credentials, the requests are unsigned if the session may use the server's own identity (`allow_server_credentials_in_user_queries`, or `clickhouse-local`) and the environment does not configure a workload identity (`AZURE_FEDERATED_TOKEN_FILE` is not set).
+
+</Tab>
 <Tab title="Workload identity">
 
 Uses Azure workload identity via `extra_credentials`; mutually exclusive with `account_name` / `account_key` and requires `storage_account_url` (not `connection_string`):
@@ -1078,6 +1089,7 @@ azureBlobStorage(named_collection[, option=value [,..]])
 | `blobpath`                       | File path. Supports the following wildcards in read-only mode: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc'`, `'def'` — strings.                                                                                                                                                                                            |
 | `account_name`                   | Storage account name. **Required** when using `storage_account_url` without SAS; must **not** be passed when using `connection_string`.                                                                                                                                                                                                                               |
 | `account_key`                    | Storage account key. **Required** when using `storage_account_url` without SAS; must **not** be passed when using `connection_string`.                                                                                                                                                                                                                                |
+| `NOSIGN`                         | If this keyword is provided in place of `account_name` and `account_key`, the requests are not signed. Use it to read from a container with anonymous (public) read access. Requires `storage_account_url` (not `connection_string`). |
 | `format`                         | The [format](/reference/formats/index) of the file.                                                                                                                                                                                                                                                                                                         |
 | `compression`                    | Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. By default, it will autodetect compression by file extension (same as setting to `auto`). For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default). |
 | `structure`                      | Structure of the table. Format `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                             |
@@ -1102,6 +1114,7 @@ Arguments can also be passed using [named collections](/concepts/features/config
 | `structure`                      | No       | Table structure.                                                                                       |
 | `client_id`                      | No       | Client ID for Azure workload identity. Requires `tenant_id` and `storage_account_url`; the server process must have `AZURE_FEDERATED_TOKEN_FILE` set. |
 | `tenant_id`                      | No       | Tenant ID for Azure workload identity. Requires `client_id` and `storage_account_url`; the server process must have `AZURE_FEDERATED_TOKEN_FILE` set. |
+| `no_sign_request`                | No       | Set to `1` to send unsigned requests, for containers with anonymous (public) read access. Requires `storage_account_url` and cannot be combined with credentials. |
 
 <Note>
 Named collection key names differ from positional function argument names: `container` (not `container_name`) and `blob_path` (not `blobpath`).
