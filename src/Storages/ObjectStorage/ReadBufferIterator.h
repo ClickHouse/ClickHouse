@@ -25,6 +25,8 @@ public:
 
     Data next() override;
 
+    bool tryReadRemainingSchemas(const ReadFileSchema & read_schema, const ConsumeFileSchema & consume) override;
+
     void setNumRowsToLastFile(size_t num_rows) override;
 
     void setSchemaToLastFile(const ColumnsDescription & columns) override;
@@ -38,6 +40,8 @@ public:
     std::unique_ptr<ReadBuffer> recreateLastReadBuffer() override;
 
 private:
+    std::unique_ptr<ReadBuffer> openReadBuffer(ObjectInfo & object, bool skip_empty_files) const;
+
     [[nodiscard]] SchemaCache::Key getKeyForSchemaCache(const ObjectInfo & object_info, const String & format_name) const;
     [[nodiscard]] SchemaCache::Keys getKeysForSchemaCache() const;
     std::optional<ColumnsDescription> tryGetColumnsFromCache(

@@ -113,6 +113,24 @@ static const std::vector<String> & getSimilarFormatsSetForDetection()
     return formats_order;
 }
 
+static bool isEmptySchemaInferenceBuffer(ReadBuffer & buffer)
+{
+    /// Calling `eof` on a remote file can read a data block. Prefer metadata when available.
+    if (auto size = tryGetFileSizeFromReadBuffer(buffer))
+        return *size == 0;
+    return buffer.eof();
+}
+
+[[noreturn]] static void throwSchemaInferenceError(const String & format_name, const String & message)
+{
+    throw Exception(
+        ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+        "The table structure cannot be extracted from a {} format file. "
+        "Error:\n{}.\nYou can specify the structure manually",
+        format_name,
+        message);
+}
+
 static std::pair<ColumnsDescription, String> readSchemaFromFormatImpl(
     std::optional<String> format_name,
     const std::optional<FormatSettings> & format_settings,
@@ -161,6 +179,41 @@ try
         size_t iterations = 0;
         while (true)
         {
+            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1 && format_name == "Parquet")
+            {
+                auto reader_settings = format_settings;
+                if (!reader_settings)
+                    reader_settings = getFormatSettings(context);
+                reader_settings->log_full_buffer_fallback_during_schema_inference = true;
+                const auto read_file_schema = [&](ReadBuffer & buffer) -> IReadBufferIterator::FileSchema
+                {
+                    if (isEmptySchemaInferenceBuffer(buffer))
+                        throw Exception(
+                            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
+                            *format_name);
+
+                    try
+                    {
+                        auto reader = format_factory.getSchemaReader(*format_name, buffer, context, reader_settings);
+                        reader->setMaxRowsAndBytesToRead(max_rows_to_read, max_bytes_to_read);
+                        return {reader->readSchema(), reader->readNumberOrRows()};
+                    }
+                    catch (...)
+                    {
+                        throwSchemaInferenceError(*format_name, getCurrentExceptionMessage(false));
+                    }
+                };
+                const auto consume_file_schema = [&](NamesAndTypesList columns, bool cached)
+                {
+                    if (!cached)
+                        ++iterations;
+                    schemas_for_union_mode.emplace_back(std::move(columns), read_buffer_iterator.getLastFilePath());
+                };
+                if (read_buffer_iterator.tryReadRemainingSchemas(read_file_schema, consume_file_schema))
+                    break;
+            }
+
             /// When we finish working with current buffer we should put it back to iterator.
             SCOPE_EXIT(if (iterator_data.buf) read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf)));
             bool is_eof = false;
@@ -200,15 +253,7 @@ try
                 if (!iterator_data.buf)
                     break;
 
-                /// We just want to check for eof, but eof() can be pretty expensive.
-                /// So we use getFileSize() when available, which has better worst case.
-                /// (For remote files, typically eof() would read 1 MB from S3, which may be much
-                ///  more than what the schema reader and even data reader will read).
-                auto size = tryGetFileSizeFromReadBuffer(*iterator_data.buf);
-                if (size.has_value())
-                    is_eof = *size == 0;
-                else
-                    is_eof = iterator_data.buf->eof();
+                is_eof = isEmptySchemaInferenceBuffer(*iterator_data.buf);
             }
             catch (Exception & e)
             {
@@ -317,14 +362,7 @@ try
                     }
 
                     if (mode == SchemaInferenceMode::UNION || !isRetryableSchemaInferenceError(getCurrentExceptionCode()))
-                    {
-                        throw Exception(
-                            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
-                            "The table structure cannot be extracted from a {} format file. "
-                            "Error:\n{}.\nYou can specify the structure manually",
-                            *format_name,
-                            exception_message);
-                    }
+                        throwSchemaInferenceError(*format_name, exception_message);
 
                     if (!exception_messages.empty())
                         exception_messages += "\n";

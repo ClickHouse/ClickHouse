@@ -5,6 +5,8 @@
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/ColumnsDescription.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -38,6 +40,19 @@ struct IReadBufferIterator
     };
 
     virtual Data next() = 0;
+
+    struct FileSchema
+    {
+        NamesAndTypesList columns;
+        std::optional<size_t> num_rows;
+    };
+
+    using ReadFileSchema = std::function<FileSchema(ReadBuffer &)>;
+    using ConsumeFileSchema = std::function<void(NamesAndTypesList, bool cached)>;
+
+    /// Once `UNION` inference knows the format, an iterator can read the remaining files in parallel.
+    /// Call consume in iterator order with the corresponding last file path. Return false if unsupported.
+    virtual bool tryReadRemainingSchemas(const ReadFileSchema &, const ConsumeFileSchema &) { return false; }
 
     /// Set read buffer returned in previous iteration.
     virtual void setPreviousReadBuffer(std::unique_ptr<ReadBuffer> /* buffer */) {}

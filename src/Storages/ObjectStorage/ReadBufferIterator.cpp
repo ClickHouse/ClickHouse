@@ -1,16 +1,24 @@
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/SharedThreadPools.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/ReadBufferIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 
+#include <algorithm>
+#include <exception>
+
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsMaxThreads max_download_threads;
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsSnappyMode snappy_mode;
     extern const SettingsInt64 zstd_window_log_max;
@@ -20,6 +28,12 @@ namespace ErrorCodes
 {
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int CANNOT_DETECT_FORMAT;
+}
+
+static bool isKnownEmptyObject(const ObjectInfo & object)
+{
+    const auto & metadata = object.relative_path_with_metadata.metadata;
+    return metadata && metadata->is_size_known && metadata->size_bytes == 0;
 }
 
 ReadBufferIterator::ReadBufferIterator(
@@ -155,21 +169,131 @@ String ReadBufferIterator::getLastFilePath() const
 
 std::unique_ptr<ReadBuffer> ReadBufferIterator::recreateLastReadBuffer()
 {
-    auto context = getContext();
+    return openReadBuffer(*current_object_info, /*skip_empty_files=*/ false);
+}
 
-    const auto & path = current_object_info->isArchive() ? current_object_info->getPathToArchive() : current_object_info->getPath();
+std::unique_ptr<ReadBuffer> ReadBufferIterator::openReadBuffer(ObjectInfo & object, bool skip_empty_files) const
+{
+    const auto local_context = getContext();
+    const auto compression_method = chooseCompressionMethod(object.getFileName(), configuration->compression_method);
     std::unique_ptr<ReadBuffer> impl;
     using ObjectInfoInArchive = StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive;
-    if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(current_object_info.get()))
+    if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(&object))
         impl = object_info_in_archive->readFile();
     else
-        impl = createReadBuffer(current_object_info->relative_path_with_metadata, object_storage, context, getLogger("ReadBufferIterator"));
+        impl = createReadBuffer(object.relative_path_with_metadata, object_storage, local_context, getLogger("ReadBufferIterator"));
 
-    const auto compression_method = chooseCompressionMethod(current_object_info->getFileName(), configuration->compression_method);
-    const auto & settings_ref = context->getSettingsRef();
+    if (skip_empty_files && impl->eof())
+        return {};
+
+    const auto & settings_ref = local_context->getSettingsRef();
     const auto zstd_window = static_cast<int>(settings_ref[Setting::zstd_window_log_max]);
 
     return wrapReadBufferWithCompressionMethod(std::move(impl), compression_method, zstd_window, settings_ref[Setting::snappy_mode]);
+}
+
+bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_schema, const ConsumeFileSchema & consume)
+{
+    const size_t max_threads = getContext()->getSettingsRef()[Setting::max_download_threads];
+    if (max_threads <= 1 || configuration->getType() != ObjectStorageType::S3
+        || configuration->isArchive() || configuration->isDataLakeConfiguration())
+        return false;
+
+    auto & pool = getIOThreadPool().get();
+    const auto batch_size = std::min(max_threads, pool.getMaxThreads());
+    if (batch_size <= 1)
+        return false;
+
+    struct Item
+    {
+        ObjectInfoPtr object;
+        std::optional<ColumnsDescription> cached;
+        std::optional<FileSchema> schema;
+        std::exception_ptr error;
+    };
+
+    bool at_end = false;
+    while (!at_end)
+    {
+        VectorWithMemoryTracking<Item> batch;
+        std::exception_ptr listing_error;
+        ObjectInfoPtr listing_error_object;
+        try
+        {
+            while (batch.size() < batch_size)
+            {
+                current_object_info = file_iterator->next(0);
+                if (!current_object_info)
+                {
+                    at_end = true;
+                    break;
+                }
+                if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
+                    continue;
+
+                ObjectInfos objects{current_object_info};
+                auto cached = tryGetColumnsFromCache(objects.begin(), objects.end());
+                batch.push_back({.object = current_object_info, .cached = std::move(cached), .schema = {}, .error = {}});
+            }
+        }
+        catch (...)
+        {
+            /// Report any earlier file error before the listing or cache error.
+            listing_error = std::current_exception();
+            listing_error_object = current_object_info;
+        }
+
+        ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::PARALLEL_READ);
+        runner.reserve(batch.size());
+        for (auto & item : batch)
+        {
+            if (item.cached)
+                continue;
+
+            /// The batch and the caller's schema reader both outlive the runner's join.
+            runner.enqueueAndKeepTrack([this, result = &item, read = &read_schema]
+            {
+                try
+                {
+                    /// Opening may update object metadata. The iterator and its listing keep the original object.
+                    auto object = result->object->clone();
+                    if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
+                        result->schema = (*read)(*buffer);
+                }
+                catch (...)
+                {
+                    result->error = std::current_exception();
+                }
+            });
+        }
+        runner.waitForAllToFinishAndRethrowFirstError();
+
+        for (auto & item : batch)
+        {
+            current_object_info = std::move(item.object);
+            if (item.error)
+                std::rethrow_exception(item.error);
+            if (item.cached)
+                consume(item.cached->getAll(), /*cached=*/ true);
+            else if (item.schema)
+            {
+                if (item.schema->num_rows)
+                    setNumRowsToLastFile(*item.schema->num_rows);
+                if (!item.schema->columns.empty())
+                    setSchemaToLastFile(ColumnsDescription(item.schema->columns));
+                consume(std::move(item.schema->columns), /*cached=*/ false);
+            }
+        }
+
+        if (listing_error)
+        {
+            current_object_info = std::move(listing_error_object);
+            std::rethrow_exception(listing_error);
+        }
+    }
+
+    current_object_info.reset();
+    return true;
 }
 
 ReadBufferIterator::Data ReadBufferIterator::next()
@@ -231,8 +355,6 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             return {nullptr, std::nullopt, format};
         }
 
-        const auto filename = current_object_info->getFileName();
-
         /// file iterator could get new keys after new iteration
         if (read_keys.size() > prev_read_keys_size)
         {
@@ -262,9 +384,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             prev_read_keys_size = read_keys.size();
         }
 
-        if (query_settings.skip_empty_files && current_object_info->getObjectMetadata()
-            && current_object_info->getObjectMetadata()->size_bytes == 0
-            && current_object_info->getObjectMetadata()->is_size_known)
+        if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
             continue;
 
         /// In union mode, check cached columns only for current key.
@@ -278,32 +398,9 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             }
         }
 
-        std::unique_ptr<ReadBuffer> read_buf;
-        CompressionMethod compression_method = {};
-        using ObjectInfoInArchive = StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive;
-        if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(current_object_info.get()))
-        {
-            compression_method = chooseCompressionMethod(filename, configuration->compression_method);
-            read_buf = object_info_in_archive->readFile();
-        }
-        else
-        {
-            compression_method = chooseCompressionMethod(filename, configuration->compression_method);
-            read_buf = createReadBuffer(
-                current_object_info->relative_path_with_metadata, object_storage, getContext(), getLogger("ReadBufferIterator"));
-        }
-
-        if (!query_settings.skip_empty_files || !read_buf->eof())
+        if (auto read_buf = openReadBuffer(*current_object_info, query_settings.skip_empty_files))
         {
             first = false;
-
-            const auto & settings_ref = getContext()->getSettingsRef();
-            read_buf = wrapReadBufferWithCompressionMethod(
-                std::move(read_buf),
-                compression_method,
-                static_cast<int>(settings_ref[Setting::zstd_window_log_max]),
-                settings_ref[Setting::snappy_mode]);
-
             return {std::move(read_buf), std::nullopt, format};
         }
     }
