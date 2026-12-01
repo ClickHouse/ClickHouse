@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', 'data resiliency', 'disaster recovery']
 
 This page covers the disaster recovery recommendations for ClickHouse Cloud, and guidance for customers to recover from an outage.
 ClickHouse Cloud doesn't currently support automatic failover, or automatic syncing across multiple geographical regions.
+[Cross-region replication](/products/cloud/features/infrastructure/cross-region-replication), which synchronously replicates a service's data to a second region and supports manual failover, is in private preview on AWS.
 
 <Tip>
 Customers should perform periodic backup restore testing to understand the specific RTO for their service size and configuration.
