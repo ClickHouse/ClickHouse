@@ -1947,7 +1947,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
     std::mutex mutex;
     std::string last_host;
     Poco::Net::ServerSocket server_socket(0);
-    Poco::Net::HTTPServer server(
+    DB::TestHTTPServer server(
         new BucketRegionHandlerFactory([&](std::string host) { std::lock_guard lock(mutex); last_host = std::move(host); }),
         server_socket, makeMockServerParams());
     server.start();
