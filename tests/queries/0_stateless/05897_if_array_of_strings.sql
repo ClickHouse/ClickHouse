@@ -11,3 +11,7 @@ SELECT length(if(n.number = 2, arrayFilter((x, y) -> y < 2, [big_s], [n.number])
 FROM (SELECT groupArrayState(repeat('x', 1000000)) AS big_s, groupArrayState('x') AS small_s FROM numbers(30)) AS s
 CROSS JOIN numbers(1) AS n
 SETTINGS max_memory_usage = 60000000, short_circuit_function_evaluation = 'disable';
+-- The arrays of the selected rows are copied without temporary columns, so these fit in the memory limits.
+SELECT sum(length(if(number % 2, arrayWithConstant(12, 'aa'), arrayWithConstant(12, 'bb')))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 14000000, max_untracked_memory = 1;
+SELECT sum(length(if(number % 2, arrayWithConstant(48, toNullable(toUInt8(1))), arrayWithConstant(48, toNullable(toUInt8(2)))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 20000000, max_untracked_memory = 1;
+SELECT sum(length(if(number % 2, arrayWithConstant(8, toFixedString('a', 48)), arrayWithConstant(8, toFixedString('b', 48))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 40000000, max_untracked_memory = 1;
