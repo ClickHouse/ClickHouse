@@ -74,11 +74,11 @@ static constexpr size_t kTypeNamesCount = sizeof(kTypeNames) / sizeof(kTypeNames
 /// The same types in the binary encoding produced by `NativeWriter` when
 /// `native.encode_types_in_binary_format` is enabled. Built lazily from the real
 /// `encodeDataType`, so the encodings never drift from the reader's expectations.
-static const VectorWithMemoryTracking<std::string> & binaryTypeEncodings()
+static const DB::VectorWithMemoryTracking<std::string> & binaryTypeEncodings()
 {
-    static const VectorWithMemoryTracking<std::string> encodings = []
+    static const DB::VectorWithMemoryTracking<std::string> encodings = []
     {
-        VectorWithMemoryTracking<std::string> result;
+        DB::VectorWithMemoryTracking<std::string> result;
         result.reserve(kTypeNamesCount);
         for (const auto & name : kTypeNames)
             result.push_back(DB::encodeDataType(DB::DataTypeFactory::instance().get(std::string(name))));
