@@ -800,6 +800,9 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
             .composite = true};
+        /// Only an assumed row count keeps its origin: a decision outside of the join order must not rely on it.
+        if (join_step->hasAssumedInputRows())
+            stats.source = RowEstimateSource::AssumedSelectivity;
         /// How a join transforms the column statistics of its inputs is not modeled.
         stats.addTransformation(Unmodeled);
         return stats;
