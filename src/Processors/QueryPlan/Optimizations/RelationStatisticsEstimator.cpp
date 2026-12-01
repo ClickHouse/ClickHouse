@@ -137,6 +137,7 @@ void floorReadWithRows(RelationProfile & profile)
 /// the share of rows assumed to pass it. With 0 the read has no row count, and the joins above it keep their written order.
 void applyUnestimatedFilter(RelationStats & stats, Float64 selectivity)
 {
+    /// Checked here too: a subquery with its own `SETTINGS` gives the value to its reads only.
     if (!(selectivity >= 0 && selectivity <= 1))
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "The value of the setting `query_plan_join_order_default_filter_selectivity` must be between 0 and 1, got {}", selectivity);
@@ -166,16 +167,19 @@ void forgetFilteredArrayJoinRows(RelationStats & stats)
 /// Only an exact input row count proves that the limit keeps every row, or gives the exact output row count.
 bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with_ties)
 {
-    if (const auto input_rows = stats.exactRows())
+    const auto input_rows = stats.exactRows();
+    if (input_rows && offset == 0 && *input_rows <= limit)
+        return false;
+    /// `WITH TIES` can keep more than `limit` rows: the limit is not a bound, and the row count of the input stays.
+    if (with_ties)
     {
-        if (offset == 0 && *input_rows <= limit)
-            return false;
-        /// `WITH TIES` can keep more than `limit` rows.
-        if (!with_ties)
-        {
-            stats.estimated_rows = std::min(*input_rows - std::min(*input_rows, offset), limit);
-            return true;
-        }
+        stats.rows_exact = false;
+        return true;
+    }
+    if (input_rows)
+    {
+        stats.estimated_rows = std::min(*input_rows - std::min(*input_rows, offset), limit);
+        return true;
     }
     /// The limit bounds the rows whatever was assumed about the input, so it replaces an assumed row count, also a smaller one.
     const bool assumed = stats.source == RowEstimateSource::AssumedSelectivity;
