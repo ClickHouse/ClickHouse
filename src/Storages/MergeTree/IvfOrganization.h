@@ -97,6 +97,11 @@ constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoc
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
+/// Removes the limits on the result of the user's query (max_result_rows, max_result_bytes, limit, offset) from the context of an internal
+/// query whose rows are used by the server rather than returned to the user, e.g. the centroids written by training or the nearest
+/// clusters found for a search. With result_overflow_mode = 'break' the limits would cut such a result short without an error.
+void removeResultLimitsForIvfInternalQuery(ContextMutablePtr context);
+
 /// Observes the rows written by a merge of a table organized by IVF with a `target_cluster_size`, and reports the clusters of the new
 /// part which exceed it. The merged rows are sorted by the cluster id, so each cluster of the part arrives as one contiguous run of
 /// rows: a merge sees whole clusters one after another, and is therefore the place to split them. A cluster [cid, cid_end) split

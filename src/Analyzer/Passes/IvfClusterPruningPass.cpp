@@ -146,18 +146,19 @@ bool callsQueryLocalFunction(const QueryTreeNodePtr & node)
     return false;
 }
 
-/// True if every function in the subtree of node returns the same result within a query (unlike rand, for example).
-bool isDeterministicInScopeOfQuery(const QueryTreeNodePtr & node)
+/// True if every function in the subtree of node returns the same result in any query (unlike rand or queryID, for example): the
+/// reference vector is evaluated again by the query which finds the nearest clusters.
+bool isDeterministic(const QueryTreeNodePtr & node)
 {
     if (const auto * function_node = node->as<FunctionNode>())
     {
-        if (!function_node->isOrdinaryCall() || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+        if (!function_node->isOrdinaryCall() || !function_node->getFunctionOrThrow()->isDeterministic())
             return false;
     }
 
     for (const auto & child : node->getChildren())
     {
-        if (child && !isDeterministicInScopeOfQuery(child))
+        if (child && !isDeterministic(child))
             return false;
     }
 
@@ -273,7 +274,8 @@ public:
 
         /// arg0 = the data table's vector column; arg1 = the query vector. The query vector is copied into the centroids
         /// subquery, so it must not read columns (neither of the table nor of an outer query, which the centroids subquery can not
-        /// see), and must be deterministic: otherwise the clusters would be chosen for another vector than the one of the ORDER BY.
+        /// see), and must be deterministic across queries: otherwise the clusters would be chosen for another vector than the one of
+        /// the ORDER BY.
         const auto * vec_column = dist_arguments[0]->as<ColumnNode>();
         if (!vec_column || vec_column->getColumnName() != vec_column_name)
             return;
@@ -281,7 +283,7 @@ public:
         auto data_table_expression = query_node->getJoinTreeNodeTyped();
         QueryTreeNodePtr query_vector = dist_arguments[1]->clone();
         replaceConstantsByValues(query_vector, context);
-        if (readsColumns(query_vector) || !isDeterministicInScopeOfQuery(query_vector) || callsQueryLocalFunction(query_vector))
+        if (readsColumns(query_vector) || !isDeterministic(query_vector) || callsQueryLocalFunction(query_vector))
             return;
 
         /// A filter on the cluster id column already chooses the clusters; intersecting it with the nearest clusters could
@@ -407,6 +409,8 @@ public:
         auto internal_context = Context::createCopy(context);
         internal_context->makeQueryContext();
         internal_context->setCurrentQueryId({});
+        /// The cluster ids are not the result of the user's query, whose limits must not cut them short or reject them.
+        removeResultLimitsForIvfInternalQuery(internal_context);
         subquery_node->setIsSubquery(false);
         Array cluster_ids;
         {

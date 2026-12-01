@@ -609,12 +609,8 @@ UInt64 executeInternalInsertSelect(
     auto select_query_context = Context::createCopy(select_context);
     select_query_context->makeQueryContext();
     select_query_context->setCurrentQueryId({});
-    /// The rows go to a table, not to the user: limits on the result of the user's query must not cut them short (with
-    /// result_overflow_mode = 'break', a part of the centroids would be written as if training had completed).
-    select_query_context->setSetting("max_result_rows", Field(UInt64(0)));
-    select_query_context->setSetting("max_result_bytes", Field(UInt64(0)));
-    select_query_context->setSetting("limit", Field(UInt64(0)));
-    select_query_context->setSetting("offset", Field(UInt64(0)));
+    /// The rows go to a table: a part of the centroids must not be written as if training had completed.
+    removeResultLimitsForIvfInternalQuery(select_query_context);
     auto insert_query_context = Context::createCopy(insert_context);
     insert_query_context->makeQueryContext();
     insert_query_context->setCurrentQueryId({});
@@ -1151,6 +1147,14 @@ void IvfMergeObserver::finish()
         "Merge into part {} of IVF table {}: {} of {} clusters exceed target_cluster_size = {} (largest: cluster {} with {} rows); "
         "they could be split here",
         part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
+}
+
+void removeResultLimitsForIvfInternalQuery(ContextMutablePtr context)
+{
+    context->setSetting("max_result_rows", Field(UInt64(0)));
+    context->setSetting("max_result_bytes", Field(UInt64(0)));
+    context->setSetting("limit", Field(UInt64(0)));
+    context->setSetting("offset", Field(UInt64(0)));
 }
 
 }
