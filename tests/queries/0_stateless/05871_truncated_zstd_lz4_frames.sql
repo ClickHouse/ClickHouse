@@ -81,28 +81,28 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05871_header.lz4', RawBLOB, 's 
 SELECT substring(s, 1, 2)
 FROM file(currentDatabase() || '_05871.lz4', RawBLOB, 's String', 'none');
 SELECT count(), sum(id)
-FROM file(currentDatabase() || '_05871_header.lz4', CSV, 'id UInt64'); -- { serverError LZ4_DECODER_FAILED }
+FROM file(currentDatabase() || '_05871_header.lz4', CSV, 'id UInt64'); -- { serverError LZ4_UNEXPECTED_EOF }
 
 -- Keep only the first half of the frame.
 INSERT INTO FUNCTION file(currentDatabase() || '_05871_half.lz4', RawBLOB, 's String', 'none')
 SELECT substring(s, 1, intDiv(length(s), 2))
 FROM file(currentDatabase() || '_05871.lz4', RawBLOB, 's String', 'none');
 SELECT count(), sum(id)
-FROM file(currentDatabase() || '_05871_half.lz4', CSV, 'id UInt64'); -- { serverError LZ4_DECODER_FAILED }
+FROM file(currentDatabase() || '_05871_half.lz4', CSV, 'id UInt64'); -- { serverError LZ4_UNEXPECTED_EOF }
 
 -- Remove the final byte, even though the payload may already be decodable.
 INSERT INTO FUNCTION file(currentDatabase() || '_05871_tail.lz4', RawBLOB, 's String', 'none')
 SELECT substring(s, 1, length(s) - 1)
 FROM file(currentDatabase() || '_05871.lz4', RawBLOB, 's String', 'none');
 SELECT count(), sum(id)
-FROM file(currentDatabase() || '_05871_tail.lz4', CSV, 'id UInt64'); -- { serverError LZ4_DECODER_FAILED }
+FROM file(currentDatabase() || '_05871_tail.lz4', CSV, 'id UInt64'); -- { serverError LZ4_UNEXPECTED_EOF }
 
 -- A complete frame must not hide an incomplete following frame.
 INSERT INTO FUNCTION file(currentDatabase() || '_05871_concatenated_truncated.lz4', RawBLOB, 's String', 'none')
 SELECT concat(s, substring(s, 1, intDiv(length(s), 2)))
 FROM file(currentDatabase() || '_05871.lz4', RawBLOB, 's String', 'none');
 SELECT count(), sum(id)
-FROM file(currentDatabase() || '_05871_concatenated_truncated.lz4', CSV, 'id UInt64'); -- { serverError LZ4_DECODER_FAILED }
+FROM file(currentDatabase() || '_05871_concatenated_truncated.lz4', CSV, 'id UInt64'); -- { serverError LZ4_UNEXPECTED_EOF }
 
 -- An empty file is valid.
 INSERT INTO FUNCTION file(currentDatabase() || '_05871_empty.lz4', RawBLOB, 's String', 'none')

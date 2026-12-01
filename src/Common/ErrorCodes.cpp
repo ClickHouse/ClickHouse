@@ -723,6 +723,7 @@
     M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
     M(1030, PROMETHEUS_REMOTE_WRITE_TIMEOUT) \
     M(1031, ZSTD_UNEXPECTED_EOF) \
+    M(1032, LZ4_UNEXPECTED_EOF) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
