@@ -210,11 +210,11 @@ The cache does not help when:
 
 The cache is configured with three settings:
 
-- [`ai_function_enable_result_cache`](/reference/settings/session-settings/ai-function#ai_function_enable_result_cache) turns the use of the cache on or off for a query. It is enabled by default.
-- [`ai_function_result_cache_size`](/reference/settings/server-settings/settings/ai-function#ai_function_result_cache_size) is a server setting with the maximum size of the cache in bytes, 64 MiB by default. When the cache is full, some responses are dropped to make room. `0` disables the cache and drops all of its responses. The setting can be changed at runtime.
-- [`ai_function_result_cache_ttl`](/reference/settings/server-settings/settings/ai-function#ai_function_result_cache_ttl) is a server setting with the time in seconds a cached response is used, 24 hours by default. A request whose cached response is older is sent to the provider again. `0` means that responses never expire. The setting can be changed at runtime and applies to the responses already in the cache.
+- [`ai_function_enable_result_cache`](/reference/settings/session-settings/ai-function) turns the use of the cache on or off for a query. It is enabled by default.
+- [`ai_function_result_cache_size`](/reference/settings/server-settings/settings/ai-function) is a server setting with the maximum size of the cache in bytes, 64 MiB by default. When the cache is full, some responses are dropped to make room. `0` disables the cache and drops all of its responses. The setting can be changed at runtime.
+- [`ai_function_result_cache_ttl`](/reference/settings/server-settings/settings/ai-function) is a server setting with the time in seconds a cached response is used, 24 hours by default. A request whose cached response is older is sent to the provider again. `0` means that responses never expire. The setting can be changed at runtime and applies to the responses already in the cache.
 
-[`SYSTEM CLEAR AI FUNCTION RESULT CACHE`](/reference/statements/system#drop-ai-function-result-cache) drops all cached responses.
+[`SYSTEM CLEAR AI FUNCTION RESULT CACHE`](/reference/statements/system) drops all cached responses.
 
 For example, this query translates each distinct review once, and a later query that translates the same reviews sends no requests:
 
