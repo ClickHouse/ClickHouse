@@ -49,6 +49,8 @@ USERS = {
     "unicode_user": ("pässwörd пароль", ["SCRAM-SHA-256"], True),
     "a=b,c": ("password", ["SCRAM-SHA-256"], True),
 }
+# The users that are kept outside of the server, for the PLAIN mechanism: name -> password.
+EXTERNAL_USERS = {"ldap_user": "ldap password"}
 SCRAM_SALT = b"0123456789abcdef"
 SCRAM_ITERATIONS = 4096
 
@@ -482,6 +484,16 @@ class Handler(socketserver.StreamRequestHandler):
 
     def sasl_start(self, command, command_bytes):
         mechanism = command["mechanism"]
+        if mechanism == "PLAIN":
+            # The authorization identity (empty), the user, the password.
+            # As a real server, this one has the mechanism only on the `$external` database.
+            _, user, password = find_binary(command_bytes, "payload").decode().split("\0")
+            if command.get("$db") != "$external" or EXTERNAL_USERS.get(user) != password:
+                return {"ok": 0.0, "errmsg": "Authentication failed.", "code": 18, "codeName": "AuthenticationFailed"}
+            self.authenticated = True
+            self.deployment.log(self.role, {"authenticated": user, "mechanism": mechanism, "database": command["$db"]})
+            return {"conversationId": 1, "done": True, "payload": b"", "ok": 1.0}
+
         client_first = find_binary(command_bytes, "payload").decode()
         assert client_first.startswith("n,,"), client_first
         client_first_bare = client_first[3:]

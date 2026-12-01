@@ -77,6 +77,7 @@ struct URI
     /// or empty: then the mechanism is negotiated with the server.
     String auth_mechanism;
     /// The `authSource` option, if given. See `getAuthSource`.
+    /// The mechanisms whose users are not kept in MongoDB (`PLAIN`, `MONGODB-X509`) always use `$external`.
     std::optional<String> auth_source;
 
     bool tls = false;

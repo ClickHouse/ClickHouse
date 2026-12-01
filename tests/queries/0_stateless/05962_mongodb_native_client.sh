@@ -151,6 +151,11 @@ done
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'user', 'password', 'x Int32', 'authMechanism=SCRAM-SHA-1')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://user:password@127.0.0.1:${PORT}/db?authMechanism=SCRAM-SHA-256&authSource=admin', 'numbers', 'x Int32')"
 show_log auth authenticated
+echo '--- The PLAIN mechanism is always on the $external database'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://ldap_user:ldap%20password@127.0.0.1:${PORT}/db?authMechanism=PLAIN', 'numbers', 'x Int32')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://ldap_user:ldap%20password@127.0.0.1:${PORT}/db?authMechanism=PLAIN&authSource=admin', 'numbers', 'x Int32')"
+show_log auth authenticated
+error_of "SELECT count() FROM mongodb('mongodb://ldap_user:wrong@127.0.0.1:${PORT}/db?authMechanism=PLAIN', 'numbers', 'x Int32')"
 
 echo '--- Authentication failures'
 error_of "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'numbers', 'user', 'wrong password', 'x Int32')"

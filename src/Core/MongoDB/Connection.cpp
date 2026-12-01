@@ -249,7 +249,8 @@ bool requiresStapledStatus(X509 * certificate)
 /// of its certificate (an OCSP response), if the server has sent ("stapled") one. A status that says that
 /// the certificate is revoked, or a status that cannot be trusted, fails the handshake, as it did with
 /// the official driver. Unlike that driver, the responder of the certificate authority is not asked
-/// when the server sends no status.
+/// when the server sends no status, and a status is trusted only if the issuer of the certificate
+/// or its delegated responder has signed it.
 /// Returns 1 to go on and 0 to fail the handshake.
 int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
 {
@@ -289,14 +290,26 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
         return fail("the revocation status of the certificate cannot be parsed");
     SCOPE_EXIT({ OCSP_BASICRESP_free(basic_response); });
 
-    /// The chain is verified by this time, so a signer from it is trusted.
+    /// The chain is verified by this time, with the certificate of the server first.
     STACK_OF(X509) * chain = SSL_get0_verified_chain(ssl);
-    if (!chain)
+    if (!chain || sk_X509_num(chain) == 0)
         return fail("the chain of certificates of the server is not verified");
 
+    /// The certificates above the one of the server help to find the signer of the status and to build its
+    /// chain, but they give no trust by themselves: the signer has to be the authority that has issued
+    /// the certificate of the server, or a responder that this authority has delegated to, and this is what
+    /// `OCSP_basic_verify` checks without `OCSP_TRUSTOTHER`. The certificate of the server is not among
+    /// the helpers, and it cannot vouch for itself: otherwise whoever has the key of a revoked certificate
+    /// could sign a status that says that it is good.
+    STACK_OF(X509) * issuers = sk_X509_dup(chain);
+    if (!issuers)
+        return fail("cannot copy the chain of certificates of the server");
+    SCOPE_EXIT({ sk_X509_free(issuers); });
+    sk_X509_delete(issuers, 0);
+
     X509_STORE * store = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(ssl));
-    if (OCSP_basic_verify(basic_response, chain, store, OCSP_TRUSTOTHER) != 1)
-        return fail("the revocation status of the certificate is not signed by a trusted responder");
+    if (OCSP_basic_verify(basic_response, issuers, store, 0) != 1)
+        return fail("the revocation status of the certificate is not signed by its issuer or by a responder of the issuer");
 
     X509 * issuer = nullptr;
     for (int i = 0; i < sk_X509_num(chain); ++i)
@@ -878,7 +891,12 @@ String Connection::shortenMessage(std::string_view text)
 {
     if (text.size() <= max_server_message_size)
         return String(text);
-    return fmt::format("{}... ({} bytes in total)", text.substr(0, max_server_message_size), text.size());
+
+    /// Do not cut a character of UTF-8 in the middle.
+    size_t size = max_server_message_size;
+    while (size > 0 && (static_cast<UInt8>(text[size]) & 0xC0) == 0x80)
+        --size;
+    return fmt::format("{}... ({} bytes in total)", text.substr(0, size), text.size());
 }
 
 void Connection::setSocketTimeout(Int32 timeout_ms)

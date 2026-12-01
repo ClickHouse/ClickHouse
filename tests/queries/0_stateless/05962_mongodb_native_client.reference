@@ -138,6 +138,12 @@ value 1
 {"server": "standalone", "command": {"authenticated": "a=b,c", "mechanism": "SCRAM-SHA-256"}}
 {"server": "standalone", "command": {"authenticated": "user", "mechanism": "SCRAM-SHA-1"}}
 {"server": "standalone", "command": {"authenticated": "user", "mechanism": "SCRAM-SHA-256"}}
+--- The PLAIN mechanism is always on the $external database
+10
+10
+{"server": "standalone", "command": {"authenticated": "ldap_user", "mechanism": "PLAIN", "database": "$external"}}
+{"server": "standalone", "command": {"authenticated": "ldap_user", "mechanism": "PLAIN", "database": "$external"}}
+MONGODB_CANNOT_AUTHENTICATE
 --- Authentication failures
 MONGODB_CANNOT_AUTHENTICATE
 MONGODB_CANNOT_AUTHENTICATE

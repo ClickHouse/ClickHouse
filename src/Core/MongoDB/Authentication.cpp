@@ -210,7 +210,10 @@ void authenticatePlain(Connection & connection, const URI & uri)
     payload += '\0';
     payload += uri.password.value_or("");
 
-    /// The users of this mechanism are kept outside of MongoDB, usually in LDAP.
+    /// The users of this mechanism are kept outside of MongoDB, usually in LDAP, and a server accepts
+    /// the mechanism only on the `$external` database. So the conversation is always there, whatever
+    /// the database and the `authSource` of the connection string are, as it was with the official driver:
+    /// a connection string like `mongodb://user:password@host/db?authMechanism=PLAIN` has to keep working.
     connection.runCommand(
         "$external",
         BSON::DocumentBuilder().addInt32("saslStart", 1).addString("mechanism", "PLAIN").addBinary("payload", payload).addInt32("autoAuthorize", 1).build());
