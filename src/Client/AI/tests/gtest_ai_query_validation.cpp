@@ -1087,8 +1087,6 @@ TEST(AIQueryValidation, RejectsExpressionsInTheStructureOfTableFunctions)
     EXPECT_TRUE(isAllowed("SELECT * FROM null()"));
 }
 
-#endif
-
 TEST(AIQueryValidation, RejectsGetServerSetting)
 {
     /// `getServerSetting` returns the value of a server setting as it is, a secret unmasked,
@@ -1100,3 +1098,5 @@ TEST(AIQueryValidation, RejectsGetServerSetting)
     EXPECT_FALSE(isAllowed("SELECT getMacro('shard')"));
     EXPECT_FALSE(isAllowedWithoutSchemaAccess("SELECT getMacro('shard')"));
 }
+
+#endif
