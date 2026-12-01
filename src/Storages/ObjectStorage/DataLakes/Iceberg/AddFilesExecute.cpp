@@ -31,8 +31,10 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ExecuteCommandArgs.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -90,7 +92,7 @@ Poco::JSON::Object::Ptr lookupPartitionSpec(const Poco::JSON::Object::Ptr & meta
     auto specs = metadata->getArray(Iceberg::f_partition_specs);
     for (const auto & spec_var : *specs)
     {
-        auto spec = spec_var.extract<Poco::JSON::Object::Ptr>();
+        const auto & spec = spec_var.extract<Poco::JSON::Object::Ptr>();
         if (spec->getValue<Int64>(Iceberg::f_spec_id) == spec_id)
             return spec;
     }
@@ -102,7 +104,7 @@ Poco::JSON::Object::Ptr lookupSchema(const Poco::JSON::Object::Ptr & metadata, I
     auto schemas = metadata->getArray(Iceberg::f_schemas);
     for (const auto & schema_var : *schemas)
     {
-        auto schema = schema_var.extract<Poco::JSON::Object::Ptr>();
+        const auto & schema = schema_var.extract<Poco::JSON::Object::Ptr>();
         if (schema->getValue<Int64>(Iceberg::f_schema_id) == schema_id)
             return schema;
     }
@@ -126,7 +128,7 @@ std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array
         }
         else if (type_var.isStruct())
         {
-            auto type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+            const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
             if (type_obj->getValue<String>(Iceberg::f_type) == "struct")
             {
                 for (const auto & nested : *type_obj->getArray(Iceberg::f_fields))
@@ -152,7 +154,7 @@ String getCurrentManifestListPath(const Poco::JSON::Object::Ptr & metadata)
 
     for (const auto & snapshot_var : *metadata->getArray(Iceberg::f_snapshots))
     {
-        auto snapshot = snapshot_var.extract<Poco::JSON::Object::Ptr>();
+        const auto & snapshot = snapshot_var.extract<Poco::JSON::Object::Ptr>();
         if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
             return snapshot->getValue<String>(Iceberg::f_manifest_list);
     }
@@ -1099,13 +1101,13 @@ AddFilesResult addFiles(
     Poco::JSON::Array::Ptr spec_fields = partition_spec->getArray(Iceberg::f_fields);
     for (const auto & spec_field_var : *spec_fields)
     {
-        auto spec_field = spec_field_var.extract<Poco::JSON::Object::Ptr>();
+        const auto & spec_field = spec_field_var.extract<Poco::JSON::Object::Ptr>();
         Int64 source_id = spec_field->getValue<Int64>(Iceberg::f_source_id);
         auto path_it = field_id_to_column_path.find(source_id);
         if (path_it == field_id_to_column_path.end())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "add_files: partition spec refers to source id {} which is not in the current schema", source_id);
-        if (path_it->second.find('.') != String::npos)
+        if (path_it->second.contains('.'))
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "add_files: partition source column '{}' is nested; only top-level partition columns are supported", path_it->second);
         auto type_it = std::find_if(clickhouse_schema->begin(), clickhouse_schema->end(),
@@ -1264,10 +1266,6 @@ AddFilesResult addFiles(
 
         /// The manifest entries name the snapshot, so every attempt writes its own manifests.
         std::vector<IcebergPathFromMetadata> manifest_paths;
-        std::vector<Int64> manifest_lengths;
-        std::vector<Int64> manifest_row_counts;
-        std::vector<Int64> manifest_file_counts;
-        std::vector<ManifestPartitionSummary> manifest_partition_summaries;
 
         bool commit_outcome_unknown = false;
         bool committed = false;
@@ -1281,81 +1279,43 @@ AddFilesResult addFiles(
 
         try
         {
+            Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
+
             /// Write one manifest per partition tuple.
+            for (const auto & [key, group] : groups)
             {
-                for (const auto & [key, group] : groups)
-                {
-                    auto manifest_path = filename_generator.generateManifestEntryName();
-                    auto storage_manifest_name = resolver.resolve(manifest_path);
-                    auto buffer = object_storage->writeObject(
-                        StoredObject(storage_manifest_name), WriteMode::Rewrite, std::nullopt,
-                        DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
-                    manifest_paths.push_back(manifest_path);
-
-                    std::vector<IcebergPathFromMetadata> group_paths;
-                    std::vector<UInt64> group_row_counts;
-                    std::vector<UInt64> group_byte_counts;
-                    std::vector<DataFileColumnStatistics> group_stats;
-                    Int64 group_rows = 0;
-                    for (size_t idx : group.file_indices)
-                    {
-                        group_paths.push_back(IcebergPathFromMetadata::deserialize(analyzed_files[idx].registration_path));
-                        group_row_counts.push_back(static_cast<UInt64>(analyzed_files[idx].stats.record_count));
-                        group_byte_counts.push_back(static_cast<UInt64>(analyzed_files[idx].stats.file_size_in_bytes));
-                        group_stats.push_back(analyzed_files[idx].stats.columns);
-                        group_rows += analyzed_files[idx].stats.record_count;
-                    }
-
-                    generateManifestFile(
-                        metadata,
-                        group.partition_columns,
-                        std::vector<Row>(group_paths.size(), group.partition_values),
-                        group.partition_types,
-                        group_paths,
-                        group_row_counts,
-                        group_byte_counts,
-                        /* data_file_statistics */ std::nullopt,
-                        shared_sample_block,
-                        new_snapshot,
-                        write_format,
-                        partition_spec,
-                        partition_spec_id,
-                        *buffer,
-                        FileContentType::DATA,
-                        /* user_defined_sequence_number */ std::nullopt,
-                        /* user_defined_snapshot_id */ std::nullopt,
-                        /* data_file_formats */ {},
-                        group_stats);
-                    buffer->finalize();
-
-                    manifest_lengths.push_back(static_cast<Int64>(buffer->count()));
-                    manifest_row_counts.push_back(group_rows);
-                    manifest_file_counts.push_back(static_cast<Int64>(group_paths.size()));
-
-                    ManifestPartitionSummary summary(group.partition_types);
-                    summary.add(group.partition_values);
-                    manifest_partition_summaries.push_back(std::move(summary));
-                }
-            }
-
-            {
-                auto buffer_manifest_list = object_storage->writeObject(
-                    StoredObject(storage_manifest_list_name), WriteMode::Rewrite, std::nullopt,
-                    DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
-                generateManifestList(
-                    resolver, metadata, object_storage, context,
-                    manifest_paths, new_snapshot, manifest_lengths, *buffer_manifest_list,
-                    FileContentType::DATA, /* use_previous_snapshots */ true,
-                    /* per_entry_content_types */ {},
-                    /* entry_counts */ {},
-                    /* carry_forward_manifest_paths */ {},
+                Manifest manifest(
+                    filename_generator.generateManifestEntryName(),
+                    FileContentType::DATA,
                     /// Explicit, because after a conflict the default spec may differ from the one the manifests were written with.
-                    std::vector<Int64>(manifest_paths.size(), partition_spec_id),
-                    manifest_partition_summaries,
-                    manifest_row_counts,
-                    manifest_file_counts);
-                buffer_manifest_list->finalize();
+                    ManifestPartitioning{
+                        .spec_id = partition_spec_id,
+                        .spec = partition_spec,
+                        .columns = group.partition_columns,
+                        .types = group.partition_types},
+                    write_format,
+                    shared_sample_block,
+                    /* with_partition_summary */ !group.partition_types.empty());
+
+                for (size_t idx : group.file_indices)
+                {
+                    const auto & file = analyzed_files[idx];
+                    manifest.addEntry(ManifestEntry{
+                        .path = IcebergPathFromMetadata::deserialize(file.registration_path),
+                        .record_count = static_cast<UInt64>(file.stats.record_count),
+                        .file_size_in_bytes = static_cast<UInt64>(file.stats.file_size_in_bytes),
+                        .partition_value = group.partition_values,
+                        .statistics = file.stats.columns});
+                }
+
+                /// Tracked before the write, so that `cleanup` removes a partially written manifest.
+                manifest_paths.push_back(manifest.getPath());
+                manifest.writeToObjectStorage(object_storage, resolver, metadata, new_snapshot, context->getWriteSettings());
+                snapshot.addManifest(manifest);
             }
+
+            snapshot.carryOverParentManifests();
+            snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
 
             updateDefaultNameMapping(metadata, lookupSchema(metadata, original_schema_id));
 
