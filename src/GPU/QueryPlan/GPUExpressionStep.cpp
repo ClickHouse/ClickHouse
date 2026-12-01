@@ -66,21 +66,21 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
-        const size_t rows = device->rows();
+        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
+        const size_t rows = device_batch->rows();
         for (const auto & launch : launches)
         {
             const GPU::GPUExpression & expression = launch.launches->expression();
-            const std::vector<GPU::GPUExpressionInput> inputs = launch.launches->inputsOn(*device, launch.positions);
+            const std::vector<GPU::GPUExpressionInput> inputs = launch.launches->inputsOn(*device_batch, launch.positions);
 
-            auto values = std::make_shared<GPU::DeviceBuffer>(device->stream());
+            auto values = std::make_shared<GPU::DeviceBuffer>(device_batch->stream());
             char * const data = values->grow(rows * GPU::sizeOf(expression.value_type));
             GPU::evaluateGPUExpression(
-                expression, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, data, device->stream());
-            device->hold(std::move(values));
-            device->addColumn(GPU::DeviceFixedColumn{.element_type = expression.value_type, .data = data, .rows = rows});
+                expression, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, data, device_batch->stream());
+            device_batch->holdMemory(std::move(values));
+            device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = expression.value_type, .data = data, .rows = rows});
         }
-        chunk = toChunk(device);
+        chunk = toChunk(device_batch);
     }
 
 private:

@@ -15,7 +15,7 @@ namespace DB
 /// its input, which the predicate reads by their names.
 ///
 /// Under a `GPUAggregatingStep`, which leaves the rows out as it groups them, it only masks them: the rows it leaves out
-/// stay in the columns, out of the mask of the rows they keep, see `GPUChunk::kept`.
+/// stay in the columns, out of the mask of the rows they keep, see `GPUChunk::filterMask`.
 class GPUFilterStep : public ITransformingStep
 {
 public:

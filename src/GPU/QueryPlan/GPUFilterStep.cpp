@@ -45,23 +45,23 @@ size_t maskBytesOf(size_t rows)
 
 /// Leaves out of the columns of `device` the rows out of its mask, on its stream, which waits for it to count them. None if
 /// it keeps none.
-GPUChunkPtr keptRowsOf(const GPUChunkPtr & device)
+GPUChunkPtr keptRowsOf(const GPUChunkPtr & device_batch)
 {
     std::vector<GPU::GPUElementType> types;
-    for (const auto & column : device->columns())
+    for (const auto & column : device_batch->columns())
         types.push_back(column.type());
 
     /// Holds the rows it keeps, or views the columns of the chunk where it keeps them all.
-    auto kept = std::make_shared<GPU::CudfRowFilter>(types, device->stream());
-    const size_t rows = kept->filter(device->columns(), device->kept());
+    auto kept = std::make_shared<GPU::CudfRowFilter>(types, device_batch->stream());
+    const size_t rows = kept->filter(device_batch->columns(), device_batch->filterMask());
     if (rows == 0)
         return nullptr;
 
-    auto compacted = std::make_shared<GPUChunk>(device->sharedStream(), rows);
+    auto compacted = std::make_shared<GPUChunk>(device_batch->sharedStream(), rows);
     for (size_t i = 0; i < types.size(); ++i)
         compacted->addColumn(kept->value(i));
-    compacted->hold(device);
-    compacted->hold(std::move(kept));
+    compacted->holdMemory(device_batch);
+    compacted->holdMemory(std::move(kept));
     return compacted;
 }
 
@@ -83,23 +83,23 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
-        const size_t rows = device->rows();
-        const std::vector<GPU::GPUExpressionInput> inputs = launches.inputsOn(*device, positions);
+        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
+        const size_t rows = device_batch->rows();
+        const std::vector<GPU::GPUExpressionInput> inputs = launches.inputsOn(*device_batch, positions);
 
-        auto mask = std::make_shared<GPU::DeviceBuffer>(device->stream());
+        auto mask = std::make_shared<GPU::DeviceBuffer>(device_batch->stream());
         char * const words = mask->grow(maskBytesOf(rows));
         GPU::evaluateGPUExpression(
-            launches.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device->stream());
-        device->hold(std::move(mask));
-        device->keep({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
+            launches.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device_batch->stream());
+        device_batch->holdMemory(std::move(mask));
+        device_batch->applyFilter({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
 
         if (only_mask)
         {
-            chunk = toChunk(device);
+            chunk = toChunk(device_batch);
             return;
         }
-        if (const GPUChunkPtr kept = keptRowsOf(device))
+        if (const GPUChunkPtr kept = keptRowsOf(device_batch))
             chunk = toChunk(kept);
         else
             chunk.clear();

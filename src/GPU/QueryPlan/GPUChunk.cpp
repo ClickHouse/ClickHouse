@@ -31,23 +31,24 @@ struct GPUChunkInfo : public ChunkInfoCloneable<GPUChunkInfo>
 }
 
 GPUChunk::GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_)
-    : own_stream(std::move(stream_))
+    : allocation_stream(stream_)
+    , current_stream(std::move(stream_))
     , num_rows(rows_)
 {
 }
 
 GPUChunk::~GPUChunk()
 {
-    if (used_on)
+    if (current_stream != allocation_stream)
     {
         try
         {
-            GPU::GPUPromise<void>(*used_on).fulfill().waitOn(stream());
+            GPU::GPUPromise<void>(stream()).fulfill().waitOn(cuda::stream_ref{allocation_stream->get()});
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
-            cudaStreamSynchronize(used_on->get());
+            cudaStreamSynchronize(current_stream->get());
         }
     }
 
@@ -69,26 +70,26 @@ void GPUChunk::addColumn(const GPU::DeviceColumnView & column)
     device_columns.push_back(column);
 }
 
-void GPUChunk::keep(GPU::DeviceBitmask kept)
+void GPUChunk::applyFilter(GPU::DeviceBitmask mask)
 {
-    if (!kept_rows.keepsAll())
+    if (!filter_mask.keepsAll())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU filtered twice");
-    if (!kept.keepsAll() && kept.rows != num_rows)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", kept.rows, num_rows);
-    kept_rows = kept;
+    if (!mask.keepsAll() && mask.rows != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", mask.rows, num_rows);
+    filter_mask = mask;
 }
 
-void GPUChunk::hold(std::shared_ptr<const void> memory)
+void GPUChunk::holdMemory(std::shared_ptr<const void> memory)
 {
     held.push_back(std::move(memory));
 }
 
-void GPUChunk::useOn(cuda::stream_ref to)
+void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)
 {
-    if (used_on)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU used on a stream twice");
-    GPU::GPUPromise<void>(stream()).fulfill().waitOn(to);
-    used_on = to;
+    if (current_stream != allocation_stream)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU switched to another stream twice");
+    GPU::GPUPromise<void>(stream()).fulfill().waitOn(cuda::stream_ref{to->get()});
+    current_stream = std::move(to);
 }
 
 Chunk toChunk(GPUChunkPtr chunk)
