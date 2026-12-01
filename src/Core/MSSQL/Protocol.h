@@ -89,6 +89,7 @@ namespace EnvChange
 {
     constexpr UInt8 DATABASE = 1;
     constexpr UInt8 PACKET_SIZE = 4;
+    constexpr UInt8 COLLATION = 7;
     constexpr UInt8 BEGIN_TRANSACTION = 8;
     constexpr UInt8 COMMIT_TRANSACTION = 9;
     constexpr UInt8 ROLLBACK_TRANSACTION = 10;
@@ -153,6 +154,9 @@ namespace ColumnFlags
     constexpr UInt16 IDENTITY = 0x0010;
     constexpr UInt16 COMPUTED = 0x0020;
 }
+
+/// The user type of the columns of the type `rowversion` (`timestamp`).
+constexpr UInt32 USER_TYPE_ROWVERSION = 80;
 
 constexpr UInt16 PLP_MARKER = 0xFFFF;
 constexpr UInt64 PLP_NULL = 0xFFFFFFFFFFFFFFFFULL;

@@ -690,6 +690,9 @@ def read_bulk_type(reader):
             total = r.unpack("<Q")
             if total == PLP_NULL:
                 return "NULL"
+            # A real server reads a bulk load with the actual size here as a broken stream.
+            if total != PLP_UNKNOWN_LENGTH:
+                raise ValueError("the size of a value in chunks is not sent as unknown")
             data = b""
             while True:
                 chunk_size = r.unpack("<I")
@@ -887,6 +890,8 @@ class Session:
         ack = bytes([1]) + bytes.fromhex("74000004") + b_varchar("Microsoft SQL Server") + bytes([16, 0, 0x10, 0])
         response = (
             token_env_change(1, b_varchar(database), b_varchar("master"))
+            # The collation of the database.
+            + token_env_change(7, bytes([5]) + COLLATION_CP1252, bytes([0]))
             + bytes([0xAD])
             + struct.pack("<H", len(ack))
             + ack

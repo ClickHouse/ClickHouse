@@ -50,11 +50,14 @@ struct ColumnInfo
 {
     String name;
     UInt16 flags = 0;
+    /// The identifier of the type in the system catalog. It tells `rowversion` from an ordinary `binary(8)`.
+    UInt32 user_type = 0;
     TypeInfo type;
 
     [[nodiscard]] bool isNullable() const { return (flags & ColumnFlags::NULLABLE) != 0; }
     [[nodiscard]] bool isIdentity() const { return (flags & ColumnFlags::IDENTITY) != 0; }
     [[nodiscard]] bool isComputed() const { return (flags & ColumnFlags::COMPUTED) != 0; }
+    [[nodiscard]] bool isRowVersion() const { return user_type == USER_TYPE_ROWVERSION; }
 
     /// Reads the description of a column from the `COLMETADATA` token.
     void read(ReadBuffer & in);
@@ -133,20 +136,29 @@ private:
     PaddedPODArray<char> buffer;
 };
 
-/// Writes the values of a column into the rows of a bulk load.
+/** Writes the values of a column into the rows of a bulk load.
+  *
+  * A value is sent as a value of the SQL Server type that corresponds to its type in ClickHouse, e.g. an `Int64`
+  * as a `bigint` and a `DateTime64(3)` as a `datetime2(3)`, and SQL Server converts it to the type of the column
+  * of the table, as it does for an ordinary `INSERT`: it rounds, and it refuses what does not fit.
+  * The type of the column of the table matters in two cases: a string is sent as bytes into a binary column
+  * and as characters otherwise, and a time is sent as a point in time into a `datetimeoffset` column
+  * and as a local time otherwise.
+  */
 class ValueWriter
 {
 public:
-    ValueWriter(const TypeInfo & type_, const String & column_name, const DateLUTImpl & time_zone_);
+    /// `default_collation` is for a string that goes into a column that is not of characters.
+    ValueWriter(
+        const DataTypePtr & source_type, const TypeInfo & destination, const Collation & default_collation,
+        const String & column_name_, const DateLUTImpl & time_zone_);
 
-    /// The type that is declared for the column in the bulk load: the nullable variant of a fixed-size type,
-    /// and a Unicode type for a character type, so that SQL Server does the conversion to the code page of the column.
+    /// The type that the values are sent as: it is declared in the `INSERT BULK` statement and in the metadata of the bulk load.
     [[nodiscard]] const TypeInfo & getBulkType() const { return bulk_type; }
 
-    /// The data type of the column that `write` takes. It is the type that corresponds to the type of SQL Server,
-    /// except for the types of date and time: they are taken with seven fractional digits, the highest precision
-    /// of SQL Server, and rounded to the precision of the type the way SQL Server rounds when it converts them.
-    [[nodiscard]] DataTypePtr getInputType() const;
+    /// The data type of the column that `write` takes, never `Nullable`. The values have to be converted to it:
+    /// it differs from the type in ClickHouse where SQL Server has no such type, e.g. `UInt64` is taken as `Decimal(20, 0)`.
+    [[nodiscard]] const DataTypePtr & getInputType() const { return input_type; }
 
     void write(const IColumn & column, size_t row, WriteBuffer & out);
     void writeNull(WriteBuffer & out) const;
@@ -161,10 +173,6 @@ private:
         Bit,
         Float32,
         Float64,
-        Money,
-        SmallMoney,
-        DateTime,
-        SmallDateTime,
         Date,
         Time,
         DateTime2,
@@ -177,14 +185,13 @@ private:
         Binary,
     };
 
-    TypeInfo column_type;
     TypeInfo bulk_type;
+    DataTypePtr input_type;
     String column_name;
     const DateLUTImpl & time_zone;
     bool time_zone_is_utc;
 
     Kind kind = Kind::Binary;
-    bool chunked = false;
     Int64 scale_multiplier = 1;
 
     PaddedPODArray<char> buffer;

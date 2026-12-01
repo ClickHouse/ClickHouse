@@ -482,6 +482,7 @@ void Connection::disconnect()
     transaction_descriptor = 0;
     login_acknowledged = false;
     routing.reset();
+    database_collation = {};
     columns.clear();
     pending_error.reset();
 }
@@ -1185,6 +1186,17 @@ void Connection::readEnvironmentChange()
                 packet_size = new_packet_size;
                 out->cancel();
                 out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
+            }
+            break;
+        }
+        case EnvChange::COLLATION:
+        {
+            UInt8 length;
+            readBinaryLittleEndian(length, buf);
+            if (length == 5)
+            {
+                readBinaryLittleEndian(database_collation.info, buf);
+                readBinaryLittleEndian(database_collation.sort_id, buf);
             }
             break;
         }

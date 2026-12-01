@@ -33,7 +33,7 @@ $CLIENT -q "
         '00000000-0000-0000-0000-000000000000', '', '', '', 0)"
 mssql_new_log_lines main '^query: INSERT|^bulk'
 
-echo "--- Values of other types are converted; a time is rounded the way SQL Server does it"
+echo "--- A value is sent in the type of SQL Server that corresponds to its type in ClickHouse, a local time in the time zone of the column"
 $CLIENT -q "
     CREATE TABLE mssql_sink (id UInt64, c_bigint Nullable(String), c_decimal Float64, c_datetime Nullable(DateTime64(6, 'Asia/Tokyo')), c_smalldatetime Nullable(DateTime), c_nvarchar LowCardinality(Nullable(String)), c_guid Nullable(String))
     ENGINE = MSSQL($SOURCE, 'sink', $LOGIN, 'dbo') $OPTIONS;
@@ -54,15 +54,20 @@ $CLIENT -q "
     DROP TABLE mssql_sink_identity;"
 mssql_new_log_lines main '^query: INSERT'
 
-echo "--- Values that do not fit"
+echo "--- What cannot be sent: a string that is not UTF-8, a negative time, an array. A wide number is sent as text"
+$CLIENT -q "
+    CREATE TABLE mssql_sink_other (c_decimal Nullable(UInt256), c_time Nullable(Time64(3)), c_nvarchar Nullable(String))
+    ENGINE = MSSQL($SOURCE, 'sink', $LOGIN) $OPTIONS;
+    CREATE TABLE mssql_sink_array (c_nvarchar Array(String)) ENGINE = MSSQL($SOURCE, 'sink', $LOGIN) $OPTIONS;"
 errors "
-    INSERT INTO mssql_sink (id) VALUES (3000000000);
-    INSERT INTO mssql_sink (id, c_bigint) VALUES (1, 'not a number');
-    INSERT INTO mssql_sink (id, c_nvarchar) SELECT 1, unhex('FF');
-    INSERT INTO mssql_sink (id, c_datetime) VALUES (1, '1700-01-01 00:00:00');
-    INSERT INTO mssql_sink (id, c_smalldatetime) VALUES (1, '2100-01-01 00:00:00');
-    INSERT INTO mssql_sink (id, c_guid) VALUES (1, 'not a uuid');"
-mssql_new_log_lines main '^bulk load'
+    INSERT INTO mssql_sink_other (c_nvarchar) SELECT unhex('FF');
+    INSERT INTO mssql_sink_other (c_time) SELECT '-00:00:01'::Time64(3);
+    INSERT INTO mssql_sink_array VALUES (['a']);"
+$CLIENT -q "
+    INSERT INTO mssql_sink_other (c_decimal, c_time) SELECT '1000000000000000000000000000000000000000'::UInt256, '23:59:59.999'::Time64(3);
+    DROP TABLE mssql_sink_other;
+    DROP TABLE mssql_sink_array;"
+mssql_new_log_lines main '^bulk'
 
 echo "--- A query is read-only"
 errors "INSERT INTO TABLE FUNCTION mssql($SOURCE, query('SELECT 1 AS x'), $LOGIN, $OPTIONS) VALUES (1)"

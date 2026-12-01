@@ -8,6 +8,7 @@
 #include <Common/quoteString.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
@@ -49,19 +50,13 @@ constexpr Int64 DAYS_FROM_YEAR_1900_TO_EPOCH = 25567;
 /// 9999-12-31, the maximum of all date types of SQL Server, in days from 0001-01-01.
 constexpr Int64 MAX_DAYS_FROM_YEAR_1 = 3652058;
 
-/// The range of `datetime`: from 1753-01-01 to 9999-12-31, in days from 1900-01-01.
-constexpr Int64 DATETIME_MIN_DAYS = -53690;
-constexpr Int64 DATETIME_MAX_DAYS = 2958463;
-
 constexpr UInt32 SECONDS_PER_DAY = 86400;
 constexpr UInt32 DATETIME_TICKS_PER_SECOND = 300;
 
 constexpr Int64 POWERS_OF_TEN[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
 
-/// The values of the types of date and time are passed to the writer of the bulk load with seven fractional digits:
-/// the highest precision of SQL Server, which the writer rounds to the precision of the column.
-constexpr UInt32 INPUT_SCALE = 7;
-constexpr Int64 INPUT_UNITS_PER_SECOND = 10000000;
+/// The highest precision of a time in SQL Server: seven digits of a second.
+constexpr UInt32 MAX_TIME_SCALE = 7;
 
 /// The size of the time part of `time`, `datetime2` and `datetimeoffset`.
 constexpr size_t getTimeSize(UInt8 scale)
@@ -456,7 +451,6 @@ String TypeInfo::getName() const
 
 void ColumnInfo::read(ReadBuffer & in)
 {
-    UInt32 user_type;
     readBinaryLittleEndian(user_type, in);
     readBinaryLittleEndian(flags, in);
     type.read(in);
@@ -1048,127 +1042,142 @@ void ValueReader::readChunkedString(ReadBuffer & in, IColumn & column)
 }
 
 
-ValueWriter::ValueWriter(const TypeInfo & type_, const String & column_name_, const DateLUTImpl & time_zone_)
-    : column_type(type_)
-    , bulk_type(type_)
-    , column_name(column_name_)
+ValueWriter::ValueWriter(
+    const DataTypePtr & source_type, const TypeInfo & destination, const Collation & default_collation,
+    const String & column_name_, const DateLUTImpl & time_zone_)
+    : column_name(column_name_)
     , time_zone(time_zone_)
     , time_zone_is_utc(time_zone_.getTimeZone() == "UTC")
 {
-    const TypeInfo & type = type_;
+    const DataTypePtr type = removeLowCardinalityAndNullable(source_type);
+    const WhichDataType which(type);
 
-    switch (type.id)
+    auto set_integer = [&](UInt32 size, Kind kind_, DataTypePtr input_type_)
     {
-        case TypeId::INT1:
-        case TypeId::INT2:
-        case TypeId::INT4:
-        case TypeId::INT8:
-        case TypeId::INT_N:
-            bulk_type.id = TypeId::INT_N;
-            kind = type.size == 1 ? Kind::UInt8 : (type.size == 2 ? Kind::Int16 : (type.size == 4 ? Kind::Int32 : Kind::Int64));
-            break;
+        bulk_type.id = TypeId::INT_N;
+        bulk_type.size = size;
+        kind = kind_;
+        input_type = std::move(input_type_);
+    };
 
-        case TypeId::BIT:
-        case TypeId::BIT_N:
-            bulk_type.id = TypeId::BIT_N;
-            kind = Kind::Bit;
-            break;
+    auto set_decimal = [&](UInt32 precision, UInt32 scale)
+    {
+        bulk_type.id = TypeId::DECIMAL_N;
+        bulk_type.precision = static_cast<UInt8>(precision);
+        bulk_type.scale = static_cast<UInt8>(scale);
+        bulk_type.size = precision <= 9 ? 5 : (precision <= 19 ? 9 : (precision <= 28 ? 13 : 17));
+        kind = precision <= 9 ? Kind::Decimal32 : (precision <= 18 ? Kind::Decimal64 : Kind::Decimal128);
+        input_type = createDecimal<DataTypeDecimal>(precision, scale);
+    };
 
-        case TypeId::FLOAT4:
-        case TypeId::FLOAT8:
-        case TypeId::FLOAT_N:
-            bulk_type.id = TypeId::FLOAT_N;
-            kind = type.size == 4 ? Kind::Float32 : Kind::Float64;
-            break;
+    if (type->getName() == "Bool")
+    {
+        bulk_type.id = TypeId::BIT_N;
+        bulk_type.size = 1;
+        kind = Kind::Bit;
+        input_type = type;
+    }
+    else if (which.isUInt8())
+    {
+        set_integer(1, Kind::UInt8, type);
+    }
+    else if (which.isInt8() || which.isInt16())
+    {
+        /// `tinyint` has no sign.
+        set_integer(2, Kind::Int16, std::make_shared<DataTypeInt16>());
+    }
+    else if (which.isUInt16() || which.isInt32())
+    {
+        set_integer(4, Kind::Int32, std::make_shared<DataTypeInt32>());
+    }
+    else if (which.isUInt32() || which.isInt64())
+    {
+        set_integer(8, Kind::Int64, std::make_shared<DataTypeInt64>());
+    }
+    else if (which.isUInt64())
+    {
+        set_decimal(20, 0);
+    }
+    else if (which.isFloat32() || which.isFloat64())
+    {
+        bulk_type.id = TypeId::FLOAT_N;
+        bulk_type.size = which.isFloat32() ? 4 : 8;
+        kind = which.isFloat32() ? Kind::Float32 : Kind::Float64;
+        input_type = type;
+    }
+    else if (isDecimal(type) && getDecimalPrecision(*type) <= 38)
+    {
+        set_decimal(getDecimalPrecision(*type), getDecimalScale(*type));
+    }
+    else if (which.isDate() || which.isDate32())
+    {
+        bulk_type.id = TypeId::DATE_N;
+        kind = Kind::Date;
+        input_type = std::make_shared<DataTypeDate32>();
+    }
+    else if (which.isDateTime() || which.isDateTime64())
+    {
+        /// A point in time for `datetimeoffset`, a local time for all other types.
+        const UInt32 scale = which.isDateTime() ? 0 : std::min<UInt32>(assert_cast<const DataTypeDateTime64 &>(*type).getScale(), MAX_TIME_SCALE);
+        const bool is_point_in_time = destination.id == TypeId::DATETIMEOFFSET_N;
 
-        case TypeId::MONEY:
-        case TypeId::MONEY4:
-        case TypeId::MONEY_N:
-            bulk_type.id = TypeId::MONEY_N;
-            kind = type.size == 4 ? Kind::SmallMoney : Kind::Money;
-            break;
+        bulk_type.id = is_point_in_time ? TypeId::DATETIMEOFFSET_N : TypeId::DATETIME2_N;
+        bulk_type.scale = static_cast<UInt8>(scale);
+        kind = is_point_in_time ? Kind::DateTimeOffset : Kind::DateTime2;
+        scale_multiplier = POWERS_OF_TEN[scale];
+        input_type = std::make_shared<DataTypeDateTime64>(scale);
+    }
+    else if (which.isTime() || which.isTime64())
+    {
+        const UInt32 scale = which.isTime() ? 0 : std::min<UInt32>(assert_cast<const DataTypeTime64 &>(*type).getScale(), MAX_TIME_SCALE);
 
-        case TypeId::DATETIME:
-        case TypeId::DATETIME4:
-        case TypeId::DATETIME_N:
-            bulk_type.id = TypeId::DATETIME_N;
-            kind = type.size == 4 ? Kind::SmallDateTime : Kind::DateTime;
-            break;
+        bulk_type.id = TypeId::TIME_N;
+        bulk_type.scale = static_cast<UInt8>(scale);
+        kind = Kind::Time;
+        scale_multiplier = POWERS_OF_TEN[scale];
+        input_type = std::make_shared<DataTypeTime64>(scale);
+    }
+    else if (which.isUUID())
+    {
+        bulk_type.id = TypeId::GUID;
+        bulk_type.size = 16;
+        kind = Kind::UUID;
+        input_type = type;
+    }
+    else if (which.isString() || which.isFixedString() || which.isEnum() || which.isIPv4() || which.isIPv6()
+        || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256() || isDecimal(type))
+    {
+        /// Apart from strings, these are the types whose values are sent as their text: SQL Server has no numbers
+        /// of more than 38 digits, so such a number is for SQL Server to convert to the type of the column, or to refuse.
+        const bool destination_is_binary = destination.id == TypeId::BIG_VARBINARY || destination.id == TypeId::BIG_BINARY
+            || destination.id == TypeId::IMAGE || destination.id == TypeId::UDT;
 
-        case TypeId::DATE_N:
-            kind = Kind::Date;
-            break;
-        case TypeId::TIME_N:
-            kind = Kind::Time;
-            scale_multiplier = POWERS_OF_TEN[type.scale];
-            break;
-        case TypeId::DATETIME2_N:
-            kind = Kind::DateTime2;
-            scale_multiplier = POWERS_OF_TEN[type.scale];
-            break;
-        case TypeId::DATETIMEOFFSET_N:
-            kind = Kind::DateTimeOffset;
-            scale_multiplier = POWERS_OF_TEN[type.scale];
-            break;
-
-        case TypeId::GUID:
-            kind = Kind::UUID;
-            break;
-
-        case TypeId::DECIMAL_N:
-        case TypeId::NUMERIC_N:
-            kind = type.precision <= 9 ? Kind::Decimal32 : (type.precision <= 18 ? Kind::Decimal64 : Kind::Decimal128);
-            break;
-
-        case TypeId::BIG_VARCHAR:
-        case TypeId::BIG_CHAR:
-        case TypeId::TEXT:
-        case TypeId::NVARCHAR:
-        case TypeId::NCHAR:
-        case TypeId::NTEXT:
-        case TypeId::XML:
-            /// Strings are always sent in UTF-16 as `nvarchar(max)`: SQL Server converts them to the type
-            /// and to the code page of the column, and reports a string that does not fit.
-            bulk_type.id = TypeId::NVARCHAR;
-            bulk_type.size = PLP_MARKER;
-            kind = Kind::UnicodeString;
-            chunked = true;
-            break;
-
-        case TypeId::BIG_VARBINARY:
-        case TypeId::BIG_BINARY:
-        case TypeId::IMAGE:
-        case TypeId::UDT:
+        if (destination_is_binary && (which.isString() || which.isFixedString()))
+        {
+            /// The bytes as they are. SQL Server does not convert a character string to a binary one by itself.
             bulk_type.id = TypeId::BIG_VARBINARY;
-            bulk_type.size = PLP_MARKER;
             kind = Kind::Binary;
-            chunked = true;
-            break;
+        }
+        else
+        {
+            /// A string is sent in UTF-16: SQL Server converts it to the type and to the code page of the column.
+            bulk_type.id = TypeId::NVARCHAR;
+            bulk_type.collation = destination.collation.info ? destination.collation : default_collation;
+            kind = Kind::UnicodeString;
+        }
 
-        default:
-            throwUnsupportedType(type, column_name);
+        bulk_type.size = PLP_MARKER;
+        input_type = std::make_shared<DataTypeString>();
     }
-}
-
-DataTypePtr ValueWriter::getInputType() const
-{
-    switch (kind)
-    {
-        case Kind::DateTime:
-        case Kind::SmallDateTime:
-        case Kind::DateTime2:
-        case Kind::DateTimeOffset:
-            return std::make_shared<DataTypeDateTime64>(INPUT_SCALE);
-        case Kind::Time:
-            return std::make_shared<DataTypeTime64>(INPUT_SCALE);
-        default:
-            return getNaturalDataType(column_type, column_name);
-    }
+    else
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Values of the type {} cannot be inserted into SQL Server (the column {}). Convert them to a type of numbers, dates or strings",
+            type->getName(), backQuote(column_name));
 }
 
 void ValueWriter::writeNull(WriteBuffer & out) const
 {
-    if (chunked)
+    if (bulk_type.isPartiallyLengthPrefixed())
         writeBinaryLittleEndian(PLP_NULL, out);
     else
         writeBinaryLittleEndian(static_cast<UInt8>(0), out);
@@ -1179,37 +1188,8 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
     auto throw_out_of_range = [&]
     {
         throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-            "A value in the row {} is out of range of the SQL Server data type {} of the column {}",
+            "A value in the row {} is out of range of the SQL Server data type {} (the column {})",
             row, bulk_type.getName(), backQuote(column_name));
-    };
-
-    /// The local date and the time of the day, in units of 100 ns, of a point in time (also in units of 100 ns) in the time zone.
-    auto to_local_time = [&](Int64 value, Int64 & days_since_epoch, UInt64 & units_of_day)
-    {
-        const Int64 seconds = floorDivide(value, INPUT_UNITS_PER_SECOND);
-        const UInt64 fraction = static_cast<UInt64>(value - seconds * INPUT_UNITS_PER_SECOND);
-
-        UInt32 seconds_of_day;
-        if (time_zone_is_utc)
-        {
-            days_since_epoch = floorDivide(seconds, SECONDS_PER_DAY);
-            seconds_of_day = static_cast<UInt32>(seconds - days_since_epoch * SECONDS_PER_DAY);
-        }
-        else
-        {
-            days_since_epoch = time_zone.toDayNum(seconds).toUnderType();
-            seconds_of_day = static_cast<UInt32>(time_zone.toHour(seconds)) * 3600
-                + static_cast<UInt32>(time_zone.toMinute(seconds)) * 60 + static_cast<UInt32>(time_zone.toSecond(seconds));
-        }
-
-        units_of_day = static_cast<UInt64>(seconds_of_day) * INPUT_UNITS_PER_SECOND + fraction;
-    };
-
-    /// A time of the day in units of 100 ns, rounded to the scale of the type.
-    auto round_to_scale = [&](UInt64 units_of_day) -> UInt64
-    {
-        const UInt64 divisor = static_cast<UInt64>(INPUT_UNITS_PER_SECOND / scale_multiplier);
-        return (units_of_day + divisor / 2) / divisor;
     };
 
     auto write_size = [&](size_t size)
@@ -1219,14 +1199,17 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
 
     auto write_decimal = [&](bool negative, UInt128 magnitude)
     {
+        /// A byte of the sign, then the absolute value.
         const size_t size = bulk_type.size;
+        const size_t magnitude_size = size - 1;
+        if (magnitude_size < sizeof(magnitude) && (magnitude >> (8 * magnitude_size)))
+            throw_out_of_range();
+
         char data[17];
         data[0] = negative ? 0 : 1;
-        storeLittleEndian(static_cast<UInt64>(magnitude), data + 1, std::min<size_t>(size - 1, 8));
-        if (size > 9)
-            storeLittleEndian(static_cast<UInt64>(magnitude >> 64), data + 9, size - 9);
-        else if (magnitude >> (8 * (size - 1)))
-            throw_out_of_range();
+        storeLittleEndian(static_cast<UInt64>(magnitude), data + 1, std::min<size_t>(magnitude_size, 8));
+        if (magnitude_size > 8)
+            storeLittleEndian(static_cast<UInt64>(magnitude >> 64), data + 9, magnitude_size - 8);
 
         write_size(size);
         out.write(data, size);
@@ -1263,76 +1246,6 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
             writeBinaryLittleEndian(assert_cast<const ColumnFloat64 &>(column).getData()[row], out);
             break;
 
-        case Kind::Money:
-        {
-            const Int128 value = assert_cast<const ColumnDecimal<Decimal128> &>(column).getData()[row].value;
-            if (value < std::numeric_limits<Int64>::min() || value > std::numeric_limits<Int64>::max())
-                throw_out_of_range();
-
-            const UInt64 bits = static_cast<UInt64>(static_cast<Int64>(value));
-            write_size(8);
-            writeBinaryLittleEndian(static_cast<UInt32>(bits >> 32), out);
-            writeBinaryLittleEndian(static_cast<UInt32>(bits), out);
-            break;
-        }
-        case Kind::SmallMoney:
-        {
-            const Int64 value = assert_cast<const ColumnDecimal<Decimal64> &>(column).getData()[row].value;
-            if (value < std::numeric_limits<Int32>::min() || value > std::numeric_limits<Int32>::max())
-                throw_out_of_range();
-
-            write_size(4);
-            writeBinaryLittleEndian(static_cast<Int32>(value), out);
-            break;
-        }
-
-        case Kind::DateTime:
-        {
-            Int64 days;
-            UInt64 units_of_day;
-            to_local_time(assert_cast<const ColumnDecimal<DateTime64> &>(column).getData()[row].value, days, units_of_day);
-            days += DAYS_FROM_YEAR_1900_TO_EPOCH;
-
-            /// In 1/300 of a second.
-            UInt32 ticks = static_cast<UInt32>((units_of_day * 3 + INPUT_UNITS_PER_SECOND / 200) / (INPUT_UNITS_PER_SECOND / 100));
-            if (ticks >= SECONDS_PER_DAY * DATETIME_TICKS_PER_SECOND)
-            {
-                ticks = 0;
-                ++days;
-            }
-
-            if (days < DATETIME_MIN_DAYS || days > DATETIME_MAX_DAYS)
-                throw_out_of_range();
-
-            write_size(8);
-            writeBinaryLittleEndian(static_cast<Int32>(days), out);
-            writeBinaryLittleEndian(ticks, out);
-            break;
-        }
-        case Kind::SmallDateTime:
-        {
-            Int64 days;
-            UInt64 units_of_day;
-            to_local_time(assert_cast<const ColumnDecimal<DateTime64> &>(column).getData()[row].value, days, units_of_day);
-            days += DAYS_FROM_YEAR_1900_TO_EPOCH;
-
-            UInt32 minutes = static_cast<UInt32>((units_of_day + 30 * INPUT_UNITS_PER_SECOND) / (60 * INPUT_UNITS_PER_SECOND));
-            if (minutes >= 1440)
-            {
-                minutes = 0;
-                ++days;
-            }
-
-            /// The maximum is 2079-06-06 23:59.
-            if (days < 0 || days > 65535)
-                throw_out_of_range();
-
-            write_size(4);
-            writeBinaryLittleEndian(static_cast<UInt16>(days), out);
-            writeBinaryLittleEndian(static_cast<UInt16>(minutes), out);
-            break;
-        }
-
         case Kind::Date:
         {
             const Int64 days = static_cast<Int64>(assert_cast<const ColumnInt32 &>(column).getData()[row]) + DAYS_FROM_YEAR_1_TO_EPOCH;
@@ -1348,15 +1261,12 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
         case Kind::Time:
         {
             const Int64 value = assert_cast<const ColumnDecimal<Time64> &>(column).getData()[row].value;
-            if (value < 0 || value >= SECONDS_PER_DAY * INPUT_UNITS_PER_SECOND)
+            if (value < 0 || value >= SECONDS_PER_DAY * scale_multiplier)
                 throw_out_of_range();
-
-            /// A time that rounds up to the midnight stays the last moment of the day.
-            const UInt64 units = std::min(round_to_scale(static_cast<UInt64>(value)), static_cast<UInt64>(SECONDS_PER_DAY * scale_multiplier - 1));
 
             const size_t time_size = getTimeSize(bulk_type.scale);
             char data[5];
-            storeLittleEndian(units, data, time_size);
+            storeLittleEndian(static_cast<UInt64>(value), data, time_size);
             write_size(time_size);
             out.write(data, time_size);
             break;
@@ -1365,26 +1275,22 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
         case Kind::DateTimeOffset:
         {
             const Int64 value = assert_cast<const ColumnDecimal<DateTime64> &>(column).getData()[row].value;
+            const Int64 seconds = floorDivide(value, scale_multiplier);
+            const Int64 fraction = value - seconds * scale_multiplier;
 
+            /// The date and the second of the day: local in the time zone, or in UTC for a point in time.
             Int64 days;
-            UInt64 units_of_day;
-            if (kind == Kind::DateTime2)
+            Int64 seconds_of_day;
+            if (kind == Kind::DateTimeOffset || time_zone_is_utc)
             {
-                to_local_time(value, days, units_of_day);
+                days = floorDivide(seconds, SECONDS_PER_DAY);
+                seconds_of_day = seconds - days * SECONDS_PER_DAY;
             }
             else
             {
-                /// A point in time: it is sent in UTC with the zero offset.
-                const Int64 units_per_day = static_cast<Int64>(SECONDS_PER_DAY) * INPUT_UNITS_PER_SECOND;
-                days = floorDivide(value, units_per_day);
-                units_of_day = static_cast<UInt64>(value - days * units_per_day);
-            }
-
-            UInt64 units = round_to_scale(units_of_day);
-            if (units >= static_cast<UInt64>(SECONDS_PER_DAY * scale_multiplier))
-            {
-                units = 0;
-                ++days;
+                days = time_zone.toDayNum(seconds).toUnderType();
+                seconds_of_day = static_cast<Int64>(time_zone.toHour(seconds)) * 3600
+                    + static_cast<Int64>(time_zone.toMinute(seconds)) * 60 + static_cast<Int64>(time_zone.toSecond(seconds));
             }
 
             days += DAYS_FROM_YEAR_1_TO_EPOCH;
@@ -1393,12 +1299,13 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
 
             const size_t time_size = getTimeSize(bulk_type.scale);
             char data[10];
-            storeLittleEndian(units, data, time_size);
+            storeLittleEndian(static_cast<UInt64>(seconds_of_day * scale_multiplier + fraction), data, time_size);
             storeLittleEndian(static_cast<UInt64>(days), data + time_size, 3);
 
             size_t size = time_size + 3;
             if (kind == Kind::DateTimeOffset)
             {
+                /// The time zone offset is zero.
                 data[size] = 0;
                 data[size + 1] = 0;
                 size += 2;
@@ -1415,6 +1322,7 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
             const UInt64 high = UUIDHelpers::getHighBytes(uuid);
             const UInt64 low = UUIDHelpers::getLowBytes(uuid);
 
+            /// The first three groups are little-endian, the rest is in the order of the text representation.
             char data[16];
             unalignedStoreLittleEndian<UInt32>(data, static_cast<UInt32>(high >> 32));
             unalignedStoreLittleEndian<UInt16>(data + 4, static_cast<UInt16>(high >> 16));
@@ -1464,8 +1372,9 @@ void ValueWriter::write(const IColumn & column, size_t row, WriteBuffer & out)
                 throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
                     "A value in the row {} of the column {} is too large for SQL Server: {} bytes", row, backQuote(column_name), size);
 
-            /// The value in one chunk, and the terminating empty chunk.
-            writeBinaryLittleEndian(static_cast<UInt64>(size), out);
+            /// The value in one chunk, and the terminating empty chunk. The total size that goes first is sent
+            /// as "unknown": SQL Server does not accept a bulk load with the actual size there.
+            writeBinaryLittleEndian(PLP_UNKNOWN_LENGTH, out);
             if (size)
             {
                 writeBinaryLittleEndian(static_cast<UInt32>(size), out);

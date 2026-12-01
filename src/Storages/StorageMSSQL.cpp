@@ -547,8 +547,8 @@ public:
         const size_t num_rows = chunk.getNumRows();
         const auto & source_columns = chunk.getColumns();
 
-        /// The values are converted to the types that correspond to the types of the columns in SQL Server.
-        /// A value that does not fit is an error, not something to truncate.
+        /// The values are converted to the types that the writers take. These are the types of the columns themselves,
+        /// except for the types that SQL Server does not have: e.g. `UInt64` is sent as a decimal number.
         Columns columns(writers.size());
         std::vector<const ColumnNullable *> nullable_columns(writers.size(), nullptr);
         std::vector<const IColumn *> nested_columns(writers.size(), nullptr);
@@ -632,13 +632,15 @@ private:
             const auto & remote_column = remote_columns[i];
             const auto & source = header.getByPosition(i);
 
-            /// SQL Server computes the values of these columns itself and does not accept other ones.
-            if (remote_column.isComputed())
+            /// SQL Server makes the values of these columns itself and does not accept other ones.
+            /// The values of an identity column that are sent are inserted as they are.
+            if (remote_column.isComputed() || remote_column.isRowVersion() || (remote_column.isIdentity() && !keep_identity))
                 continue;
 
             ColumnWriter writer;
             writer.position = i;
-            writer.writer = std::make_unique<MSSQL::ValueWriter>(remote_column.type, source.name, getTimeZone(source.type));
+            writer.writer = std::make_unique<MSSQL::ValueWriter>(
+                source.type, remote_column.type, session.getDatabaseCollation(), source.name, getTimeZone(source.type));
             writer.type = writer.writer->getInputType();
 
             MSSQL::ColumnInfo bulk_column;
@@ -657,10 +659,7 @@ private:
 
         /// A bulk load skips the constraints and the triggers of the table and replaces a `NULL` with the default
         /// of the column unless it is told otherwise. Make it behave like an ordinary `INSERT`.
-        insert << ") WITH (CHECK_CONSTRAINTS, FIRE_TRIGGERS, KEEP_NULLS";
-        if (keep_identity)
-            insert << ", KEEP_IDENTITY";
-        insert << ")";
+        insert << ") WITH (CHECK_CONSTRAINTS, FIRE_TRIGGERS, KEEP_NULLS)";
 
         LOG_TRACE(log, "Query: {}", insert.str());
         session.startBulkLoad(insert.str(), bulk_columns);
@@ -968,7 +967,7 @@ The list of columns can be omitted: then ClickHouse asks SQL Server for the colu
 If the columns are listed:
 
 - The names of the columns have to be the names of the columns of the table in SQL Server. A subset of the columns can be listed, in any order.
-- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#cast) when it is read, and has to fit into the type of the column in SQL Server when it is written.
+- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#cast) when it is read, and by SQL Server when it is written (see [Inserting data](#inserting-data)).
 - If a column is not [Nullable](/reference/data-types/nullable), a `NULL` from SQL Server is replaced with the default value of the type of the column.
 
 **Engine Parameters**
@@ -1034,7 +1033,7 @@ Default value: `5`.
 
 ### `keep_identity` {#keep-identity}
 
-Insert the values of an identity column as they are. By default SQL Server generates the values of an identity column and ignores the values that are inserted.
+Insert the values of an identity column as they are. By default the values for an identity column are not sent, and SQL Server generates them.
 
 Default value: `false`.
 
@@ -1115,9 +1114,29 @@ ClickHouse puts the query into `SELECT ... FROM (<query>) AS __subquery`, so it 
 
 An `INSERT` uses the bulk load of SQL Server (`INSERT BULK`, the mechanism of `bcp`). All the rows of one `INSERT` query are one statement for SQL Server: either all of them are inserted, or none. The constraints are checked, the triggers are fired, and a `NULL` is inserted as `NULL`, like with an ordinary `INSERT`.
 
-The values are converted to the types of the columns in SQL Server. A value that does not fit — a number out of range, a string that is longer than the column, a string that is not valid UTF-8 — is an error.
+A value is sent as a value of the SQL Server type that corresponds to its ClickHouse type, and SQL Server converts it to the type of the column of its table with its own rules, like in an ordinary `INSERT`. A number or a time with more digits than the column has is rounded. A number out of range, a string that is longer than the column, and a string that is not a number for a numeric column are errors.
 
-SQL Server generates the values of an identity column, unless the `keep_identity` setting is enabled. The values of the computed columns are not sent.
+| ClickHouse                               | Sent as                                                                |
+|------------------------------------------|------------------------------------------------------------------------|
+| `UInt8`                                  | `tinyint`                                                              |
+| `Int8`, `Int16`                          | `smallint`                                                             |
+| `UInt16`, `Int32`                        | `int`                                                                  |
+| `UInt32`, `Int64`                        | `bigint`                                                               |
+| `UInt64`                                 | `decimal(20, 0)`                                                       |
+| `Bool`                                   | `bit`                                                                  |
+| `Float32`, `Float64`                     | `real`, `float`                                                        |
+| `Decimal(P, S)` with `P` up to 38        | `decimal(P, S)`                                                        |
+| `Date`, `Date32`                         | `date`                                                                 |
+| `DateTime`, `DateTime64(S)`              | `datetime2(S)`; `datetimeoffset(S)` for a `datetimeoffset` column      |
+| `Time`, `Time64(S)`                      | `time(S)`                                                              |
+| `UUID`                                   | `uniqueidentifier`                                                     |
+| `String`, `FixedString`                  | `nvarchar(max)`; `varbinary(max)` for a binary column                  |
+| `Enum`, `IPv4`, `IPv6`                   | `nvarchar(max)`, the text representation                               |
+| `Int128`, `UInt128`, `Int256`, `UInt256`, `Decimal(P, S)` with `P` over 38 | `nvarchar(max)`, the text representation: SQL Server has no numbers of more than 38 digits |
+
+A time is sent with at most seven fractional digits. Values of other types, such as arrays, tuples and maps, cannot be inserted. A string that goes into a column of characters has to be valid UTF-8. SQL Server replaces a character that the code page of a `char` or `varchar` column does not have with `?`.
+
+The values for an identity column are not sent, and SQL Server generates them, unless the `keep_identity` setting is enabled. The values for the computed columns and for a `rowversion` column are never sent.
 
 ### Connections {#connections}
 

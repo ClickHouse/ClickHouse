@@ -103,6 +103,9 @@ public:
 
     [[nodiscard]] const ColumnsInfo & getColumns() const { return columns; }
 
+    /// The default collation of the database of the connection.
+    [[nodiscard]] const Collation & getDatabaseCollation() const { return database_collation; }
+
     /// For a row in the format with a bitmap of `NULL` values: whether the value of the column is omitted.
     [[nodiscard]] bool isNullInRow(size_t column_index) const
     {
@@ -214,6 +217,7 @@ private:
     UInt64 transaction_descriptor = 0;
     bool login_acknowledged = false;
     std::optional<Routing> routing;
+    Collation database_collation;
 
     ColumnsInfo columns;
     PaddedPODArray<UInt8> null_bitmap;

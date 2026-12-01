@@ -24,7 +24,7 @@ namespace ErrorCodes
     DECLARE(UInt64, read_write_timeout, 300, "The timeout of waiting for data from SQL Server and of sending data to it, in seconds. It limits how long SQL Server may take to return the first row of a result.", 0) \
     DECLARE(String, encrypt, "mandatory", "What to encrypt in a connection to SQL Server. `mandatory` - everything; a server that does not agree to that is refused. `optional` - only the login, unless the server requires to encrypt everything.", 0) \
     DECLARE(Bool, trust_server_certificate, false, "Do not verify the TLS certificate of SQL Server. Without it, the certificate has to be issued for the host name by a certificate authority that ClickHouse trusts.", 0) \
-    DECLARE(Bool, keep_identity, false, "Insert the values of an identity column as they are. By default SQL Server generates the values of an identity column and ignores the values that are inserted.", 0) \
+    DECLARE(Bool, keep_identity, false, "Insert the values of an identity column as they are. By default the values for an identity column are not sent, and SQL Server generates them.", 0) \
 
 DECLARE_SETTINGS_TRAITS(MSSQLSettingsTraits, LIST_OF_MSSQL_SETTINGS, MSSQL_SETTINGS_SUPPORTED_TYPES)
 IMPLEMENT_SETTINGS_TRAITS(MSSQLSettingsTraits, LIST_OF_MSSQL_SETTINGS, MSSQLSettings, MSSQLSetting)
