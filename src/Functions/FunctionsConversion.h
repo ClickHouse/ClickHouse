@@ -1506,18 +1506,25 @@ struct ConvertThroughParsing
         {
             if (!in.eof() && (*in.position() == ' ' || *in.position() == 'T'))
             {
-                if (in.buffer().size() == strlen("YYYY-MM-DD hh:mm:ss"))
+                const char * begin = in.buffer().begin();
+                size_t size = in.buffer().size();
+                if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
+                {
+                    while (size > 0 && begin[size - 1] == 0)
+                        --size;
+                }
+
+                if (size == strlen("YYYY-MM-DD hh:mm:ss"))
                     return true;
 
-                if (in.buffer().size() >= strlen("YYYY-MM-DD hh:mm:ss.x")
-                    && in.buffer().begin()[19] == '.')
+                if (size >= strlen("YYYY-MM-DD hh:mm:ss.x") && begin[19] == '.')
                 {
-                    in.position() = in.buffer().begin() + 20;
+                    const char * pos = begin + 20;
+                    const char * end = begin + size;
+                    while (pos < end && isNumericASCII(*pos))
+                        ++pos;
 
-                    while (!in.eof() && isNumericASCII(*in.position()))
-                        ++in.position();
-
-                    if (in.eof())
+                    if (pos == end)
                         return true;
                 }
             }
