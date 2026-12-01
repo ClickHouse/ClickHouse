@@ -12,6 +12,9 @@ DROP TABLE IF EXISTS t_url_glob;
 DROP TABLE IF EXISTS t_url_failover;
 DROP TABLE IF EXISTS hashes;
 
+-- Disable force_primary_key_reverse_order: `MODIFY ORDER BY k` below with an ascending `k` would change the direction of the reversed key column, which is refused.
+SET force_primary_key_reverse_order = 0;
+
 CREATE TABLE hashes (k String, v Nullable(UInt128)) ENGINE = Memory;
 
 -- MergeTree: the hash must change on insert and on merge, and stay stable when nothing changes.

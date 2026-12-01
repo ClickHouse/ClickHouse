@@ -45,4 +45,4 @@ show_hash 'exposed target column'
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(secret) ON ${CLICKHOUSE_DATABASE}.target_05339 TO ${user}"
 show_hash 'every target column'
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE mv_05339; DROP USER ${user}, ${definer}"
+$CLICKHOUSE_CLIENT -q "DROP TABLE mv_05339 SYNC; DROP USER ${user}, ${definer}"
