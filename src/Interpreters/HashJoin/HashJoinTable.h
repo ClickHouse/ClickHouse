@@ -8,23 +8,16 @@
 #include <Interpreters/JoinUtils.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
-#include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Prefetching.h>
 #include <Common/ProfileEvents.h>
-#include <Common/assert_cast.h>
 #include <base/scope_guard.h>
 
 #include <absl/functional/function_ref.h>
 
-#include <algorithm>
 #include <any>
-#include <array>
-#include <bit>
 #include <functional>
-#include <limits>
 #include <optional>
 #include <span>
-#include <thread>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -32,8 +25,6 @@ namespace ProfileEvents
 extern const Event HashJoinPreallocatedElementsInHashTables;
 extern const Event JoinPackedStringKeysInline;
 extern const Event JoinPackedStringKeysHashed;
-extern const Event JoinProbePreAggregationRowsChecked;
-extern const Event JoinProbePreAggregationGroups;
 }
 
 namespace DB
@@ -42,7 +33,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-extern const int NOT_IMPLEMENTED;
 }
 
 /// Prefetching doesn't make sense for small hash tables, because they fit in caches entirely.
@@ -203,46 +193,6 @@ ALWAYS_INLINE auto makeJoinPrefetcher(bool use_prefetch, size_t total, PrefetchA
         use_prefetch, total, std::forward<PrefetchAction>(prefetch_action)};
 }
 
-/// Counts the map lookups of a sample of the probe rows of a multi-disjunct join. A row looks the maps up in order, and
-/// a join that stops at the first match may never reach the later maps. Prefetching a map that few rows look up costs
-/// more than it saves. So after every `period_samples` sampled rows the probe prefetches only the leading maps that at
-/// least a quarter of those rows looked up. One row in every `sample_stride` is sampled, at an offset that cycles through
-/// the stride, so data that repeats every few rows does not bias the sample.
-class MultiMapLookupSampler
-{
-public:
-    explicit MultiMapLookupSampler(size_t num_maps) : lookups(num_maps) {}
-
-    static size_t nextSampledRow(size_t row)
-    {
-        const size_t stride_idx = row / sample_stride + 1;
-        return stride_idx * sample_stride + stride_idx % sample_stride;
-    }
-
-    void countLookup(size_t map_idx) { ++lookups[map_idx]; }
-
-    /// Returns true when this sampled row ends a period.
-    bool sampleDone() { return ++samples % period_samples == 0; }
-
-    /// Returns the number of maps to prefetch, at most `max_maps`, and starts a new period.
-    NO_INLINE size_t takeLimit(size_t max_maps)
-    {
-        size_t limit = 1;
-        while (limit < max_maps && lookups[limit] >= min_lookups)
-            ++limit;
-        std::ranges::fill(lookups, 0);
-        return limit;
-    }
-
-private:
-    static constexpr size_t sample_stride = 16;
-    static constexpr size_t period_samples = 128;
-    static constexpr size_t min_lookups = period_samples / 4;
-
-    std::vector<UInt32> lookups;
-    size_t samples = 0;
-};
-
 /// For a direct-addressed map: the minimum key and the range size from the minimum to the maximum key.
 struct JoinKeyRange
 {
@@ -325,221 +275,10 @@ std::string_view keyBytes(const Key & key)
 
 void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_view key, size_t times);
 
-template <
-    typename KeyGetter,
-    typename Map,
-    bool fast_path,
-    bool stops_at_first_match,
-    bool prefetch_later_maps,
-    typename RowState,
-    bool lazy_row_filter,
-    typename OnMatch,
-    typename OnRowEnd>
-NO_INLINE size_t probeAllRows(
-    std::vector<KeyGetter> && key_getter_vector,
-    const std::vector<const Map *> & mapv,
-    std::span<const JoinOnKeyColumns> keys,
-    const ScatteredBlock::Selector::Range & selector,
-    bool enable_prefetch,
-    IColumn::Offset max_offset,
-    IColumn::Offset & offset,
-    OnMatch on_match,
-    OnRowEnd on_row_end)
-{
-    static_assert(
-        !lazy_row_filter || (!fast_path && !stops_at_first_match), "`lazy_row_filter` excludes `fast_path` and `stops_at_first_match`");
-
-    size_t rows = ScatteredBlock::Selector::size(selector);
-    const size_t num_clauses = keys.size();
-
-    /// Per-clause skip bytes, prepared once per call (see `JoinOnKeyColumns::buildRowSkipData`).
-    std::vector<const UInt8 *> skip_datas;
-    std::vector<IColumn::Filter> skip_buffers;
-    if constexpr (!fast_path && !lazy_row_filter)
-    {
-        skip_datas.resize(num_clauses);
-        skip_buffers.resize(num_clauses);
-        for (size_t d = 0; d < num_clauses; ++d)
-            skip_datas[d] = keys[d].buildRowSkipData(skip_buffers[d], selector.first, rows);
-    }
-
-    Arena pool;
-
-    /// Raw pointers: a hardened `operator[]` computes the vector size on every lookup, which takes registers this memory-bound loop needs.
-    chassert(mapv.size() == num_clauses && key_getter_vector.size() == num_clauses);
-    const Map * const * maps = mapv.data();
-    KeyGetter * key_getters = key_getter_vector.data();
-    /// A prepared key getter builds no key for a row that its skip bytes mark, so it always has skip bytes: also on the fast
-    /// path, and with `lazy_row_filter`, whose loop still checks each row itself.
-    constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
-    if constexpr (prepared)
-    {
-        skip_datas.resize(num_clauses);
-        for (size_t d = 0; d < num_clauses; ++d)
-        {
-            if constexpr (lazy_row_filter)
-                skip_datas[d] = keys[d].buildRowSkipData(key_getters[d].skip_buffer, selector.first, rows);
-            skip_datas[d] = key_getters[d].skipOrAllSelected(skip_datas[d]);
-        }
-    }
-    const UInt8 * const * skip_data = skip_datas.data();
-
-    /// Software prefetch for multi-map variant. A one-bucket map prefetches only the first map. With `prefetch_later_maps`, a
-    /// two-level map also prefetches the later maps that are not cache-resident and that `MultiMapLookupSampler` allows, because
-    /// a lookup there loads the bucket header before the cell. A sampled limit starts at one map: `PrefetchingHelper` sets the
-    /// look-ahead from the first rows, and a look-ahead measured while prefetching more maps is too short once the limit drops.
-    chassert(!mapv.empty());
-    constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
-
-    bool use_prefetch = false;
-    size_t max_prefetched_maps = 1;
-    if constexpr (can_prefetch)
-    {
-        use_prefetch = shouldUseJoinPrefetch(enable_prefetch, mapv[0]);
-        /// A later map of a two-level layout counts only when it does not fit in the cache.
-        if constexpr (prefetch_later_maps && Map::NUM_BUCKETS > 1)
-            while (use_prefetch && max_prefetched_maps < mapv.size()
-                   && mapv[max_prefetched_maps]->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin())
-                ++max_prefetched_maps;
-    }
-    const bool samples_lookups = stops_at_first_match && max_prefetched_maps > 1;
-    size_t num_prefetched_maps = samples_lookups ? 1 : max_prefetched_maps;
-    MultiMapLookupSampler sampler(samples_lookups ? num_clauses : 0);
-    size_t next_sampled_row = samples_lookups ? 0 : rows;
-
-    /// Before the prefetcher is created, see `PreparedJoinKeys::prepareRows`: the first map, and the other maps that are
-    /// prefetched from the start. The maps that a sampled limit adds later are prepared then. With `lazy_row_filter` the loop
-    /// looks up every row that it does not skip in every map, so the keys of every map are prepared.
-    if constexpr (prepared)
-    {
-        const size_t num_prepared_maps = lazy_row_filter ? num_clauses : num_prefetched_maps;
-        for (size_t map_idx = 0; map_idx < num_prepared_maps; ++map_idx)
-            key_getters[map_idx].prepareRows(selector, skip_data[map_idx]);
-    }
-
-    auto prefetcher = makeJoinPrefetcher(use_prefetch, rows,
-        [&](size_t k) __attribute__((always_inline))
-        {
-            if constexpr (can_prefetch)
-            {
-                const size_t row = selectorIndexAt(selector, k);
-                constexpr bool check_skip = prepared && !fast_path;
-                if (!check_skip || !skip_data[0][row])
-                    maps[0]->prefetch(key_getters[0].getKeyHolder(row, pool));
-                if constexpr (Map::NUM_BUCKETS > 1)
-                    for (size_t map_idx = 1; map_idx < num_prefetched_maps; ++map_idx)
-                        if (!check_skip || !skip_data[map_idx][row])
-                            maps[map_idx]->prefetch(key_getters[map_idx].getKeyHolder(row, pool));
-            }
-        });
-
-    IColumn::Offset current_offset = offset;
-    size_t i = 0;
-    for (; i < rows && current_offset < max_offset; ++i)
-    {
-        if constexpr (can_prefetch)
-            prefetcher.prefetchAt(i);
-
-        const size_t ind = selectorIndexAt(selector, i);
-
-        bool right_row_found = false;
-        RowState row_state;
-        size_t onexpr_idx = 0;
-        for (; onexpr_idx < num_clauses; ++onexpr_idx)
-        {
-            bool skip_row = false;
-            if constexpr (lazy_row_filter)
-                skip_row = (keys[onexpr_idx].null_map && (*keys[onexpr_idx].null_map)[ind]) || keys[onexpr_idx].isRowFiltered(ind);
-            else if constexpr (!fast_path)
-                skip_row = (prepared || skip_data[onexpr_idx]) && skip_data[onexpr_idx][ind];
-
-            if (!skip_row)
-            {
-                auto find_result = key_getters[onexpr_idx].findKey(*maps[onexpr_idx], ind, pool);
-
-                if (find_result.isFound())
-                {
-                    right_row_found = true;
-                    on_match(i, ind, find_result, onexpr_idx + 1 == num_clauses, row_state, current_offset);
-
-                    if constexpr (stops_at_first_match)
-                        break;
-                }
-            }
-        }
-
-        if constexpr (stops_at_first_match && Map::NUM_BUCKETS > 1)
-        {
-            if (i == next_sampled_row) [[unlikely]]
-            {
-                /// The row looked up every map up to the one it stopped at, except where its key is skipped.
-                const size_t reached_maps = std::min(onexpr_idx + 1, num_clauses);
-                for (size_t map_idx = 0; map_idx < reached_maps; ++map_idx)
-                {
-                    if constexpr (!fast_path)
-                        if (skip_data[map_idx] && skip_data[map_idx][ind])
-                            continue;
-                    sampler.countLookup(map_idx);
-                }
-                if (sampler.sampleDone())
-                {
-                    const size_t limit = sampler.takeLimit(max_prefetched_maps);
-                    /// The prefetch reads the keys of the maps that it prefetches, so the keys of an added map are prepared
-                    /// from the next row on. A dropped map builds each key where it is read again, because few rows read it.
-                    if constexpr (prepared)
-                    {
-                        for (size_t map_idx = num_prefetched_maps; map_idx < limit; ++map_idx)
-                            key_getters[map_idx].prepareRange({ind + 1, selector.second}, skip_data[map_idx]);
-                        for (size_t map_idx = limit; map_idx < num_prefetched_maps; ++map_idx)
-                            key_getters[map_idx].prepareRange({}, nullptr);
-                    }
-                    num_prefetched_maps = limit;
-                }
-                next_sampled_row = MultiMapLookupSampler::nextSampledRow(i);
-            }
-        }
-
-        on_row_end(i, right_row_found, current_offset);
-    }
-
-    offset = current_offset;
-    return i;
 }
 
-/// The number of rows of each key of a block, for a probe stream of `INTERSECT ALL` and `EXCEPT ALL`.
-template <typename Key>
-struct SetOperationPreAggregationTable final : public SetOperationProbeState::PreAggregationTable
-{
-    /// When the table is full, it is emptied.
-    static constexpr size_t max_keys = 4096;
-    /// Pre-aggregation pays off only when the rows have at most this many distinct keys per row.
-    static constexpr double max_keys_per_row = 2.0 / 3.0;
-    /// When it does not pay off, it is skipped for this many rows per row it checked.
-    static constexpr UInt64 rows_to_skip_per_checked_row = 32;
-
-    using Map = ClearableHashMap<Key, UInt32, DefaultHash<Key>, ClearableHashMapCell<Key, UInt32, DefaultHash<Key>>,
-        HashTableGrowerWithPrecalculation<std::bit_width(2 * max_keys - 1)>>;
-
-    Map map;
-    UInt64 clears = 0;
-
-    void reset()
-    {
-        /// Emptying bumps a 32-bit version, so the table is made anew before the version wraps.
-        if (++clears == std::numeric_limits<UInt32>::max() - 1)
-        {
-            map = Map();
-            clears = 0;
-        }
-        else
-            map.clear();
-    }
-};
-
-}
-
-/// The hash table of one `ON` disjunct of a `HashJoin`. All the tables of a join have one key type. `probe` and `probeAll` take
-/// that type as a template argument, so `HashJoin` switches on it once per block. The other methods switch on the stored type.
+/// The hash table of one `ON` disjunct of a `HashJoin`. All the tables of a join have one key type. `mapOf` takes that type
+/// as a template argument, so the probe switches on it once per block. The other methods switch on the stored type.
 class HashJoinTable
 {
 public:
@@ -564,6 +303,9 @@ public:
 
     /// The key range of a direct-addressed map. Only `tryConvertToFixedHashMap` sets it.
     const JoinKeyRange & keyRange() const { return key_range; }
+
+    /// The sizes of the key columns, the `ASOF` column last.
+    const Sizes & keySizes() const { return key_sizes; }
 
     /// The number of keys inserted so far. Other threads may be inserting.
     size_t keys() const { return num_keys.load(std::memory_order_relaxed); }
@@ -686,328 +428,12 @@ public:
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
 
-    /// Looks up the key of every row of `selector`. For each row, calls `on_row(i, ind, find_result, offset)` with the position `i`,
-    /// the row `ind`, and the output offset. The loop keeps the offset so that it stays in a register. A row with a `NULL` key
-    /// or one the `ON`-section mask filters out gets a result that is not found; `fast_path` assumes there is none. `TYPE` is `type()`.
-    template <Type TYPE, typename Maps, bool fast_path, typename OnRow>
-    ALWAYS_INLINE void probe(
-        const JoinOnKeyColumns & keys,
-        const ScatteredBlock::Selector::Range & selector,
-        bool enable_prefetch,
-        IColumn::Offset & offset,
-        OnRow && on_row) const
+    /// The map of the key type `TYPE`, which must be `type()`.
+    template <Type TYPE, typename Maps>
+    const JoinMapOf<TYPE, Maps> & mapOf() const
     {
-        using Map = const JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
-        using FindResult = typename KeyGetter::FindResult;
-        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
-
         chassert(key_type == TYPE);
-        const Map & map = typedMap<TYPE, Maps>(*this);
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, key_sizes, key_range);
-
-        size_t rows = ScatteredBlock::Selector::size(selector);
-
-        /// The skip pointer is a local so that it can stay in a register across the calls in
-        /// the loop body (see `JoinOnKeyColumns::buildRowSkipData`).
-        const UInt8 * skip_data = nullptr;
-        IColumn::Filter skip_buffer;
-        if constexpr (!fast_path)
-            skip_data = keys.buildRowSkipData(skip_buffer, selector.first, rows);
-
-        Arena pool;
-
-        /// Software prefetch during the probe phase.
-        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
-
-        bool use_prefetch = false;
-        if constexpr (can_prefetch)
-            use_prefetch = shouldUseJoinPrefetch(enable_prefetch, &map);
-
-        constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
-        /// Before the prefetcher is created, see `PreparedJoinKeys::prepareRows`.
-        if constexpr (prepared)
-        {
-            skip_data = key_getter.skipOrAllSelected(skip_data);
-            key_getter.prepareRows(selector, skip_data);
-        }
-
-        auto prefetcher = makeJoinPrefetcher(use_prefetch, rows,
-            [&](size_t k) __attribute__((always_inline))
-            {
-                if constexpr (can_prefetch)
-                {
-                    const size_t row = selectorIndexAt(selector, k);
-                    if (prepared && !fast_path && skip_data[row])
-                        return;
-                    map.prefetch(key_getter.getKeyHolder(row, pool));
-                }
-            });
-
-        for (size_t i = 0; i < rows; ++i)
-        {
-            if constexpr (can_prefetch)
-                prefetcher.prefetchAt(i);
-
-            const size_t ind = selectorIndexAt(selector, i);
-
-            bool skip_row = false;
-            if constexpr (!fast_path)
-                skip_row = (prepared || skip_data) && skip_data[ind];
-
-            on_row(i, ind, skip_row ? FindResult() : key_getter.findKey(map, ind, pool), offset);
-        }
-    }
-
-    /// The probe of `INTERSECT ALL` and `EXCEPT ALL`. Each row of `selector` takes one of the right rows of its key that are not
-    /// used up yet, if one is left. The rows are looked up in groups of rows with one key. For each group, in the order of their
-    /// first rows, calls `on_group(row, rows, matches)` with the first row of the group, its number of rows, and how many of them
-    /// took a right row. `bucket_locks` serialize the updates of the probe streams that run it at the same time. `TYPE` is `type()`.
-    template <Type TYPE, typename Maps, typename OnGroup>
-    void probeSetOperation(
-        const JoinOnKeyColumns & keys,
-        const ScatteredBlock::Selector::Range & selector,
-        SetOperationProbeState * probe_state,
-        RowsSkipBudget & pre_aggregation_skip_budget,
-        HashJoin::RightTableData::SetOperationBucketLock * bucket_locks,
-        OnGroup && on_group) const
-    {
-        using Map = JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        using Key = typename Map::key_type;
-        using Table = detail::SetOperationPreAggregationTable<Key>;
-
-        chassert(key_type == TYPE);
-        const Map & map = typedMap<TYPE, Maps>(*this);
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, /*is_asof_join=*/ false>(keys.key_columns, key_sizes, key_range);
-
-        const size_t block_row_begin = selector.first;
-        const size_t num_rows = ScatteredBlock::Selector::size(selector);
-
-        if (num_rows >= std::numeric_limits<UInt32>::max()) [[unlikely]]
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in left table block for HashJoin: {}", num_rows);
-
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-            key_getter.prepareRows(selector, key_getter.skipOrAllSelected(nullptr));
-
-        Arena pool;
-
-        /// The rows of the block with one key, which take their copies from the map with a single lookup.
-        struct KeyGroup
-        {
-            Key key;
-            /// How many of the rows took a right row, set by the lookup. Next to `key`, it takes the padding of a key of up to 4 bytes.
-            UInt32 matches;
-            size_t hash;
-            /// How many rows of the block have the key.
-            UInt32 num_rows;
-            /// One row of the group stands for all of them in the result.
-            UInt32 representative_row;
-        };
-
-        PODArray<KeyGroup> groups(num_rows);
-        size_t num_groups = 0;
-
-        static constexpr size_t num_buckets = NUM_HASH_TABLE_BUCKETS;
-        /// The groups of a bucket, as the range [begin, end) of `groups_by_bucket`.
-        struct BucketGroups
-        {
-            UInt32 begin = 0;
-            UInt32 end = 0;
-        };
-        /// Until the groups are sorted, `end` counts the groups of the bucket.
-        std::array<BucketGroups, num_buckets> buckets{};
-
-        auto bucket_of = [](const Key & key, size_t hash) ALWAYS_INLINE -> size_t
-        {
-            /// A one-level map has no buckets, so its keys are split by their hash.
-            if constexpr (Map::NUM_BUCKETS > 1)
-                return getBucketOfKey<Map>(key, hash);
-            else
-                return (hash >> 24) & (num_buckets - 1);
-        };
-
-        auto add_group = [&](const Key & key, size_t hash, UInt32 group_num_rows, UInt32 representative_row) ALWAYS_INLINE
-        {
-            groups[num_groups]
-                = KeyGroup{.key = key, .matches = 0, .hash = hash, .num_rows = group_num_rows, .representative_row = representative_row};
-            ++buckets[bucket_of(key, hash)].end;
-            ++num_groups;
-        };
-
-        /// The rows [0, pre_aggregated_end) are grouped by key, the remaining rows are groups of size one.
-        size_t pre_aggregated_end = 0;
-        const bool sample = probe_state && !pre_aggregation_skip_budget.consume(num_rows);
-        if (sample)
-        {
-            auto & table_ptr = probe_state->pre_aggregation_table;
-            if (!table_ptr)
-                table_ptr = std::make_unique<Table>();
-            auto & table = assert_cast<Table &>(*table_ptr);
-            table.reset();
-
-            /// Gives the groups of the keys in the table their number of rows, and empties the table.
-            size_t first_group_in_table = num_groups;
-            auto evict_table_groups = [&]() ALWAYS_INLINE
-            {
-                for (size_t g = first_group_in_table; g < num_groups; ++g)
-                    groups[g].num_rows = table.map.find(groups[g].key, groups[g].hash)->getMapped();
-                first_group_in_table = num_groups;
-                table.reset();
-            };
-
-            auto pre_aggregate_rows = [&](size_t begin, size_t end) ALWAYS_INLINE
-            {
-                for (size_t i = begin; i < end;)
-                {
-                    /// A run of rows that still fits in the table.
-                    const size_t run_end = i + std::min(end - i, Table::max_keys - (num_groups - first_group_in_table));
-                    for (; i < run_end; ++i)
-                    {
-                        auto key_holder = key_getter.getKeyHolder(block_row_begin + i, pool);
-                        const auto & key = keyHolderGetKey(key_holder);
-                        const size_t hash = map.hash(key);
-
-                        typename Table::Map::LookupResult cell = nullptr;
-                        bool inserted = false;
-                        table.map.emplace(key, cell, inserted, hash);
-                        if (inserted)
-                        {
-                            cell->getMapped() = 1;
-                            add_group(key, hash, 0, static_cast<UInt32>(i));
-                        }
-                        else
-                            ++cell->getMapped();
-                    }
-                    if (num_groups - first_group_in_table == Table::max_keys)
-                        evict_table_groups();
-                }
-            };
-
-            auto pays_off = [](size_t num_distinct_keys, size_t num_checked_rows)
-            {
-                return static_cast<double>(num_distinct_keys) <= Table::max_keys_per_row * static_cast<double>(num_checked_rows);
-            };
-
-            const size_t sample_end = std::min(num_rows, Table::max_keys);
-            pre_aggregate_rows(0, sample_end);
-            const bool pays_off_on_sample = pays_off(num_groups, sample_end);
-
-            pre_aggregated_end = pays_off_on_sample ? num_rows : sample_end;
-            if (pays_off_on_sample)
-                pre_aggregate_rows(sample_end, num_rows);
-            evict_table_groups();
-
-            if (!pays_off(num_groups, pre_aggregated_end))
-                pre_aggregation_skip_budget.replenish(pre_aggregated_end, Table::rows_to_skip_per_checked_row);
-
-            ProfileEvents::increment(ProfileEvents::JoinProbePreAggregationRowsChecked, pre_aggregated_end);
-            ProfileEvents::increment(ProfileEvents::JoinProbePreAggregationGroups, num_groups);
-        }
-
-        for (size_t i = pre_aggregated_end; i < num_rows; ++i)
-        {
-            auto key_holder = key_getter.getKeyHolder(block_row_begin + i, pool);
-            const auto & key = keyHolderGetKey(key_holder);
-            add_group(key, map.hash(key), 1, static_cast<UInt32>(i));
-        }
-
-        size_t num_buckets_to_probe = 0;
-        UInt32 position = 0;
-        for (auto & bucket : buckets)
-        {
-            num_buckets_to_probe += bucket.end != 0;
-            bucket.begin = position;
-            position += bucket.end;
-            bucket.end = bucket.begin;
-        }
-
-        /// Each group goes to the end of its bucket, which moves `end` from `begin` to the end of the range.
-        PODArray<UInt32> groups_by_bucket(num_groups);
-        for (size_t g = 0; g < num_groups; ++g)
-            groups_by_bucket[buckets[bucket_of(groups[g].key, groups[g].hash)].end++] = static_cast<UInt32>(g);
-
-        while (num_buckets_to_probe > 0)
-        {
-            bool probed_any = false;
-            for (size_t bucket = 0; bucket < num_buckets; ++bucket)
-            {
-                if (buckets[bucket].begin == buckets[bucket].end)
-                    continue;
-
-                std::unique_lock lock(bucket_locks[bucket].mutex, std::try_to_lock);
-                if (!lock.owns_lock())
-                    continue;
-
-                for (size_t k = buckets[bucket].begin; k < buckets[bucket].end; ++k)
-                {
-                    const UInt32 g = groups_by_bucket[k];
-                    auto & group = groups[g];
-                    UInt32 matches = 0;
-                    if (const auto * cell = map.find(group.key, group.hash))
-                    {
-                        auto & remaining = cell->getMapped().remaining;
-                        matches = static_cast<UInt32>(std::min<Int64>(remaining, group.num_rows));
-                        remaining -= matches;
-                    }
-                    group.matches = matches;
-                }
-
-                /// Probed, so its range is emptied.
-                buckets[bucket].begin = buckets[bucket].end;
-                --num_buckets_to_probe;
-                probed_any = true;
-            }
-
-            if (!probed_any)
-                std::this_thread::yield();
-        }
-
-        for (size_t g = 0; g < num_groups; ++g)
-            on_group(groups[g].representative_row, groups[g].num_rows, groups[g].matches);
-    }
-
-    /// Looks up the key of every row of `selector` in `tables`, in order. For each table that has the key, calls
-    /// `on_match(i, ind, find_result, is_last_disjunct, row_state, offset)`, where `row_state` is a `RowState` made for the row.
-    /// Then calls `on_row_end(i, found, offset)`. Skips the `NULL` and masked keys as `probe` does. With `stops_at_first_match`, a
-    /// row stops at its first match. The loop stops before a row once `offset` reaches `max_offset`, and returns the rows processed.
-    /// It prefetches the first table. With `prefetch_later_maps` it also prefetches the two-level tables after the first, up to
-    /// the first one that fits in the cache. With `stops_at_first_match` it prefetches only as many as `MultiMapLookupSampler` allows.
-    /// `lazy_row_filter` checks the `NULL` key and the mask of each row when the loop visits it, instead of building skip bytes
-    /// for all of `selector`. That is cheaper when a call visits few rows, as a join with a residual condition does, and costs
-    /// two checks per row otherwise. A key getter that builds its keys ahead (the `hashed` and packed `String` keys) still gets
-    /// the skip bytes of all of `selector`. `lazy_row_filter` excludes `fast_path`, which has nothing to check, and
-    /// `stops_at_first_match`, whose sampler reads the prepared bytes. `TYPE` is the `type()` of every table.
-    template <
-        Type TYPE,
-        typename Maps,
-        bool fast_path,
-        bool stops_at_first_match,
-        bool prefetch_later_maps,
-        typename RowState,
-        bool lazy_row_filter = false,
-        typename OnMatch,
-        typename OnRowEnd>
-    static ALWAYS_INLINE size_t probeAll(
-        std::span<const std::unique_ptr<HashJoinTable>> tables,
-        std::span<const JoinOnKeyColumns> keys,
-        const ScatteredBlock::Selector::Range & selector,
-        bool enable_prefetch,
-        IColumn::Offset max_offset,
-        IColumn::Offset & offset,
-        OnMatch on_match,
-        OnRowEnd on_row_end)
-    {
-        using Map = const JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
-
-        chassert(std::ranges::all_of(tables, [](const auto & table) { return table->key_type == TYPE; }));
-        std::vector<const Map *> mapv;
-        std::vector<KeyGetter> key_getter_vector;
-        prepareProbeAll<TYPE, Maps>(tables, keys, mapv, key_getter_vector);
-        return detail::probeAllRows<KeyGetter, Map, fast_path, stops_at_first_match, prefetch_later_maps, RowState, lazy_row_filter>(
-            std::move(key_getter_vector), mapv, keys, selector, enable_prefetch, max_offset, offset, std::move(on_match),
-            std::move(on_row_end));
+        return typedMap<TYPE, Maps>(*this);
     }
 
 private:
@@ -1078,8 +504,7 @@ private:
         /// The skip bytes of the block, for the inserts of all slots.
         const UInt8 * skip = nullptr;
         if constexpr (PreparedKeyGetter<KeyGetter>)
-            skip = key_getter.skipOrAllSelected(
-                buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer, 0, key_getter.num_rows));
+            skip = key_getter.skipOrAllSelected(buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer));
 
         /// No other call allocates in `arena` meanwhile. The guard also counts what was allocated before a throw, as the slots do below.
         const size_t arena_bytes_before = arena.allocatedBytes();
@@ -1425,26 +850,6 @@ private:
                 detail::insertKey(columns, layout, detail::keyBytes(key), rows);
                 return rows;
             });
-    }
-
-    /// The map pointers and the key getters of `probeAll`. Out of line, so that the callers of one key type share one copy.
-    template <Type TYPE, typename Maps>
-    static NO_INLINE void prepareProbeAll(
-        std::span<const std::unique_ptr<HashJoinTable>> tables,
-        std::span<const JoinOnKeyColumns> keys,
-        std::vector<const JoinMapOf<TYPE, Maps> *> & mapv,
-        std::vector<typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type> & key_getter_vector)
-    {
-        using KeyGetter = typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type;
-        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
-
-        mapv.resize(keys.size());
-        for (size_t d = 0; d < keys.size(); ++d)
-        {
-            mapv[d] = &typedMap<TYPE, Maps>(*tables[d]);
-            key_getter_vector.push_back(
-                createJoinKeyGetter<KeyGetter, is_asof_join>(keys[d].key_columns, tables[d]->key_sizes, tables[d]->key_range));
-        }
     }
 
     template <bool is_signed, typename Key, typename Maps>

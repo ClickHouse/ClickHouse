@@ -896,8 +896,6 @@ private:
 
     class ContinuationResult;
 
-    JoinResultPtr runJoinDispatch(ScatteredBlock block, SetOperationProbeState * probe_state);
-
     bool preferUseMapsAll() const;
 
     bool canUseSetMaps() const;
