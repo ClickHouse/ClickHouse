@@ -812,7 +812,7 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
         }
 
         if (!state.complete[0] && !state.complete[1])
-            return Status(0);
+            return Status(state.numRows(0) <= state.numRows(1) ? 0 : 1);
 
         if (state.empty())
         {
@@ -1411,14 +1411,15 @@ Chunk MergeJoinAlgorithm::createBlockWithDefaults(size_t source_num)
 
 IMergingAlgorithm::Status MergeJoinAlgorithm::merge()
 {
+    /// Before the refill below: an open `ALL` key group decides itself which side to read next.
+    if (auto result = handleAllJoinState())
+        return std::move(*result);
+
     if (!cursors[0].isValid() && !cursors[0].fullyCompleted())
         return Status(0);
 
     if (!cursors[1].isValid() && !cursors[1].fullyCompleted())
         return Status(1);
-
-    if (auto result = handleAllJoinState())
-        return std::move(*result);
 
     if (auto result = handleAsofJoinState())
         return std::move(*result);

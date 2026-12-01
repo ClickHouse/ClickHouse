@@ -17,20 +17,26 @@ SET use_columns_cache = 0;
 SET join_use_nulls = 0;
 -- `length(payload)` must read the column itself, not only its `size` subcolumn.
 SET optimize_functions_to_subcolumns = 0;
+-- With `LIMIT`, `payload` must be read before the join, not only for the returned rows.
+SET query_plan_optimize_lazy_materialization = 0;
 
 DROP TABLE IF EXISTS fsm_hot;
 DROP TABLE IF EXISTS fsm_keys;
-CREATE TABLE fsm_hot (k UInt64, payload String) ENGINE = MergeTree ORDER BY k
+CREATE TABLE fsm_hot (k UInt64, i UInt64, payload String) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
 CREATE TABLE fsm_keys (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
-INSERT INTO fsm_hot SELECT if(number < 1000000, 1, number), repeat('x', 128) FROM numbers(1000100);
+INSERT INTO fsm_hot SELECT if(number < 1000000, 1, number), number, repeat('x', 128) FROM numbers(1000100);
 INSERT INTO fsm_keys SELECT number, number FROM numbers(1000);
 
 -- The large side is the left input, then the right one.
 SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL INNER JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
 SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL LEFT JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
 SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_keys AS k ALL RIGHT JOIN fsm_hot AS h ON k.k = h.k SETTINGS max_memory_usage = 50000000;
+
+-- The other side has few rows of the key, but one per block: it is read to its end before the large side.
+SELECT length(h.payload), s.i % 8192 FROM fsm_hot AS h ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON h.k = s.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
+SELECT length(h.payload), s.i % 8192 FROM (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ALL INNER JOIN fsm_hot AS h ON s.k = h.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
 
 DROP TABLE fsm_hot;
 DROP TABLE fsm_keys;

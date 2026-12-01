@@ -88,8 +88,8 @@ public:
     MatchedRanges matched;
 };
 
-/// Rows of one key on both sides. Once a side has all its rows of the key, the collected rows
-/// of the other side are joined with them and dropped.
+/// Rows of one key on both sides. The side with fewer collected rows is read until a side has all its
+/// rows of the key; then the collected rows of the other side are joined with them and dropped.
 class AllJoinState : boost::noncopyable
 {
 public:
@@ -121,6 +121,7 @@ public:
 
     void addRange(size_t source_num, Chunk chunk, size_t begin, size_t length)
     {
+        num_rows[source_num] += length;
         if (source_num == 0)
             left.emplace_back(std::move(chunk), begin, length);
         else
@@ -148,11 +149,14 @@ public:
     void dropIncompleteSide()
     {
         chassert(complete[0] != complete[1]);
-        (complete[0] ? right : left).clear();
+        size_t side = complete[0] ? 1 : 0;
+        (side == 0 ? left : right).clear();
+        num_rows[side] = 0;
         lidx = 0;
         ridx = 0;
     }
 
+    [[nodiscard]] size_t numRows(size_t source_num) const { return num_rows[source_num]; }
     [[nodiscard]] size_t blocksStored() const { return left.size() + right.size(); }
     [[nodiscard]] const Range & getLeft() const { return left[lidx]; }
     [[nodiscard]] const Range & getRight() const { return right[ridx]; }
@@ -189,6 +193,7 @@ private:
     }
     VectorWithMemoryTracking<Range> left;
     VectorWithMemoryTracking<Range> right;
+    size_t num_rows[2] = {0, 0};
 
     size_t lidx = 0;
     size_t ridx = 0;
