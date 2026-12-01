@@ -635,7 +635,7 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
 
 /// What a source step reads and filters on while reading. The filters run over storage columns, so
 /// their inputs are hashed by name.
-void hashSource(const SourceStepWithFilter & source, SipHash & hash)
+void hashStep(const SourceStepWithFilter & source, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
         hashStorageID(snapshot->storage.getStorageID(), source.getContext(), hash);
@@ -657,8 +657,10 @@ void hashSource(const SourceStepWithFilter & source, SipHash & hash)
         hash.update(0);
 }
 
-void hashReadFromMergeTree(const ReadFromMergeTree & read, SipHash & hash)
+void hashStep(const ReadFromMergeTree & read, SipHash & hash)
 {
+    hashStep(static_cast<const SourceStepWithFilter &>(read), hash);
+
     hashColumns(read.getAllColumnNames(), nullptr, hash);
     hash.update(read.isQueryWithSampling());
 
@@ -755,215 +757,296 @@ void hashOutputTypes(const IQueryPlanStep & step, SipHash & hash)
     }
 }
 
-/// The choices made for one step, apart from its children.
-void hashStep(const IQueryPlanStep & step, SipHash & hash)
+/// The header of the first input of a step, by whose columns the step's own columns are identified.
+const Block * firstInputHeader(const IQueryPlanStep & step)
+{
+    const auto & input_headers = step.getInputHeaders();
+    return input_headers.empty() ? nullptr : input_headers.front().get();
+}
+
+/// What was chosen for a step of each type, apart from its name and its children, which
+/// `hashAnyStep` and `hashNode` hash.
+
+void hashStep(const ExpressionStep & expression, SipHash & hash)
+{
+    hashActionsDAG(expression.getExpression(), firstInputHeader(expression), hash);
+}
+
+void hashStep(const FilterStep & filter, SipHash & hash)
+{
+    hashFilter(filter.getExpression(), filter.getFilterColumnName(), filter.removesFilterColumn(), firstInputHeader(filter), hash);
+}
+
+void hashStep(const TotalsHavingStep & totals_having, SipHash & hash)
+{
+    if (const auto * dag = totals_having.getActions())
+        hashFilter(*dag, totals_having.getFilterColumnName(), false, firstInputHeader(totals_having), hash);
+    else
+        hash.update(0);
+}
+
+void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
+{
+    const Block * header = firstInputHeader(array_join);
+    hashColumns(array_join.getColumns(), header, hash);
+    hash.update(array_join.isLeft());
+    hash.update(array_join.isUnaligned());
+    if (const auto & element_filter = array_join.getElementFilter())
+        hashFilter(*element_filter, array_join.getElementFilterColumnName(), false, header, hash);
+    else
+        hash.update(0);
+}
+
+void hashStep(const AggregatingStep & aggregating, SipHash & hash)
+{
+    const Block * header = firstInputHeader(aggregating);
+    hashAggregatorParams(aggregating.getParams(), header, hash);
+    hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
+    hash.update(aggregating.isFinal());
+    hash.update(aggregating.isGroupByUseNulls());
+    hash.update(aggregating.inOrder());
+    hash.update(aggregating.explicitSortingRequired());
+    /// `isMergingSkipped` is left out: it follows from the parts the index analysis selected, so
+    /// a filter whose constant selects no part turns it on, as the selected parts themselves are
+    /// left out (see `hashStep` of `ReadFromMergeTree`).
+}
+
+void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
+{
+    const Block * header = firstInputHeader(merging_aggregated);
+    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
+}
+
+void hashStep(const SortingStep & sorting, SipHash & hash)
+{
+    const Block * header = firstInputHeader(sorting);
+
+    /// The limit pushed into the sort is a literal, but whether there is one is a choice.
+    hash.update(sorting.getType());
+    hashSortDescription(sorting.getSortDescription(), header, hash);
+    hashSortDescription(sorting.getPartitionByDescription(), header, hash);
+    hash.update(sorting.isPartialTopN());
+
+    /// The `LIMIT BY` applied to each sorted stream; the number of rows per group is a literal.
+    hash.update(sorting.hasLimitByHint());
+    if (sorting.hasLimitByHint())
+    {
+        hashColumns(sorting.getLimitByColumns(), header, hash);
+        hash.update(sorting.isLimitByAlwaysReadTillEnd());
+    }
+}
+
+void hashStep(const FillingStep & filling, SipHash & hash)
+{
+    const Block * header = firstInputHeader(filling);
+
+    /// Which columns are filled; the bounds and the steps of `WITH FILL` are literals.
+    hashSortDescription(filling.getSortDescription(), header, hash);
+    if (const auto & interpolate = filling.getInterpolateDescription())
+    {
+        hash.update(1);
+        hashInterpolate(*interpolate, header, hash);
+    }
+    else
+        hash.update(0);
+}
+
+void hashStep(const LimitStep & limit, SipHash & hash)
+{
+    /// The limit and the offset are literals.
+    hash.update(limit.withTies());
+    hash.update(limit.alwaysReadTillEnd());
+}
+
+void hashStep(const LimitByStep & limit_by, SipHash & hash)
+{
+    hashColumns(limit_by.getColumns(), firstInputHeader(limit_by), hash);
+}
+
+void hashStep(const DistinctStep & distinct, SipHash & hash)
+{
+    const Block * header = firstInputHeader(distinct);
+    hashColumns(distinct.getColumnNames(), header, hash);
+    hash.update(distinct.isPreliminary());
+    hash.update(distinct.isParallelDistinct());
+    hash.update(distinct.isStreamMergingSkipped());
+    hash.update(distinct.isDeduplicationSkipped());
+    hash.update(distinct.preservesInputOrder());
+    hashSortDescription(distinct.getSortDescription(), header, hash);
+}
+
+void hashStep(const WindowStep & window, SipHash & hash)
+{
+    const Block * header = firstInputHeader(window);
+    const auto & description = window.getWindowDescription();
+    hashSortDescription(description.partition_by, header, hash);
+    hashSortDescription(description.order_by, header, hash);
+    /// The boundaries' offsets are literals; their kinds are not.
+    hash.update(description.frame.type);
+    hash.update(description.frame.begin_type);
+    hash.update(description.frame.begin_preceding);
+    hash.update(description.frame.end_type);
+    hash.update(description.frame.end_preceding);
+
+    hash.update(window.getWindowFunctions().size());
+    for (const auto & function : window.getWindowFunctions())
+    {
+        hashString(function.getFunctionName(), hash);
+        hashColumns(function.argument_names, header, hash);
+    }
+}
+
+void hashStep(const IntersectOrExceptStep & intersect_or_except, SipHash & hash)
+{
+    hash.update(intersect_or_except.getOperator());
+}
+
+void hashStep(const JoinStep & join, SipHash & hash)
+{
+    const auto & input_headers = join.getInputHeaders();
+    const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
+    hashJoin(*join.getJoin(), firstInputHeader(join), right_header, hash);
+    hash.update(join.swap_streams);
+}
+
+void hashStep(const InequalityJoinStep & inequality_join, SipHash & hash)
+{
+    hash.update(inequality_join.getQueryKind());
+    hash.update(inequality_join.getQueryStrictness());
+    hash.update(inequality_join.areInputsSortedByFirstKey());
+    for (const auto & condition : inequality_join.getConditions())
+    {
+        hash.update(condition.op);
+        hash.update(condition.left_key_position);
+        hash.update(condition.right_key_position);
+    }
+    if (const auto & residual = inequality_join.getResidual())
+    {
+        hash.update(1);
+        hashExpressionOverBothSides(*residual->actions, residual->inputs, hash);
+    }
+    else
+        hash.update(0);
+}
+
+void hashStep(const BlockNestedLoopJoinStep & nested_loop_join, SipHash & hash)
+{
+    hash.update(nested_loop_join.getKind());
+    hash.update(nested_loop_join.getStrictness());
+    const auto & predicate = nested_loop_join.getPredicate();
+    hashExpressionOverBothSides(*predicate.actions, predicate.inputs, hash);
+}
+
+void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
+{
+    /// The right side is a table that is already filled, such as a `Join` engine table, and
+    /// its keys are names of its columns.
+    hashJoin(*filled_join.getJoin(), firstInputHeader(filled_join), nullptr, hash);
+}
+
+void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
+{
+    /// The columns it produces are columns of the table, which no literal names.
+    hashStorageID(read_from_storage.getStorage()->getStorageID(), read_from_storage.getContext(), hash);
+    hashOutputNames(read_from_storage, hash);
+}
+
+void hashStep(const ReadFromStorageLogStep & read_from_log, SipHash & hash)
+{
+    hashStorageID(read_from_log.getStorageSnapshot()->storage.getStorageID(), hash);
+    hashOutputNames(read_from_log, hash);
+}
+
+void hashStep(const ReadFromRemote & read_from_remote, SipHash & hash)
+{
+    /// The plan is the initiator's: what the shards run is not part of it, so not of its hash
+    /// either. A remote read is a leaf, hashed by the tables the shards read, how far they run
+    /// the query, and the types of what they send, which are named after their expressions.
+    hash.update(read_from_remote.getStage());
+    hashStorageID(read_from_remote.getMainTable(), hash);
+    hash.update(read_from_remote.getShards().size());
+    for (const auto & shard : read_from_remote.getShards())
+        hashStorageID(shard.main_table, hash);
+    hashOutputTypes(read_from_remote, hash);
+}
+
+void hashStep(const ReadFromPreparedSource & prepared_source, SipHash & hash)
+{
+    /// Such as the aggregates read from the statistics of the parts: the columns it produces are
+    /// what tells `sum(a)` from `sum(b)`, and they are named after columns of the table.
+    hashOutputNames(prepared_source, hash);
+    hash.update(prepared_source.getSourceTable().has_value());
+    if (const auto & source_table = prepared_source.getSourceTable())
+        hashStorageID(*source_table, hash);
+}
+
+/// Any other source: the columns it produces.
+void hashOtherSource(const IQueryPlanStep & source, SipHash & hash)
+{
+    hashOutputNames(source, hash);
+}
+
+/// The choices made for one step, apart from its children: its name, and what `hashStep` of its
+/// type hashes. A step of a type without a `hashStep` hashes as its name only.
+void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
 {
     hashString(step.getName(), hash);
 
-    const auto & input_headers = step.getInputHeaders();
-    const Block * header = input_headers.empty() ? nullptr : input_headers.front().get();
-
     if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
-    {
-        hashActionsDAG(expression->getExpression(), header, hash);
-    }
+        hashStep(*expression, hash);
     else if (const auto * filter = typeid_cast<const FilterStep *>(&step))
-    {
-        hashFilter(filter->getExpression(), filter->getFilterColumnName(), filter->removesFilterColumn(), header, hash);
-    }
+        hashStep(*filter, hash);
     else if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(&step))
-    {
-        if (const auto * dag = totals_having->getActions())
-            hashFilter(*dag, totals_having->getFilterColumnName(), false, header, hash);
-        else
-            hash.update(0);
-    }
+        hashStep(*totals_having, hash);
     else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
-    {
-        hashColumns(array_join->getColumns(), header, hash);
-        hash.update(array_join->isLeft());
-        hash.update(array_join->isUnaligned());
-        if (const auto & element_filter = array_join->getElementFilter())
-            hashFilter(*element_filter, array_join->getElementFilterColumnName(), false, header, hash);
-        else
-            hash.update(0);
-    }
+        hashStep(*array_join, hash);
     else if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
-    {
-        hashAggregatorParams(aggregating->getParams(), header, hash);
-        hashGroupingSets(aggregating->getGroupingSetsParamsList(), header, hash);
-        hash.update(aggregating->isFinal());
-        hash.update(aggregating->isGroupByUseNulls());
-        hash.update(aggregating->inOrder());
-        hash.update(aggregating->explicitSortingRequired());
-        /// `isMergingSkipped` is left out: it follows from the parts the index analysis selected, so
-        /// a filter whose constant selects no part turns it on, as the selected parts themselves are
-        /// left out (see `hashReadFromMergeTree`).
-    }
+        hashStep(*aggregating, hash);
     else if (const auto * merging_aggregated = typeid_cast<const MergingAggregatedStep *>(&step))
-    {
-        hashAggregatorParams(merging_aggregated->getParams(), header, hash);
-        hashGroupingSets(merging_aggregated->getGroupingSetsParamsList(), header, hash);
-    }
+        hashStep(*merging_aggregated, hash);
     else if (const auto * sorting = typeid_cast<const SortingStep *>(&step))
-    {
-        /// The limit pushed into the sort is a literal, but whether there is one is a choice.
-        hash.update(sorting->getType());
-        hashSortDescription(sorting->getSortDescription(), header, hash);
-        hashSortDescription(sorting->getPartitionByDescription(), header, hash);
-        hash.update(sorting->isPartialTopN());
-
-        /// The `LIMIT BY` applied to each sorted stream; the number of rows per group is a literal.
-        hash.update(sorting->hasLimitByHint());
-        if (sorting->hasLimitByHint())
-        {
-            hashColumns(sorting->getLimitByColumns(), header, hash);
-            hash.update(sorting->isLimitByAlwaysReadTillEnd());
-        }
-    }
+        hashStep(*sorting, hash);
     else if (const auto * filling = typeid_cast<const FillingStep *>(&step))
-    {
-        /// Which columns are filled; the bounds and the steps of `WITH FILL` are literals.
-        hashSortDescription(filling->getSortDescription(), header, hash);
-        if (const auto & interpolate = filling->getInterpolateDescription())
-        {
-            hash.update(1);
-            hashInterpolate(*interpolate, header, hash);
-        }
-        else
-            hash.update(0);
-    }
+        hashStep(*filling, hash);
     else if (const auto * limit = typeid_cast<const LimitStep *>(&step))
-    {
-        /// The limit and the offset are literals.
-        hash.update(limit->withTies());
-        hash.update(limit->alwaysReadTillEnd());
-    }
+        hashStep(*limit, hash);
     else if (const auto * limit_by = typeid_cast<const LimitByStep *>(&step))
-    {
-        hashColumns(limit_by->getColumns(), header, hash);
-    }
+        hashStep(*limit_by, hash);
     else if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
-    {
-        hashColumns(distinct->getColumnNames(), header, hash);
-        hash.update(distinct->isPreliminary());
-        hash.update(distinct->isParallelDistinct());
-        hash.update(distinct->isStreamMergingSkipped());
-        hash.update(distinct->isDeduplicationSkipped());
-        hash.update(distinct->preservesInputOrder());
-        hashSortDescription(distinct->getSortDescription(), header, hash);
-    }
+        hashStep(*distinct, hash);
     else if (const auto * window = typeid_cast<const WindowStep *>(&step))
-    {
-        const auto & description = window->getWindowDescription();
-        hashSortDescription(description.partition_by, header, hash);
-        hashSortDescription(description.order_by, header, hash);
-        /// The boundaries' offsets are literals; their kinds are not.
-        hash.update(description.frame.type);
-        hash.update(description.frame.begin_type);
-        hash.update(description.frame.begin_preceding);
-        hash.update(description.frame.end_type);
-        hash.update(description.frame.end_preceding);
-
-        hash.update(window->getWindowFunctions().size());
-        for (const auto & function : window->getWindowFunctions())
-        {
-            hashString(function.getFunctionName(), hash);
-            hashColumns(function.argument_names, header, hash);
-        }
-    }
+        hashStep(*window, hash);
     else if (const auto * intersect_or_except = typeid_cast<const IntersectOrExceptStep *>(&step))
-    {
-        hash.update(intersect_or_except->getOperator());
-    }
+        hashStep(*intersect_or_except, hash);
     else if (const auto * join = typeid_cast<const JoinStep *>(&step))
-    {
-        const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
-        hashJoin(*join->getJoin(), header, right_header, hash);
-        hash.update(join->swap_streams);
-    }
+        hashStep(*join, hash);
     else if (const auto * inequality_join = typeid_cast<const InequalityJoinStep *>(&step))
-    {
-        hash.update(inequality_join->getQueryKind());
-        hash.update(inequality_join->getQueryStrictness());
-        hash.update(inequality_join->areInputsSortedByFirstKey());
-        for (const auto & condition : inequality_join->getConditions())
-        {
-            hash.update(condition.op);
-            hash.update(condition.left_key_position);
-            hash.update(condition.right_key_position);
-        }
-        if (const auto & residual = inequality_join->getResidual())
-        {
-            hash.update(1);
-            hashExpressionOverBothSides(*residual->actions, residual->inputs, hash);
-        }
-        else
-            hash.update(0);
-    }
+        hashStep(*inequality_join, hash);
     else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(&step))
-    {
-        hash.update(nested_loop_join->getKind());
-        hash.update(nested_loop_join->getStrictness());
-        const auto & predicate = nested_loop_join->getPredicate();
-        hashExpressionOverBothSides(*predicate.actions, predicate.inputs, hash);
-    }
+        hashStep(*nested_loop_join, hash);
     else if (const auto * filled_join = typeid_cast<const FilledJoinStep *>(&step))
-    {
-        /// The right side is a table that is already filled, such as a `Join` engine table, and
-        /// its keys are names of its columns.
-        hashJoin(*filled_join->getJoin(), header, nullptr, hash);
-    }
-
-    if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step))
-    {
-        hashSource(*source, hash);
-        if (const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(&step))
-            hashReadFromMergeTree(*read_from_merge_tree, hash);
-    }
+        hashStep(*filled_join, hash);
+    else if (const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(&step))
+        hashStep(*read_from_merge_tree, hash);
+    else if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step))
+        hashStep(*source, hash);
     else if (const auto * read_from_storage = typeid_cast<const ReadFromStorageStep *>(&step))
-    {
-        /// The columns it produces are columns of the table, which no literal names.
-        hashStorageID(read_from_storage->getStorage()->getStorageID(), read_from_storage->getContext(), hash);
-        hashOutputNames(step, hash);
-    }
+        hashStep(*read_from_storage, hash);
     else if (const auto * read_from_log = typeid_cast<const ReadFromStorageLogStep *>(&step))
-    {
-        hashStorageID(read_from_log->getStorageSnapshot()->storage.getStorageID(), hash);
-        hashOutputNames(step, hash);
-    }
+        hashStep(*read_from_log, hash);
     else if (const auto * read_from_remote = typeid_cast<const ReadFromRemote *>(&step))
-    {
-        /// The plan is the initiator's: what the shards run is not part of it, so not of its hash
-        /// either. A remote read is a leaf, hashed by the tables the shards read, how far they run
-        /// the query, and the types of what they send, which are named after their expressions.
-        hash.update(read_from_remote->getStage());
-        hashStorageID(read_from_remote->getMainTable(), hash);
-        hash.update(read_from_remote->getShards().size());
-        for (const auto & shard : read_from_remote->getShards())
-            hashStorageID(shard.main_table, hash);
-        hashOutputTypes(step, hash);
-    }
-    else if (input_headers.empty())
-    {
-        /// Any other source, such as the aggregates read from the statistics of the parts: the
-        /// columns it produces are what tells `sum(a)` from `sum(b)`, and they are named after
-        /// columns of the table.
-        hashOutputNames(step, hash);
-
-        if (const auto * prepared_source = dynamic_cast<const ReadFromPreparedSource *>(&step))
-        {
-            hash.update(prepared_source->getSourceTable().has_value());
-            if (const auto & source_table = prepared_source->getSourceTable())
-                hashStorageID(*source_table, hash);
-        }
-    }
+        hashStep(*read_from_remote, hash);
+    else if (const auto * prepared_source = dynamic_cast<const ReadFromPreparedSource *>(&step))
+        hashStep(*prepared_source, hash);
+    else if (step.getInputHeaders().empty())
+        hashOtherSource(step, hash);
 }
 
 UInt64 hashNode(const QueryPlan::Node & node)
 {
     SipHash hash;
-    hashStep(*node.step, hash);
+    hashAnyStep(*node.step, hash);
 
     hash.update(node.children.size());
     for (const auto * child : node.children)
