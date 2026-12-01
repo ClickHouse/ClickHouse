@@ -26,17 +26,6 @@ Enables the adaptive `GROUP BY` algorithm: every thread aggregates into its loca
 
 The external aggregation settings (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`) are honored: past the threshold a thread writes its staged records to disk and frees them, and the merge reads them back bucket by bucket. A table that has not frozen yet is written to disk as in the ordinary external aggregation once it holds enough memory, and a frozen one once its aggregate states, such as those of `uniqExact` or `groupArray`, grow enough; the thread then starts filling a new table.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "New setting. Enable spill memory data into external storage adaptively."}]}]}/>
-
-Adaptively spill eligible aggregation, sorting, `DISTINCT`, and hash-join processors to external storage under query memory pressure.
-Supported hash joins include `grace_hash` and the adaptive `hash` / `parallel_hash` path.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -934,6 +923,16 @@ Disabled by default.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "Enable vertical final by default again after fixing bug"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "Use vertical final by default"}]}]}/>
 
 If enable, remove duplicated rows during FINAL by marking rows as deleted and filtering them later instead of merging rows
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to enable the experimental `Wallaby` compression codec individually, without the `allow_experimental_codecs`."}]}]}/>
+
+Allows using the experimental `Wallaby` compression codec.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

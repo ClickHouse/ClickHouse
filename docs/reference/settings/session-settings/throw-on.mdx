@@ -42,6 +42,14 @@ Possible values:
 This can be useful if you're trying to understand the impact on users when changing [`max_partitions_per_insert_block`](/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block).
 </Tip>
 
+## throw_on_unknown_storage_setting {#throw_on_unknown_storage_setting}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting to restore the behavior before 26.10 with the `compatibility` setting."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Reject a name in the `SETTINGS` clause of `File`, `URL`, `S3` and `Log`-family tables that is not a setting at all"}]}]}/>
+
+Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. If disabled, such a name is ignored with a warning in the server log, as before version 26.10. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
+
 ## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
 
 <ExperimentalBadge/>

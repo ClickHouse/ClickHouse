@@ -169,6 +169,10 @@ Example:
 <max_session_timeout>3600</max_session_timeout>
 ```
 
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />The number of threads, shared by all tables, that fill the disk metadata cache of `SharedMergeTree` parts at table startup.
+
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />

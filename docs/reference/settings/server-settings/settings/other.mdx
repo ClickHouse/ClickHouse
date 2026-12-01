@@ -1886,13 +1886,7 @@ Example:
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Determines whether validation of client information is enabled when a query packet is received.
-
-By default, it is `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 

@@ -77,6 +77,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_join_transitive_predicates](/reference/settings/session-settings/enable-join#enable_join_transitive_predicates) | `1` |
 | [geotoh3_argument_order](/reference/settings/session-settings/other#geotoh3_argument_order) | `lat_lon` |
 | [optimize_trivial_count_with_sparsity_filter](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_with_sparsity_filter) | `1` |
+| [enable_lightweight_update](/reference/settings/session-settings/enable-lightweight#enable_lightweight_update) | `1` |
 | [allow_correlated_subqueries](/reference/settings/session-settings/allow#allow_correlated_subqueries) | `1` |
 | [allow_delta_lake_writes](/reference/settings/session-settings/allow#allow_delta_lake_writes) | `0` |
 | [parallel_replicas_count](/reference/settings/session-settings/parallel-replicas#parallel_replicas_count) | `0` |
@@ -88,9 +89,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [parallel_replicas_for_queries_with_multiple_tables](/reference/settings/session-settings/parallel-replicas#parallel_replicas_for_queries_with_multiple_tables) | `1` |
 | [parallel_replicas_allow_view_over_mergetree](/reference/settings/session-settings/parallel-replicas#parallel_replicas_allow_view_over_mergetree) | `0` |
 | [distributed_index_analysis](/reference/settings/session-settings/distributed-index-analysis#distributed_index_analysis) | `0` |
-| [allow_database_iceberg](/reference/settings/session-settings/allow#allow_database_iceberg) | `0` |
-| [allow_database_unity_catalog](/reference/settings/session-settings/allow#allow_database_unity_catalog) | `0` |
-| [allow_database_glue_catalog](/reference/settings/session-settings/allow#allow_database_glue_catalog) | `0` |
 | [session_timezone](/reference/settings/session-settings/other#session_timezone) | `` |
 | [low_priority_query_wait_time_ms](/reference/settings/session-settings/other#low_priority_query_wait_time_ms) | `1000` |
 | [ai_function_request_timeout_sec](/reference/settings/session-settings/ai-function#ai_function_request_timeout_sec) | `60` |
@@ -193,6 +191,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_unique_key](/reference/settings/session-settings/enable#enable_unique_key) | `0` |
 | [enable_quantized_codec](/reference/settings/session-settings/enable#enable_quantized_codec) | `0` |
 | [enable_sz3_codec](/reference/settings/session-settings/enable#enable_sz3_codec) | `0` |
+| [enable_wallaby_codec](/reference/settings/session-settings/enable#enable_wallaby_codec) | `0` |
 | [enable_gdeflate_codec](/reference/settings/session-settings/enable#enable_gdeflate_codec) | `0` |
 | [throw_on_unsupported_query_inside_transaction](/reference/settings/session-settings/throw-on#throw_on_unsupported_query_inside_transaction) | `1` |
 | [wait_changes_become_visible_after_commit_mode](/reference/settings/session-settings/other#wait_changes_become_visible_after_commit_mode) | `wait_unknown` |
@@ -215,7 +214,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [logsql_table](/reference/settings/session-settings/logsql#logsql_table) | `` |
 | [logsql_time_column](/reference/settings/session-settings/logsql#logsql_time_column) | `_time` |
 | [logsql_message_column](/reference/settings/session-settings/logsql#logsql_message_column) | `_msg` |
-| [enable_adaptive_memory_spill_scheduler](/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) | `0` |
 | [allow_delta_lake_create_table](/reference/settings/session-settings/allow#allow_delta_lake_create_table) | `0` |
 | [enable_cleanup_old_data_files_compaction](/reference/settings/session-settings/enable#enable_cleanup_old_data_files_compaction) | `0` |
 | [allow_experimental_iceberg_compaction](/reference/settings/session-settings/allow-experimental#allow_experimental_iceberg_compaction) | `0` |

@@ -113,45 +113,33 @@ Enable custom error code in function throwIf(). If true, thrown exceptions may h
 
 ## allow_database_glue_catalog {#allow_database_glue_catalog}
 
-<BetaBadge/>
-
 **Aliases**: `allow_experimental_database_glue_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_glue_catalog`"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "DataLakeCatalog with the Glue catalog is now GA. This also applies to the alias `allow_experimental_database_glue_catalog`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_glue_catalog`"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}]}]}/>
 
 Allow database engine `DataLakeCatalog` with `catalog_type = 'glue'`
 
-Cloud default value: `1`.
-
 ## allow_database_iceberg {#allow_database_iceberg}
-
-<BetaBadge/>
 
 **Aliases**: `allow_experimental_database_iceberg`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_iceberg`"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "DataLakeCatalog with Iceberg catalogs is now GA. This also applies to the alias `allow_experimental_database_iceberg`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_iceberg`"}]}, {"id": "row-3","items": [{"label": "24.12"},{"label": "0"},{"label": "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}]}]}/>
 
 Allow database engine `DataLakeCatalog` with `catalog_type = 'iceberg'`
 
-Cloud default value: `1`.
-
 ## allow_database_unity_catalog {#allow_database_unity_catalog}
-
-<BetaBadge/>
 
 **Aliases**: `allow_experimental_database_unity_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_unity_catalog`"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "DataLakeCatalog with the Unity catalog is now GA. This also applies to the alias `allow_experimental_database_unity_catalog`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_unity_catalog`"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}]}]}/>
 
 Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
-
-Cloud default value: `1`.
 
 ## allow_ddl {#allow_ddl}
 

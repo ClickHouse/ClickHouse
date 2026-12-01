@@ -914,6 +914,18 @@ Bytes of the PTX of the kernels that the GPU engine compiled for expressions and
 
 Kernels that the GPU engine compiled for expressions and keeps loaded on the device.
 
+### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
+
+Number of threads in the thread pool that loads a bucket of a grace hash join from disk.
+
+### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
+
+Number of threads in the thread pool that loads a bucket of a grace hash join from disk running a task.
+
+### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
+
+Number of queued or active jobs in the thread pool that loads a bucket of a grace hash join from disk.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Number of threads in the HashedDictionary thread pool.
@@ -1965,6 +1977,18 @@ Number of blob reference-count nodes (one per data blob shared by 2+ blob-list p
 ### SharedMergeTreeBrokenCondemnedPartsInKeeper {#sharedmergetreebrokencondemnedpartsinkeeper}
 
 How many broken condemned part records stored in keeper
+
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.
 
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
