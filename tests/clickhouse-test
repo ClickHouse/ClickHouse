@@ -2946,12 +2946,13 @@ class TestCase:
     SETTING_OFF_IN_DISTRIBUTED_PLAN_RE = re.compile(
         rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
         rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
-        rb"|use_concurrency_control)['\"\s=:]*([12]\b|true\b|\$)",
+        rb"|use_concurrency_control)['\"\s=:>]*([12]\b|true\b|\$)",
         re.IGNORECASE,
     )
     # A test that turns `serialize_query_plan` off needs a plan built for local execution, which
     # `make_distributed_plan` breaks the same way, e.g. by skipping `fuseFilterIntoArrayJoin`.
-    LOCAL_PLAN_RE = re.compile(rb"serialize_query_plan['\"\s=:]*(0\b|false\b)", re.IGNORECASE)
+    # A test that sets `make_distributed_plan` itself compares with a local plan where it doesn't.
+    LOCAL_PLAN_RE = re.compile(rb"serialize_query_plan['\"\s=:>]*(0\b|false\b)|make_distributed_plan", re.IGNORECASE)
 
     def enables_setting_off_in_distributed_plan(self) -> bool:
         if self._enables_setting_off_in_distributed_plan is None:

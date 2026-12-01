@@ -240,13 +240,14 @@ DEFAULT_THREAD_FUZZER_SETTINGS = {
 
 DOCKER_BASE_TAG = os.environ.get("DOCKER_BASE_TAG", "latest")
 
-# The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2 or `true`, or `serialize_query_plan`
-# turned off: a test that sets one needs a local plan. The same scan as `tests/clickhouse-test` does for stateless tests.
+# The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2 or `true` (also as an XML element),
+# `serialize_query_plan` turned off, or `make_distributed_plan` set by the test itself: a test that sets one needs a
+# local plan. The same scan as `tests/clickhouse-test` does for stateless tests.
 LOCAL_PLAN_SETTINGS_RE = re.compile(
     rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
     rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
-    rb"|use_concurrency_control)['\"\s=:]*([12]\b|true\b|\$)"
-    rb"|serialize_query_plan['\"\s=:]*(0\b|false\b)",
+    rb"|use_concurrency_control)['\"\s=:>]*([12]\b|true\b|\$)"
+    rb"|serialize_query_plan['\"\s=:>]*(0\b|false\b)|make_distributed_plan",
     re.IGNORECASE,
 )
 
@@ -7317,8 +7318,9 @@ class ClickHouseInstance:
 
         if use_distributed_plan:
             write_embedded_config("0_common_enable_distributed_plan.xml", users_d_dir)
-            # The instance is its own worker. A test that configures workers overrides it with a later file.
-            write_embedded_config("0_common_distributed_plan_workers.xml", self.config_d_dir)
+            # The instance is its own worker. After `0_common_instance_config.xml`, which removes `remote_servers`,
+            # and before the configs of a test, which can configure other workers.
+            write_embedded_config("1_distributed_plan_workers.xml", self.config_d_dir)
 
         if len(self.custom_dictionaries_paths):
             write_embedded_config("0_common_enable_dictionaries.xml", self.config_d_dir)

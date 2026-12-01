@@ -6,3 +6,11 @@
 
     The distributed plan turns off `use_concurrency_control`, which the test reads from `system.settings` under `compatibility`
 02324_compatibility_setting
+
+    Lazy materialization is skipped in a distributed plan, the test asserts its steps in `EXPLAIN`
+02354_vector_search_lazy_materialization
+03513_lazy_materialization_projections_fix
+03681_lazy_materialization_with_read_in_order
+04365_lazy_materialization_split_step_oob
+04489_vector_search_rescoring_lazy_materialization
+04540_lazy_materialization_final_limit_no_order
