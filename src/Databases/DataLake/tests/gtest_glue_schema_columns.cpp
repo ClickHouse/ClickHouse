@@ -7,9 +7,15 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Common/Exception.h>
 #include <Poco/JSON/Parser.h>
 
 using namespace DataLake;
+
+namespace DB::ErrorCodes
+{
+    extern const int TOO_DEEP_RECURSION;
+}
 
 namespace
 {
@@ -189,6 +195,28 @@ TEST(GlueSchemaColumns, NestedTypesParseableByGlueFallback)
 
     auto parsed = getType(glue_type, /*nullable=*/true);
     EXPECT_EQ(parsed->getName(), "Tuple(a Map(String, Nullable(Decimal(9, 2))), b Array(Nullable(Int64)))");
+}
+
+/// Glue returns type string as is, so its nesting depth is not bounded by ClickHouse.
+TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
+{
+    const size_t depth = 500000;
+
+    std::string glue_type;
+    for (size_t i = 0; i < depth; ++i)
+        glue_type += "list<";
+    glue_type += "int";
+    glue_type.append(depth, '>');
+
+    try
+    {
+        getType(glue_type, /*nullable=*/true);
+        FAIL() << "expected TOO_DEEP_RECURSION";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::TOO_DEEP_RECURSION);
+    }
 }
 
 #endif
