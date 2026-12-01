@@ -187,7 +187,7 @@ dataset_laion_5b_10m_quantized_rabitq = {
     ],
     SCHEMA: """
         id Int32,
-        vector Array(BFloat16) CODEC(Quantized('rabitq', 768)) SETTINGS (uncompressed_fixed_array_size = 768)
+        vector Array(BFloat16) CODEC(Quantized('rabitq', 768))
      """,
     ID_COLUMN: "id",
     VECTOR_COLUMN: "vector",
@@ -204,7 +204,7 @@ dataset_laion_5b_10m_quantized_turboquant = {
     ],
     SCHEMA: """
         id Int32,
-        vector Array(BFloat16) CODEC(Quantized('turboquant', 768)) SETTINGS (uncompressed_fixed_array_size = 768)
+        vector Array(BFloat16) CODEC(Quantized('turboquant', 768))
      """,
     ID_COLUMN: "id",
     VECTOR_COLUMN: "vector",
@@ -335,7 +335,7 @@ test_params_laion_5b_10m_quantized_rabitq = {
     CONCURRENCY_TEST: False,
     USE_RAW_BYTES_FOR_QUERY_VECTOR: False,
     SEARCH_METHOD: SEARCH_METHOD_QUANTIZED_CODEC,
-    SESSION_SETTINGS: "enable_quantized_codec = 1, merge_tree_use_one_row_per_block_layout = 1",
+    SESSION_SETTINGS: "enable_quantized_codec = 1, vector_search_quantized_codes_with_rescoring = 0",
     FETCH_MULTIPLIERS: [1, 5, 10],
 }
 
@@ -357,7 +357,7 @@ test_params_laion_5b_10m_quantized_turboquant = {
     CONCURRENCY_TEST: False,
     USE_RAW_BYTES_FOR_QUERY_VECTOR: False,
     SEARCH_METHOD: SEARCH_METHOD_QUANTIZED_CODEC,
-    SESSION_SETTINGS: "enable_quantized_codec = 1, merge_tree_use_one_row_per_block_layout = 1",
+    SESSION_SETTINGS: "enable_quantized_codec = 1, vector_search_quantized_codes_with_rescoring = 0",
     FETCH_MULTIPLIERS: [1, 5, 10],
 }
 
@@ -1234,9 +1234,9 @@ def install_clickhouse():
     results = []
 
     if Utils.is_arm():
-        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/131027/576590351bf05c09969463fcac10f724b88ca066/pr/build_arm_release/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/135692/92f80703331742d1bd016c493e2aa43588c86aee/pr/build_arm_release/clickhouse"
     elif Utils.is_amd():
-        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/131027/576590351bf05c09969463fcac10f724b88ca066/pr/build_amd_release/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/135692/92f80703331742d1bd016c493e2aa43588c86aee/pr/build_arm_release/clickhouse"
     else:
         assert False, "Unknown processor architecture"
 
