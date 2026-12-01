@@ -691,11 +691,8 @@ bool Element::isTrue() const
             return load<Int64>(value) != 0;
         case BSONType::DOUBLE:
             return load<Float64>(value) != 0.0;
-        case BSONType::NULL_VALUE:
-        case BSONType::UNDEFINED:
-            return false;
         default:
-            return true;
+            return false;
     }
 }
 

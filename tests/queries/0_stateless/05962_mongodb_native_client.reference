@@ -210,11 +210,14 @@ the search is stopped after 100 servers
 --- With serverSelectionTryOnce=false the search is repeated, but it does not begin after serverSelectionTimeoutMS
 ALL_CONNECTION_TRIES_FAILED
 10
+--- The flag of success of the handshake has to be a number or a boolean
+refused the handshake
 --- The handshake is not allowed to have long lists and names
 The handshake has a host name of 2006 bytes
 The handshake lists more than 100 tags
 --- Replies that a real server does not send
 server_error: MONGODB_ERROR
+ok_is_a_string: MONGODB_ERROR
 malformed_document: MONGODB_ERROR
 unterminated_document: MONGODB_ERROR
 not_a_document: MONGODB_ERROR

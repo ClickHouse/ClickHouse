@@ -125,7 +125,8 @@ public:
     /// The value of `Int32`, `Int64`, `Double` (truncated) or `Bool`. Servers are not consistent about the
     /// numeric type of the fields of their replies. Throws `INCORRECT_DATA` for other types.
     [[nodiscard]] Int64 getNumberAsInt64() const;
-    /// `Bool` as is, numbers are true if nonzero, `Null` and `Undefined` are false, everything else is true.
+    /// For the flags of the protocol, such as `ok` of a reply: `Bool` as is, numbers are true if nonzero.
+    /// A value of any other type is not a flag, and it is false: a reply with `ok: "denied"` is not a success.
     [[nodiscard]] bool isTrue() const;
 
     /// The encoded value, without the type and the name.

@@ -21,6 +21,7 @@
 #    include <Common/OpenSSLHelpers.h>
 #    include <Poco/Net/Context.h>
 #    include <Poco/Net/DistrustedCertificates.h>
+#    include <Poco/Net/IPAddress.h>
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <base/scope_guard.h>
 #    include <openssl/ocsp.h>
@@ -350,12 +351,17 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
 
 #pragma clang diagnostic pop
 
-/// Whether the certificate is issued for the host: for its name or for its IP address.
+/// Whether the certificate is issued for the host. An IP address has to be among the IP addresses of
+/// the certificate, and a name has to be among its names: an address is not accepted as a name, so that
+/// a certificate with the name `127.0.0.1` says nothing about the server at this address.
 /// A wildcard has to be a whole label of the name.
 bool isCertificateForHost(X509 * certificate, const String & host)
 {
-    return X509_check_host(certificate, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1
-        || X509_check_ip_asc(certificate, host.c_str(), 0) == 1;
+    Poco::Net::IPAddress address;
+    if (Poco::Net::IPAddress::tryParse(host, address))
+        return X509_check_ip_asc(certificate, host.c_str(), 0) == 1;
+
+    return X509_check_host(certificate, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
 }
 #endif
 

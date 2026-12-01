@@ -98,6 +98,27 @@ TEST(MongoDBBSON, BuildAndRead)
     EXPECT_EQ(thrownCode([] { BSON::DocumentBuilder().addNull(std::string_view("a\0b", 3)); }), ErrorCodes::BAD_ARGUMENTS);
 }
 
+TEST(MongoDBBSON, Flags)
+{
+    const auto document = BSON::DocumentBuilder()
+        .addBool("bool", true)
+        .addBool("false", false)
+        .addInt32("int32", 1)
+        .addInt64("int64", -1)
+        .addDouble("double", 1.0)
+        .addDouble("zero", 0.0)
+        .addString("string", "true")
+        .addNull("null")
+        .addDocument("document", BSON::DocumentBuilder().addBool("ok", true).build())
+        .build();
+
+    for (const auto & element : document)
+    {
+        const bool expected = element.name() == "bool" || element.name() == "int32" || element.name() == "int64" || element.name() == "double";
+        EXPECT_EQ(element.isTrue(), expected) << element.name();
+    }
+}
+
 TEST(MongoDBBSON, MalformedDocuments)
 {
     auto iterate = [](std::string_view bytes)

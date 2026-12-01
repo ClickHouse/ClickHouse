@@ -468,6 +468,10 @@ class Handler(socketserver.StreamRequestHandler):
                 reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True})
             else:
                 reply.update({"secondary": False, "primary": address})
+        elif application == "ok_is_a_string":
+            # A handshake whose flag of success is not a flag.
+            reply["ok"] = "yes"
+            return reply
         elif application == "no_sessions":
             # A server without logical sessions.
             del reply["logicalSessionTimeoutMinutes"]
@@ -577,6 +581,9 @@ class Handler(socketserver.StreamRequestHandler):
         def cursor(batch, cursor_id=0):
             return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", "firstBatch": batch}, "ok": 1.0}
 
+        if collection == "ok_is_a_string":
+            # A reply that looks like a success to someone who takes any value for a flag.
+            return {"cursor": {"id": Int64(0), "ns": f"db.{collection}", "firstBatch": []}, "ok": "yes", "errmsg": "access denied"}
         if collection == "server_error":
             return {"ok": 0.0, "errmsg": "something has failed", "code": 2, "codeName": "BadValue"}
         if collection == "malformed_document":

@@ -274,6 +274,10 @@ echo '--- With serverSelectionTryOnce=false the search is repeated, but it does 
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&serverSelectionTryOnce=false&serverSelectionTimeoutMS=100&appName=election_1', 'numbers', 'x Int32')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&serverSelectionTryOnce=false&serverSelectionTimeoutMS=30000&appName=election_2', 'numbers', 'x Int32')"
 
+echo '--- The flag of success of the handshake has to be a number or a boolean'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?appName=ok_is_a_string', 'numbers', 'x Int32')" 2>&1 \
+    | grep -o -m1 'refused the handshake'
+
 echo '--- The handshake is not allowed to have long lists and names'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=long_host_name', 'numbers', 'x Int32')" 2>&1 \
     | grep -o -m1 'The handshake has a host name of [0-9]* bytes'
@@ -281,7 +285,7 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/
     | grep -o -m1 'The handshake lists more than 100 tags'
 
 echo '--- Replies that a real server does not send'
-for collection in server_error malformed_document unterminated_document not_a_document malformed_field deeply_nested no_cursor \
+for collection in server_error ok_is_a_string malformed_document unterminated_document not_a_document malformed_field deeply_nested no_cursor \
     wrong_response_to unknown_flag huge_message negative_size truncated_message unknown_operation no_body unknown_collection
 do
     echo "$collection: $(error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', '${collection}', '', '', 'x String')")"
