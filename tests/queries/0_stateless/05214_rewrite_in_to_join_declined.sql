@@ -99,11 +99,11 @@ SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
 FROM (EXPLAIN SELECT count() FROM t WHERE id IN (SELECT toUInt8(count()) FROM s)
     SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 0, distributed_plan_execute_locally = 1,
         distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0,
-        max_rows_to_group_by = 0);
+        max_rows_to_group_by = 0, optimize_trivial_count_query = 1);
 SELECT count() FROM t WHERE id IN (SELECT toUInt8(count()) FROM s)
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 0, distributed_plan_execute_locally = 1,
     distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0,
-    max_rows_to_group_by = 0;
+    max_rows_to_group_by = 0, optimize_trivial_count_query = 1;
 
 DROP TABLE t;
 DROP TABLE s;
