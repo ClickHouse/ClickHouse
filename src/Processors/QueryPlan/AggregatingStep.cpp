@@ -1021,7 +1021,6 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                         /*limit_=*/ 0,
                         /*always_read_till_end_=*/ false,
                         /*out_row_sources_buf_=*/ nullptr,
-                        /*filter_column_name_=*/ std::nullopt,
                         /*use_average_block_sizes=*/ false,
                         /*apply_virtual_row_conversions=*/ false);
                     auto input_it = merge->getInputs().begin();
