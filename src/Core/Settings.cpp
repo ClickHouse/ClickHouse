@@ -5012,7 +5012,7 @@ Used in workload scheduling. Sets the order in which the queries of a workload g
 A value of `0` (the default) means the score does not influence the order.
 This setting takes effect only if MEMORY RESERVATION resource is created.
 )", EXPERIMENTAL, \
-        {"26.11", 0, 0, "New setting to control the eviction order of query memory reservations when a workload is under memory pressure."}) \
+        {"26.12", 0, 0, "New setting to control the eviction order of query memory reservations when a workload is under memory pressure."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
 Used in workload scheduling.
 The minimum amount of bytes to spill.
