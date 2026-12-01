@@ -1715,8 +1715,8 @@ try
 
         /// Stop accepting connections on the regular servers. In the normal shutdown path they are
         /// already stopped, but on startup failure some of them can still be running: the Prometheus
-        /// endpoint is started before tables are loaded. Otherwise `server_pool.wait()` below
-        /// would wait forever for their connections.
+        /// endpoint and the Iceberg REST catalog are started before tables are loaded. Otherwise
+        /// `server_pool.wait()` below would wait forever for their connections.
         {
             std::lock_guard lock(servers_lock);
             for (auto & server : servers)
@@ -3778,6 +3778,28 @@ try
             servers,
             /* start_servers= */ true,
             ServerType(ServerType::Type::PROMETHEUS));
+    }
+
+    /// Start the Iceberg REST catalog before loading tables. It needs Keeper, object storage and access control, but no
+    /// tables. Startup, on the other hand, can need the catalog: a `DataLakeCatalog` database of this server may point to
+    /// it, and a refreshable materialized view or a startup script that uses such a database runs before the regular
+    /// servers are started. If the catalog were started with them, its socket would be bound, but nobody would handle
+    /// requests, so such a request would wait for its timeout, and the startup could wait for the request.
+    /// Like the Prometheus endpoint above, the server is created in the regular `servers` list, so runtime
+    /// reconfiguration, `SYSTEM START/STOP LISTEN` and shutdown handle it as usual, and the later `createServers` call
+    /// skips it because it is already listening.
+    {
+        std::lock_guard lock(servers_lock);
+        createServers(
+            config(),
+            server_settings,
+            listen_hosts,
+            listen_try,
+            server_pool,
+            *async_metrics,
+            servers,
+            /* start_servers= */ true,
+            ServerType(ServerType::Type::ICEBERG_REST_CATALOG));
     }
 
     LOG_INFO(log, "Loading metadata from {}", path_str);
