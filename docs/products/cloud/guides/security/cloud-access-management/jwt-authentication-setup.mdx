@@ -114,7 +114,7 @@ To configure JWT authentication for a cluster, you need:
 
 - A ClickHouse Private cluster that runs **ClickHouse 26.4 or later**.
 - Permission to change the server configuration of the cluster, in the `ClickHouseCluster` resource or in the values of the Helm release.
-- An **HTTPS** JWKS URL that the cluster can reach that publishes at least one **RSA** key (`RS256`) or, for services on version 26.8 or later, an **EC** key (`ES256`, `ES384`, `ES512`).
+- An **HTTPS** JWKS URL that the cluster can reach that publishes at least one **RSA** key (`RS256`) or, for clusters on version 26.8 or later, an **EC** key (`ES256`, `ES384`, `ES512`).
 
 ## Configure the JWT authenticator {#configure-jwt-authenticator}
 
@@ -163,10 +163,12 @@ server:
         iss: "<ISSUER>"
         jwks:
           url: "<JWKS_URL>"
-          update_interval_ms: "300000"
+          update_interval_ms: 300000
         permission_limit:
           user: default
 ```
+
+For multiple jwt providers, you can add additional `jwt` entries in the configuration. ClickHouse will try to resolve the jwt token in order of configuration (that is: test if it can authenticate the token with the first configured entry, then the second, etc).
 
 </Tab>
 </Tabs>

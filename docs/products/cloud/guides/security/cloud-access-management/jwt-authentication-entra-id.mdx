@@ -2,9 +2,8 @@
 sidebarTitle: 'JWT authentication with Entra ID'
 slug: /cloud/security/jwt-authentication-entra-id
 title: 'JWT authentication with Microsoft Entra ID'
-description: 'How to configure Microsoft Entra ID to issue JWTs for a ClickHouse Cloud service or a ClickHouse Private cluster, with Entra ID app roles mapped to ClickHouse roles'
-doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'ClickHouse Private', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'app roles', 'authentication', 'identity provider']
+description: 'How to configure Microsoft Entra ID to issue JWTs for a ClickHouse Cloud service or a ClickHouse Private / Government cluster, with Entra ID app roles mapped to ClickHouse roles'
+keywords: ['ClickHouse Cloud', 'ClickHouse Private', 'ClickHouse Government', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'app roles', 'authentication', 'identity provider']
 ---
 
 
@@ -32,6 +31,8 @@ For JWT authentication with other identity providers, see [JWT authentication se
 2. You assign Entra ID users, groups, and applications to the app roles.
 3. A user signs in with Azure CLI or `clickhouse-client --login`. An application uses the client credentials grant. Entra ID then issues a v2.0 access token. The `aud` claim of the token is the application (client) ID, and the `roles` claim lists the app roles of the caller.
 4. ClickHouse checks the token signature against the Entra ID public keys, and checks the `iss` and `aud` claims. It then creates an ephemeral user with the privileges of the ClickHouse roles in the `roles` claim. The ephemeral user never gets more privileges than the permission limit. In ClickHouse Cloud, the permission limit is the `default` user. On ClickHouse Private, you set it with `permission_limit`.
+
+<RegisterEntraId />
 
 <View title="Cloud">
 
@@ -174,7 +175,7 @@ server:
         iss: "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
         jwks:
           url: "https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys"
-          update_interval_ms: "300000"
+          update_interval_ms: 300000
         permission_limit:
           user: default
         remap_claims:
