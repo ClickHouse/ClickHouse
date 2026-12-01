@@ -11,7 +11,7 @@ ENV CXX=clang++-${LLVM_VERSION}
 
 COPY --from=cctools /cctools /cctools
 # QEMU user-mode emulators for ci/jobs/scripts/qemu_smoke.py
-COPY --from=cctools /opt/qemu/ /usr/local/bin/
+COPY --from=cctools /opt/qemu/ /usr/local/
 
 # We need OpenSSL FIPS in permissive mode for build on MasterCI
 COPY --from=cctools \

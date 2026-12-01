@@ -174,9 +174,11 @@ RUN apt-get update \
     && ./configure --static --disable-system --disable-tools --disable-docs --disable-download \
         --target-list=ppc64le-linux-user,riscv64-linux-user,s390x-linux-user,loongarch64-linux-user \
     && make -j$(nproc) \
-    && mkdir -p /opt/qemu \
+    && mkdir -p /opt/qemu/bin /opt/qemu/share/doc/qemu \
+    && cp COPYING COPYING.LIB LICENSE ../qemu-$QEMU_RELEASE.tar.xz /opt/qemu/share/doc/qemu/ \
+    && echo "Built from qemu-$QEMU_RELEASE.tar.xz in this directory by ci/docker/cctools/Dockerfile of https://github.com/ClickHouse/ClickHouse" > /opt/qemu/share/doc/qemu/SOURCE \
     && for arch in ppc64le riscv64 s390x loongarch64; do \
-        install -s build/qemu-$arch /opt/qemu/qemu-$arch-static && /opt/qemu/qemu-$arch-static --version || exit 1; \
+        install -s build/qemu-$arch /opt/qemu/bin/qemu-$arch-static && /opt/qemu/bin/qemu-$arch-static --version || exit 1; \
     done
 
 FROM scratch
