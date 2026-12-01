@@ -14,7 +14,7 @@ ${CLICKHOUSE_CLIENT} -q "
 # The first query of the user sets the limit.
 ${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT 1 SETTINGS max_memory_usage_for_user = 9300000000000000000"
 
-# A query of the same user that is still running keeps the limit, and the next query raises it.
+# While another query of the user runs, the next query can only raise the limit.
 ${CLICKHOUSE_CLIENT} --user "$user" --function_sleep_max_microseconds_per_block 0 -q "
     SELECT count() FROM numbers(600) WHERE sleepEachRow(0.1) = 0
     SETTINGS max_block_size = 1, max_memory_usage_for_user = 20000000 FORMAT Null" 2>/dev/null &
@@ -26,9 +26,13 @@ for _ in {1..600}; do
     [ "$running" -ge 1 ] && break
     sleep 0.1
 done
+if [ "$running" -lt 1 ]; then
+    echo "the holding query never started"
+    exit 1
+fi
 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "
-    SELECT length(groupArray(number)) FROM numbers(10000000)
+    SELECT length(groupArray(number)) FROM numbers(4000000)
     SETTINGS max_memory_usage = 0, max_memory_usage_for_user = 9300000000000000000"
 
 ${CLICKHOUSE_CLIENT} -q "KILL QUERY WHERE user = '$user' SYNC FORMAT Null"

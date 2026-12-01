@@ -390,7 +390,8 @@ ProcessList::EntryPtr ProcessList::insert(
             user_process_list.user_memory_tracker.setHardLimit(max_memory_usage_for_user);
         else
             user_process_list.user_memory_tracker.setOrRaiseHardLimit(max_memory_usage_for_user);
-        user_process_list.user_memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator_for_user]);
+        user_process_list.user_memory_tracker.setSoftLimit(static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator_for_user], std::numeric_limits<Int64>::max())));
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
