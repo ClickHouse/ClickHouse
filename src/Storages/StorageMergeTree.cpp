@@ -4304,30 +4304,10 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
         }
     }
 
-    /// Reject when the source partition has unapplied patches (assertNoPatchesForParts is a no-op
-    /// when there are none, so this is free for tables without lightweight updates). The check is
-    /// per partition because patches and parts are matched by partition id.
-    {
-        NameSet src_partition_ids;
-        for (const auto & src_part : src_parts)
-            src_partition_ids.insert(src_part->info.getPartitionId());
-
-        for (const auto & src_partition_id : src_partition_ids)
-        {
-            DataPartsVector partition_parts;
-            for (const auto & src_part : src_parts)
-                if (src_part->info.getPartitionId() == src_partition_id)
-                    partition_parts.push_back(src_part);
-
-            DataPartsVector partition_patches;
-            for (const auto & patch_part : src_patch_parts)
-                if (isPatchForPartition(patch_part->info, src_partition_id))
-                    partition_patches.push_back(patch_part);
-
-            src_data.assertNoPatchesForParts(partition_parts, partition_patches,
-                fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id));
-        }
-    }
+    /// Reject when the source has unapplied patches in a partition the command adopts
+    /// (`assertNoPatchesForPartitionedParts` is a no-op when there are none, so this is free for
+    /// tables without lightweight updates).
+    src_data.assertNoPatchesForPartitionedParts(src_parts, src_patch_parts, replace ? "REPLACE" : "ATTACH");
 
     /// REPLACE PARTITION FROM a source that has no parts in the requested partition would
     /// silently drop the destination partition's data without writing anything in its place

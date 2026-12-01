@@ -13066,6 +13066,58 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     return true;
 }
 
+void MergeTreeData::assertNoPatchesForPartitionedParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command) const
+{
+    if (parts.empty() || patches.empty())
+        return;
+
+    NameSet partition_ids;
+    for (const auto & part : parts)
+        partition_ids.insert(part->info.getPartitionId());
+
+    for (const auto & partition_id : partition_ids)
+    {
+        DataPartsVector partition_parts;
+        for (const auto & part : parts)
+            if (part->info.getPartitionId() == partition_id)
+                partition_parts.push_back(part);
+
+        DataPartsVector partition_patches;
+        for (const auto & patch_part : patches)
+            if (isPatchForPartition(patch_part->info, partition_id))
+                partition_patches.push_back(patch_part);
+
+        assertNoPatchesForParts(partition_parts, partition_patches,
+            fmt::format("{} PARTITION {} FROM", command, partition_id));
+    }
+}
+
+void MergeTreeData::assertNoUnappliedPatchesInAllPartitions(std::string_view command, ContextPtr query_context)
+{
+    DataPartsVector parts;
+    DataPartsVector patches;
+
+    /// The fill reads the base parts and the patch parts under a single parts lock (see
+    /// `StorageMergeTree::replacePartitionFrom`), so a concurrent `APPLY PATCHES` cannot drop a patch
+    /// between the two reads and hide a partition that still has one.
+    {
+        auto parts_lock = lockParts();
+        parts = getVisibleDataPartsVectorUnlocked(query_context, parts_lock);
+
+        NameSet partition_ids;
+        for (const auto & part : parts)
+            partition_ids.insert(part->info.getPartitionId());
+
+        for (const auto & partition_id : partition_ids)
+        {
+            auto partition_patches = getPatchPartsVectorForPartition(partition_id, parts_lock);
+            patches.insert(patches.end(), partition_patches.begin(), partition_patches.end());
+        }
+    }
+
+    assertNoPatchesForPartitionedParts(parts, patches, command);
+}
+
 namespace
 {
 

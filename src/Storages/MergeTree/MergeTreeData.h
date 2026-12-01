@@ -965,6 +965,17 @@ public:
 
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
 
+    /// The same rejection for `parts` and `patches` that may span several partitions: a patch part
+    /// covers the base parts of its own partition only, so every partition is checked on its own.
+    /// `command` names the statement adopting the parts (`ATTACH` or `REPLACE`); the message of
+    /// `assertNoPatchesForParts` repeats it per partition as "<command> PARTITION <id> FROM".
+    void assertNoPatchesForPartitionedParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command) const;
+
+    /// Rejects when any partition of this table has unapplied patch parts, which the commands adopting
+    /// the parts (`ATTACH PARTITION ALL FROM`) do not carry. Reads the visible base parts and the patch
+    /// parts under one parts lock, so a concurrent `APPLY PATCHES` cannot tear the two lists.
+    void assertNoUnappliedPatchesInAllPartitions(std::string_view command, ContextPtr query_context);
+
     /// If the table contains too many active parts, sleep for a while to give them time to merge.
     /// If until is non-null, wake up from the sleep earlier if the event happened.
     /// The decision to delay or throw is made according to settings 'parts_to_delay_insert' and 'parts_to_throw_insert'.

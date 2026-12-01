@@ -2771,12 +2771,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
                                            DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode)
 {
-    /// `CREATE ... CLONE AS` copies the source parts via an internal `REPLACE PARTITION ALL FROM`, which
-    /// validates the source against the target with `checkStructureAndGetMergeTreeData` -- but only after the
-    /// new table is already published, so a rejection (e.g. a target ENGINE appends a column to the effective
-    /// sorting key, like `VersionedCollapsingMergeTree`) left an orphan empty table and made a retry fail with
-    /// `TABLE_ALREADY_EXISTS`. Run the same validation up front, against the not yet published storage, so the
-    /// clone is rejected with the same error and no table is left behind.
+    /// `CREATE ... CLONE AS` copies the source parts via an internal `ATTACH PARTITION ALL FROM`, which
+    /// validates the source against the target with `checkStructureAndGetMergeTreeData` and rejects a source
+    /// with unapplied patch parts -- but only after the new table is already published, so a rejection (e.g. a
+    /// target ENGINE appends a column to the effective sorting key, like `VersionedCollapsingMergeTree`) left an
+    /// orphan empty table and made a retry fail with `TABLE_ALREADY_EXISTS`. Run the same validations up front,
+    /// against the not yet published storage, so the clone is rejected with the same error and no table is left
+    /// behind.
     auto check_clone_as_source_structure = [&](const StoragePtr & new_storage)
     {
         if (!create.is_clone_as || create.is_create_empty)
@@ -2802,7 +2803,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 TableLockHolder source_lock = source_table->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
                 auto my_snapshot = new_storage->getInMemoryMetadataPtr(getContext(), false);
                 auto src_snapshot = source_table->getInMemoryMetadataPtr(getContext(), false);
-                merge_tree_data->checkStructureAndGetMergeTreeData(source_table, src_snapshot, my_snapshot);
+                MergeTreeData & source_merge_tree = merge_tree_data->checkStructureAndGetMergeTreeData(source_table, src_snapshot, my_snapshot);
+
+                /// The fill adopts the source parts with `ATTACH PARTITION ALL FROM`, which carries the base
+                /// parts only, so a source with unapplied patch parts rejects it -- after the destination table
+                /// is already published. Mirror that rejection here, like the other checks above. Unlike the
+                /// `UNIQUE KEY` veto, this one applies to the replicated fill as well.
+                source_merge_tree.assertNoUnappliedPatchesInAllPartitions("ATTACH", getContext());
             }
         }
     };
