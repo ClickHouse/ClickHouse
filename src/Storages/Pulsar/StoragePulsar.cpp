@@ -352,6 +352,11 @@ StoragePulsar::StoragePulsar(
     storage_metadata.setComment(comment);
     setInMemoryMetadata(storage_metadata);
 
+    /// The pool never holds more than `num_consumers` consumers, so with the memory reserved here, adding
+    /// a consumer to the pool or returning one to it (which the destructor of a source does) never allocates
+    /// and can not fail.
+    consumers.reserve(num_consumers);
+
     try
     {
         createConsumers();
@@ -417,10 +422,13 @@ void StoragePulsar::read(
         std::make_unique<ReadFromStoragePulsar>(column_names, shared_from_this(), storage_snapshot, query_info, std::move(query_context)));
 }
 
-void StoragePulsar::pushConsumer(PulsarConsumerPtr consumer)
+void StoragePulsar::pushConsumer(PulsarConsumerPtr consumer, bool is_new)
 {
     std::lock_guard guard{consumers_mutex};
+    /// Does not allocate: the constructor reserved the memory for all `num_consumers` of them.
     consumers.push_back(std::move(consumer));
+    if (is_new)
+        ++created_consumers;
     semaphore.set();
 }
 
@@ -482,11 +490,10 @@ void StoragePulsar::createConsumers()
                 return;
         }
         auto consumer = createConsumer();
-        {
-            std::lock_guard lock{consumers_mutex};
-            ++created_consumers;
-        }
-        pushConsumer(std::move(consumer));
+        /// The consumer is counted only together with reaching the pool, so `created_consumers` never
+        /// includes a consumer that does not exist: if this fails, the consumer is destroyed (which closes
+        /// it), the slot is still missing, and the next call creates it again.
+        pushConsumer(std::move(consumer), /* is_new */ true);
     }
 }
 

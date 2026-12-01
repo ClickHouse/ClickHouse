@@ -71,7 +71,9 @@ public:
 
     String getFormatName() const { return format_name; }
 
-    void pushConsumer(PulsarConsumerPtr consumer);
+    /// Put a consumer into the pool: one taken with `popConsumer` or, with `is_new`, a just created one,
+    /// which is counted in `created_consumers` at the same time.
+    void pushConsumer(PulsarConsumerPtr consumer, bool is_new = false);
     /// Take a free consumer from the pool, waiting at most `timeout` (zero means no waiting).
     /// Returns `nullptr` on timeout or when `is_cancelled` returns true while waiting.
     PulsarConsumerPtr popConsumer(std::chrono::milliseconds timeout, const std::function<bool()> & is_cancelled);
