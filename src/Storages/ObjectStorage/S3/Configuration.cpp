@@ -1286,7 +1286,7 @@ void StorageS3Configuration::fromDisk(const String & disk_name, ASTs & args, Con
 void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_structure)
 {
     S3StorageParsedArguments parsed_arguments;
-    parsed_arguments.fromAST(args, context, with_structure, is_replayed_definition);
+    parsed_arguments.fromAST(args, context, with_structure, is_replayed_definition || arguments_from_stored_definition);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});
     chassert(s3_settings != nullptr);
