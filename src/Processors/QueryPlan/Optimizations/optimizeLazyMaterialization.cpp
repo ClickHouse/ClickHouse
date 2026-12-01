@@ -747,10 +747,11 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     ListWithMemoryTracking<std::variant<ActionsDAG, MainFilterStep>> main_steps;
     ListWithMemoryTracking<ActionsDAG> lazy_steps;
-    /// The description of the step each element of `main_steps` and `lazy_steps` is split from, in the same order.
-    ListWithMemoryTracking<String> split_step_descriptions;
+    /// Each element of `main_steps` and `lazy_steps` is split from the step at the same position here, whose description
+    /// it takes. The steps stay in the plan until `replaceNodeWithPlan` below.
+    auto split_steps = steps_to_split | std::views::reverse;
 
-    for (const auto & step_to_split : steps_to_split | std::views::reverse)
+    for (const auto & step_to_split : split_steps)
     {
         // std::cerr << " req columns (" << required_columns.size() << ") [";
         // for (auto && required_column : required_columns)
@@ -779,8 +780,6 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         }
         else
             return false;
-
-        split_step_descriptions.emplace_back(step_to_split.step->getStepDescription());
     }
 
     QueryPlan main_plan;
@@ -799,7 +798,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         main_plan.addStep(std::move(main_global_offset_step));
     }
 
-    auto main_step_description = split_step_descriptions.begin();
+    auto main_split_step = split_steps.begin();
     for (auto & step : main_steps)
     {
         QueryPlanStepPtr new_step;
@@ -818,7 +817,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }
-        new_step->setStepDescription(*main_step_description++, settings.max_step_description_length);
+        new_step->setStepDescription(*(main_split_step++)->step);
         main_plan.addStep(std::move(new_step));
     }
 
@@ -899,6 +898,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     //     std::cerr << out.str() << std::endl;
     // }
 
+    auto lazy_split_step = split_steps.begin();
     while (!lazy_steps.empty())
     {
         auto dag = std::move(lazy_steps.front());
@@ -907,8 +907,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         if (!lazy_steps.empty())
             removeDanglingNodes(dag);
         auto lazy_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
-        lazy_step->setStepDescription(split_step_descriptions.front(), settings.max_step_description_length);
-        split_step_descriptions.pop_front();
+        lazy_step->setStepDescription(*(lazy_split_step++)->step);
         result_plan.addStep(std::move(lazy_step));
     }
 
