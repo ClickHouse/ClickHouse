@@ -176,6 +176,8 @@ FROM orders;
 EXCHANGE TABLES orders AND orders_new;
 ```
 
+Stop the writes to the table before the copy and resume them after `EXCHANGE TABLES`. The copy sees the rows that exist when it starts, and the swap does not move later rows: a row inserted in between ends up only in the old table, which now has the name `orders_new`.
+
 ## Which changes are safe {#which-changes-are-safe}
 
 | Change to an `Enum` column | Result |
