@@ -21,6 +21,10 @@ cd "$CUR_DIR/data_iceberg/doris" || exit 1
 #     insert into customer_flink_one values (2, 'a'),(2, 'c');
 # Each upsert writes an equality delete file. The last insert also writes a position delete file,
 # because the first row with the key 2 is replaced in the same commit.
+# In the tables with the three-column key, every row and every equality delete has `id2 = 'id2'` and `id3 = 1`
+# (`insert into customer_flink_three values (1,'id2',1,'a')` and so on), so the result would be the same if only `id1`
+# were compared: these tables check the layout written by a Flink upsert with a composite key, not the comparison
+# of the second and third key columns.
 for table in customer_flink_one customer_flink_one_orc
 do
     echo "$table"

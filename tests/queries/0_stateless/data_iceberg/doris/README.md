@@ -3,7 +3,9 @@
 The tables in this directory come from the Apache Doris project (https://github.com/apache/doris,
 Apache License 2.0, https://github.com/apache/doris/blob/master/LICENSE.txt), commit
 https://github.com/apache/doris/tree/41cd2b473e9d9bb26be089f302cdfdfe6e107eaf
-(2026-11-07), from two places:
+(2026-11-07). The upstream `NOTICE.txt` of this commit is copied to `NOTICE.txt` in this directory; its attribution is
+"Apache Doris, Copyright 2018-2026 The Apache Software Foundation. This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/)". The tables come from two places:
 
 - `be/`: the tables of the Doris BE unit tests, `be/test/exec/test_data/*_iceberg_*` in the repository
   (https://github.com/apache/doris/tree/41cd2b473e9d9bb26be089f302cdfdfe6e107eaf/be/test/exec/test_data).
