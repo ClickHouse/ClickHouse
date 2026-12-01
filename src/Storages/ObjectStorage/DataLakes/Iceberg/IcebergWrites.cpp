@@ -750,9 +750,14 @@ void IcebergWriteSession::commit()
         }
     }
 
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
+    {
+        std::lock_guard lock(column_sketches_mutex);
+        sketches = std::move(column_sketches);
+    }
+
     std::lock_guard lock(commit_mutex);
-    std::lock_guard sketches_lock(column_sketches_mutex);
-    commitWriters(std::move(writers), column_sketches);
+    commitWriters(std::move(writers), sketches);
 }
 
 void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
