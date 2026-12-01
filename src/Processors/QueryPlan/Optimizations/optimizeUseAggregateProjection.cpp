@@ -639,6 +639,10 @@ struct AggregateProjectionCandidates
     VectorWithMemoryTracking<StatisticsAggregate> statistics_aggregates;
     /// Set only when statistics may prove that every row of a part matches the filter.
     std::shared_ptr<StatisticsPartPruner> statistics_filter_pruner;
+    /// When `only_count_column` is set, defer building `statistics_filter_pruner` until primary-key
+    /// exact count yields 0 and there are remaining parts to inspect.
+    std::optional<ActionsDAG> deferred_statistics_filter_dag;
+    const ActionsDAG::Node * deferred_statistics_filter_node = nullptr;
 
     /// Why each projection that was not used could not be used.
     UnorderedMapWithMemoryTracking<String, String> reject_reasons;
@@ -977,11 +981,23 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         {
             if (dag.filter_node)
             {
-                auto filter_pruner = std::make_shared<StatisticsPartPruner>(metadata, *dag.filter_node, context);
-                if (filter_pruner->canMatchWholePart())
+                if (!StatisticsPartPruner::hasMultiElementOrUnreadySet(*dag.filter_node))
                 {
-                    candidates.statistics_aggregates = std::move(stats_aggregates);
-                    candidates.statistics_filter_pruner = std::move(filter_pruner);
+                    if (!candidates.only_count_column.empty())
+                    {
+                        candidates.statistics_aggregates = std::move(stats_aggregates);
+                        candidates.deferred_statistics_filter_dag = std::move(dag.dag);
+                        candidates.deferred_statistics_filter_node = dag.filter_node;
+                    }
+                    else
+                    {
+                        auto filter_pruner = std::make_shared<StatisticsPartPruner>(metadata, *dag.filter_node, context);
+                        if (filter_pruner->canMatchWholePart())
+                        {
+                            candidates.statistics_aggregates = std::move(stats_aggregates);
+                            candidates.statistics_filter_pruner = std::move(filter_pruner);
+                        }
+                    }
                 }
             }
             else
@@ -1074,6 +1090,33 @@ static constexpr const char * EXACT_COUNT_PROJECTION_NAME = "_exact_count_projec
 /// Pseudo projection name used to indicate aggregation from column statistics
 static constexpr const char * STATISTICS_PROJECTION_NAME = "_statistics_projection";
 
+static bool partMayUseStatistics(
+    const RangesInDataPart & part_with_ranges,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot)
+{
+    const auto & part = part_with_ranges.data_part;
+
+    /// A lightweight delete mask hides rows that the statistics still account for.
+    if (part->hasLightweightDelete())
+        return false;
+
+    /// Pending alter mutations (MODIFY COLUMN) and metadata mutations (RENAME/DROP COLUMN) are
+    /// applied at read time by AlterConversions, so the column data (and statistics) physically
+    /// stored in the part may not describe the column the query reads: `DROP COLUMN b, ADD COLUMN b`
+    /// must read as the new default, and a name freed by a drop can be taken over by a rename
+    /// (see test 04872).
+    if (MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
+        return false;
+
+    /// Part-level statistics can only answer a full-part read.
+    if (part->index_granularity->getRowsCountInRanges(part_with_ranges.ranges) != part->rows_count)
+        return false;
+
+    /// An empty part has no extremes, but `getExtremes` reports zeros for it. Read it instead;
+    /// it contributes nothing to the result anyway.
+    return part->rows_count != 0;
+}
+
 /// Compute the states of the aggregate functions over the parts whose column statistics
 /// can answer them exactly, and remove such parts from `remaining_select_result`. Returns a block
 /// with one row of aggregate function states, or an empty block if no part could be covered.
@@ -1116,28 +1159,7 @@ static Block makeBlockFromStatistics(
 
     auto part_may_use_statistics = [&](size_t part_index)
     {
-        const auto & part_with_ranges = parts_with_ranges[part_index];
-        const auto & part = part_with_ranges.data_part;
-
-        /// A lightweight delete mask hides rows that the statistics still account for.
-        if (part->hasLightweightDelete())
-            return false;
-
-        /// Pending alter mutations (MODIFY COLUMN) and metadata mutations (RENAME/DROP COLUMN) are
-        /// applied at read time by AlterConversions, so the column data (and statistics) physically
-        /// stored in the part may not describe the column the query reads: `DROP COLUMN b, ADD COLUMN b`
-        /// must read as the new default, and a name freed by a drop can be taken over by a rename
-        /// (see test 04872).
-        if (MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
-            return false;
-
-        /// Part-level statistics can only answer a full-part read.
-        if (part->index_granularity->getRowsCountInRanges(part_with_ranges.ranges) != part->rows_count)
-            return false;
-
-        /// An empty part has no extremes, but `getExtremes` reports zeros for it. Read it instead;
-        /// it contributes nothing to the result anyway.
-        return part->rows_count != 0;
+        return partMayUseStatistics(parts_with_ranges[part_index], mutations_snapshot);
     };
 
     auto part_covered_by_statistics = [&](const RangesInDataPart & part_with_ranges, Estimates & estimates)
@@ -1794,6 +1816,33 @@ UseProjectionsResult optimizeUseAggregateProjections(
         if (parent_reading_select_result->parts_with_ranges.empty())
             return reject_all("the read selects no parts");
 
+        const auto & mutations_snapshot = reading->getMutationsSnapshot();
+        const bool has_eligible_part = std::any_of(
+            parent_reading_select_result->parts_with_ranges.begin(),
+            parent_reading_select_result->parts_with_ranges.end(),
+            [&](const RangesInDataPart & part_with_ranges)
+            {
+                return partMayUseStatistics(part_with_ranges, mutations_snapshot);
+            });
+        if (!has_eligible_part)
+        {
+            if (hypothetical)
+                recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
+            return result;
+        }
+
+        if (candidates.deferred_statistics_filter_node)
+        {
+            auto filter_pruner = std::make_shared<StatisticsPartPruner>(metadata, *candidates.deferred_statistics_filter_node, context);
+            if (!filter_pruner->canMatchWholePart())
+            {
+                if (hypothetical)
+                    recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
+                return result;
+            }
+            candidates.statistics_filter_pruner = std::move(filter_pruner);
+        }
+
         /// Copy parent analysis result to isolate modifications. This result will store the
         /// remaining parts (without statistics), to be used for normal reading.
         inexact_ranges_select_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*parent_reading_select_result);
@@ -1801,7 +1850,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
             candidates.statistics_aggregates,
             candidates.statistics_filter_pruner.get(),
             *inexact_ranges_select_result,
-            reading->getMutationsSnapshot(),
+            mutations_snapshot,
             metadata,
             context,
             logger);

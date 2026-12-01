@@ -29,6 +29,13 @@ public:
     /// True when the predicate can prove that every row of some part matches.
     [[nodiscard]] bool canMatchWholePart();
 
+    /// Returns true when the predicate contains an `IN`/`NOT IN`/`has`/`notHas` whose set cannot
+    /// prove whole-part coverage (`KeyCondition::isRelaxed` marks any set atom with `size > 1`
+    /// relaxed, and an unready set becomes `FUNCTION_UNKNOWN` under `require_ready_sets`).
+    /// Checking this before constructing `StatisticsPartPruner` avoids cloning the filter DAG and
+    /// sorting large `IN` sets into a `MergeTreeSetIndex` only to discard it immediately.
+    [[nodiscard]] static bool hasMultiElementOrUnreadySet(const ActionsDAG::Node & root);
+
     /// Get the list of column names used in the filter condition that have statistics.
     [[nodiscard]] Names getUsedColumns() const { return {used_column_names.begin(), used_column_names.end()}; }
 

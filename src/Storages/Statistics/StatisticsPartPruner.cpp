@@ -1,13 +1,19 @@
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
+#include <Interpreters/Set.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <map>
 #include <unordered_set>
@@ -336,14 +342,90 @@ NameSet StatisticsPartPruner::getRequiredColumns() const
     return result;
 }
 
+namespace
+{
+
+bool isInFunction(std::string_view name)
+{
+    return name == "in"
+        || name == "notIn"
+        || name == "globalIn"
+        || name == "globalNotIn"
+        || name == "nullIn"
+        || name == "notNullIn"
+        || name == "globalNullIn"
+        || name == "globalNotNullIn";
+}
+
+} /// anonymous namespace
+
+bool StatisticsPartPruner::hasMultiElementOrUnreadySet(const ActionsDAG::Node & root)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack;
+    stack.push_back(&root);
+
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->children.size() == 2)
+        {
+            const auto & name = node->function_base->getName();
+            if (isInFunction(name))
+            {
+                const auto * rhs = node->children[1]->getWithoutAlias();
+                if (!rhs->column)
+                    return true;
+
+                const auto * column_set = typeid_cast<const ColumnSet *>(&rhs->column->getDataColumn());
+                if (!column_set)
+                    return true;
+
+                const auto future_set = column_set->getData();
+                if (!future_set)
+                    return true;
+
+                const auto prepared_set = future_set->get();
+                if (!prepared_set || !prepared_set->hasExplicitSetElements() || prepared_set->getTotalRowCount() > 1)
+                    return true;
+            }
+            else if (name == "has" || name == "notHas")
+            {
+                const auto * haystack = node->children[0]->getWithoutAlias();
+                if (haystack->type == ActionsDAG::ActionType::COLUMN && haystack->column)
+                {
+                    if (const auto * array_col = typeid_cast<const ColumnArray *>(&haystack->column->getDataColumn()))
+                    {
+                        if (!array_col->getOffsets().empty() && array_col->getOffsets()[0] > 1)
+                            return true;
+                    }
+                }
+            }
+        }
+
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    return false;
+}
+
 bool StatisticsPartPruner::canMatchWholePart()
 {
-    if (stats_column_name_to_type_map.empty())
+    if (stats_column_name_to_type_map.empty() || !filter_dag.predicate)
         return false;
 
     NamesAndTypesList columns;
     for (const auto & [col_name, col_type] : stats_column_name_to_type_map)
         columns.emplace_back(col_name, col_type);
+
+    const auto column_names = columns.getNames();
+    if (!key_condition_cache.contains(column_names) && hasMultiElementOrUnreadySet(*filter_dag.predicate))
+        return false;
 
     const KeyCondition * key_condition = getKeyConditionForEstimates(columns, /*record_used_columns=*/ false);
     return key_condition && !key_condition->isRelaxed();
@@ -355,7 +437,18 @@ KeyCondition * StatisticsPartPruner::getKeyConditionForEstimates(const NamesAndT
 
     auto it = key_condition_cache.find(column_names);
     if (it != key_condition_cache.end())
-        return it->second.get();
+    {
+        auto * key_condition_ptr = it->second.get();
+        if (record_used_columns && key_condition_ptr)
+        {
+            for (size_t col_idx : key_condition_ptr->getUsedColumns())
+            {
+                if (col_idx < column_names.size())
+                    used_column_names.insert(column_names[col_idx]);
+            }
+        }
+        return key_condition_ptr;
+    }
 
     ActionsDAG actions_dag(columns);
     auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag));

@@ -224,4 +224,16 @@ FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AN
       SETTINGS min_marks_per_part_to_load_statistics = 0);
 DROP TABLE t_filt_stats_cold;
 
+SELECT '12. Single-element IN uses statistics; multi-element IN fast-rejects cleanly';
+SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2);
+SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2)
+SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0;
+SELECT countIf(explain LIKE '%_statistics_projection%'), countIf(explain LIKE '%ReadFromMergeTree%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2));
+SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2, 3);
+SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2, 3)
+SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0;
+SELECT countIf(explain LIKE '%_statistics_projection%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2, 3));
+
 DROP TABLE t_filt_stats;
