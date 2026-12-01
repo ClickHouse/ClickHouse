@@ -334,7 +334,7 @@ constexpr auto text_index_note = R"(
 Column `input` should have a [text index](/reference/engines/table-engines/mergetree-family/textindexes) defined for optimal performance.
 The function then finds the matching tokens in the index dictionary and reads only their posting lists instead of tokenizing every row.
 Where the function takes the tokenizer of the index, it also applies the [preprocessor](/reference/engines/table-engines/mergetree-family/textindexes#preprocessor-argument-optional) of the index
-if that is `lower`, `upper`, `lowerUTF8`, `upperUTF8` or a composition of them over `input`: it transforms `input` and each pattern before matching, and the index is used.
+if that is `lower`, `upper`, `lowerUTF8`, `upperUTF8` or a composition of them over `input`: it transforms `input` and each `LIKE` pattern before matching, and the index is used.
 The index is not used if it has another preprocessor or a [postprocessor](/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional).
 In these cases the function is evaluated on the raw `input` values, still with the tokenizer of the index.
 </Note>
@@ -473,6 +473,9 @@ If `input` is not an array and has no text index, `hasAnyTokenRegexp(input, patt
 
 With a text index, a regular expression of the form `^literal` reads only the matching range of the dictionary, and one that contains a literal checks only the tokens holding it;
 any other one is checked against every token in the dictionary of each part.
+Where the function applies the preprocessor of the index (see the note below), the regular expressions are matched against the tokens of the preprocessed `input` and are not preprocessed themselves,
+because a case mapping changes the meaning of a regular expression (`lower('\D')` is `\d`).
+So with `preprocessor = lower(input)`, `hasAnyTokenRegexp(input, '^charg')` finds both `Charged` and `charged`, and `hasAnyTokenRegexp(input, '^Charg')` finds neither.
 )") + tokenizer_description + text_index_note;
     FunctionDocumentation::Syntax syntax = "hasAnyTokenRegexp(input, patterns[, tokenizer])";
     FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if some token matches one of `patterns`, `0` otherwise.", {"UInt8"}};

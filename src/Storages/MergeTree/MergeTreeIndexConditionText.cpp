@@ -2041,8 +2041,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         /// The query plan applies the same preprocessor to the input and the patterns, see `appliesPreprocessorToTokenPatterns`.
+        /// A regular expression is used verbatim, since case mapping changes its meaning (`\d` to `\D`).
         const bool applies_preprocessor = function_node.getArgumentsSize() == 2 && appliesPreprocessorToTokenPatterns();
-        if (applies_preprocessor)
+        if (applies_preprocessor && function_name != "hasAnyTokenRegexp")
         {
             for (auto & needle : needles)
                 needle = preprocessor->processConstant(needle);

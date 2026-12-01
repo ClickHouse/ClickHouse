@@ -318,6 +318,7 @@ For an optimal user experience, we therefore recommend using preprocessor expres
 Functions [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken), [hasAllTokens](/reference/functions/regular-functions/string-search-functions#hasAllTokens), [hasAnyTokens](/reference/functions/regular-functions/string-search-functions#hasAnyTokens), and [hasPhrase](/reference/functions/regular-functions/string-search-functions#hasPhrase) use the preprocessor to first transform the search term before tokenizing it.
 The preprocessor is part of the index definition, so it applies wherever these functions are evaluated: in the `WHERE`/`PREWHERE` filter, in the `SELECT` list, and independently of whether the index is read (e.g. `SETTINGS use_skip_indexes = 0`).
 Functions `hasAnyTokenLike` and `hasAllTokenLike` apply a `lower`, `upper`, `lowerUTF8` or `upperUTF8` preprocessor to the column value and to their patterns only in filters and projections directly over the table, see [below](#functions-example-token-patterns).
+Function `hasAnyTokenRegexp` applies it there to the column value only, not to its regular expressions.
 
 For example,
 
@@ -949,6 +950,8 @@ Pass the tokenizer argument to get the same result in every query: the functions
 
 The preprocessor is applied only if it is `lower`, `upper`, `lowerUTF8`, `upperUTF8` or a composition of them over the indexed column, because these leave the wildcards `%` and `_` and the escape character `\` of a pattern unchanged.
 The functions then transform the column value and each pattern by the preprocessor before matching, so with `preprocessor = lower(comment)`, `hasAnyTokenLike(comment, 'Charg%')` matches both `Charged` and `charged`, and the index is used.
+`hasAnyTokenRegexp` matches its regular expressions against the preprocessed tokens and does not preprocess the regular expressions themselves, because a case mapping changes their meaning (`lower('\D')` is `\d`, `lower('[A-Z]')` is `[a-z]`).
+So with `preprocessor = lower(comment)`, `hasAnyTokenRegexp(comment, '^charg')` matches both `Charged` and `charged`, `hasAnyTokenRegexp(comment, '^Charg')` matches neither, and the index is used for both.
 With another preprocessor or a postprocessor, the functions see the raw column values, still split by the tokenizer of the index, and the index is not used.
 Settings such as `use_skip_indexes` or `use_text_index_like_evaluation_by_dictionary_scan` only decide whether the index is used, not the result.
 

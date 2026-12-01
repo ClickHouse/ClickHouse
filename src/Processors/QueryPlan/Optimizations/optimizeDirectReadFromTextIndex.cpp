@@ -848,12 +848,14 @@ private:
                 }
 
                 /// Needles in array are not processed and passed as is, except the patterns of the per-token pattern functions.
-                if (needles_field.getType() == Field::Types::String)
+                /// A regular expression is used verbatim, since case mapping changes its meaning (`\d` to `\D`).
+                const bool is_regexp = function_name == "hasAnyTokenRegexp";
+                if (needles_field.getType() == Field::Types::String && !is_regexp)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
                     needles_type = std::make_shared<DataTypeString>();
                 }
-                else if (is_per_token_pattern_function && needles_field.getType() == Field::Types::Array)
+                else if (is_per_token_pattern_function && !is_regexp && needles_field.getType() == Field::Types::Array)
                 {
                     for (auto & pattern : needles_field.safeGet<Array>())
                         pattern = preprocessor->processConstant(pattern.safeGet<String>());
