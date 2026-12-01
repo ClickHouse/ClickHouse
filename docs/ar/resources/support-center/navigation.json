@@ -131,7 +131,8 @@
             "ar/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "ar/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "ar/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
-            "ar/resources/support-center/knowledge-base/materialized-views/projection-example"
+            "ar/resources/support-center/knowledge-base/materialized-views/projection-example",
+            "ar/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts"
           ]
         },
         {
@@ -180,7 +181,8 @@
             "ar/resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
             "ar/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "ar/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-            "ar/resources/support-center/knowledge-base/setup-installation/production"
+            "ar/resources/support-center/knowledge-base/setup-installation/production",
+            "ar/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server"
           ]
         },
         {
@@ -254,6 +256,5 @@
       ]
     }
   ],
-  "icon": "/images/icons/icon-support-center.svg",
   "item": "Support center"
 }

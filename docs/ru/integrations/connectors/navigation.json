@@ -36,10 +36,10 @@
         "ru/integrations/connectors/data-sources/gcs",
         "ru/integrations/connectors/data-ingestion/s3-minio",
         "ru/integrations/connectors/data-ingestion/s3-tigris",
+        "ru/integrations/connectors/data-ingestion/s3-seaweedfs",
         "ru/integrations/connectors/data-ingestion/emqx/index",
         "ru/integrations/connectors/data-ingestion/insert-local-files",
-        "ru/integrations/connectors/data-ingestion/jdbc-with-clickhouse",
-        "ru/integrations/connectors/data-ingestion/odbc-with-clickhouse"
+        "ru/integrations/connectors/data-ingestion/jdbc-with-clickhouse"
       ]
     },
     {
@@ -75,10 +75,12 @@
             "ru/integrations/connectors/data-visualization/tableau/tableau-analysis-tips"
           ]
         },
+        "ru/integrations/connectors/data-visualization/thoughtspot-and-clickhouse",
         {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
+            "ru/integrations/connectors/data-visualization/community-integrations/arcodash-and-clickhouse",
             "ru/integrations/connectors/data-visualization/community-integrations/astrato-and-clickhouse",
             "ru/integrations/connectors/data-visualization/community-integrations/chartbrew-and-clickhouse",
             "ru/integrations/connectors/data-visualization/community-integrations/databrain-and-clickhouse",
@@ -102,9 +104,15 @@
       "expanded": true,
       "group": "Data ingestion",
       "pages": [
-        "ru/integrations/connectors/data-ingestion/index",
         "ru/integrations/connectors/data-ingestion/etl-tools/airbyte-and-clickhouse",
-        "ru/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+        {
+          "expanded": false,
+          "group": "Apache Airflow",
+          "pages": [
+            "ru/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+            "ru/integrations/connectors/data-ingestion/etl-tools/airflow-migrating-from-airflow-clickhouse-plugin"
+          ]
+        },
         "ru/integrations/connectors/data-ingestion/etl-tools/apify-and-clickhouse",
         {
           "expanded": false,
@@ -149,15 +157,7 @@
         },
         "ru/integrations/connectors/data-ingestion/etl-tools/bladepipe-and-clickhouse",
         {
-          "expanded": false,
-          "group": "dbt",
-          "pages": [
-            "ru/integrations/connectors/data-ingestion/etl-tools/dbt/index",
-            "ru/integrations/connectors/data-ingestion/etl-tools/dbt/features-and-configurations",
-            "ru/integrations/connectors/data-ingestion/etl-tools/dbt/materializations",
-            "ru/integrations/connectors/data-ingestion/etl-tools/dbt/materialization-materialized-view",
-            "ru/integrations/connectors/data-ingestion/etl-tools/dbt/guides"
-          ]
+          "$ref": "data-ingestion/etl-tools/dbt/navigation.json"
         },
         "ru/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
         {
@@ -179,10 +179,20 @@
           ]
         },
         {
+          "group": "Striim",
+          "pages": [
+            "ru/integrations/connectors/data-ingestion/etl-tools/striim/index",
+            "ru/integrations/connectors/data-ingestion/etl-tools/striim/get-started",
+            "ru/integrations/connectors/data-ingestion/etl-tools/striim/sample-pipeline"
+          ]
+        },
+        {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
             "ru/integrations/connectors/data-ingestion/community-integrations/artie-and-clickhouse",
+            "ru/integrations/connectors/data-ingestion/community-integrations/erathos",
+            "ru/integrations/connectors/data-ingestion/community-integrations/sqlflow",
             {
               "group": "Estuary",
               "pages": [
@@ -202,6 +212,7 @@
         "ru/integrations/connectors/tools/data-integration-index",
         "ru/integrations/connectors/data-integrations/integrations/retool",
         "ru/integrations/connectors/data-integrations/integrations/easypanel",
+        "ru/integrations/connectors/data-integrations/integrations/microsoft-fabric",
         "ru/integrations/connectors/data-integrations/integrations/middleware",
         "ru/integrations/connectors/data-integrations/integrations/notion",
         "ru/integrations/connectors/data-integrations/integrations/splunk"
@@ -217,6 +228,7 @@
         "ru/integrations/connectors/sql-clients/dbeaver",
         "ru/integrations/connectors/sql-clients/dbvisualizer",
         "ru/integrations/connectors/sql-clients/jupysql",
+        "ru/integrations/connectors/sql-clients/libredb-studio",
         "ru/integrations/connectors/sql-clients/probedeck",
         "ru/integrations/connectors/sql-clients/qstudio",
         "ru/integrations/connectors/sql-clients/tablum",
@@ -228,12 +240,12 @@
       "group": "Tools",
       "pages": [
         "ru/integrations/connectors/tools/index",
+        "ru/integrations/connectors/tools/misc-index",
         "ru/integrations/connectors/tools/gui",
         "ru/integrations/connectors/tools/proxy",
         "ru/integrations/connectors/tools/third-party-libraries"
       ]
     }
   ],
-  "icon": "/images/icons/icon-connectors.svg",
   "item": "Connectors"
 }

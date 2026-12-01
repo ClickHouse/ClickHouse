@@ -1,4 +1,5 @@
 #include <Access/UsersConfigParser.h>
+#include <Access/AccessEntityIO.h>
 #include <Access/Quota.h>
 #include <Access/RowPolicy.h>
 #include <Access/User.h>
@@ -14,9 +15,11 @@
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/SSHWrapper.h>
+#include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/transformEndianness.h>
+#include <IO/ReadHelpers.h>
 #include <Core/Settings.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
@@ -62,6 +65,8 @@ namespace
         if (!ast)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failed to parse grant query. Error: {}", error_message);
 
+        checkAccessEntityHasNoQueryParameters(ast);
+
         auto & query = ast->as<ASTGrantQuery &>();
 
         if (query.roles && query.is_revoke)
@@ -78,17 +83,37 @@ namespace
         for (auto & element : query.access_rights_elements)
         {
             if (query.is_revoke)
-                entity.access.revoke(element);
+            {
+                try
+                {
+                    entity.access.revoke(element);
+                }
+                catch (const Exception & e)
+                {
+                    /// Such a filter can't be revoked separately: revoke without it, as before, so existing configs keep their meaning.
+                    if (!element.hasFilter() || e.code() != ErrorCodes::BAD_ARGUMENTS)
+                        throw;
+                    LOG_WARNING(
+                        log,
+                        "Grant query '{}' of {}: {}. Revoking without the filter",
+                        string_query,
+                        entity.formatTypeWithName(),
+                        e.message());
+                    element.filter.clear();
+                    entity.access.revoke(element);
+                }
+            }
             else
                 entity.access.grant(element);
         }
 
         if (query.roles)
         {
+            const auto role_names = query.roles->names ? query.roles->names->toStrings() : Strings{};
             std::vector<UUID> roles_to_grant;
-            roles_to_grant.reserve(query.roles->size());
+            roles_to_grant.reserve(role_names.size());
 
-            for (const auto & role_name : query.roles->names)
+            for (const auto & role_name : role_names)
             {
                 auto role_id = UsersConfigParser::generateID(AccessEntityType::ROLE, role_name);
                 if (!role_ids_from_users_config.contains(role_id))
@@ -118,7 +143,7 @@ namespace
     {
         static const std::unordered_set<std::string_view> auth_type_keys = {
             "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
-            "password_double_sha1_hex", "ldap", "kerberos", "ssl_certificates",
+            "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
             "ssh_keys", "http_authentication"
         };
         Poco::Util::AbstractConfiguration::Keys user_keys;
@@ -169,6 +194,9 @@ namespace
         const auto password_double_sha1_hex_config = auth_method_path + ".password_double_sha1_hex";
         bool has_password_double_sha1_hex = config.has(password_double_sha1_hex_config);
 
+        const auto password_bcrypt_hash_config = auth_method_path + ".password_bcrypt_hash";
+        bool has_password_bcrypt_hash = config.has(password_bcrypt_hash_config);
+
         const auto ldap_config = auth_method_path + ".ldap";
         bool has_ldap = config.has(ldap_config);
 
@@ -185,7 +213,8 @@ namespace
         bool has_http_auth = config.has(http_auth_config);
 
         size_t num_authentication_types = has_no_password + has_password_plaintext + has_password_sha256_hex + has_password_double_sha1_hex
-            + has_ldap + has_kerberos + has_certificates + has_ssh_keys + has_http_auth + has_scram_password_sha256_hex;
+            + has_password_bcrypt_hash + has_ldap + has_kerberos + has_certificates + has_ssh_keys + has_http_auth
+            + has_scram_password_sha256_hex;
 
         if (num_authentication_types > 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -194,8 +223,9 @@ namespace
 
         if (num_authentication_types < 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "At least one authentication type (one of 'password', "
-                "'password_sha256_hex', 'password_scram_sha256_hex', 'password_double_sha1_hex', 'no_password', 'ldap', 'kerberos', "
-                "'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.", user_name, auth_method_path);
+                "'password_sha256_hex', 'password_scram_sha256_hex', 'password_double_sha1_hex', 'password_bcrypt_hash', 'no_password', "
+                "'ldap', 'kerberos', 'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.",
+                user_name, auth_method_path);
 
         AuthenticationData auth_data;
 
@@ -226,6 +256,12 @@ namespace
         {
             const auto password = config.getString(password_double_sha1_hex_config);
             auth_data = createPasswordAuthData(AuthenticationType::DOUBLE_SHA1_PASSWORD, password, otp_secret, validate, true);
+        }
+        else if (has_password_bcrypt_hash)
+        {
+            const auto hash = config.getString(password_bcrypt_hash_config);
+            auth_data = AuthenticationData(AuthenticationType::BCRYPT_PASSWORD);
+            auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(hash), otp_secret, validate);
         }
         else if (has_ldap)
         {
@@ -712,6 +748,40 @@ namespace
                 auto value = config.getString(interval_config + "." + type_info.name, "0");
                 if (value != "0")
                     limits.max[static_cast<size_t>(quota_type)] = type_info.stringToValue(value);
+            }
+
+            /// Any other tag inside the interval defines a limit over the profile event with
+            /// that name, e.g. <S3GetObject>1000</S3GetObject>. Like for the predefined
+            /// resource types, 0 means "unlimited".
+            Poco::Util::AbstractConfiguration::Keys limit_keys;
+            config.keys(interval_config, limit_keys);
+            for (const String & limit_key : limit_keys)
+            {
+                if (limit_key == "duration" || limit_key == "randomize" || limit_key.starts_with('@'))
+                    continue;
+
+                bool is_predefined = false;
+                for (auto quota_type : collections::range(QuotaType::MAX))
+                    is_predefined |= (QuotaTypeInfo::get(quota_type).name == limit_key);
+                if (is_predefined)
+                    continue;
+
+                if (!ProfileEvents::tryGetByName(limit_key))
+                {
+                    /// Unknown tags inside the interval have always been ignored, so a typo can't
+                    /// break the server startup; but it deserves a warning.
+                    LOG_WARNING(getLogger("UsersConfigParser"),
+                        "Quota {}: unknown limit {}: neither a predefined resource type nor a profile event (see the `system.events` table). This limit is ignored",
+                        backQuote(quota_name), backQuote(limit_key));
+                    continue;
+                }
+
+                /// Parse the value with the same rules as the DDL path, so that byte- and
+                /// time-valued events accept the size suffixes (e.g. `100G`). An explicitly
+                /// written tag always creates an entry, even with the value 0, which means
+                /// "track this event but do not limit it".
+                auto value = trim(config.getString(interval_config + "." + limit_key, "0"), isWhitespaceASCII);
+                limits.profile_events_max[limit_key] = parseWithSizeSuffix<QuotaValue>(value);
             }
         }
 

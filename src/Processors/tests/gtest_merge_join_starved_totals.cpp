@@ -45,7 +45,7 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     auto right_header = keyHeader("rk");
 
     Settings settings;
-    auto table_join = std::make_shared<TableJoin>(settings, nullptr, nullptr);
+    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
     table_join->getTableJoin().kind = JoinKind::Full;
     table_join->getTableJoin().strictness = JoinStrictness::All;
     table_join->addDisjunct();
@@ -63,7 +63,7 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     auto right_source = keySource("rk", right_keys);
     auto totals_source = std::make_shared<NullSource>(right_header);
     auto filling = std::make_shared<FillingRightJoinSideTransform>(
-        right_header, join, std::make_shared<FinishCounter>(1));
+        right_header, join, std::make_shared<FinishCounter>(1), JoinBuildContext::serial());
     auto * totals_port = filling->addTotalsPort();
     connect(right_source->getPort(), filling->getInputs().front());
     connect(totals_source->getPort(), *totals_port);
