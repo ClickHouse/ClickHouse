@@ -139,11 +139,10 @@ def _declared_partition_types(table_path, manifest_list=None):
     return declared
 
 
-def _drop_bounds_in_manifest_list(instance, table_path, manifest_list, drop_bounds):
-    """Rewrite a manifest list in the node's own filesystem so its field summaries keep
-    `contains_null = false` but lose their bounds, which is what a writer without the check under
-    test produced. With `upper_only` just the upper bound goes, which is the same claim to a reader
-    that consults both. Returns the number of rewritten entries, which the caller asserts."""
+def _rewrite_manifest_list(instance, manifest_list, patch_summary):
+    """Rewrite a manifest list in the node's own filesystem, applying `patch_summary` to every field
+    summary so the list stands in for one an older writer produced. Returns the number of patched
+    summaries, which the caller asserts."""
     with open(manifest_list, "rb") as f:
         reader = avro.datafile.DataFileReader(f, avro.io.DatumReader())
         schema = reader.datum_reader.writers_schema
@@ -154,10 +153,7 @@ def _drop_bounds_in_manifest_list(instance, table_path, manifest_list, drop_boun
     patched = 0
     for record in records:
         for summary in record["partitions"] or []:
-            assert summary["lower_bound"] is not None
-            if drop_bounds == "both":
-                summary["lower_bound"] = None
-            summary["upper_bound"] = None
+            patch_summary(summary)
             patched += 1
 
     temp_dir = tempfile.mkdtemp()
@@ -175,6 +171,20 @@ def _drop_bounds_in_manifest_list(instance, table_path, manifest_list, drop_boun
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
     return patched
+
+
+def _drop_bounds_in_manifest_list(instance, table_path, manifest_list, drop_bounds):
+    """Rewrite a manifest list so its field summaries keep `contains_null = false` but lose their
+    bounds, which is what a writer without the check under test produced. With `upper_only` just the
+    upper bound goes, which is the same claim to a reader that consults both."""
+
+    def drop(summary):
+        assert summary["lower_bound"] is not None
+        if drop_bounds == "both":
+            summary["lower_bound"] = None
+        summary["upper_bound"] = None
+
+    return _rewrite_manifest_list(instance, manifest_list, drop)
 
 
 @pytest.mark.parametrize("format_version", [1, 2])
@@ -575,3 +585,57 @@ def test_writes_manifest_list_partition_summary_carry_forward_sanitizes(
             assert _summary_tuples(summary) == _expected_summary(partition)
 
     assert instance.query(f"SELECT * FROM {TABLE_NAME} ORDER BY ALL") == "us\t2\n"
+
+
+def test_writes_manifest_list_partition_summary_carry_forward_narrows_bucket_bounds(
+    started_cluster_iceberg_no_spark,
+):
+    """26.10 and 26.11 wrote the bounds of a `bucket[N]` field as 8-byte `long`s, which a reader that
+    decodes them as the spec's `int` rejects. A later snapshot must carry such an entry forward with
+    4-byte bounds, so an existing table heals instead of republishing them."""
+    instance = started_cluster_iceberg_no_spark.instances["node1"]
+    TABLE_NAME = (
+        "test_writes_manifest_list_partition_summary_narrows_bucket_" + get_uuid_str()
+    )
+
+    create_iceberg_table(
+        "local",
+        instance,
+        TABLE_NAME,
+        started_cluster_iceberg_no_spark,
+        "(s String, id Int32)",
+        2,
+        partition_by="(icebergBucket(16, s))",
+        order_by="id",
+    )
+    instance.query(
+        f"INSERT INTO {TABLE_NAME} VALUES ('eu', 1), ('us', 2);",
+        settings={"allow_insert_into_iceberg": 1},
+    )
+
+    def widen(summary):
+        for bound in ("lower_bound", "upper_bound"):
+            summary[bound] = struct.pack("<q", struct.unpack("<i", summary[bound])[0])
+
+    table_path = _download_table(started_cluster_iceberg_no_spark, "local", TABLE_NAME)
+    assert (
+        _rewrite_manifest_list(
+            instance, _manifest_list_of_last_snapshot(table_path), widen
+        )
+        == 2
+    )
+
+    instance.query(
+        f"INSERT INTO {TABLE_NAME} VALUES ('fr', 3);",
+        settings={"allow_insert_into_iceberg": 1},
+    )
+
+    entries = _entries_of_last_snapshot(
+        _download_table(started_cluster_iceberg_no_spark, "local", TABLE_NAME)
+    )
+    # The two entries carried forward from the widened list and the one this INSERT wrote.
+    assert len(entries) == 3
+    for _, partition, summary in entries:
+        assert _summary_tuples(summary) == _expected_summary(partition)
+
+    assert instance.query(f"SELECT id FROM {TABLE_NAME} WHERE s = 'eu'") == "1\n"
