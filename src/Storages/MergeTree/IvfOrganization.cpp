@@ -609,6 +609,12 @@ UInt64 executeInternalInsertSelect(
     auto select_query_context = Context::createCopy(select_context);
     select_query_context->makeQueryContext();
     select_query_context->setCurrentQueryId({});
+    /// The rows go to a table, not to the user: limits on the result of the user's query must not cut them short (with
+    /// result_overflow_mode = 'break', a part of the centroids would be written as if training had completed).
+    select_query_context->setSetting("max_result_rows", Field(UInt64(0)));
+    select_query_context->setSetting("max_result_bytes", Field(UInt64(0)));
+    select_query_context->setSetting("limit", Field(UInt64(0)));
+    select_query_context->setSetting("offset", Field(UInt64(0)));
     auto insert_query_context = Context::createCopy(insert_context);
     insert_query_context->makeQueryContext();
     insert_query_context->setCurrentQueryId({});

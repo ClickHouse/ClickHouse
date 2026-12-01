@@ -2350,6 +2350,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
         if (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "An explicit UUID is not supported for ClusteredVectorMergeTree tables");
+        /// The cluster id column refers to the table and to its dictionary by names passed as strings ('db.table'), which can not
+        /// contain more dots.
+        const String table_database = create.database ? create.getDatabase() : getContext()->getCurrentDatabase();
+        if (create.getTable().contains('.') || table_database.contains('.'))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ClusteredVectorMergeTree is not supported for tables or databases whose name contains a dot");
     }
 
     String current_database = getContext()->getCurrentDatabase();

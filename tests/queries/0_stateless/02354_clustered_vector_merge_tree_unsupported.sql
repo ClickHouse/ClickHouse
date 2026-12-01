@@ -1,7 +1,7 @@
 -- Tests the operations which are not supported for ClusteredVectorMergeTree tables yet: BACKUP (the backup of a table would not
 -- contain its centroids), UNDROP (the hidden objects are dropped with the table), the engine as the inner table of a materialized
 -- view, moving or copying partitions between tables (the cluster ids of a table refer to its own centroids), and forms of CREATE
--- other than a plain CREATE TABLE on one server (ON CLUSTER, an explicit UUID, CREATE OR REPLACE TEMPORARY TABLE). A materialized
+-- other than a plain CREATE TABLE on one server (ON CLUSTER, an explicit UUID, CREATE OR REPLACE TEMPORARY TABLE, a name with a dot). A materialized
 -- view TO an existing ClusteredVectorMergeTree table works.
 
 SET allow_experimental_clustered_vector_merge_tree = 1;
@@ -18,6 +18,8 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clu
 CREATE TABLE tab_uuid UUID '7af01ec4-8735-49e1-84fa-90c328212642' (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
 CREATE OR REPLACE TEMPORARY TABLE tab_temporary (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE `tab.dot` (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
 INSERT INTO tab (id, vec) VALUES (0, [0, 0]);
 SELECT count() FROM tab;
