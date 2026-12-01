@@ -34,6 +34,10 @@ namespace ErrorCodes
     DECLARE(Bool, oauth_server_use_request_body, true, "Put parameters into request body or query params", 0) \
     DECLARE(String, warehouse, "", "Warehouse name inside the catalog", 0) \
     DECLARE(SecretString, auth_header, "", "Authorization header of format 'Authorization: <scheme> <auth_info>'", 0) \
+    DECLARE(SecretString, bearer_token_endpoint, "", "HTTP(S) endpoint returning a JWT bearer token on GET for REST catalog authentication. Tokens are refreshed using their `exp` claim. Requires `s3_allow_server_credentials_in_user_queries` and the server-side `iceberg_bearer_token_host` allow-list. Cannot be combined with other catalog authentication settings", 0) \
+    DECLARE(SecretString, bearer_token_header, "", "Optional header of format 'HeaderName: HeaderValue' sent only to `bearer_token_endpoint`, for example 'Metadata-Flavor: Google'", 0) \
+    DECLARE(String, bearer_token_response_format, "raw", "Response format of `bearer_token_endpoint`: `raw` means the HTTP body is the token; `json` extracts a string using `bearer_token_response_field`", 0) \
+    DECLARE(String, bearer_token_response_field, "access_token", "Field containing the token when `bearer_token_response_format = 'json'`. Supports dot-separated nested object fields, for example `data.token`. Ignored for `raw` responses", 0) \
     DECLARE(String, aws_access_key_id, "", "AWS access key id used to connect to the Glue catalog, and forwarded as a static S3 storage credential for non-Glue DataLakeCatalog table reads when vended_credentials = false", 0) \
     DECLARE(SecretString, aws_secret_access_key, "", "AWS secret access key used to connect to the Glue catalog, and forwarded as a static S3 storage credential for non-Glue DataLakeCatalog table reads when vended_credentials = false", 0) \
     DECLARE(String, region, "", "Region for Glue catalog", 0) \
@@ -50,7 +54,7 @@ namespace ErrorCodes
     DECLARE(Bool, onelake_use_blob_endpoint, true, "Use the Blob endpoint (.blob.fabric.microsoft.com) for OneLake reads; writes use the DFS endpoint (.dfs.fabric.microsoft.com). When disabled, reads use the DFS endpoint too. With remote_url_allow_hosts set, allowlist both hosts or INSERT is rejected", 0) \
     DECLARE(String, google_project_id, "", "Google Cloud project ID for BigLake. Required for BigLake catalog. Used in x-goog-user-project header. If not set and google_adc_quota_project_id is provided, it latter will be used", 0) \
     DECLARE(String, google_service_account, "", "Google Cloud service account email for metadata service authentication. Default: 'default'. Only used when ADC credentials are not provided", 0) \
-    DECLARE(String, google_metadata_service, "", "Google Cloud metadata service endpoint for token retrieval. Default: 'metadata.google.internal'. Only used when ADC credentials are not provided", 0) \
+    DECLARE(String, google_metadata_service, "", "Metadata service host for BigLake token retrieval. Must be explicitly configured when using metadata authentication instead of ADC credentials or a service account key", 0) \
     DECLARE(String, google_adc_client_id, "", "Google Application Default Credentials client_id for BigLake. Required if using ADC authentication instead of metadata service", 0) \
     DECLARE(SecretString, google_adc_client_secret, "", "Google Application Default Credentials client_secret for BigLake. Required if using ADC authentication instead of metadata service", 0) \
     DECLARE(SecretString, google_adc_refresh_token, "", "Google Application Default Credentials refresh_token for BigLake. Required if using ADC authentication instead of metadata service", 0) \
