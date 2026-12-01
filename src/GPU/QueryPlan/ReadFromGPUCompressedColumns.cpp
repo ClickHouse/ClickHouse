@@ -13,7 +13,6 @@
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Processors/ISimpleTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -27,6 +26,7 @@
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -241,64 +241,33 @@ size_t automaticReaders(const SharedState & state)
     return local_disk_readers;
 }
 
-/// The read is a pipeline of processors, whose chunks carry only a chunk info:
-///
-///     GPUCompressedBlocks ×N -> GPUUpload ×N
-///
-/// A source reads parts and stages their compressed blocks in pinned memory, a batch of whole ranges of marks per chunk,
-/// see `GPUHostColumn`. Its upload sends them to the device, which expands them there, on a stream of its own.
-
-/// Staged blocks of a reader, which go back to its pool once the last chunk that holds them is gone.
-struct StagedBatchHolder
-{
-    StagedBatchHolder(std::unique_ptr<GPU::GPUHostBatch> batch_, std::shared_ptr<GPU::GPUHostBatchPool> pool_)
-        : batch(std::move(batch_)), pool(std::move(pool_))
-    {
-    }
-
-    StagedBatchHolder(const StagedBatchHolder &) = delete;
-    StagedBatchHolder & operator=(const StagedBatchHolder &) = delete;
-
-    std::unique_ptr<GPU::GPUHostBatch> batch;
-    std::shared_ptr<GPU::GPUHostBatchPool> pool;
-
-    ~StagedBatchHolder()
-    {
-        if (batch)
-            pool->give(std::move(batch));
-    }
-};
-
-struct StagedBatchInfo : public ChunkInfoCloneable<StagedBatchInfo>
-{
-    explicit StagedBatchInfo(std::shared_ptr<StagedBatchHolder> holder_) : holder(std::move(holder_)) { }
-    std::shared_ptr<StagedBatchHolder> holder;
-};
-
-template <typename Info>
-std::shared_ptr<Info> infoOrThrow(Chunk & chunk, std::string_view processor)
-{
-    auto info = chunk.getChunkInfos().extract<Info>();
-    if (!info)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A chunk without the chunk info that {} takes", processor);
-    return info;
-}
-
-/// Reads the parts no other source took yet, one at a time, and emits their compressed blocks, staged in pinned memory,
-/// a batch per chunk. It does not use the device.
-class GPUCompressedBlocksSource : public ISource
+/// Reads the parts no other source took yet, one at a time, stages their compressed blocks in pinned memory, a batch of a
+/// range of marks at a time, and sends each batch to the device, which expands it there, on a stream of the source: the rows
+/// of a batch on the device per chunk, of the columns read. It does not wait for the device but to fill a batch again, two
+/// batches later, when the host checks what the device found of its blocks.
+class GPUReadSource : public ISource
 {
 public:
-    GPUCompressedBlocksSource(SharedStatePtr state_, QueryStatusPtr query_status_)
+    GPUReadSource(SharedStatePtr state_, QueryStatusPtr query_status_)
         : ISource(gpuPortHeader(), /*enable_auto_progress=*/false)
         , state(std::move(state_))
         , query_status(std::move(query_status_))
-        , pool(std::make_shared<GPU::GPUHostBatchPool>())
-        , batch(pool->take(state->column_types))
     {
+        for (Staged & staged : batches)
+        {
+            staged.host.columns.resize(state->column_types.size());
+            for (size_t i = 0; i < state->column_types.size(); ++i)
+                staged.host.columns[i].type = state->column_types[i];
+        }
     }
 
-    String getName() const override { return "GPUCompressedBlocks"; }
+    ~GPUReadSource() override
+    {
+        /// The device reads the pinned memory of the batches until it is done.
+        cudaStreamSynchronize(stream->get());
+    }
+
+    String getName() const override { return "GPUReadFromCompressedColumns"; }
 
 protected:
     Chunk generate() override
@@ -310,7 +279,11 @@ protected:
                 /// The next part is opened while this one is read, and its first pieces are read in the background.
                 current = ahead ? std::move(ahead) : openNextPart();
                 if (!current)
+                {
+                    for (Staged & staged : batches)
+                        checkUploaded(staged);
                     return {};
+                }
                 current->reader->prefetchStart();
                 ahead = openNextPart();
                 if (ahead)
@@ -337,8 +310,7 @@ protected:
             }
 
             /// The range ends: the blocks staged since the last batch make the batch of its rows.
-            batch->rows = std::get<Reader::RangeEnd>(*piece).rows;
-            return stagedChunk(std::exchange(batch, pool->take(state->column_types)));
+            return upload(std::get<Reader::RangeEnd>(*piece).rows);
         }
     }
 
@@ -353,15 +325,55 @@ private:
         size_t bytes = 0;
     };
 
+    /// A batch of blocks in pinned memory, and while the device reads it, the check of what it found.
+    struct Staged
+    {
+        GPU::GPUHostBatch host;
+        std::optional<GPU::GPUFuture<GPU::GPUUploadCheck>> uploaded;
+    };
+
+    /// Once the device is done with the batch, checks it and empties it to fill again.
+    static void checkUploaded(Staged & staged)
+    {
+        if (!staged.uploaded)
+            return;
+        const GPU::GPUUploadCheck check = std::move(*staged.uploaded).get();
+        staged.uploaded.reset();
+        check.check();
+        staged.host.clear();
+    }
+
     void stage(const Reader::ColumnBlock & block)
     {
         const String & name = state->read_columns[block.column].name;
         codecOrThrow(block.block.method, block.stream == Reader::Stream::Sizes ? name + ".size" : name, *current->part);
         ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
-        GPU::GPUHostColumn & column = batch->columns[block.column];
+
+        Staged & staged = batches[filling];
+        checkUploaded(staged);
+        GPU::GPUHostColumn & column = staged.host.columns[block.column];
         (block.stream == Reader::Stream::Sizes ? column.sizes : column.values)
             .append(block.block.method, block.block.payload, block.block.decompressed_bytes, block.skipped, block.kept);
         current->bytes += block.kept;
+    }
+
+    Chunk upload(size_t rows)
+    {
+        Staged & staged = batches[filling];
+        checkUploaded(staged);
+        staged.host.rows = rows;
+        GPU::GPUUpload upload = GPU::copyHostToDevice(staged.host, stream);
+        staged.uploaded.emplace(std::move(upload.check));
+        filling = (filling + 1) % batches.size();
+
+        /// The batch is freed in the order of the stream, which outlives it.
+        const cuda::stream_ref own{stream->get()};
+        auto batch = std::make_shared<GPU::GPUDeviceBatch>(std::move(upload.batch).waitOn(own));
+        auto device_batch = std::make_shared<GPUChunk>(stream, batch->rows());
+        for (const auto & column : batch->columns())
+            device_batch->addColumn(column.view());
+        device_batch->holdMemory(std::move(batch));
+        return toChunk(std::move(device_batch));
     }
 
     /// Opens the next part no source took yet, of the columns read, in ranges of a batch each.
@@ -378,54 +390,15 @@ private:
         return OpenPart{.part = part_to_read.part, .reader = std::move(reader)};
     }
 
-    Chunk stagedChunk(std::unique_ptr<GPU::GPUHostBatch> staged) const
-    {
-        Chunk chunk(Columns{}, std::max<size_t>(staged->rows, 1));
-        chunk.getChunkInfos().add(std::make_shared<StagedBatchInfo>(
-            std::make_shared<StagedBatchHolder>(std::move(staged), pool)));
-        return chunk;
-    }
-
     const SharedStatePtr state;
     const QueryStatusPtr query_status;
-    const std::shared_ptr<GPU::GPUHostBatchPool> pool;
-    /// The blocks staged since the last range ended.
-    std::unique_ptr<GPU::GPUHostBatch> batch;
+    const std::shared_ptr<GPU::StreamPtr> stream = std::make_shared<GPU::StreamPtr>(GPU::createStream());
+    /// One filled while the device expands the other.
+    std::array<Staged, 2> batches;
+    size_t filling = 0;
     /// The part being read, and the next one, opened ahead.
     std::optional<OpenPart> current;
     std::optional<OpenPart> ahead;
-};
-
-/// Sends the staged blocks of a reader to the device and expands them there, on a stream of its own: the rows of a batch on
-/// the device per chunk, of the columns read.
-class GPUUploadTransform : public ISimpleTransform
-{
-public:
-    GPUUploadTransform()
-        : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
-    {
-    }
-
-    String getName() const override { return "GPUUpload"; }
-
-protected:
-    void transform(Chunk & chunk) override
-    {
-        auto info = infoOrThrow<StagedBatchInfo>(chunk, getName());
-        auto batch = std::make_shared<GPU::GPUDeviceBatch>(
-            GPU::copyHostToDevice(*info->holder->batch, stream).waitOn(cuda::stream_ref{stream->get()}));
-        info.reset();
-
-        /// The batch is freed in the order of the stream, which outlives it.
-        auto device_batch = std::make_shared<GPUChunk>(stream, batch->rows());
-        for (const auto & column : batch->columns())
-            device_batch->addColumn(column.view());
-        device_batch->holdMemory(std::move(batch));
-        chunk = toChunk(std::move(device_batch));
-    }
-
-private:
-    const std::shared_ptr<GPU::StreamPtr> stream = std::make_shared<GPU::StreamPtr>(GPU::createStream());
 };
 
 }
@@ -471,9 +444,8 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     Pipes sources;
     sources.reserve(num_sources);
     for (size_t i = 0; i < num_sources; ++i)
-        sources.emplace_back(std::make_shared<GPUCompressedBlocksSource>(state, settings.process_list_element));
+        sources.emplace_back(std::make_shared<GPUReadSource>(state, settings.process_list_element));
     Pipe pipe = Pipe::unitePipes(std::move(sources));
-    pipe.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUUploadTransform>(); });
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
