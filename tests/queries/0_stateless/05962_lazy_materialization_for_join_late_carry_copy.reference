@@ -1,0 +1,35 @@
+-- a value of a side that is not read lazily is a join key and in the result
+1	0w	4
+1	7w	4
+1	14w	4
+1	0w	4
+1	7w	4
+1	14w	4
+0	1
+-- the probe side is not read lazily: a LIMIT below the join
+0	166	1
+0	166	1
+0	166	1
+0	166	1
+0	166	1
+0	166	1
+0
+-- a step above the join drops the value: computed again above the LIMIT from it
+1	0W
+1	7W
+1	14W
+1	0W
+1	7W
+1	14W
+0
+-- the padded side of a LEFT JOIN with join_use_nulls
+0	1	0w	4
+7	1	\N	\N
+14	1	14w	4
+21	1	21w	4
+28	1	28w	4
+0	1	0w	4
+7	1	\N	\N
+14	1	14w	4
+21	1	21w	4
+28	1	28w	4

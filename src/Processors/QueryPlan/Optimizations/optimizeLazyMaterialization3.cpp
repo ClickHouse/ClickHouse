@@ -467,15 +467,44 @@ public:
     /// sorting needs. In the order of the merged DAG, so that the copies
     /// are numbered and cross the `LIMIT` the same way every time.
     ///
-    /// Each value crosses as a copy of its own, made where it is computed: of the column the step there outputs, or of a
-    /// value an expression or a filter computes without outputting it, which that step outputs then. Every step above
-    /// passes the copy through.
+    /// Each value crosses as a copy of its own, made as high as the plan has it as a column: at the last node of the run of
+    /// nodes from where it is computed up that output it, so that below that node it goes through the steps under its own
+    /// name, as in the plan, once also where something below the `LIMIT` needs it. A value an expression or a filter
+    /// computes without outputting it is copied there, and that step outputs it then. Every step above the copy passes it
+    /// through.
     bool collectCarriedValues(const NodeSet & sort_key_nodes, const NodeSet & kept_by_read)
     {
         for (const auto & carrying : carried)
             added_names.erase(carrying.name);
         carried.clear();
         carried_from.clear();
+
+        /// The node above each node of the subtree, as `collectNodes` walks it.
+        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, QueryPlan::Node *> parent_of;
+        for (auto * node : collectNodes())
+        {
+            if (source_numbers.contains(node))
+                continue;
+            for (const auto * child : node->children)
+                parent_of.emplace(child, node);
+        }
+
+        /// The position of `value` in the header of `plan_node`. An alias has the values of what it names, so the step
+        /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output with
+        /// a name clash, which is a value of its own of its join, see `MergedPlanDAG::name_clash_outputs`.
+        const auto find_position = [&](const QueryPlan::Node * plan_node, const ActionsDAG::Node * value) -> std::optional<size_t>
+        {
+            const auto & values = merged.step_outputs.at(plan_node);
+            for (size_t position = 0; position < values.size(); ++position)
+            {
+                const auto * output = values[position];
+                while (output != value && output->type == ActionsDAG::ActionType::ALIAS && !merged.name_clash_outputs.contains(output))
+                    output = output->children.front();
+                if (output == value)
+                    return position;
+            }
+            return {};
+        };
 
         for (const auto & node : merged.getDAG().getNodes())
         {
@@ -487,17 +516,21 @@ public:
 
             const auto & origin = merged.getOrigin(value);
             Carrying carrying{.value = value, .name = makeCarriedName(carried.size())};
-            /// An alias has the values of what it names, so the step outputting an alias of the value outputs the value,
-            /// as an `ARRAY JOIN` does its elements.
-            const auto & values = merged.step_outputs.at(origin.plan_node);
-            const auto output_it = std::ranges::find_if(values, [value](const auto * output)
+            QueryPlan::Node * carried_node = origin.plan_node;
+            if (const auto position = find_position(origin.plan_node, value))
             {
-                while (output != value && output->type == ActionsDAG::ActionType::ALIAS)
-                    output = output->children.front();
-                return output == value;
-            });
-            if (output_it != values.end())
-                carrying.position = output_it - values.begin();
+                carrying.position = *position;
+
+                /// Up while the node above outputs it as well.
+                for (auto parent_it = parent_of.find(carried_node); parent_it != parent_of.end(); parent_it = parent_of.find(carried_node))
+                {
+                    const auto parent_position = find_position(parent_it->second, value);
+                    if (!parent_position)
+                        break;
+                    carried_node = parent_it->second;
+                    carrying.position = *parent_position;
+                }
+            }
             else if (origin.step_node
                 && (typeid_cast<const ExpressionStep *>(origin.plan_node->step.get())
                     || typeid_cast<const FilterStep *>(origin.plan_node->step.get())))
@@ -506,7 +539,7 @@ public:
                 return false;
 
             added_names.insert(carrying.name);
-            carried_from[origin.plan_node].push_back(carried.size());
+            carried_from[carried_node].push_back(carried.size());
             carried.push_back(std::move(carrying));
         }
 
