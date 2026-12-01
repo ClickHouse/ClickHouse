@@ -290,8 +290,7 @@ public:
             return;
         processed_nodes.insert(function_node);
 
-        /// One slot per argument of the OR, in order. A rewritten group's function takes the slot of its first
-        /// branch and empties the others; the branches of a group that is not rewritten stay in their slots.
+        /// One slot per argument of the OR, in order; a rewritten group's function takes its first branch's slot.
         std::vector<QueryTreeNodes> slots;
 
         struct PerKeyData
