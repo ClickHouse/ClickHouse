@@ -8,6 +8,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -568,6 +569,21 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
     const auto & type = types[column_idx];
     const auto & serialization = serializations[column_idx];
     skipBinaryIntroducerIfAny(*in);
+
+    /// mysqldump writes a `BIT` value as the bytes of a big-endian number, e.g. `_binary 'A'` for 65.
+    if (!in->eof() && *in->position() == '\'' && WhichDataType(removeLowCardinalityAndNullable(type)).isUInt64())
+    {
+        String bytes;
+        readQuotedString(bytes, *in);
+        if (bytes.size() > sizeof(UInt64))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has {} bytes, expected at most {}", bytes.size(), sizeof(UInt64));
+        UInt64 value = 0;
+        for (unsigned char byte : bytes)
+            value = (value << 8) | byte;
+        column.insert(value);
+        return true;
+    }
+
     if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
         return SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *in, format_settings, serialization, type.get());
 
