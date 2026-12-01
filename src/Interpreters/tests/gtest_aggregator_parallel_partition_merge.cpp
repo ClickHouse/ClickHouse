@@ -503,9 +503,10 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityNormalizationPreservesFlo
         Scenario scenario(makeHeader(lc_type), std::move(params));
 
         /// Construct a legacy dictionary directly: ordinary insertion canonicalizes `NaN` values.
-        /// Include signed zero and, for nullable keys, both the `NULL` and default-value slots.
+        /// Include, for nullable keys, both the `NULL` and default-value slots. A dictionary with `-0.`
+        /// is aggregated by value (`-0.` and `0.` are one key), so it is not included.
         const Bits nan = std::bit_cast<Bits>(std::numeric_limits<Float>::quiet_NaN());
-        std::vector<Float> values{Float{0}, -Float{0}, std::bit_cast<Float>(Bits(nan | 1)), std::bit_cast<Float>(Bits(nan | 2)), Float{1}};
+        std::vector<Float> values{Float{0}, std::bit_cast<Float>(Bits(nan | 1)), std::bit_cast<Float>(Bits(nan | 2)), Float{1}};
         if (nullable)
             values.insert(values.begin(), Float{0});
         auto keys = ColumnVector<Float>::create();
@@ -583,6 +584,47 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityNormalizationPreservesFlo
             }
 }
 
+/// `-0.` and `0.` are one key of `GROUP BY`, but a legacy dictionary can hold both of them. Its indexes
+/// cannot be the keys, so such a dictionary is aggregated by value.
+TEST_F(AggregatorParallelPartitionMerge, LowCardinalityDictionaryWithNegativeZeroIsAggregatedByValue)
+{
+    auto check = []<typename Float>(bool nullable)
+    {
+        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        if (nullable)
+            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
+        const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(dictionary_type);
+        SCOPED_TRACE(lc_type->getName());
+
+        Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+
+        /// Construct a legacy dictionary directly: ordinary insertion replaces `-0.` by `0.`.
+        std::vector<Float> values{Float{0}, -Float{0}, Float{1}};
+        if (nullable)
+            values.insert(values.begin(), Float{0});
+        auto keys = ColumnVector<Float>::create();
+        keys->getData().assign(values.begin(), values.end());
+        MutableColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(*dictionary_type, std::move(keys));
+        auto indexes = ColumnUInt8::create();
+        for (size_t i = nullable ? 1 : 0; i < values.size(); ++i)
+            indexes->getData().push_back(static_cast<UInt8>(i));
+        const size_t rows = indexes->size();
+        auto key_column = ColumnLowCardinality::create(
+            std::move(dictionary), std::move(indexes), /*is_shared=*/true, /*has_single_dictionary_for_part=*/true);
+
+        auto result = scenario.aggregate({{std::move(key_column), makeColumn(uint64_type, std::vector<Field>(rows, UInt64(1)))}});
+        EXPECT_FALSE(result->isSingleLowCardinalityDictionary());
+        /// One key for both zeros, and one for `1`.
+        EXPECT_EQ(result->sizeWithoutOverflowRow(), 2u);
+    };
+
+    for (bool nullable : {false, true})
+    {
+        check.template operator()<Float32>(nullable);
+        check.template operator()<Float64>(nullable);
+    }
+}
+
 TEST_F(AggregatorParallelPartitionMerge, LowCardinalityRetirementPreservesFloatEncodings)
 {
     auto check = []<typename Float, typename Bits>(bool nullable, bool two_level)
@@ -609,7 +651,7 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityRetirementPreservesFloatE
         for (size_t part = 0; part < 4; ++part)
         {
             const Bits nan = std::bit_cast<Bits>(std::numeric_limits<Float>::quiet_NaN());
-            std::vector<Float> values{Float{0}, -Float{0}, std::bit_cast<Float>(Bits(nan | 1)), std::bit_cast<Float>(Bits(nan | 2)), Float{1}};
+            std::vector<Float> values{Float{0}, std::bit_cast<Float>(Bits(nan | 1)), std::bit_cast<Float>(Bits(nan | 2)), Float{1}};
             if (nullable)
                 values.insert(values.begin(), Float{0});
             if (part % 2)

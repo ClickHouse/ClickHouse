@@ -1245,6 +1245,15 @@ bool Aggregator::hasSparseArguments(const AggregateFunctionInstruction * aggrega
     return false;
 }
 
+/// Aggregation by dictionary index needs the dictionary of one `MergeTree` part, in which every key has one index.
+/// `-0.` and `0.` are one key (see `replaceNegativeZeros`), but a dictionary can hold both of them as different values,
+/// and `replaceNegativeZeros` would then rebuild the key column with a dictionary of its own, so that its indexes would
+/// be meaningless for the table keyed by the indexes of the part's dictionary. Such a dictionary is aggregated by value.
+static bool canAggregateByDictionaryIndex(const ColumnLowCardinality & column)
+{
+    return column.hasSingleDictionaryForPart() && !hasNegativeZeros(column);
+}
+
 ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
     const Columns & columns, size_t num_shards, IColumn::Selector & selector) const
 {
@@ -1264,7 +1273,7 @@ ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
         key_column = removeSpecialRepresentations(key_column)->convertToFullColumnIfConst();
 
     const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_column.get());
-    if (!low_cardinality_column || !low_cardinality_column->hasSingleDictionaryForPart())
+    if (!low_cardinality_column || !canAggregateByDictionaryIndex(*low_cardinality_column))
         return {};
 
     /// `ColumnAggregateFunction::index` retains source states and arenas that `byteSize` does not count.
@@ -1387,6 +1396,10 @@ bool Aggregator::bindSingleLowCardinalityDictionary(
 
     const auto * column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
     if (!column)
+        return false;
+
+    /// The bound dictionary was checked when it was bound.
+    if (getSingleLowCardinalityDictionary(result) != column->getDictionaryPtr().get() && !canAggregateByDictionaryIndex(*column))
         return false;
 
     if (result.type == AggregatedDataVariants::Type::low_cardinality_single_dictionary)
@@ -3076,7 +3089,7 @@ bool Aggregator::executeOnBlock(const Columns & columns,
         if (canUseSingleLowCardinalityDictionary(initial_method) && key_columns.size() == 1)
         {
             const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
-            if (low_cardinality_column && low_cardinality_column->hasSingleDictionaryForPart())
+            if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column))
             {
                 /// Dictionary indexes are local to one verified `MergeTree` part: keep this producer
                 /// on the baseline path, without staged adaptive records keyed by index.
