@@ -367,7 +367,7 @@ private:
             }
         }
 
-        if (arrays_with_elements == 1 && out_nested.empty())
+        if (arrays_with_elements == 1 && out_nested.empty() && out_nested.structureEquals(only_array_with_elements->getData()))
         {
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -381,16 +381,20 @@ private:
             return true;
         }
 
-        if (out_nested.isFixedAndContiguous())
+        /// Above this average number of bytes per array, the elements are copied with one `insertRangeFrom` per array: its
+        /// virtual call is cheap compared with the copy, and it does not fill the result with defaults first.
+        static constexpr size_t max_average_bytes_to_copy_raw = 128;
+        size_t source_elements = 0;
+        for (const auto * array : arrays)
+            source_elements += array->getData().size();
+
+        if (out_nested.isFixedAndContiguous()
+            && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)
         {
             const size_t value_size = out_nested.sizeOfValueIfFixed();
             VectorWithMemoryTracking<const char *> sources(arrays.size());
-            size_t source_elements = 0;
             for (size_t k = 0; k < arrays.size(); ++k)
-            {
                 sources[k] = arrays[k]->getData().getRawData().data();
-                source_elements += arrays[k]->getData().size();
-            }
 
             const size_t old_size = out_nested.size();
             out_nested.insertManyDefaults(source_elements);

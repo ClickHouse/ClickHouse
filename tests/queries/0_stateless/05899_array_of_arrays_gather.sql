@@ -11,3 +11,5 @@ SELECT [([number], 1), ([], 2)], [([], 'a'), ([toString(number)], 'b')] FROM num
 SELECT sum(cityHash64([([number], 1), ([], 2)])) FROM numbers(100000);
 SELECT [[toFixedString(toString(number), 3)], [toFixedString('ab', 3), toFixedString('c', 3)]], [[toDecimal64(number, 2)], [toDecimal64(1, 2)]], [[toUUID('00000000-0000-0000-0000-000000000001')], [], [toUUID('00000000-0000-0000-0000-000000000002')]] FROM numbers(3);
 SELECT sum(cityHash64([range(number % 5), [number], range(number % 3)])) FROM numbers(100000);
+-- The nested column is not shared when the versions of aggregate function states differ: `Array` of version 1 and of version 0.
+SELECT finalizeAggregation(arrayJoin(groupArray(s))) FROM (SELECT arrayJoin(arrayFlatten([[]::Array(AggregateFunction(1, uniq, UInt64)), [uniqState(number)::AggregateFunction(0, uniq, UInt64)]])) AS s FROM numbers(10));

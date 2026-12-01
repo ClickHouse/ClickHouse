@@ -285,7 +285,9 @@ bool ColumnAggregateFunction::structureEquals(const IColumn & to) const
     const IAggregateFunction & func_this = *func;
     const IAggregateFunction & func_to = *to_concrete->func;
 
-    return typeid(func_this) == typeid(func_to);
+    /// The states of different versions are serialized differently.
+    return typeid(func_this) == typeid(func_to)
+        && version.value_or(func->getDefaultVersion()) == to_concrete->version.value_or(to_concrete->func->getDefaultVersion());
 }
 
 
