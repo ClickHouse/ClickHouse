@@ -52,7 +52,6 @@
 
 #include <charconv>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -70,6 +69,7 @@ extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int LIMIT_EXCEEDED;
 extern const int LOGICAL_ERROR;
 extern const int METADATA_MISMATCH;
+extern const int NOT_IMPLEMENTED;
 extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -363,15 +363,6 @@ std::optional<String> updateDefaultNameMapping(Poco::JSON::Object::Ptr metadata,
     return value;
 }
 
-/// A local path has many spellings (`a//b`, `a/./b`, `a/c/../b`), so the duplicate check needs the lexically normal one.
-/// A path with a scheme is left as it is: object storage keys are compared exactly.
-String normalizeLocalPath(const String & path)
-{
-    if (path.contains("://"))
-        return path;
-    return std::filesystem::path(path).lexically_normal().generic_string();
-}
-
 /// Expand trailing-slash paths into concrete *.parquet files below them.
 std::vector<String> expandPaths(
     const std::vector<String> & raw_paths,
@@ -380,9 +371,8 @@ std::vector<String> expandPaths(
     LoggerPtr log)
 {
     std::vector<String> result;
-    for (const auto & raw_path : raw_paths)
+    for (const auto & raw : raw_paths)
     {
-        const String raw = normalizeLocalPath(raw_path);
         checkPathUnderTableLocation(raw, resolver.getTableLocation());
         if (!raw.ends_with('/'))
         {
@@ -879,6 +869,10 @@ PartitionFieldValue derivePartitionField(
                 "add_files: partition field '{}' has malformed transform '{}'", field_name, transform);
     }
 
+    if ((transform_name == "bucket" || transform_name == "truncate") && transform_argument <= 0)
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "add_files: partition field '{}' has malformed transform '{}': the width in [N] is required", field_name, transform);
+
     if (transform_name == "bucket")
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "add_files: partition field '{}' uses the bucket transform, which cannot be validated from "
@@ -1066,6 +1060,8 @@ String partitionKeyToString(const std::vector<Field> & values)
 }
 
 /// Collect the paths of all data files live in the current snapshot, for duplicate detection.
+/// The storage identities of the live data files: a filesystem names `a//b` and `a/b` the same file, an object key is a
+/// byte string, which `IcebergPathResolver::storageIdentity` knows.
 std::unordered_set<String> listLiveDataFiles(
     Poco::JSON::Object::Ptr metadata,
     const IcebergPathResolver & resolver,
@@ -1098,7 +1094,10 @@ std::unordered_set<String> listLiveDataFiles(
         {
             auto entry = manifest_reader.getParsedManifestFileEntry(j);
             if (entry->status != ManifestEntryStatus::DELETED)
-                live_paths.insert(entry->file_path_key.serialize());
+            {
+                if (auto identity = resolver.tryStorageIdentity(entry->file_path_key))
+                    live_paths.insert(std::move(*identity));
+            }
         }
     }
     return live_paths;
@@ -1177,7 +1176,7 @@ AddFilesResult addFiles(
             persistent_components.metadata_compression_method,
             /* ignore_metadata_pointer_overrides */ true);
         base_catalog_metadata_location = std::move(catalog_metadata_location);
-        filename_generator.setBaseMetadataFile(last_version, metadata_path);
+        filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
         /// The metadata is changed below (the name mapping), and the cached object is shared.
         metadata = deepCopy(getMetadataJSONObject(
@@ -1190,6 +1189,14 @@ AddFilesResult addFiles(
             persistent_components.table_uuid));
     };
     read_latest_metadata();
+
+    /// Metadata of format version 1 may carry only the legacy `schema` and `partition-spec`, which the readers accept.
+    /// Native writes need the modern fields too, and so does this command.
+    if (!metadata->has(Iceberg::f_schemas) || !metadata->has(Iceberg::f_current_schema_id)
+        || !metadata->has(Iceberg::f_partition_specs) || !metadata->has(Iceberg::f_default_spec_id))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "add_files requires the table metadata to have `schemas`, `current-schema-id`, `partition-specs` and `default-spec-id`, "
+            "which the legacy format version 1 metadata of this table lacks");
 
     const Int64 original_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
     const Int64 partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
@@ -1369,7 +1376,7 @@ AddFilesResult addFiles(
         std::unordered_set<String> seen;
         for (const auto & file : analyzed_files)
         {
-            if (!seen.insert(file.registration_path).second)
+            if (!seen.insert(resolver.storageIdentity(IcebergPathFromMetadata::deserialize(file.registration_path))).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "add_files: file '{}' is listed twice in the input", file.registration_path);
         }
@@ -1383,7 +1390,7 @@ AddFilesResult addFiles(
         auto live_files = listLiveDataFiles(metadata, resolver, object_storage, format_settings);
         for (const auto & file : analyzed_files)
         {
-            if (live_files.contains(file.registration_path))
+            if (live_files.contains(resolver.storageIdentity(IcebergPathFromMetadata::deserialize(file.registration_path))))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "add_files: file '{}' is already registered in the current snapshot", file.registration_path);
         }

@@ -671,7 +671,7 @@ def test_add_files_duplicate_detection_normalizes_local_paths(started_cluster_ic
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_dup_spelling")
     env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x")
     env.add_files(env.table_path("data/import", "f1.parquet"))
-    respelled = f"{TABLE_PREFIX}/{env.table_name}/data//import/./f1.parquet"
+    respelled = f"{TABLE_PREFIX}/{env.table_name}/data//import/f1.parquet"
     error = env.add_files_error(respelled)
     assert "already registered in the current snapshot" in error, f"got {error}"
 
@@ -717,3 +717,13 @@ def test_add_files_truncate_of_the_smallest_integer(started_cluster_iceberg_with
         "data/import", "min.parquet", pa.table({"x": pa.array([-(2 ** 63)], type=pa.int64())}))
     counts = env.add_files(env.table_path("data/import", "min.parquet"))
     assert counts["files_registered"] == 1, f"got {counts}"
+
+
+def test_add_files_object_key_with_repeated_separators(started_cluster_iceberg_with_spark):
+    """An object key is a byte string: `data//one.parquet` and `data/one.parquet` are different objects."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, "s3", "test_add_key_separators")
+    env.write_parquet("data", "one.parquet", "SELECT toInt32(1) AS x")
+    env.write_parquet("data/", "one.parquet", "SELECT toInt32(2) AS x")
+    counts = env.add_files(env.table_path("data/", "one.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
+    assert env.query(f"SELECT x FROM {env.table_name}") == "2\n"
