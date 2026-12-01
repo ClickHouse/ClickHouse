@@ -9,6 +9,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -561,7 +562,8 @@ void MySQLDumpRowInputFormat::readPrefix()
     for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size() && file_column < column_names.size(); ++file_column)
     {
         const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
-        if (column_index && bit_columns.contains(column_names[file_column]))
+        if (column_index && bit_columns.contains(column_names[file_column])
+            && isUInt64(removeLowCardinalityAndNullable(types[*column_index])))
             is_bit_column[*column_index] = true;
     }
 }
