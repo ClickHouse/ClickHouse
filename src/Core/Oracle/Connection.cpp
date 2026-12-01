@@ -477,8 +477,11 @@ void Transport::sendPacket(UInt8 type, UInt8 flags, std::string_view payload)
         out->write(payload.data(), payload.size());
         out->next();
     }
-    catch (const Exception &)
+    catch (const Exception & e)
     {
+        /// A timeout of the socket at the deadline: tell what the server did not complete.
+        if (e.code() == ErrorCodes::SOCKET_TIMEOUT && deadline)
+            UNUSED(getMillisecondsUntilDeadline());
         throw;
     }
     catch (const Poco::Exception & e)
@@ -575,8 +578,13 @@ void Transport::readExact(char * to, size_t size)
             size -= piece;
         }
     }
-    catch (const Exception &)
+    catch (const Exception & e)
     {
+        /// The buffer of the socket watches the same deadline, and a read inside the TLS layer may wait until it:
+        /// tell what the server did not complete, the same as when the deadline passes during a wait here.
+        if (e.code() == ErrorCodes::SOCKET_TIMEOUT && deadline)
+            UNUSED(getMillisecondsUntilDeadline());
+
         /// A timeout or a cancellation keeps its code.
         throw;
     }
