@@ -44,7 +44,6 @@
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <Core/SettingsFields.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -519,26 +518,52 @@ bool changedNullabilityOneWay(const Block & src_block, const Block & dst_block)
 namespace
 {
 
-/// Returns the value of `array_join_use_nulls` in the scope of a query with the `SETTINGS` clause `settings_ast`,
-/// given its value `use_nulls` in the enclosing scope. Like `applyQueryLevelSettings`, the changes are applied first
-/// and then the resets: `SETTINGS array_join_use_nulls = DEFAULT` restores the declared default, which is `false`.
-bool applyArrayJoinUseNullsFromSettings(const ASTPtr & settings_ast, bool use_nulls)
+/// Returns the context of the scope of a query with the `SETTINGS` clause `settings_ast`, given the context `context`
+/// of the enclosing scope. The clause is applied exactly like the query tree builder applies it
+/// (`Context::applyNestedQuerySettingsClamped`): the changes one at a time and then the resets, both clamped by the
+/// constraints of the settings profiles, so that the predicate below sees the value the query is executed with.
+ContextPtr applySettingsClause(const ASTPtr & settings_ast, const ContextPtr & context)
 {
     const auto * set_query = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr;
-    if (!set_query)
-        return use_nulls;
+    if (!set_query || (set_query->changes.empty() && set_query->default_settings.empty()))
+        return context;
 
-    /// A setting can be assigned several times in one clause, and the last assignment wins.
-    for (const auto & change : set_query->changes)
+    auto scope_context = Context::createCopy(context);
+    scope_context->applyNestedQuerySettingsClamped(set_query->changes, set_query->default_settings);
+    return scope_context;
+}
+
+bool hasLeftArrayJoinWithUseNullsImpl(const IAST & ast, ContextPtr context)
+{
+    if (const auto * union_query = ast.as<ASTSelectWithUnionQuery>())
     {
-        if (change.name == "array_join_use_nulls")
-            use_nulls = SettingFieldBool(change.value).value;
+        context = applySettingsClause(union_query->settings_ast, context);
+        if (union_query->list_of_selects && union_query->list_of_selects->children.size() > 1)
+            context = applySettingsClause(
+                ASTSelectIntersectExceptQuery::getTrailingSettings(union_query->list_of_selects->children.back()), context);
+    }
+    else if (const auto * intersect_except = ast.as<ASTSelectIntersectExceptQuery>())
+    {
+        const auto selects = intersect_except->getListOfSelects();
+        if (!selects.empty())
+            context = applySettingsClause(ASTSelectIntersectExceptQuery::getTrailingSettings(selects.back()), context);
+    }
+    else if (const auto * select = ast.as<ASTSelectQuery>())
+    {
+        context = applySettingsClause(select->settings(), context);
+    }
+    else if (const auto * array_join = ast.as<ASTArrayJoin>(); array_join && array_join->kind == ASTArrayJoin::Kind::Left)
+    {
+        if (context->getSettingsRef()[Setting::array_join_use_nulls])
+            return true;
     }
 
-    if (std::ranges::find(set_query->default_settings, "array_join_use_nulls") != set_query->default_settings.end())
-        use_nulls = false;
-
-    return use_nulls;
+    for (const auto & child : ast.children)
+    {
+        if (child && hasLeftArrayJoinWithUseNullsImpl(*child, context))
+            return true;
+    }
+    return false;
 }
 
 }
@@ -552,37 +577,9 @@ bool applyArrayJoinUseNullsFromSettings(const ASTPtr & settings_ast, bool use_nu
 /// the clause of a `SELECT` applies to it and to its subqueries, and the query-level clause of a `UNION`,
 /// `INTERSECT` or `EXCEPT` (left on its last operand by the parser, possibly nested into `INTERSECT` / `EXCEPT` nodes,
 /// see `ASTSelectIntersectExceptQuery::getTrailingSettings`) applies to all its operands.
-bool hasLeftArrayJoinWithUseNulls(const IAST & ast, bool use_nulls)
+bool hasLeftArrayJoinWithUseNulls(const IAST & ast, const ContextPtr & context)
 {
-    if (const auto * union_query = ast.as<ASTSelectWithUnionQuery>())
-    {
-        use_nulls = applyArrayJoinUseNullsFromSettings(union_query->settings_ast, use_nulls);
-        if (union_query->list_of_selects && union_query->list_of_selects->children.size() > 1)
-            use_nulls = applyArrayJoinUseNullsFromSettings(
-                ASTSelectIntersectExceptQuery::getTrailingSettings(union_query->list_of_selects->children.back()), use_nulls);
-    }
-    else if (const auto * intersect_except = ast.as<ASTSelectIntersectExceptQuery>())
-    {
-        const auto selects = intersect_except->getListOfSelects();
-        if (!selects.empty())
-            use_nulls = applyArrayJoinUseNullsFromSettings(ASTSelectIntersectExceptQuery::getTrailingSettings(selects.back()), use_nulls);
-    }
-    else if (const auto * select = ast.as<ASTSelectQuery>())
-    {
-        use_nulls = applyArrayJoinUseNullsFromSettings(select->settings(), use_nulls);
-    }
-    else if (const auto * array_join = ast.as<ASTArrayJoin>(); array_join && array_join->kind == ASTArrayJoin::Kind::Left)
-    {
-        if (use_nulls)
-            return true;
-    }
-
-    for (const auto & child : ast.children)
-    {
-        if (child && hasLeftArrayJoinWithUseNulls(*child, use_nulls))
-            return true;
-    }
-    return false;
+    return hasLeftArrayJoinWithUseNullsImpl(ast, context);
 }
 
 VirtualColumnsDescription StorageView::createVirtuals()
@@ -899,7 +896,7 @@ void StorageView::readImpl(
         /// Only the nullability introduced by an enabled `array_join_use_nulls` is reported: with the setting
         /// disabled, a `Nullable` output of `LEFT ARRAY JOIN` comes from a `Nullable` element type, and the
         /// conversion below handles it as it always did.
-        if (hasLeftArrayJoinWithUseNulls(*select_with_union, view_context->getSettingsRef()[Setting::array_join_use_nulls]))
+        if (hasLeftArrayJoinWithUseNulls(*select_with_union, view_context))
             throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                                 "Query from view {} returned Nullable column having not Nullable type in structure. "
                                 "If query from view has LEFT ARRAY JOIN, it may be caused by different values of 'array_join_use_nulls' setting. "

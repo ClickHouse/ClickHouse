@@ -7344,7 +7344,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Casting it back would silently change the result or fail on the padded `NULL`s, so do not inline the view and
     /// let `StorageView::readImpl` reject the mismatch the same way as without inlining.
     if (became_nullable
-        && hasLeftArrayJoinWithUseNulls(*storage_snapshot->metadata->getSelectQuery().inner_query, view_context->getSettingsRef()[Setting::array_join_use_nulls]))
+        && hasLeftArrayJoinWithUseNulls(*storage_snapshot->metadata->getSelectQuery().inner_query, view_context))
         return;
 
     TableExpressionNodePtr result_node;

@@ -133,7 +133,6 @@ namespace Setting
     extern const SettingsBool materialized_views_ignore_errors;
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
-    extern const SettingsBool array_join_use_nulls;
 }
 
 namespace MergeTreeSetting
@@ -654,7 +653,7 @@ private:
         /// `LEFT ARRAY JOIN` under `array_join_use_nulls` makes the joined columns `Nullable`, which cannot be
         /// stored into the non-`Nullable` columns of the target table. Report it explicitly, like `StorageView`
         /// does for ordinary views.
-        if (hasLeftArrayJoinWithUseNulls(*select_query, local_context->getSettingsRef()[Setting::array_join_use_nulls])
+        if (hasLeftArrayJoinWithUseNulls(*select_query, local_context)
             && changedNullabilityOneWay(pipeline.getHeader(), inner_metadata->getSampleBlock()))
         {
             throw Exception(ErrorCodes::INCORRECT_QUERY,
