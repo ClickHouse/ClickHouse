@@ -73,29 +73,48 @@ enum class GroupByKind : uint8_t
     GROUPING_SETS
 };
 
+bool hasFoldedConstants(const QueryTreeNodePtr & node)
+{
+    if (const auto * constant_node = node->as<ConstantNode>())
+        return constant_node->hasSourceExpression();
+
+    for (const auto & child : node->getChildren())
+        if (child && hasFoldedConstants(child))
+            return true;
+
+    return false;
+}
+
+QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node);
+
+/// `node` belongs to a clone made by `unfoldConstants`.
+void unfoldConstantsInPlace(QueryTreeNodePtr & node)
+{
+    for (auto & child : node->getChildren())
+    {
+        if (!child)
+            continue;
+
+        if (const auto * constant_node = child->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+            child = unfoldConstants(constant_node->getSourceExpression());
+        else
+            unfoldConstantsInPlace(child);
+    }
+}
+
 /// Replaces every folded constant by its source expression. The result is only a lookup key.
 QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node)
 {
     if (const auto * constant_node = node->as<ConstantNode>())
         return constant_node->hasSourceExpression() ? unfoldConstants(constant_node->getSourceExpression()) : node;
 
-    QueryTreeNodePtr result;
-    const auto & children = node->getChildren();
-    for (size_t i = 0; i < children.size(); ++i)
-    {
-        if (!children[i])
-            continue;
+    if (!hasFoldedConstants(node))
+        return node;
 
-        auto unfolded_child = unfoldConstants(children[i]);
-        if (unfolded_child == children[i])
-            continue;
-
-        if (!result)
-            result = node->clone();
-        result->getChildren()[i] = std::move(unfolded_child);
-    }
-
-    return result ? result : node;
+    /// Constants are never column sources, so replacing them inside one clone keeps every column source of the clone valid.
+    auto result = node->clone();
+    unfoldConstantsInPlace(result);
+    return result;
 }
 
 class GroupingFunctionResolveVisitor : public InDepthQueryTreeVisitorWithContext<GroupingFunctionResolveVisitor>
