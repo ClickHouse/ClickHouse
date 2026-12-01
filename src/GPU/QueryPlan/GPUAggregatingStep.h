@@ -9,6 +9,7 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 
 #include <optional>
+#include <vector>
 
 namespace DB
 {
@@ -46,6 +47,17 @@ public:
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
+    /// What `CudfGroupBy` groups: the element types of the keys, of each column an aggregate is of, once, and the
+    /// aggregates of them; and where in the input the keys and those columns are.
+    struct Layout
+    {
+        std::vector<size_t> key_positions;
+        std::vector<GPU::GPUElementType> key_types;
+        std::vector<size_t> value_positions;
+        std::vector<GPU::GPUElementType> value_types;
+        std::vector<GPU::GPUGroupByAggregate> aggregates;
+    };
+
 private:
     /// The output is the aggregation's, which the input does not change.
     void updateOutputHeader() override { }
@@ -55,6 +67,7 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
+    Layout layout;
 };
 
 }
