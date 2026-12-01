@@ -1940,6 +1940,31 @@ private:
 };
 
 template <typename JSONParser>
+bool jsonElementHasInfinity(const typename JSONParser::Element & element)
+{
+    if (element.isDouble())
+        return std::isinf(element.getDouble());
+    if (element.isString())
+    {
+        String value = Poco::toLower(String(element.getString()));
+        return value == "inf" || value == "+inf" || value == "-inf" || value == "infinity" || value == "+infinity" || value == "-infinity";
+    }
+    if (element.isArray())
+    {
+        for (auto value : element.getArray())
+            if (jsonElementHasInfinity<JSONParser>(value))
+                return true;
+    }
+    else if (element.isObject())
+    {
+        for (auto [key, value] : element.getObject())
+            if (jsonElementHasInfinity<JSONParser>(value))
+                return true;
+    }
+    return false;
+}
+
+template <typename JSONParser>
 class VariantNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
@@ -1971,7 +1996,7 @@ public:
                 return false;
 
             if (!typeid_cast<const ColumnFloat32 *>(&variant) && !typeid_cast<const ColumnBFloat16 *>(&variant))
-                return Poco::toLower(jsonElementToStringForError<JSONParser>(json_element, format_settings)).find("inf") == String::npos;
+                return !jsonElementHasInfinity<JSONParser>(json_element);
 
             Float64 value{};
             String ignored_error;
