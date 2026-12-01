@@ -1,7 +1,5 @@
 -- The lambda form of `einsum` must not change the bindings of the free names in the lambda functions called from the expression.
 
-SET enable_analyzer = 1;
-
 -- A free name of a called lambda function is bound to a parameter of a nested lambda function at the place of the call,
 -- so the tensor element cannot be computed outside of the nested lambda function.
 WITH x -> a[x] AS get_a SELECT einsum(i -> arraySum(arrayMap(a -> get_a(1)[i], [[[1, 2]], [[3, 4]]]))) FROM (SELECT [[100, 200]] AS a); -- { serverError BAD_ARGUMENTS }

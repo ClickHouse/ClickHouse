@@ -1,7 +1,5 @@
 -- Einstein summation over arrays and fixed arrays.
 
-SET enable_analyzer = 1;
-
 SELECT '-- subscripts';
 SELECT einsum('ik,kj->ij', [[1, 2], [3, 4]], [[5, 6], [7, 8]]) AS c, toTypeName(c);
 SELECT einsum('ik,kj', [[1, 2], [3, 4]], [[5, 6], [7, 8]]);

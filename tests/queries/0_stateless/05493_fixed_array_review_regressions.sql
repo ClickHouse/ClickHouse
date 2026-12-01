@@ -2,8 +2,6 @@
 -- the elements of a multidimensional `FixedArray` in `LEFT ARRAY JOIN` and in a correlated subquery,
 -- the aliases in the lambda form of `einsum`, the cancellation of `einsum`, and the setting for tables.
 
-SET enable_analyzer = 1;
-
 SELECT '-- distinct';
 SELECT DISTINCT [number, number + 1]::FixedArray(2, UInt8) AS x FROM numbers(3) ORDER BY x;
 SELECT DISTINCT [[number % 2, 1], [2, 3]]::FixedArray(2, 2, UInt16) AS x FROM numbers(4) ORDER BY x;

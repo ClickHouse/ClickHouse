@@ -2,7 +2,6 @@
 -- the lambda function of `einsum`, the user function `__subscripts`, `FINAL` with `FixedArray` keys and the read in order
 -- with a `FixedArray` constant.
 
-SET enable_analyzer = 1;
 SET allow_experimental_fixed_array_type = 1;
 
 -- A function bound to a lambda function by an alias inside the lambda function of `einsum` is a local name:

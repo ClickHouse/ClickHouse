@@ -1,7 +1,5 @@
 -- Regressions for the review of the lambda form of `einsum` and of `einsum` with a combining lambda function.
 
-SET enable_analyzer = 1;
-
 -- A free name of a called lambda function is bound to an index of `einsum` at the place of the call,
 -- so the function cannot be computed outside of the lambda function of `einsum`.
 WITH x -> a[i] AS get_a SELECT einsum(i -> get_a(0)[i]) FROM (SELECT [[1, 2], [3, 4]] AS a, 1 AS i); -- { serverError BAD_ARGUMENTS }

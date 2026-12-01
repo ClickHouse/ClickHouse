@@ -2,8 +2,6 @@
 -- by the parameters of its callers, but not by a parameter of a lambda function passed to a builtin function,
 -- which is a value and does not hide a function with the same name. Every accepted query is followed by its `arrayMap` equivalent.
 
-SET enable_analyzer = 1;
-
 -- `i` in `g` is the parameter of the caller `f`, not the index of `einsum`, so `f(3)` is computed outside.
 WITH x -> i AS g, i -> g(0) AS f SELECT einsum(i -> a[i] + f(3)) FROM (SELECT [10, 20] AS a);
 WITH x -> i AS g, i -> g(0) AS f SELECT arrayMap(i -> a[i] + f(3), [1, 2]) FROM (SELECT [10, 20] AS a);

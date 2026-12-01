@@ -2,7 +2,6 @@
 -- `Variant` tensors with a combiner lambda, scopes of aliases inside nested lambda functions, lambda functions bound
 -- to the names `einsum` and `multiply`, and dynamic subcolumns of `FixedArray(N, JSON)` and `FixedArray(N, Dynamic)`.
 
-SET enable_analyzer = 1;
 SET allow_experimental_fixed_array_type = 1;
 
 SELECT '-- captured constant FixedArray';

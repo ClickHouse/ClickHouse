@@ -2,7 +2,6 @@
 -- a multidimensional `FixedArray`, aliases inside the lambda form of `einsum` and inside chains of subscripts,
 -- `joinGet` with `FixedArray` keys, `tupleElement` of `FixedArray` of tuples, and the sizes for `replicate`.
 
-SET enable_analyzer = 1;
 SET allow_experimental_fixed_array_type = 1;
 
 SELECT '-- element of a multidimensional FixedArray';

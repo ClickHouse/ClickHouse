@@ -10,7 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 INNER="${CLICKHOUSE_DATABASE}_einsum_capture"
 OUTER="${CLICKHOUSE_DATABASE}_einsum_capture_outer"
 
-$CLICKHOUSE_CLIENT --enable_analyzer 1 -q "
+$CLICKHOUSE_CLIENT -q "
   CREATE FUNCTION ${INNER} AS value -> value + x1;
   CREATE FUNCTION ${OUTER} AS value -> ${INNER}(value) * 2;
 

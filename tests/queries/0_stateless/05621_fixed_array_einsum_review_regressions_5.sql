@@ -2,7 +2,6 @@
 -- of nested lambda functions, free names of the called lambda functions, the aliases inside subqueries, lazy arguments of
 -- short-circuit functions and string constants compared with `FixedArray` keys.
 
-SET enable_analyzer = 1;
 SET allow_experimental_fixed_array_type = 1;
 
 -- A call of a parameter of a nested lambda function is a local name: the array of a tensor element cannot be computed
