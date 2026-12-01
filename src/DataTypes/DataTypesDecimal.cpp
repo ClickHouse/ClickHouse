@@ -190,11 +190,11 @@ ReturnType convertDecimalsImpl(const typename FromDataType::FieldType & value, U
     MaxNativeType converted_value;
     if (scale_to > scale_from)
     {
-        const MaxNativeType multiplier = DecimalUtils::scaleMultiplier<MaxNativeType>(scale_to - scale_from);
-        if (DecimalScaleBounds<MaxNativeType>(multiplier).mulOverflow(static_cast<MaxNativeType>(value.value), converted_value))
+        const auto & bounds = DecimalScaleBounds<MaxNativeType>::ofScale(scale_to - scale_from);
+        if (bounds.mulOverflow(static_cast<MaxNativeType>(value.value), converted_value))
         {
             if constexpr (throw_exception)
-                throwDecimalScaleOverflow(ToDataType::family_name, value.value, multiplier);
+                throwDecimalScaleOverflow(ToDataType::family_name, value.value, bounds.multiplier);
             else
                 return ReturnType(false);
         }
