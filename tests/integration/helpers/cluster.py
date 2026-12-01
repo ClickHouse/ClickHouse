@@ -4932,13 +4932,20 @@ class ClickHouseCluster:
                 self.docker_logs_proc.kill()
 
             if not sanitizer_assert_instance and not ignore_sanitizer:
-                # Search for sinitizer signs in docker.log if it's still empty
+                # Search for sanitizer signs in docker.log if it's still empty
                 with open(self.docker_logs_path, "r", errors="replace") as f:
                     for line in f:
                         # Only the banner: other containers log Go panics with `runtime error:`.
-                        if SANITIZER_SIGNS[0] in line:
-                            sanitizer_assert_instance = line.split("|")[0].strip()
-                            break
+                        if SANITIZER_SIGNS[0] not in line:
+                            continue
+                        # Only the ClickHouse instances: other containers print lines of `=` in
+                        # their own logs, for example, the alert log of Oracle.
+                        # `docker compose logs` names a container as `<service>-<index>`.
+                        container = line.split("|")[0].strip()
+                        if container.rsplit("-", 1)[0] not in self.instances:
+                            continue
+                        sanitizer_assert_instance = container
+                        break
 
             if not sanitizer_assert_instance and not ignore_sanitizer and self.use_keeper:
                 # Keeper (zooN) containers are not in self.instances, so the per-instance
