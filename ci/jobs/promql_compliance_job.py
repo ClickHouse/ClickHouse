@@ -81,9 +81,7 @@ def _pr_has_comp_promql(info: Info) -> bool:
 
 _CASE_SET_META_KEYS = (
     "upstream_sha",
-    "excluded_files",
-    "excluded_native_histogram",
-    "excluded_assertions",
+    "case_set_sha256",
 )
 
 

@@ -6,9 +6,11 @@ scenario with ``prometheusQuery`` / ``prometheusQueryRange``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -120,7 +122,7 @@ class EvalCase:
     has_scalar: bool = False
     native_histogram: bool = False
     load_with_nhcb: bool = False
-    native_hist_series: list[tuple[dict[str, str], str]] = field(default_factory=list)
+    native_hist_series: list[tuple[dict[str, str], str, float]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
     unparsed_expected: bool = False
     stale_markers: bool = False
@@ -128,9 +130,13 @@ class EvalCase:
     def required_native_histogram_kinds(self) -> frozenset[str]:
         kinds: set[str] = set()
         if self.native_hist_series:
+            eval_max_s = self.end_s if self.kind == "range" else self.time_s
+            ignores_future_bound = bool(re.search(r"\boffset\s+-|@", self.expr))
             selectors = parse_selectors(self.expr)
             for matchers in selectors:
-                for labels, kind in self.native_hist_series:
+                for labels, kind, min_ts_s in self.native_hist_series:
+                    if not ignores_future_bound and min_ts_s > eval_max_s:
+                        continue
                     if selector_matches(matchers, labels):
                         kinds.add(kind)
         for spec in self.expected_series:
@@ -179,7 +185,7 @@ class Scenario:
     file_name: str
     line: int
     commands: list[LoadBlock | EvalCase]
-    native_hist_series: list[tuple[dict[str, str], str]] = field(default_factory=list)
+    native_hist_series: list[tuple[dict[str, str], str, float]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
     load_with_nhcb: bool = False
 
@@ -446,8 +452,6 @@ def _parse_single_histogram(body: str) -> HistogramSample:
 
 
 def _get_bound_exponential(idx: int, schema: int) -> float:
-    import sys
-
     if schema < 0:
         exp = idx << (-schema)
         if exp == 1024:
@@ -726,6 +730,20 @@ def _split_eval_header(rest: str) -> tuple[str, str, dict[str, float]]:
     raise PromqltestParseError(f"unknown eval kind in {rest!r}")
 
 
+def _add_native_hist_series(
+    entries: list[tuple[dict[str, str], str, float]],
+    labels: dict[str, str],
+    kind: str,
+    min_ts_s: float,
+) -> None:
+    for idx, (existing_labels, existing_kind, existing_ts) in enumerate(entries):
+        if existing_labels == labels and existing_kind == kind:
+            if min_ts_s < existing_ts:
+                entries[idx] = (labels, kind, min_ts_s)
+            return
+    entries.append((labels, kind, min_ts_s))
+
+
 def parse_test_file(path: Path) -> list[Scenario]:
     lines = path.read_text().splitlines()
     file_name = path.name
@@ -812,15 +830,36 @@ def parse_test_file(path: Path) -> list[Scenario]:
                         if not kinds:
                             kinds = {"cbh" if "schema:-53" in nxt else "exp"}
                         for kind in sorted(kinds):
-                            entry = (labels, kind)
-                            if entry not in current.native_hist_series:
-                                current.native_hist_series.append(entry)
+                            min_s = min(
+                                (
+                                    (sample.offset_index * interval) / NS_PER_SECOND
+                                    for sample in series.samples
+                                    if not sample.missing
+                                    and sample.native_histogram
+                                    and sample.histogram is not None
+                                    and ("cbh" if sample.histogram.schema == -53 else "exp") == kind
+                                ),
+                                default=-math.inf,
+                            )
+                            _add_native_hist_series(
+                                current.native_hist_series, labels, kind, min_s
+                            )
                     elif with_nhcb and not series.start_timestamp:
                         nhcb_labels = nhcb_series_labels(series)
                         if nhcb_labels is not None:
-                            entry = (nhcb_labels, "cbh")
-                            if entry not in current.native_hist_series:
-                                current.native_hist_series.append(entry)
+                            min_s = min(
+                                (
+                                    (sample.offset_index * interval) / NS_PER_SECOND
+                                    for sample in series.samples
+                                    if not sample.missing
+                                    and not sample.native_histogram
+                                    and sample.value is not None
+                                ),
+                                default=-math.inf,
+                            )
+                            _add_native_hist_series(
+                                current.native_hist_series, nhcb_labels, "cbh", min_s
+                            )
                     if series.start_timestamp:
                         current.start_ts_metric_names.add(series.metric)
                     i += 1
@@ -1310,26 +1349,19 @@ def _histogram_http_json_unverifiable(hist: HistogramSample) -> bool:
     if hist.counter_reset_hint_set:
         return True
     if hist.schema == -53:
-        populated = [k for k, cnt in hist.positive if cnt != 0.0]
-        if not populated:
-            return True
-        n = len(hist.custom_values)
-        covered: set[int] = set()
-        for k in populated:
-            if k > 0 and k - 1 < n:
-                covered.add(k - 1)
-            if k < n:
-                covered.add(k)
-        return len(covered) < n
-    if not any(cnt != 0.0 for _, cnt in hist.positive) and not any(
-        cnt != 0.0 for _, cnt in hist.negative
-    ):
+        pos_nz = {k for k, cnt in hist.positive if cnt != 0.0}
+        return pos_nz != set(range(len(hist.custom_values) + 1))
+    if not (hist.zero_count > 0.0 and math.isfinite(hist.zero_threshold)):
         return True
-    if hist.zero_threshold != 0.0 and hist.zero_count <= 0.0:
-        return True
-    if hist.zero_count < 0.0:
-        return True
-    return False
+    return not any(
+        cnt != 0.0
+        and 0.0
+        < _get_bound_exponential(idx - 1, hist.schema)
+        < _get_bound_exponential(idx, hist.schema)
+        < sys.float_info.max
+        for side in (hist.positive, hist.negative)
+        for idx, cnt in side
+    )
 
 
 def _expected_histogram_buckets(
@@ -1652,6 +1684,10 @@ def compare_http_eval(
     return _compare_rows(case, rows, check_histogram_support=True)
 
 
+def case_set_sha256(eval_ids: list[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(eval_ids)).encode("utf-8")).hexdigest()
+
+
 def empty_suite_record(upstream_sha: str, excluded_files: list[str]) -> dict[str, Any]:
     return {
         "passed": 0,
@@ -1701,7 +1737,7 @@ def is_native_histogram_eval(case: EvalCase) -> bool:
     return any(
         selector_matches(matchers, labels)
         for matchers in parse_selectors(case.expr)
-        for labels, _ in case.native_hist_series
+        for labels, *_ in case.native_hist_series
     )
 
 

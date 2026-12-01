@@ -151,35 +151,52 @@ def test_comment_renders_native_histograms_below_extended_support():
 
 
 def test_suite_row_drops_baseline_on_case_set_mismatch():
-    baseline = {
+    legacy_baseline = {
         "pct": 94.6721,
         "passed": 693,
         "failed": 16,
         "unsupported": 23,
         "total": 732,
         "upstream_sha": "3da2514eff5ce503de2e8f355cae8ca58a2a35ed",
-        "excluded_files": ["info.test"],
-        "excluded_native_histogram": 0,
+        "excluded_files": ["histograms.test", "info.test", "native_histograms.test"],
+        "excluded_native_histogram": 149,
         "excluded_assertions": 248,
     }
-    different_total = dict(baseline, pct=94.6309, passed=705, failed=17, total=745)
-    row = _suite_row(SUITE_EXTENDED, different_total, baseline)
+    different_total = dict(legacy_baseline, pct=94.6309, passed=705, failed=17, total=745)
+    row = _suite_row(SUITE_EXTENDED, different_total, legacy_baseline)
     assert row["has_baseline"] is False
     assert row["base_pct"] is None
     assert row["base_passed"] is None
     assert row["delta"] is None
 
-    different_sha = dict(baseline, upstream_sha="0" * 40)
-    assert _suite_row(SUITE_EXTENDED, different_sha, baseline)["delta"] is None
+    different_sha = dict(legacy_baseline, upstream_sha="0" * 40)
+    assert _suite_row(SUITE_EXTENDED, different_sha, legacy_baseline)["delta"] is None
 
-    different_files = dict(baseline, excluded_files=["histograms.test", "info.test"])
-    assert _suite_row(SUITE_EXTENDED, different_files, baseline)["delta"] is None
+    same_cases_moved_exclusions = dict(
+        legacy_baseline,
+        excluded_files=["info.test"],
+        excluded_native_histogram=0,
+        excluded_assertions=121,
+        case_set_sha256=promqltest.case_set_sha256(["a:1", "b:2"]),
+    )
+    matched_legacy = _suite_row(
+        SUITE_EXTENDED, same_cases_moved_exclusions, legacy_baseline
+    )
+    assert matched_legacy["has_baseline"] is True
+    assert matched_legacy["delta"] == 0.0
 
-    different_nh = dict(baseline, excluded_native_histogram=149)
-    assert _suite_row(SUITE_EXTENDED, different_nh, baseline)["delta"] is None
+    swapped_cases = dict(
+        same_cases_moved_exclusions,
+        case_set_sha256=promqltest.case_set_sha256(["a:1", "c:3"]),
+    )
+    dropped_swap = _suite_row(
+        SUITE_EXTENDED, swapped_cases, same_cases_moved_exclusions
+    )
+    assert dropped_swap["has_baseline"] is False
+    assert dropped_swap["delta"] is None
 
-    same_set = dict(baseline, pct=95.0, passed=695, failed=14)
-    matched = _suite_row(SUITE_EXTENDED, same_set, baseline)
+    same_set = dict(same_cases_moved_exclusions, pct=95.0, passed=695, failed=14)
+    matched = _suite_row(SUITE_EXTENDED, same_set, same_cases_moved_exclusions)
     assert matched["has_baseline"] is True
     assert round(matched["delta"], 4) == 0.3279
 
@@ -322,6 +339,7 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
     assert promqltest.compare_http_eval(cbh_case, cbh_payload, None) == ("passed", "")
 
     real_cbh_case = _eval_by_id("native_histograms.test:1086")
+    assert promqltest.classify_eval(real_cbh_case) is None
     real_cbh_hist = {
         "count": "4",
         "sum": "5",
@@ -338,7 +356,13 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
     )
     assert promqltest._expected_histogram_buckets(neg_zero_hist) == [(0, 0.5, 1.0, 1.0)]
 
-    for unverifiable_id in ("native_histograms.test:6", "native_histograms.test:1936", "native_histograms.test:1596"):
+    for unverifiable_id in (
+        "native_histograms.test:6",
+        "native_histograms.test:176",
+        "native_histograms.test:1596",
+        "native_histograms.test:1936",
+        "native_histograms.test:2201",
+    ):
         assert promqltest.classify_eval(_eval_by_id(unverifiable_id)) == "excluded_assertion"
 
     assert promqltest._histogram_http_json_unverifiable(
@@ -434,3 +458,29 @@ def test_compare_http_eval_gates_dropped_native_histogram_inputs():
     assert promqltest.compare_http_eval(
         _eval_by_id("operators.test:978"), empty_vector, None, supported_nh_kinds=frozenset({"cbh"})
     ) == ("passed", "")
+
+    for eval_id, expected_ts in (
+        ("functions.test:536", 0),
+        ("functions.test:539", 0),
+        ("functions.test:542", 0),
+        ("functions.test:545", 10),
+        ("functions.test:548", 10),
+    ):
+        case = _eval_by_id(eval_id)
+        assert case.required_native_histogram_kinds() == frozenset()
+        float_vector = {
+            "resultType": "vector",
+            "result": [{"metric": {}, "value": [case.time_s, str(expected_ts)]}],
+        }
+        assert promqltest.compare_http_eval(
+            case, float_vector, None, supported_nh_kinds=frozenset()
+        ) == ("passed", "")
+
+    future_case = _eval_by_id("functions.test:551")
+    assert future_case.required_native_histogram_kinds() == frozenset({"exp"})
+    assert (
+        promqltest.compare_http_eval(
+            future_case, empty_vector, None, supported_nh_kinds=frozenset()
+        )[0]
+        == "unsupported"
+    )

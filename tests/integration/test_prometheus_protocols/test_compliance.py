@@ -803,6 +803,8 @@ def test_promql_extended_support():
     scenarios = promqltest.parse_all_files()
     promqltest.assert_manifest_complete(scenarios)
     seen = []
+    extended_scored_ids = []
+    native_histograms_scored_ids = []
     excluded_files = list(meta.get("excluded_files") or [])
     extended_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
     native_histograms_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
@@ -844,11 +846,13 @@ def test_promql_extended_support():
                     )
                     continue
                 if is_native_histogram:
+                    native_histograms_scored_ids.append(command.eval_id)
                     data, err = _run_promql_http_api("promqltest", command, http_session)
                     status, reason = promqltest.compare_http_eval(
                         command, data, err, supported_nh_kinds=supported_nh_kinds
                     )
                 else:
+                    extended_scored_ids.append(command.eval_id)
                     sql = promqltest.eval_sql(table, command)
                     tsv, err = _run_promql_sql(sql)
                     status, reason = promqltest.compare_eval(command, tsv, err)
@@ -862,6 +866,10 @@ def test_promql_extended_support():
     if missing:
         raise AssertionError(f"in-scope evals missing from run: {missing[:20]}")
 
+    extended_record["case_set_sha256"] = promqltest.case_set_sha256(extended_scored_ids)
+    native_histograms_record["case_set_sha256"] = promqltest.case_set_sha256(
+        native_histograms_scored_ids
+    )
     _SUITE_RESULTS["extended_support"] = extended_record
     _SUITE_RESULTS["native_histograms"] = native_histograms_record
     _write_combined_results()
