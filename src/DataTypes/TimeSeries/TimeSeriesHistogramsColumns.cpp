@@ -56,7 +56,8 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
                 "The absolute bound of the zero bucket: a threshold `t` covers `[-t, t]`, with width `2t`"};
         case TimeSeriesHistogramsColumn::Sum:
             return {"sum", "Float64", "CODEC(ZSTD(3))",
-                "The sum of the observations; the stale marker `NaN` when the series went stale"};
+                "The sum of the observations; the Prometheus stale-marker `NaN` with IEEE 754 bits `0x7ff0000000000002` when the series went stale. "
+                "Other `NaN` values are not stale markers"};
         case TimeSeriesHistogramsColumn::CountInt:
             return {"count_int", "Int64", "CODEC(T64, ZSTD(3))",
                 "The total count of the observations of an integer histogram, 0 for a float histogram"};
