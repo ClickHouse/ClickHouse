@@ -8,6 +8,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -102,10 +103,15 @@ private:
     }
 
 public:
-    explicit AggregateFunctionGroupConvexHull(
-        const DataTypes & argument_types_, bool correct_geometry_ = true, size_t prune_interval_ = kDefaultPruneInterval)
+    /// `parameters_` are the parameters as supplied by the user (empty when `prune_interval` is omitted),
+    /// so that `getParameters` reports them back to combinators such as `-Array` and to `-State` result types.
+    AggregateFunctionGroupConvexHull(
+        const DataTypes & argument_types_,
+        const Array & parameters_,
+        bool correct_geometry_ = true,
+        size_t prune_interval_ = kDefaultPruneInterval)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupConvexHull<Point>>(
-              argument_types_, {}, DataTypeFactory::instance().get("Ring"))
+              argument_types_, parameters_, DataTypeFactory::instance().get("Ring"))
         , input_type(resolveInputType(argument_types_.at(0)))
         , correct_geometry(correct_geometry_)
         , prune_interval(prune_interval_)
@@ -113,6 +119,22 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return "groupConvexHull"; }
+
+    /// `prune_interval` only bounds the memory used while accumulating and does not affect the serialized state,
+    /// so the states with different `prune_interval` are interchangeable, e.g. `groupConvexHullMerge(10)` can read
+    /// the states produced by `groupConvexHullState`.
+    [[nodiscard]] bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const override
+    {
+        return getName() == rhs.getName() && this->haveEqualArgumentTypes(rhs);
+    }
+
+    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
+    {
+        return std::make_shared<DataTypeAggregateFunction>(
+            std::make_shared<AggregateFunctionGroupConvexHull<Point>>(this->argument_types, Array{}, correct_geometry),
+            this->argument_types,
+            Array{});
+    }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 

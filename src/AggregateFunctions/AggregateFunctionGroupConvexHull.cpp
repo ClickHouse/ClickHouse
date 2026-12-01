@@ -153,7 +153,8 @@ SELECT wkt(groupConvexHull(polygon)) AS hull FROM geo_polygons;
                          ErrorCodes::BAD_ARGUMENTS, "Second argument (correct_geometry) for aggregate function {} must be UInt8", name);
              }
 
-             return std::make_shared<AggregateFunctionGroupConvexHull<CartesianPoint>>(argument_types, correct_geometry, prune_interval);
+             return std::make_shared<AggregateFunctionGroupConvexHull<CartesianPoint>>(
+                 argument_types, parameters, correct_geometry, prune_interval);
          },
          documentation,
          AggregateFunctionProperties{}});
