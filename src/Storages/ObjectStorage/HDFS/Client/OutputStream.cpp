@@ -129,18 +129,22 @@ public:
             init();
             buffer_offset = bytes_sent = bytes_acked = block.num_bytes;
             appended = true;
+            /// An error of the namenode is not a failure of a datanode, so it is not recovered.
+            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            token = updated.token;
+            bool connected = false;
             try
             {
-                LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
-                token = updated.token;
                 connect(updated.block.generation_stamp);
-                commitNewGenerationStamp(updated);
+                connected = true;
             }
             catch (...)
             {
                 /// Ok: `recover` logs the error, or rethrows it.
                 recover();
             }
+            if (connected)
+                commitNewGenerationStamp(updated);
             stage = BlockConstructionStage::DataStreaming;
         }
         context.registry.add(this);
@@ -472,35 +476,40 @@ private:
                 }
             }
 
+            /// An error of the namenode is not a failure of a datanode, so it fails the write.
+            stage = recoveryStage();
+            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            /// The same as in Hadoop: the old token may have expired.
+            token = updated.token;
             try
             {
-                stage = recoveryStage();
-                LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
-                /// The same as in Hadoop: the old token may have expired.
-                token = updated.token;
                 connect(updated.block.generation_stamp);
-                commitNewGenerationStamp(updated);
-                stage = original_stage;
-
-                /// In the stage of closing, the recovery finalizes the block, so the last packet is not needed.
-                if (stage == BlockConstructionStage::PipelineClose)
-                {
-                    unacked.clear();
-                    return;
-                }
-                for (const auto & packet : unacked)
-                    transmit(packet);
-                return;
-            }
-            catch (const RemoteException &)
-            {
-                throw;
             }
             catch (...)
             {
                 LOG_WARNING(log, "Cannot recover the pipeline of the {}: {}", describe(), getCurrentExceptionMessage(false));
+                stage = original_stage;
+                continue;
             }
+            commitNewGenerationStamp(updated);
             stage = original_stage;
+
+            /// In the stage of closing, the recovery finalizes the block, so the last packet is not needed.
+            if (stage == BlockConstructionStage::PipelineClose)
+            {
+                unacked.clear();
+                return;
+            }
+            try
+            {
+                for (const auto & packet : unacked)
+                    transmit(packet);
+                return;
+            }
+            catch (...)
+            {
+                LOG_WARNING(log, "Cannot send the packets again to the pipeline of the {}: {}", describe(), getCurrentExceptionMessage(false));
+            }
         }
     }
 

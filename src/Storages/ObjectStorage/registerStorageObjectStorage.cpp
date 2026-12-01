@@ -1090,7 +1090,7 @@ Parameters are [here](#clickhouse-extras) and `hadoop_security_kerberos_ticket_c
 Only the authentication is supported, datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
 security approach).
 
-If `hadoop_kerberos_keytab`, `hadoop_kerberos_principal` or `hadoop_security_kerberos_ticket_cache_path` are specified, Kerberos authentication will be used. `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are mandatory in this case.
+If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket with `kinit` and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
 
 As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
 for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,

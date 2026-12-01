@@ -114,8 +114,18 @@ public:
         packet_pos += bytes;
         position += bytes;
         /// The same as in Hadoop: the status is sent as soon as the range is read, the caller may not read further.
+        /// The data is already read and verified, so an error here is only logged, as in `BlockReaderRemote.sendReadResult`.
         if (position == end)
-            finish();
+        {
+            try
+            {
+                finish();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(getLogger("HDFSBlockReader"), fmt::format("Cannot finish reading {}", description), LogsLevel::debug);
+            }
+        }
         return bytes;
     }
 
