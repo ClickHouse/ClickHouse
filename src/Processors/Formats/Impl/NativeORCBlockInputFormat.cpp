@@ -3272,11 +3272,13 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         case ORC::BINARY:
         case ORC::VARCHAR:
         {
+            /// Without a hint, read the type that `parseORCType` infers: an enclosing struct, map or union branch
+            /// can reach this leaf without one even when the requested type has `UUID` here.
+            if (isIcebergUUIDBinary(*orc_type) && (!type_hint || isUUID(removeLowCardinalityAndNullable(type_hint))))
+                return readUUIDColumnFromIcebergBinaryData(orc_column, column_name);
+
             if (type_hint)
             {
-                if (isUUID(removeLowCardinalityAndNullable(type_hint)) && isIcebergUUIDBinary(*orc_type))
-                    return readUUIDColumnFromIcebergBinaryData(orc_column, column_name);
-
                 switch (type_hint->getTypeId())
                 {
                     case TypeIndex::IPv6:

@@ -12,6 +12,7 @@ trap 'rm -f "$FILE"' EXIT
 
 # `iceberg_uuid.orc` is a data file of the Iceberg table `iceberg_uuid_test_orc` from the Apache Impala test data.
 # `iceberg_uuid_nested.orc` was written by pyorc, with the attribute `iceberg.binary-type=UUID` on its `binary` nodes.
+# `iceberg_uuid_union_array.orc` was written by pyorc: `uniontype<array<binary>,array<string>>` with the `binary` marked as UUID.
 $CLICKHOUSE_LOCAL -q "
     SELECT 'nullable';
     SELECT id, uuid_col, name FROM file('$DATA/iceberg_uuid.orc', ORC, 'id Nullable(Int32), uuid_col Nullable(UUID), name Nullable(String)') ORDER BY id;
@@ -29,6 +30,11 @@ $CLICKHOUSE_LOCAL -q "
     SELECT 'union';
     SELECT id, v, variantType(v) FROM file('$DATA/iceberg_uuid_nested.orc', ORC, 'id Int32, v Variant(String, UUID)') ORDER BY id;
     SELECT id, v, variantType(v) FROM file('$DATA/iceberg_uuid_nested.orc', ORC, 'id Int32, v Variant(String, UUID, IPv6)') ORDER BY id;
+    SELECT 'no hint at the leaf';
+    SELECT * FROM file('$DATA/iceberg_uuid_nested.orc', ORC, '\`s.x\` Nullable(UUID)') ORDER BY ALL;
+    SELECT id, m FROM file('$DATA/iceberg_uuid_nested.orc', ORC, 'id Int32, m Array(Tuple(String, Nullable(UUID)))') ORDER BY id;
+    SELECT id, u, variantType(u) FROM file('$DATA/iceberg_uuid_union_array.orc', ORC, 'id Int32, u Variant(Array(String), Array(UUID), Array(IPv6))') ORDER BY id;
+    SELECT id, u, variantType(u) FROM file('$DATA/iceberg_uuid_union_array.orc', ORC) ORDER BY id;
     SELECT 'inferred';
     DESCRIBE file('$DATA/iceberg_uuid.orc', ORC) SETTINGS describe_compact_output = 1;
     DESCRIBE file('$DATA/iceberg_uuid_nested.orc', ORC) SETTINGS describe_compact_output = 1;
