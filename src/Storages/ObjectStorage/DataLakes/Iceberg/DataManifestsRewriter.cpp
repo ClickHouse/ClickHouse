@@ -4,6 +4,7 @@
 
 #include <Core/Block.h>
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -18,7 +19,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/logger_useful.h>
 
@@ -72,8 +72,8 @@ String getRequiredAvroPartitionType(const String & transform_name, const String 
 
 /// Whether the SQL function that implements the partition transform `transform_name` accepts a source column of the
 /// Iceberg type `source_type`. Reading a manifest instantiates the transform functions of its partition spec, so a
-/// spec they reject, e.g. `truncate[W]` of a `decimal(P, S)` with `P > 18`, which `icebergTruncate` does not support,
-/// must be detected without reading the manifest.
+/// spec they reject, e.g. `hour` of a `date` or `truncate[W]` of a `float`, must be detected without reading the
+/// manifest.
 bool canInstantiatePartitionTransform(const String & transform_name, const String & source_type)
 {
     String transform = Poco::toLower(transform_name);
@@ -84,22 +84,8 @@ bool canInstantiatePartitionTransform(const String & transform_name, const Strin
     if (transform == "hour")
         return source_type.starts_with("timestamp");
     if (transform.starts_with("truncate"))
-    {
-        if (source_type == "int" || source_type == "long" || source_type == "string" || source_type == "binary")
-            return true;
-        /// `icebergTruncate` supports `Decimal32` and `Decimal64`, which hold a precision of at most 18.
-        static constexpr std::string_view decimal_prefix = "decimal(";
-        if (!source_type.starts_with(decimal_prefix))
-            return false;
-        size_t precision = 0;
-        size_t pos = decimal_prefix.size();
-        while (pos < source_type.size() && source_type[pos] == ' ')
-            ++pos;
-        size_t digits_begin = pos;
-        while (pos < source_type.size() && isNumericASCII(source_type[pos]) && precision <= 18)
-            precision = precision * 10 + (source_type[pos++] - '0');
-        return pos != digits_begin && precision <= 18;
-    }
+        return source_type == "int" || source_type == "long" || source_type == "string" || source_type == "binary"
+            || source_type.starts_with("decimal(");
     return false;
 }
 
@@ -180,15 +166,55 @@ DataTypePtr getManifestPartitionType(const DataTypePtr & partitioner_type, const
     return partitioner_type->isNullable() ? makeNullable(result) : result;
 }
 
+/// The unscaled value of a decimal partition value: of a decimal `Field`, or of the big-endian two's-complement bytes of
+/// an Avro `fixed` that was left as it was read.
+std::optional<Int256> tryGetDecimalUnscaledValue(const Field & value)
+{
+    switch (value.getType())
+    {
+        case Field::Types::Decimal32:
+            return Int256(value.safeGet<DecimalField<Decimal32>>().getValue().value);
+        case Field::Types::Decimal64:
+            return Int256(value.safeGet<DecimalField<Decimal64>>().getValue().value);
+        case Field::Types::Decimal128:
+            return Int256(value.safeGet<DecimalField<Decimal128>>().getValue().value);
+        case Field::Types::Decimal256:
+            return value.safeGet<DecimalField<Decimal256>>().getValue().value;
+        case Field::Types::String:
+        {
+            const auto & bytes = value.safeGet<String>();
+            if (bytes.empty() || bytes.size() > sizeof(Int256))
+                return {};
+            Int256 result = (static_cast<UInt8>(bytes[0]) & 0x80) ? Int256(-1) : Int256(0);
+            for (char byte : bytes)
+                result = result * 256 + Int256(static_cast<UInt8>(byte));
+            return result;
+        }
+        default:
+            return {};
+    }
+}
+
 /// Whether the partition value `value` can be encoded as the partition type `type` that `getManifestPartitionType`
-/// resolved. An integer type can be narrower than the carrier of the value: e.g. `icebergTruncate(10, p)` of an `Int32`
-/// column returns an `Int64`, and `-2147483648` is truncated to `-2147483650`, which does not fit the Avro `int` of the
-/// Iceberg partition type.
+/// resolved. The type can be narrower than the carrier of the value, because `truncate` rounds towards negative
+/// infinity: `icebergTruncate(10, p)` of an `Int32` column returns an `Int64`, and `-2147483648` is truncated to
+/// `-2147483650`, which does not fit the Avro `int` of the Iceberg partition type; `icebergTruncate(9000000, d)` of a
+/// `Decimal(5, 2)` column truncates `-0.01` to `-90000.00`, which has more digits than the `decimal(5, 2)` of the
+/// partition type, and its Avro `fixed` would keep only the low bytes of the value.
 bool partitionValueFitsType(const Field & value, const DataTypePtr & type)
 {
     if (value.isNull())
         return true;
     auto nested = removeNullable(type);
+    if (isDecimal(nested))
+    {
+        auto unscaled_value = tryGetDecimalUnscaledValue(value);
+        if (!unscaled_value)
+            return false;
+        const Int256 limit = DecimalUtils::scaleMultiplier<Int256>(getDecimalPrecision(*nested));
+        return *unscaled_value > -limit && *unscaled_value < limit;
+    }
+
     Int64 min = 0;
     Int64 max = 0;
     if (WhichDataType(nested).isInt32())

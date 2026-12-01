@@ -107,15 +107,16 @@ def test_merge_manifests_after_schema_cleanup(started_cluster_iceberg_with_spark
 
 @pytest.mark.parametrize("storage_type", ["local"])
 @pytest.mark.parametrize("nested", [False, True])
-def test_merge_manifests_unsupported_historical_transform(started_cluster_iceberg_with_spark, storage_type, nested):
-    """`icebergTruncate` does not support `decimal(20, 2)`, so the manifests of such a spec are kept as they are.
+def test_merge_manifests_wide_decimal_truncate(started_cluster_iceberg_with_spark, storage_type, nested):
+    """`truncate` of a `decimal(20, 2)` in a partition spec that is not the default one any more.
 
-    With `nested`, the source column is a field of a struct, which the check of the transform must also find.
+    The two manifests of the old spec are merged into one. With `nested`, the source column is a field of a struct,
+    which the rewrite does not support and its check of the transform must find: the manifests are kept as they are.
     """
     cluster = started_cluster_iceberg_with_spark
     instance = cluster.instances["node1"]
     spark = cluster.spark_session
-    table_name = f"test_merge_manifests_unsupported_historical_transform_{get_uuid_str()}"
+    table_name = f"test_merge_manifests_wide_decimal_truncate_{get_uuid_str()}"
 
     def spark_query(query):
         execute_spark_query_general(spark, cluster, storage_type, table_name, query)
@@ -153,11 +154,18 @@ def test_merge_manifests_unsupported_historical_transform(started_cluster_iceber
     instance.query(f"INSERT INTO {table_name} VALUES ({clickhouse_value('3.25')}, 3)", settings=MERGE_SETTINGS)
 
     local_dir = download_table(cluster, storage_type, table_name)
-    assert len(current_manifests(local_dir)) == 3
+    manifests = current_manifests(local_dir)
+    if nested:
+        assert len(manifests) == 3
+    else:
+        assert sorted(m["existing_files_count"] for m in manifests) == [0, 2]
 
     update_version_hint(local_dir)
     rows = spark.read.format("iceberg").load(local_dir).collect()
     assert sorted(row["v"] for row in rows) == [1, 2, 3]
+    if not nested:
+        # The partition values and bounds of the merged manifest are usable by Spark.
+        assert spark.read.format("iceberg").load(local_dir).filter("d > 2").count() == 2
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
