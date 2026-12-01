@@ -19,6 +19,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
@@ -165,6 +166,7 @@ void StorageJoin::optimizeUnlocked()
 
 void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::truncate");
     std::lock_guard mutate_lock(mutate_mutex);
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Write, context);
 
@@ -193,6 +195,7 @@ void StorageJoin::checkMutationIsPossible(const MutationCommands & commands, con
 
 void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::mutate");
     /// Firstly acquire lock for mutation, that locks changes of data.
     /// We cannot acquire rwlock here, because read lock is needed
     /// for execution of mutation interpreter.

@@ -7899,16 +7899,19 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
     }
 }
 
-void StorageReplicatedMergeTree::dropPartNoWaitNoThrow(const String & part_name)
+void StorageReplicatedMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
-    assertNotReadonly();
-    if (!is_leader)
-        throw Exception(ErrorCodes::NOT_A_LEADER, "DROP PART cannot be done on this replica because it is not a leader");
+    for (const auto & part_name : part_names)
+    {
+        assertNotReadonly();
+        if (!is_leader)
+            throw Exception(ErrorCodes::NOT_A_LEADER, "DROP PART cannot be done on this replica because it is not a leader");
 
-    zkutil::ZooKeeperPtr zookeeper = getZooKeeperAndAssertNotReadonly();
-    LogEntry entry;
+        zkutil::ZooKeeperPtr zookeeper = getZooKeeperAndAssertNotReadonly();
+        LogEntry entry;
 
-    dropPartImpl(zookeeper, part_name, entry, /*detach=*/ false, /*throw_if_noop=*/ false);
+        dropPartImpl(zookeeper, part_name, entry, /*detach=*/ false, /*throw_if_noop=*/ false);
+    }
 }
 
 void StorageReplicatedMergeTree::dropPart(const String & part_name, bool detach, ContextPtr query_context)
@@ -10037,6 +10040,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::replacePartitionFrom");
+    assertNotReadonly();
     /// First argument is true, because we possibly will add new data to current table.
     auto lock1 = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
     auto lock2 = source_table->lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -10068,7 +10072,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
 
     const Stopwatch watch;
     ProfileEventsScope profile_events_scope;
-    const auto zookeeper = getZooKeeper();
+    const auto zookeeper = getZooKeeperAndAssertNotReadonly();
 
     const bool zero_copy_enabled = (*storage_settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication]
                 || (*src_data.getSettings())[MergeTreeSetting::allow_remote_fs_zero_copy_replication];
@@ -10081,6 +10085,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
         entries[idx] = replacePartitionFromImpl(watch,
                 profile_events_scope,
                 metadata_snapshot,
+                source_metadata_snapshot,
                 src_data,
                 partition_id,
                 zookeeper,
@@ -10103,6 +10108,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     const Stopwatch & watch,
     ProfileEventsScope & profile_events_scope,
     const StorageMetadataPtr & metadata_snapshot,
+    const StorageMetadataPtr & source_metadata_snapshot,
     const MergeTreeData & src_data,
     const String & partition_id,
     const ZooKeeperPtr & zookeeper,
@@ -10121,7 +10127,9 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
     }
 
-    assertNoPatchesForParts(src_all_parts, src_patch_parts, "REPLACE PARTITION " + partition_id + " FROM");
+    auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", partition_id);
+    assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
+    src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
     LOG_DEBUG(log, "Cloning {} parts", src_all_parts.size());
 
     /// REPLACE PARTITION FROM a source that has no parts in the requested partition would
@@ -10440,9 +10448,9 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
     String partition_id = getPartitionIDFromQuery(partition, query_context);
 
     /// A range for log entry to remove parts from the source table (myself).
-    auto zookeeper = getZooKeeper();
+    auto zookeeper = getZooKeeperAndAssertNotReadonly();
     /// The destination may use another (auxiliary) ZooKeeper.
-    auto dest_zookeeper = dest_table_storage->getZooKeeper();
+    auto dest_zookeeper = dest_table_storage->getZooKeeperAndAssertNotReadonly();
     /// Retry if alter_partition_version changes
     for (size_t retry = 0; retry < 1000; ++retry)
     {
@@ -10479,6 +10487,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         }
 
         assertNoPatchesForParts(src_all_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
+        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
 
         if (covering_part)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got part {} covering drop range {}, it's a bug",

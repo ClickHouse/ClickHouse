@@ -1563,15 +1563,18 @@ def test_function_over_time():
         ],
     )
 
-    # A NaN sample makes the result NaN, as in Prometheus since 3.14. The Prometheus image used by this test is older:
-    # it still sorts the NaN before the real values and gives 0 for the window {1,NaN,3} at 130 and 1 for {1,NaN,3,4}
-    # at 140. So only the window {1,NaN} at 120, where both versions give NaN, is compared with Prometheus here;
-    # the other windows are covered by 05241_timeseries_mad_to_grid.
+    # A NaN sample makes the result of every window containing it NaN: the windows from 120 to 160 hold the NaN at 120.
+    # The window at 110 holds {1} -> 0, and the window at 170 holds {3,4}: median 3.5, deviations {0.5,0.5} -> 0.5.
     do_query_test(
-        "mad_over_time(nan_among_values[45s])",
-        120,
-        '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "NaN"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "nan"]],
+        "mad_over_time(nan_among_values[45s])[70s:10s]",
+        170,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "0"], [120, "NaN"], [130, "NaN"], [140, "NaN"], [150, "NaN"], [160, "NaN"], [170, "0.5"]]}]}',
+        [
+            [
+                "[]",
+                "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',nan),('1970-01-01 00:02:10.000',nan),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',0.5)]",
+            ]
+        ],
     )
 
     # predict_linear over 2-3 sample windows with exact slopes; windows with fewer than
@@ -3514,14 +3517,6 @@ def test_multiple_series_in_same_resultset():
         "Multiple series have the same tags {'http_code': '404'}",
     )
 
-    # FIXME: Function count_over_time() is not implemented yet.
-    # do_query_test_expect_error(
-    #     "count_over_time({http_code='404'}[10])[100:10]",
-    #     200,
-    #     "vector cannot contain metrics with the same labelset",
-    #     "Multiple series have the same tags {'http_code': '404'}",
-    # )
-
 
 def test_alignment_with_subquery_step():
     do_query_test(
@@ -4206,26 +4201,48 @@ def test_comparison_operators_with_bool_modifier():
         ],
     )
 
-    # group_right(__name__) with bool: bool always drops __name__ unconditionally,
-    # so __name__ in group_right(__name__) is ignored.
+    # group_right(__name__) with bool: since Prometheus 3.11 (prometheus/prometheus#17159), `bool` drops `__name__` before
+    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`. ClickHouse still drops it
+    # (https://github.com/ClickHouse/ClickHouse/issues/135819): the first check pins that, and the second adds the label
+    # back to compare the rest with Prometheus.
+    # When ClickHouse keeps the label, the first check fails: remove it and `label_replace` from the second one.
+    bool_group_right_name = "(foo >= bool on(size) group_right(__name__) bar)[50:10]"
+    actual = execute_query_in_clickhouse_sql(bool_group_right_name, 150)
+    expected = [
+        [
+            "[('shape','circle'),('size','l')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+        [
+            "[('shape','rectangle'),('size','l')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+        [
+            "[('shape','square'),('size','s')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+    ]
+    assert tsv_close_to(actual, expected), f"actual result: {actual}, expected: {expected}"
+
     do_query_test(
-        "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
+        'label_replace(foo >= bool on(size) group_right(__name__) bar, "__name__", "foo", "", "")[50:10]',
         150,
-        '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
+        '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "[('__name__','foo'),('shape','circle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "[('__name__','foo'),('shape','square'),('size','s')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
+        prometheus_query=bool_group_right_name,
     )
 
     # on(__name__, shape) uses __name__ as part of the join key.
@@ -5412,15 +5429,6 @@ def test_aggregation_operators():
         [["[]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:20.000',-inf),('1970-01-01 00:02:30.000',-inf)]"]],
     )
 
-    # FIXME: quantile with phi depending on timestamp is not implemented yet.
-    # phi = scalar(time()) / 200 varies per subquery step: 0.55, 0.60, 0.65, 0.70, 0.75.
-    # do_query_test(
-    #     "quantile(time() / 200, last_over_time(bar[10]))[50:10]",
-    #     150,
-    #     '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "8.65"], [120, "30.4"], [130, "76"], [140, "700"], [150, "757.5"]]}]}',
-    #     [["[]", "[('1970-01-01 00:01:50.000',8.65),('1970-01-01 00:02:00.000',30.4),('1970-01-01 00:02:10.000',76),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',757.5)]"]],
-    # )
-
     # topk keeps all tags.
     do_query_test(
         'sort_by_label(topk(2, bar), "shape")',
@@ -6115,13 +6123,11 @@ def test_label_manipulation_functions():
 
 
 def test_standalone_step_range_instant():
-    # Prometheus 3.7.3 does not support these functions, so compare with constant equivalents.
     do_query_test(
         "step() + range()",
         1000.125,
         '{"resultType": "scalar", "result": [1000.125, "0"]}',
         [["1970-01-01 00:16:40.125", 0]],
-        prometheus_query="0",
     )
 
     # Subquery steps and offsets must not change the outer query's step.
@@ -6130,7 +6136,6 @@ def test_standalone_step_range_instant():
         1000.125,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1000.125, "0"]}]}',
         [["[]", "1970-01-01 00:16:40.125", 0]],
-        prometheus_query="last_over_time(last_over_time(vector(0)[10s:2s])[20s:5s] offset 7s)",
     )
 
     # An explicit subquery timestamp must not change the outer query's range.
@@ -6139,7 +6144,6 @@ def test_standalone_step_range_instant():
         1750000000.125,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1750000000.125, "0"]}]}',
         [["[]", "2025-06-15 15:06:40.125", 0]],
-        prometheus_query="last_over_time(vector(0)[20s:5s] @ 1005)",
     )
 
     data = json.loads(execute_query_in_clickhouse_http_api("step() + range()", None))
@@ -6156,10 +6160,11 @@ def test_standalone_step_range_range():
         0.5,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "7.25"], [1000.625, "7.25"], [1001.125, "7.25"], [1001.625, "7.25"], [1002.125, "7.25"]]}]}',
         [["[]", "[('1970-01-01 00:16:40.125',7.25),('1970-01-01 00:16:40.625',7.25),('1970-01-01 00:16:41.125',7.25),('1970-01-01 00:16:41.625',7.25),('1970-01-01 00:16:42.125',7.25)]"]],
-        prometheus_query="vector(7.25)",
     )
 
-    # One-point range queries still have a nonzero requested step.
+    # A one-point range query: Prometheus returns 0 from `step` when the start equals the end, while ClickHouse returns
+    # the requested step. Prometheus gets the ClickHouse result as a constant; once ClickHouse returns 0, this check fails:
+    # remove `prometheus_query` and expect 0.
     do_range_query_test(
         "vector(step() + range())",
         1000.125,
@@ -6178,7 +6183,6 @@ def test_standalone_step_range_range():
         0.5,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "0.5"], [1000.625, "0.5"], [1001.125, "0.5"], [1001.625, "0.5"], [1002.125, "0.5"]]}]}',
         [["[]", "[('1970-01-01 00:16:40.125',0.5),('1970-01-01 00:16:40.625',0.5),('1970-01-01 00:16:41.125',0.5),('1970-01-01 00:16:41.625',0.5),('1970-01-01 00:16:42.125',0.5)]"]],
-        prometheus_query="last_over_time(vector(0.5)[20s:5s] offset 7s)",
     )
 
     # Subtract integer timestamp ticks before converting to seconds.
@@ -6189,5 +6193,4 @@ def test_standalone_step_range_range():
         "0.001",
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1750000000.001, "0.002"], [1750000000.002, "0.002"], [1750000000.003, "0.002"]]}]}',
         [["[]", "[('2025-06-15 15:06:40.001',0.002),('2025-06-15 15:06:40.002',0.002),('2025-06-15 15:06:40.003',0.002)]"]],
-        prometheus_query="vector(0.002)",
     )
