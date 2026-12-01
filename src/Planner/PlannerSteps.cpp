@@ -750,6 +750,15 @@ void addInToJoinStepsIfPossible(
             continue;
         }
 
+        /// A distributed plan cannot take in a subquery plan that could not be distributed on its own.
+        if (settings[Setting::make_distributed_plan]
+            && QueryPlanOptimizations::getReasonPlanCannotBeDistributed(
+                *subquery_plan.getRootNode(), QueryPlanOptimizationSettings(planner_context->getQueryContext())))
+        {
+            kept_sets.insert(in_subquery->in_node->result_name);
+            continue;
+        }
+
         /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
         auto [in_actions, rest_actions, split_nodes_mapping] = actions.split(
             {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);

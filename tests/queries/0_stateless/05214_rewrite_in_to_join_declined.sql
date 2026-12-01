@@ -94,6 +94,17 @@ SELECT '-- IN inside the projection of a correlated subquery';
 SELECT countIf(explain LIKE '%JoinLogical%'), countIf(explain LIKE '%Set%') > 0
 FROM (EXPLAIN keep_logical_steps = 1 SELECT id, (SELECT v IN (SELECT k FROM s) FROM w WHERE w.k = t.id) FROM t);
 
+SELECT '-- IN subquery whose plan a distributed plan cannot run on a worker, here the trivial count';
+SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
+FROM (EXPLAIN SELECT count() FROM t WHERE id IN (SELECT toUInt8(count()) FROM s)
+    SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 0, distributed_plan_execute_locally = 1,
+        distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0,
+        max_rows_to_group_by = 0);
+SELECT count() FROM t WHERE id IN (SELECT toUInt8(count()) FROM s)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 0, distributed_plan_execute_locally = 1,
+    distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0,
+    max_rows_to_group_by = 0;
+
 DROP TABLE t;
 DROP TABLE s;
 DROP TABLE w;
