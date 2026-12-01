@@ -36,7 +36,8 @@ bool hasScalarValues(const DataTypePtr & type)
 
 /// Whether every codec of `codec` (a `CODEC(...)` description) is a general purpose one. `Delta`, `DoubleDelta`,
 /// `Gorilla`, `T64`, `GCD`, `FPC` and the like compress by the order of the values rather than by their repetition,
-/// so the compressed size says nothing about the number of distinct values. `Default` stands for the default codec
+/// so the compressed size says nothing about the number of distinct values, and neither does the size of a column
+/// that is not compressed at all (`NONE`). `Default` stands for the default codec
 /// of the part, which can be a specialized one as well (`default_compression_codec`); `uses_default` tells whether it
 /// is among the codecs.
 bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
@@ -58,7 +59,7 @@ bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
         name = Poco::toUpper(name);
         if (name == "DEFAULT")
             uses_default = true;
-        else if (name != "NONE" && name != "LZ4" && name != "LZ4HC" && name != "ZSTD")
+        else if (name != "LZ4" && name != "LZ4HC" && name != "ZSTD")
             return false;
     }
     return true;
@@ -114,9 +115,17 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
         return {};
 
     /// Adaptive codec selection compresses the columns with the default codec by a specialized codec where it is
-    /// smaller, and the parts do not tell for which blocks it did. Only the current setting of the table is known,
-    /// not the one each part was written with.
-    const bool adaptive_default_codec = (*parts.front().data_part->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection];
+    /// smaller, block by block, and the parts do not tell for which blocks it did. The declared codec of a column
+    /// does not tell that it was not written so either: a codec-only `ALTER` leaves the parts as they were. So a
+    /// table with the setting gets no estimate for any column.
+    ///
+    /// Only the current setting of the table is known, not the one each part was written with. A part written with
+    /// it stays as it is after the setting is switched off. It is noticed by its first block, when that is stored by
+    /// a specialized codec or without compression (see `IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`),
+    /// but not when the default codec was the smallest for that block: telling it apart from a part written without
+    /// the setting would take the codec of every block of the file.
+    if ((*parts.front().data_part->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection])
+        return {};
 
     /// The rows and the compressed bytes of a column in the parts whose size of the column tells its number of
     /// distinct values, and the rows of the other parts, which can hold any values.
@@ -151,8 +160,6 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
 
         bool uses_default_codec = !column->codec;
         if (column->codec && !hasOnlyGeneralPurposeCodecs(column->codec, uses_default_codec))
-            continue;
-        if (uses_default_codec && adaptive_default_codec)
             continue;
         sizes.emplace(column_name, CompressedSize{.uses_default_codec = uses_default_codec});
     }

@@ -9,11 +9,12 @@
 namespace DB
 {
 
-/// Estimates the numbers of distinct values of `column_names` in `parts` from the metadata of the parts, see the
-/// setting `estimate_distinct_values_from_metadata`. Returns the columns with an estimate: physical columns of scalar
-/// types outside of the sorting key with general purpose codecs whose compressed size is known in at least one part.
-/// A column compressed by the default codec of the parts gets an estimate only when that codec is a general purpose
-/// one in every part with sizes and the table does not select codecs adaptively (`enable_adaptive_codec_selection`).
+/// Estimates the effective numbers of distinct values of `column_names` in `parts` from the metadata of the parts, see
+/// the setting `estimate_distinct_values_from_metadata`. Returns the columns with an estimate: physical columns of
+/// scalar types outside of the sorting key with general purpose codecs whose compressed size is known in at least one
+/// part. A column compressed by the default codec of the parts gets an estimate only when that codec is a general
+/// purpose one in every part with sizes. A table that selects codecs adaptively (`enable_adaptive_codec_selection`)
+/// gets none: its blocks can be stored by specialized codecs whatever codec is declared.
 ///
 /// The estimate describes all rows of `parts`. The size of a column tells its number of distinct values only in a
 /// Wide part on a local disk that stores the column by general purpose codecs. The declared codec of a column is the

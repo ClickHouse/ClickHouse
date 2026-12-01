@@ -2478,9 +2478,12 @@ bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & c
     if (const auto it = columns_stored_with_general_purpose_codecs.find(column_name); it != columns_stored_with_general_purpose_codecs.end())
         return it->second;
 
+    /// Not `NONE`: the size of data that is stored as it is tells nothing about its values. A writer with a
+    /// compressing codec never stores a block so, except for adaptive codec selection, which also stores blocks by
+    /// specialized codecs, so such a frame is a sign of it.
     const auto is_general_purpose = [](const ICompressionCodec & codec)
     {
-        return codec.isNone() || (codec.isGenericCompression() && !codec.isEncryption());
+        return !codec.isNone() && codec.isGenericCompression() && !codec.isEncryption();
     };
 
     /// A Compact part keeps the columns in one file, whose first frame belongs to whichever column is the first.

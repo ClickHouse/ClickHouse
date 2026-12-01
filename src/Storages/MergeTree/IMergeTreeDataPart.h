@@ -506,11 +506,13 @@ public:
     /// wrong guess cannot suppress a merge that is still needed.
     mutable bool default_codec_is_approximate = false;
 
-    /// Whether the data of the column is stored by general purpose codecs only (`NONE`, `LZ4`, `ZSTD` and the like,
-    /// rather than `Delta`, `T64`, an encryption codec, ...), by the first compressed frame of each of its nonempty
-    /// data files. The codec declared for the column does not tell it: a codec-only `ALTER` leaves the parts as they
-    /// were written. `false` when it is unknown: for a part that is not Wide, or without data of the column. The
-    /// frames are read once, on the first call for the column.
+    /// Whether the data of the column is stored by general purpose codecs only (`LZ4`, `ZSTD` and the like, rather
+    /// than `Delta`, `T64`, an encryption codec, or no compression at all), by the first compressed frame of each of
+    /// its nonempty data files. The codec declared for the column does not tell it: a codec-only `ALTER` leaves the
+    /// parts as they were written. `false` when it is unknown: for a part that is not Wide, or without data of the
+    /// column. The frames are read once, on the first call for the column. Only the first frame of a file is read,
+    /// so a file whose later blocks are stored by other codecs (see `enable_adaptive_codec_selection`) is not noticed
+    /// when its first block is stored by a general purpose codec.
     [[nodiscard]] bool isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const;
 
     /// Whether `default_codec` was chosen by an explicit `RECOMPRESS` TTL rather than by the
