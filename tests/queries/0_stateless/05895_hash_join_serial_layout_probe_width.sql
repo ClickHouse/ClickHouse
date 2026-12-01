@@ -165,6 +165,8 @@ INSERT INTO t_probe_width_grown SELECT number FROM numbers(30000) SETTINGS max_i
 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k FORMAT Null;
 TRUNCATE TABLE t_probe_width_grown;
 INSERT INTO t_probe_width_grown SELECT number FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT 'cached size of a grown probe, cache hit', countIf(explain LIKE '%r[cache~30000] ⋈ %')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
 SELECT 'cached size of a grown probe',
     sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
     sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
