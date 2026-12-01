@@ -39,7 +39,7 @@ static void shutdownDisk(const String & name, const DiskPtr & disk, const Logger
 }
 
 /// The filesystem cache of a `cache` disk is registered under the name of the disk, and it would outlive the disk and keep
-/// the name taken. Called when the disk has been shut down and destroyed, so the cache is not used by it anymore.
+/// the name taken. Called when the disk has been shut down and destroyed, or was never created, so the cache is not used by it.
 static void releaseFilesystemCacheName(const String & name, const LoggerPtr & log)
 {
     try
@@ -398,6 +398,12 @@ void CustomDiskRegistry::finishShutdown(DiskToShutdown disk_to_shutdown)
             disk.reset();
             releaseFilesystemCacheName(disk_to_shutdown.name, log);
         }
+    }
+    else
+    {
+        /// The disk was never added to the selector, e.g. because its creator threw. A `cache` creator may have taken
+        /// the name of a filesystem cache already, which nothing else owns: no disk with this name exists.
+        releaseFilesystemCacheName(disk_to_shutdown.name, log);
     }
 
     std::lock_guard lock(mutex);
