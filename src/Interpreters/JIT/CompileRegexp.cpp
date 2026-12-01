@@ -489,8 +489,8 @@ private:
     /// The end of the run of `set` from `cursor` up to `scan_limit`, reusing what this code location scanned before.
     ///
     /// The unanchored search runs the program from every start position, so a quantifier that it enters inside a
-    /// run already scanned from an earlier start would scan it again: `[0-9]+a|x` or `\d\d+x` on a long run of
-    /// digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
+    /// run already scanned from an earlier start would scan it again: `(?:ab)?[0-9]+x` or `\d\d+x` on a long run
+    /// of digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
     /// back, see `MAX_NONDET_QUANTIFIERS`), and the cursor it runs at does not decrease from one attempt to the
     /// next. So the location keeps the range `[run_lo, run_hi)` of bytes of `set` that it scanned last and
     /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: it scans each byte at most once.
