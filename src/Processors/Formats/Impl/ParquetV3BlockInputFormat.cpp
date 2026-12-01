@@ -474,6 +474,7 @@ ParquetV3BlockInputFormat::TopKSortColumnBound ParquetV3BlockInputFormat::getTop
 
     format_filter_info->initKeyConditionOnce(header);
     reader.init(options, header, format_filter_info);
+    reader.prefilter_only_for_top_k_bound = true;
     reader.prefilterRowGroups(/*row_group_selection=*/ std::monostate{});
 
     return {

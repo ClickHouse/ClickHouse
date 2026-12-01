@@ -704,9 +704,30 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
     }
 }
 
+/// Whether the statistics of a sort column of this type can bound its row groups. The same for all row groups of a file.
+static bool topKSortColumnTypeHasRanges(const DataTypePtr & output_block_type)
+{
+    /// `nan` is legally absent from Parquet min/max statistics (parquet.thrift: "When looking
+    /// for NaN values, min and max should be ignored"), while `ORDER BY` sorts `nan` together
+    /// with the NULLs. So, exactly like a chunk that may contain nulls, a floating-point chunk
+    /// that may contain a `nan` is not bounded by its statistics and cannot be skipped by them.
+    if (hasTypeThatCanContainFloat(output_block_type))
+        return false;
+
+    /// Parquet orders `UUID` statistics bytewise (parquet.thrift gives the `UUID` logical type
+    /// the `UNSIGNED` sort order, over the 16 big-endian bytes), while ClickHouse compares a
+    /// `UUID` as its two 64-bit halves in the opposite order. So the bytewise `min_value` /
+    /// `max_value` are not the extrema of the row group in the query's order - they can even
+    /// come out inverted - and cannot bound it
+    /// (https://github.com/ClickHouse/ClickHouse/issues/118371). This is the same situation as
+    /// a collated `ORDER BY`: only the statistics shortcut is unusable, the per-row
+    /// `__topKFilter` compares the decoded values and stays.
+    return !WhichDataType(removeNullable(removeLowCardinality(output_block_type))).isUUID();
+}
+
 std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
 {
-    if (!top_k_primitive_idx.has_value())
+    if (!top_k_primitive_idx.has_value() || !top_k_sort_column_type_has_ranges)
         return std::nullopt;
     const PrimitiveColumnInfo & column_info = primitive_columns[*top_k_primitive_idx];
     const auto & column_meta = getColumnChunk(row_group_idx, column_info.column_idx).meta_data;
@@ -728,27 +749,7 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
 
         /// Decode in terms of the output block type: that is the type of the column the sorting
         /// transforms above see, so the type the threshold `Field`s are compared in.
-        const DataTypePtr & output_block_type_ptr = extended_sample_block_data_types.at(column_info.idx_in_output_block);
-
-        /// `nan` is legally absent from Parquet min/max statistics (parquet.thrift: "When looking
-        /// for NaN values, min and max should be ignored"), while `ORDER BY` sorts `nan` together
-        /// with the NULLs. So, exactly like a chunk that may contain nulls, a floating-point chunk
-        /// that may contain a `nan` is not bounded by its statistics and cannot be skipped by them.
-        if (hasTypeThatCanContainFloat(output_block_type_ptr))
-            return std::nullopt;
-
-        /// Parquet orders `UUID` statistics bytewise (parquet.thrift gives the `UUID` logical type
-        /// the `UNSIGNED` sort order, over the 16 big-endian bytes), while ClickHouse compares a
-        /// `UUID` as its two 64-bit halves in the opposite order. So the bytewise `min_value` /
-        /// `max_value` are not the extrema of the row group in the query's order - they can even
-        /// come out inverted - and cannot bound it
-        /// (https://github.com/ClickHouse/ClickHouse/issues/118371). This is the same situation as
-        /// a collated `ORDER BY`: only the statistics shortcut is unusable, the per-row
-        /// `__topKFilter` compares the decoded values and stays.
-        if (WhichDataType(removeNullable(removeLowCardinality(output_block_type_ptr))).isUUID())
-            return std::nullopt;
-
-        const IDataType & output_block_type = *output_block_type_ptr;
+        const IDataType & output_block_type = *extended_sample_block_data_types.at(column_info.idx_in_output_block);
         Range range = Range::createWholeUniverse();
         column_info.decoder.decodeField(column_meta.statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
         column_info.decoder.decodeField(column_meta.statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
@@ -771,8 +772,10 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
         /// bound against the threshold compares two different value spaces, so require both bounds
         /// to be exactly representable in the output block type: an interval whose ends both are
         /// representable holds no value that the cast could move.
-        Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-        Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+        /// Not a temporary per call: this runs for every row group, and `FormatSettings` holds many strings.
+        static const FormatSettings default_format_settings;
+        Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, default_format_settings, /*strict=*/ true);
+        Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, default_format_settings, /*strict=*/ true);
         if (left.isNull() || right.isNull())
             return std::nullopt;
         range.left = std::move(left);
@@ -1500,7 +1503,11 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
                     && output_info.is_primitive
                     && primitive_columns[output_info.primitive_start].decoder.allow_stats
                     && !statisticsKeepStrippedZeroBytes(primitive_columns[output_info.primitive_start], output_info.output_type))
+                {
                     top_k_primitive_idx = output_info.primitive_start;
+                    top_k_sort_column_type_has_ranges = topKSortColumnTypeHasRanges(
+                        extended_sample_block_data_types.at(primitive_columns[*top_k_primitive_idx].idx_in_output_block));
+                }
 
                 if (top_k_column_is_read && format_filter_info->top_k_filter->track_row_group_best_values)
                     top_k_best_value_column_pos = sample_block->findPositionByName(format_filter_info->top_k_filter->column_name);
@@ -1574,9 +1581,13 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             requested_rows_slice = {size_t(begin_it - rows_to_read->begin()), size_t(end_it - rows_to_read->begin())};
         }
 
-        Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
-        if ((options.format.parquet.filter_push_down && format_filter_info->key_condition)
-            || !spatial_key_conditions.empty() || join_runtime_filter_key_condition)
+        const bool prune_by_statistics = (options.format.parquet.filter_push_down && format_filter_info->key_condition)
+            || !spatial_key_conditions.empty() || join_runtime_filter_key_condition;
+        /// The reader keeps the ranges of every row group for its later filters; the bound of the file needs them only to prune.
+        Hyperrectangle hyperrectangle;
+        if (prune_by_statistics || record_key_condition_ranges || !prefilter_only_for_top_k_bound)
+            hyperrectangle.assign(extended_sample_block.columns(), Range::createWholeUniverse());
+        if (prune_by_statistics)
         {
             /// When filter_push_down is disabled, only read bbox column stats to preserve the
             /// escape hatch for malformed non-spatial stats: spatial pruning builds its own
@@ -1654,7 +1665,7 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             .row_group_idx = row_group_idx,
             .start_global_row_idx = total_rows - size_t(meta->num_rows),
             .requested_rows_slice = requested_rows_slice,
-            .hyperrectangle = std::move(hyperrectangle),
+            .hyperrectangle = prefilter_only_for_top_k_bound ? Hyperrectangle{} : std::move(hyperrectangle),
             .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx),
             .need_to_process = !row_groups_to_read.has_value() || row_groups_to_read->contains(row_group_idx)});
         if (candidates.back().top_k_sort_column_range.has_value()
@@ -1667,7 +1678,7 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
 
     /// TopN dynamic filtering: read first the row groups whose sort column statistics are best for the
     /// threshold, so that it tightens early. Any order is correct when the output order is free.
-    if (format_filter_info->top_k_filter && top_k_primitive_idx.has_value() && !rows_to_read
+    if (format_filter_info->top_k_filter && top_k_primitive_idx.has_value() && !rows_to_read && !prefilter_only_for_top_k_bound
         && !options.format.parquet.preserve_order && candidates.size() > 1 && some_top_k_range_to_read)
     {
         const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;

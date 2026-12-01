@@ -681,6 +681,8 @@ struct Reader
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
     std::optional<size_t> top_k_primitive_idx;
+    /// Whether the type of that column lets statistics bound a row group (see `getTopKSortColumnRange`).
+    bool top_k_sort_column_type_has_ranges = false;
     bool top_k_dictionary_bound = false;
     /// TopN dynamic filtering: whether this file physically stores the sort column. If it doesn't,
     /// the reader only produces type defaults for it while the threshold comes from the values the
@@ -691,6 +693,9 @@ struct Reader
     std::optional<size_t> top_k_best_value_column_pos;
     /// `row_groups` are ordered by the TopN sort column's statistics instead of file position.
     bool row_groups_ordered_by_top_k = false;
+    /// Set by `ParquetV3BlockInputFormat::getTopKSortColumnBound`: `prefilterRowGroups` only finds the candidate row
+    /// groups and their sort column ranges, without keeping their statistics or ordering them for reading.
+    bool prefilter_only_for_top_k_bound = false;
 
     /// Columns cache, see `ReadOptions::columns_cache` and `initColumnsCache`.
     /// The rows of a row group are cached in chunks of this many rows (the target rows of a stripe of the
