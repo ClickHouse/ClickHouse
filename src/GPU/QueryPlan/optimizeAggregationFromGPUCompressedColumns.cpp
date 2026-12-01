@@ -662,6 +662,14 @@ bool queryLimitsAllowReading(const ReadFromMergeTree & reading)
 }
 
 /// The parts to read, each whole or in the ranges of marks the indexes left of it.
+/// `gpu_aggregation_readers`, or as many as the read on the CPU would have.
+size_t readersOf(const ReadFromMergeTree & reading, const Context & context)
+{
+    if (const size_t readers = context.getSettingsRef()[Setting::gpu_aggregation_readers])
+        return readers;
+    return std::max<size_t>(reading.getNumStreams(), 1);
+}
+
 std::optional<std::vector<ReadFromGPUCompressedColumns::PartToRead>> matchParts(
     const ReadFromMergeTree & reading, const RangesInDataParts & parts_with_ranges, const std::vector<NameAndTypePair> & columns)
 {
@@ -942,7 +950,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
             reading->getStorageSnapshot(),
             context,
             context->getSettingsRef()[Setting::gpu_aggregation_batch_bytes],
-            context->getSettingsRef()[Setting::gpu_aggregation_readers]),
+            readersOf(*reading, *context)),
         nullptr,
         "Compressed columns decompressed on the device");
 
@@ -1241,7 +1249,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
         reading->getStorageSnapshot(),
         context,
         context->getSettingsRef()[Setting::gpu_aggregation_batch_bytes],
-        context->getSettingsRef()[Setting::gpu_aggregation_readers]);
+        readersOf(*reading, *context));
     read_node.step->setStepDescription("Compressed columns decompressed on the device", settings.max_step_description_length);
 
     auto & filter_node = nodes.emplace_back();

@@ -21,22 +21,22 @@ namespace DB
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 
-/// The pieces of parts that the sources of a GPU read take one at a time, whichever is free first, like
-/// `MergeTreeReadPool`.
+/// The tasks of a GPU read, which its sources take one at a time, whichever is free first, like `MergeTreeReadPool`: a
+/// part, and the ranges of marks of its batches to read, each a batch.
 class GPUReadPool
 {
 public:
-    explicit GPUReadPool(std::vector<ReadFromGPUCompressedColumns::PartToRead> pieces_) : pieces(std::move(pieces_)) { }
+    explicit GPUReadPool(std::vector<ReadFromGPUCompressedColumns::PartToRead> tasks_) : tasks(std::move(tasks_)) { }
 
-    /// The next piece no source took yet, if any.
+    /// The next task no source took yet, if any.
     const ReadFromGPUCompressedColumns::PartToRead * take()
     {
         const size_t index = next.fetch_add(1);
-        return index < pieces.size() ? &pieces[index] : nullptr;
+        return index < tasks.size() ? &tasks[index] : nullptr;
     }
 
 private:
-    const std::vector<ReadFromGPUCompressedColumns::PartToRead> pieces;
+    const std::vector<ReadFromGPUCompressedColumns::PartToRead> tasks;
     std::atomic<size_t> next{0};
 };
 
@@ -47,11 +47,9 @@ struct GPUReadSettings
     std::vector<NameAndTypePair> columns;
     std::vector<GPU::GPUElementType> column_types;
     MergeTreeReaderSettings reader_settings = MergeTreeReaderSettings::createFromSettings();
-    /// The rows of a batch at most, a range of marks each.
-    size_t batch_rows = 0;
 };
 
-/// A source that reads the pieces of `pool` one at a time, and sends their compressed blocks to the device, a batch of a
+/// A source that reads the tasks of `pool` one at a time, and sends their compressed blocks to the device, a batch of a
 /// range of marks at a time, which the device expands there: a chunk per batch, of its rows on the device, see `GPUChunk`.
 std::shared_ptr<ISource> makeGPUReadSource(
     std::shared_ptr<GPUReadPool> pool, std::shared_ptr<const GPUReadSettings> settings, QueryStatusPtr query_status);

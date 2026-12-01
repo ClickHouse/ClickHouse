@@ -12113,24 +12113,16 @@ each part as it arrives on the device, and this setting does not apply to it.
         {"26.11", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
     DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
 How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over
-compressed blocks (`ReadFromGPUCompressedColumns`), each a part at a time. 0 chooses by what the
-threads have to do.
+compressed blocks (`ReadFromGPUCompressedColumns`). 0 takes as many as the read of the parts on the
+CPU would have, see `max_threads`.
 
-A reading thread copies the compressed blocks of a part into pinned host memory, and its batches
-are sent, expanded and grouped as it reads them, with as many grouping lanes on the device as there
-are readers, up to eight. A reader waits for the device at every batch, so two readers leave it
-idle: cold TPC-H Q1 over SF100 in ZSTD on an A10G took 4.0 s with two readers and 3.1 s with four.
-Each reader holds a batch on the device, and eight readers of batches of 256 MiB ran out of its
-24 GB, while more readers of smaller batches were no faster. So with 0 the query gets four readers.
-
-Parts on a remote disk, such as S3, get 32 readers: a reader there waits for
-responses most of the time, and over S3 TPC-H Q6 took 5.7 s with eight readers, 2.6 s with sixteen
-and 2.1 s with 32.
-
-Each reader holds a batch of compressed blocks in pinned memory and its expanded columns on the
-device while they are grouped, so more readers take more of both.
+The threads take the parts in tasks of a few batches, whichever is free first. A reading thread
+copies the compressed blocks of a task into pinned host memory, and its batches are sent, expanded
+and grouped as it reads them, with as many grouping lanes on the device as there are readers, up to
+eight. The batches of all readers take at most an eighth of the memory of the device, so with more
+readers each batch is smaller.
 )", EXPERIMENTAL, \
-        {"26.11", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation over compressed blocks; 0 chooses by whether the parts are on a remote disk."}) \
+        {"26.11", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation over compressed blocks; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
