@@ -463,6 +463,9 @@ class JobConfigs:
             timeout=3600,
         ),
     )
+    # The VM job touches no host diagnostics, loopback aliases or test processes.
+    darwin_fast_test_jobs[1].pre_hooks = []
+    darwin_fast_test_jobs[1].post_hooks = ["python3 ./ci/jobs/scripts/job_hooks/macos_vm_cleanup_hook.py"]
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
     tidy_build_arm_jobs = common_build_job_config.parametrize(

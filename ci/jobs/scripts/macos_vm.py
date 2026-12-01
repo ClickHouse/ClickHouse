@@ -160,7 +160,7 @@ class VM:
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.key)], check=True)
         # The Cirrus images ship with password `admin`; `expect` types it once for `ssh-copy-id`.
         script = (
-            f"spawn ssh-copy-id -i {self.key}.pub -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"spawn ssh-copy-id -i {{{self.key}.pub}} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
             f'{GUEST_USER}@{self.ip}\nexpect "assword:"\nsend "admin\\r"\nexpect eof\n'
         )
         subprocess.run(["/usr/bin/expect", "-c", script], check=True)
@@ -202,8 +202,9 @@ def ensure_golden():
         log(f"building {building} from {BASE_IMAGE}")
         tart("clone", BASE_IMAGE, building)
         tart("set", building, "--cpu", str(VM_CPU), "--memory", str(VM_MEMORY_MIB), "--disk-size", "120")
-        vm = VM(building).start()
+        vm = VM(building)
         try:
+            vm.start()
             vm.authorize_key()
             vm.ssh(PROVISION)
             vm.ssh("sudo shutdown -h now", check=False)
@@ -211,7 +212,7 @@ def ensure_golden():
         finally:
             vm.stop()
         tart("rename", building, name)
-        for old in (n for n in vm_names() if n.startswith("ch-golden-") and n != name):
+        for old in (n for n in vm_names() if n.startswith("ch-golden-") and not n.endswith("-building") and n != name):
             tart("delete", old)
     log(f"{name} ready")
     return name
