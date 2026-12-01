@@ -478,37 +478,6 @@ public:
         }
     }
 
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_function->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        const size_t rhs_align_of_data = rhs_nested->alignOfData();
-        const size_t rhs_size_of_data = ::Memory::alignUp(rhs_nested->sizeOfData(), rhs_align_of_data);
-
-        UInt8 * place_occupancy = occupancy(place);
-        const UInt8 * rhs_occupancy = reinterpret_cast<const UInt8 *>(rhs_place + width * rhs_size_of_data);
-        for (size_t i = 0; i < width; ++i)
-        {
-            if (!rhs_occupancy[i])
-                continue;
-            nested_function->mergeStateFromDifferentVariant(place + i * size_of_data, *rhs_nested, rhs_place + i * rhs_size_of_data, arena);
-            place_occupancy[i] = 1;
-        }
-    }
-
     /// The occupancy flags are written first, followed by the nested states of the occupied buckets only.
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version) const override
     {
