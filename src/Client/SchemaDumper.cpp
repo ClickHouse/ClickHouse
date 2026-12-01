@@ -855,7 +855,7 @@ std::vector<size_t> stronglyConnectedComponents(const std::vector<size_t> & node
                 low[path.back().first] = std::min(low[path.back().first], low[node]);
             if (low[node] != visit_order[node])
                 continue;
-            size_t member;
+            size_t member = none;
             do
             {
                 member = stack.back();
