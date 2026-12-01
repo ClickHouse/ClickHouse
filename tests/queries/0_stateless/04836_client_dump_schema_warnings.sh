@@ -32,7 +32,7 @@ CREATE VIEW ${D}_a.dangling (x UInt8) AS SELECT x FROM ${D}_a.missing;
 CREATE TABLE ${D}_a.remote_pw (x UInt64) AS remote('127.0.0.2', '${D}_b', 't', 'default', 'secret_x');
 CREATE VIEW ${D}_a.over_cluster (x UInt64) AS SELECT x FROM clusterAllReplicas('default', '${D}_b', 't');
 CREATE VIEW ${D}_a.remote_view (x UInt64) AS SELECT x FROM remote('127.0.0.2', view(SELECT x FROM ${D}_a.only_remote));
-CREATE DICTIONARY ${D}_a.host_query (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(HOST '127.0.0.2' PORT 9000 QUERY 'SELECT x FROM ${D}_a.only_remote')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY ${D}_a.host_query (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(HOST '127.0.0.2' PORT 9000 QUERY 'SELECT x FROM ${D}_a.only_remote UNION ALL SELECT x FROM only_remote')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY ${D}_a.default_query (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT x FROM ${D}_only_default')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY ${D}_a.udf_query (x UInt64, y UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS x, ${D}_udf(1) AS y')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE ${D}_a.udf_structure (v UInt64) AS null('v UInt64 DEFAULT ${D}_udf(1)');

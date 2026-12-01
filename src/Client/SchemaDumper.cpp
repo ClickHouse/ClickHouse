@@ -484,8 +484,9 @@ struct NamedObjects
 {
     /// The objects it may read when it is created.
     std::set<QualifiedName> names;
-    /// Two consecutive plain arguments of a table function or an engine, which may be a database and a table.
-    std::set<QualifiedName> pairs;
+    /// Names that may not name a table here: two consecutive plain arguments of a table function or an engine, and what
+    /// a dictionary source on another host reads.
+    std::set<QualifiedName> uncertain;
     /// The objects that its table expressions read on this server.
     std::set<QualifiedName> referenced;
     /// The names without a database that the server binds to a database by a guess.
@@ -502,12 +503,13 @@ NamedObjects namedObjects(
 {
     NamedObjects result;
     auto & names = result.names;
+    std::set<QualifiedName> * added = &names;
     auto add = [&](const IAST & node, const String & default_database) -> std::optional<QualifiedName>
     {
         auto name = qualifiedName(node, default_database);
         if (!name || name->first.empty() || name->second.empty())
             return std::nullopt;
-        names.insert(*name);
+        added->insert(*name);
         return name;
     };
     auto add_guess = [&](const IAST & node)
@@ -613,7 +615,7 @@ NamedObjects namedObjects(
         if (i + 1 < arguments.size())
             if (auto first = plainName(*arguments[i]))
                 if (auto second = plainName(*arguments[i + 1]))
-                    result.pairs.emplace(*first, *second);
+                    result.uncertain.emplace(*first, *second);
     };
 
     /// A table function or a table engine. What it reads on other servers is not read on this one.
@@ -681,27 +683,35 @@ NamedObjects namedObjects(
         names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
     addFunctionCalls(create, result.calls);
 
-    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition or its query. These run in the
-    /// session of the source's user, where a name without a database is in `default`, as the server's dependencies assume.
-    auto add_text = [&](IParser && parser, const String & text)
+    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition or its query, which bind a name
+    /// without a database to `default`, as the server does. What a source on another host reads is uncertain here.
+    auto add_text = [&](IParser && parser, const String & text, bool on_other_host)
     {
-        if (const ASTPtr ast = tryParse(parser, text))
+        const ASTPtr ast = tryParse(parser, text);
+        if (!ast)
+            return;
+        added = on_other_host ? &result.uncertain : &names;
+        forEachNode(*ast, [&](const IAST & node)
         {
-            forEachNode(*ast, [&](const IAST & node)
-            {
-                add_reads(node, "default", false);
-                if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
-                    add_guess(*table->database_and_table_name);
-            });
-            addFunctionCalls(*ast, result.calls);
-        }
+            add_reads(node, "default", false);
+            if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
+                add_guess(*table->database_and_table_name);
+        });
+        added = &names;
+        addFunctionCalls(*ast, result.calls);
     };
     if (create.dictionary && create.dictionary->source && create.dictionary->source->elements
         && equalsCaseInsensitive(create.dictionary->source->name, "clickhouse"))
     {
+        const auto & elements = create.dictionary->source->elements->children;
+        const bool on_other_host = std::ranges::any_of(elements, [](const ASTPtr & element)
+        {
+            const auto * pair = element->as<ASTPair>();
+            return pair && pair->first == "host";
+        });
         std::optional<String> source_database;
         std::optional<String> source_table;
-        for (const auto & element : create.dictionary->source->elements->children)
+        for (const auto & element : elements)
         {
             const auto * pair = element->as<ASTPair>();
             const auto text = pair && pair->second ? plainName(*pair->second) : std::nullopt;
@@ -712,9 +722,9 @@ NamedObjects namedObjects(
             else if (pair->first == "table")
                 source_table = text;
             else if (pair->first == "where")
-                add_text(ParserExpression(), *text);
+                add_text(ParserExpression(), *text, on_other_host);
             else if (pair->first == "query")
-                add_text(ParserSelectWithUnionQuery(), *text);
+                add_text(ParserSelectWithUnionQuery(), *text, on_other_host);
         }
         if (source_table)
             names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
@@ -1319,10 +1329,10 @@ void dumpDatabaseSchema(
                     referenced.emplace(id.database_name.empty() ? object.database : id.database_name, id.table_name);
                 }
         names.insert(referenced.begin(), referenced.end());
-        /// A pair of plain arguments may not name a table, so it orders only within the dump and no warning names it.
-        for (const auto & pair : named.pairs)
-            if (dumped.contains(pair.first))
-                names.insert(pair);
+        /// An uncertain name orders only within the dump, and no warning names it.
+        for (const auto & name : named.uncertain)
+            if (dumped.contains(name.first))
+                names.insert(name);
         function_calls[object.key()] = std::move(named.calls);
 
         const QualifiedName self = owner_of(object.key());
