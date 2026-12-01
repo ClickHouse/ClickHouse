@@ -110,6 +110,10 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
     /// the query during analysis. A key that is really needed for reading is probed again by the reader,
     /// which does report the error.
     query_settings.ignore_non_existent_file = true;
+    /// Force serial listing: see StorageObjectStorage::getPathSample. The sample path must be
+    /// deterministic (independent of `s3_list_object_parallelism`) so hive-partitioning detection
+    /// is stable.
+    query_settings.list_object_parallelism = 1;
     auto file_iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         query_settings,
@@ -258,6 +262,18 @@ SinkToStoragePtr StorageObjectStorageCluster::write(
     return StorageObjectStorage::createSink(
         configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context,
         getPartitionedWriteAccessCheck());
+}
+
+StorageWriteSessionPtr StorageObjectStorageCluster::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = StorageObjectStorage::createWriteSession(
+            configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
 }
 
 bool StorageObjectStorageCluster::supportsParallelInsert() const
