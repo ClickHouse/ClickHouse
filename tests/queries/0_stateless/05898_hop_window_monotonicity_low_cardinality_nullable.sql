@@ -2,6 +2,8 @@
 -- when it is not passed explicitly. The time zone has to be found also when the column is wrapped
 -- into `LowCardinality(Nullable(...))`: in `Pacific/Chatham` the clocks go from 03:45 back to 02:45,
 -- so three-hour windows are not ordered there, although they are ordered in the session time zone.
+-- Disable force_primary_key_reverse_order: the test checks reading in the order of the sorting key
+SET force_primary_key_reverse_order = 0;
 SET session_timezone = 'UTC';
 SET allow_suspicious_low_cardinality_types = 1;
 

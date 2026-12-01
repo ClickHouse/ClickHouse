@@ -91,6 +91,43 @@ def test_reconfig_validation(started_cluster):
         zk.close()
 
 
+def test_reconfig_leader_priority_zero(started_cluster):
+    participants = {1: nodes[0], 3: nodes[2]}
+    ku.wait_nodes(cluster, participants.values())
+    leader = ku.get_leader(cluster, participants.values())
+    leader_id = next(i for i, n in participants.items() if n == leader)
+    follower_id = next(i for i in participants if i != leader_id)
+
+    def server(i, priority):
+        return f"server.{i}=node{i}:9234;participant;{priority}"
+
+    # NuRaft does not let the leader lower its own priority to 0
+    for receiver in (leader, participants[follower_id]):
+        zk = ku.get_fake_zk(cluster, receiver.name)
+        try:
+            with pytest.raises(BadArgumentsError):
+                zk.reconfig(
+                    joining=server(leader_id, 0), leaving=None, new_members=None
+                )
+        finally:
+            zk.stop()
+            zk.close()
+
+    zk = ku.get_fake_zk(cluster, leader.name)
+    try:
+        for priority in (0, 1):
+            zk.reconfig(
+                joining=server(follower_id, priority), leaving=None, new_members=None
+            )
+            deadline = time.monotonic() + 60
+            while server(follower_id, priority) not in get_config(zk).split("\n"):
+                assert time.monotonic() < deadline, get_config(zk)
+                time.sleep(0.5)
+    finally:
+        zk.stop()
+        zk.close()
+
+
 def test_reconfig_keeps_a_participant():
     # Server 1 is the only participant; with priority 0 it is elected as NuRaft's temporary zero-priority leader
     zero_cluster = ClickHouseCluster(__file__, name="zero_priority")
