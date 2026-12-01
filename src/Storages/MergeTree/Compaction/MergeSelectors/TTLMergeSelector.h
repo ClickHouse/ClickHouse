@@ -38,8 +38,8 @@ protected:
     /// Returns true if part can be used during ranges building process.
     [[nodiscard]] virtual bool canConsiderPart(const PartProperties & part) const = 0;
 
-    /// Time of the last TTL merge of the kind of the selector in the partition, zero if there is none.
-    [[nodiscard]] virtual time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const = 0;
+    /// The latest time when the TTL of the kind of the selector was applied in the partition, zero if never.
+    [[nodiscard]] virtual time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const = 0;
 
 private:
     struct CenterPosition
@@ -86,7 +86,7 @@ private:
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
     /// Dropping the completely expired parts is never postponed.
-    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts that have some expired row ttls.
@@ -102,7 +102,7 @@ private:
     /// are finished for part - it will be considered by TTLPartDropMergeSelector.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts that have some expired column ttls.
@@ -123,7 +123,7 @@ private:
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
     /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
-    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts to merge using information about recompression TTL and compression codec of existing parts.
@@ -140,7 +140,7 @@ private:
     /// according to recompression TTL. It doesn't make sense to assign such merge.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
 }

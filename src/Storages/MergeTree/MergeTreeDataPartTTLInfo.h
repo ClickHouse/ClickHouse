@@ -54,9 +54,10 @@ struct MergeTreeDataPartTTLInfos
 
     TTLInfoMap group_by_ttl;
 
-    /// `time_of_merge` of the latest TTL merge in the history of the part (with `persist_ttl_merge_times`), zero if none.
-    time_t last_delete_ttl_merge_time = 0;
-    time_t last_recompression_ttl_merge_time = 0;
+    /// The latest time when the delete or recompression TTL was applied to the data of the part, zero if never.
+    /// Only the TTL merges set it, to `time_of_merge`. Without `persist_ttl_merge_times` it is not kept.
+    time_t delete_ttl_applied_at = 0;
+    time_t recompression_ttl_applied_at = 0;
 
     /// Return the smallest max recompression TTL value
     [[nodiscard]] time_t getMinimalMaxRecompressionTTL() const;
@@ -100,10 +101,10 @@ struct MergeTreeDataPartTTLInfos
             || !group_by_ttl.empty();
     }
 
-    /// Has anything to store in `ttl.txt`: the TTL bounds or the times of the last TTL merges.
+    /// Has anything to store in `ttl.txt`: the TTL bounds or the times when the TTL was applied.
     [[nodiscard]] bool needWriteTTLFile() const
     {
-        return hasAnyTTLBounds() || last_delete_ttl_merge_time || last_recompression_ttl_merge_time;
+        return hasAnyTTLBounds() || delete_ttl_applied_at || recompression_ttl_applied_at;
     }
 };
 

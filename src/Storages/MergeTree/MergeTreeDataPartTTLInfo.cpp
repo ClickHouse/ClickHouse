@@ -69,15 +69,15 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     table_ttl.update(other_infos.table_ttl);
     updatePartMinMaxTTL(table_ttl);
 
-    last_delete_ttl_merge_time = std::max(last_delete_ttl_merge_time, other_infos.last_delete_ttl_merge_time);
-    last_recompression_ttl_merge_time = std::max(last_recompression_ttl_merge_time, other_infos.last_recompression_ttl_merge_time);
+    delete_ttl_applied_at = std::max(delete_ttl_applied_at, other_infos.delete_ttl_applied_at);
+    recompression_ttl_applied_at = std::max(recompression_ttl_applied_at, other_infos.recompression_ttl_applied_at);
 }
 
 void MergeTreeDataPartTTLInfos::resetBounds()
 {
     MergeTreeDataPartTTLInfos reset;
-    reset.last_delete_ttl_merge_time = last_delete_ttl_merge_time;
-    reset.last_recompression_ttl_merge_time = last_recompression_ttl_merge_time;
+    reset.delete_ttl_applied_at = delete_ttl_applied_at;
+    reset.recompression_ttl_applied_at = recompression_ttl_applied_at;
     *this = std::move(reset);
 }
 
@@ -160,7 +160,7 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     }
 
     /// The versions that do not know these keys skip them; a time out of the `DateTime` range is malformed metadata.
-    auto read_merge_time = [&json](const char * key) -> time_t
+    auto read_time = [&json](const char * key) -> time_t
     {
         if (!json.has(key))
             return 0;
@@ -171,8 +171,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         return static_cast<time_t>(time);
     };
 
-    last_delete_ttl_merge_time = read_merge_time("last_delete_ttl_merge");
-    last_recompression_ttl_merge_time = read_merge_time("last_recompression_ttl_merge");
+    delete_ttl_applied_at = read_time("delete_ttl_applied_at");
+    recompression_ttl_applied_at = read_time("recompression_ttl_applied_at");
 }
 
 
@@ -263,7 +263,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         is_first = false;
     }
 
-    /// Written only when set, so that the file of a part that no TTL merge produced stays the same as before.
+    /// Written only when set, so that the file of a part with no applied TTL stays the same as before.
     auto write_time = [&out, &is_first](time_t time, const String & key)
     {
         if (!time)
@@ -278,8 +278,8 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         writeIntText(time, out);
     };
 
-    write_time(last_delete_ttl_merge_time, "last_delete_ttl_merge");
-    write_time(last_recompression_ttl_merge_time, "last_recompression_ttl_merge");
+    write_time(delete_ttl_applied_at, "delete_ttl_applied_at");
+    write_time(recompression_ttl_applied_at, "recompression_ttl_applied_at");
 
     writeString("}", out);
 }

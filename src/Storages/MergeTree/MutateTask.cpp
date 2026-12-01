@@ -5773,12 +5773,12 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
-    /// As a merge does, drop the stored TTL merge times without the setting, but only if `ttl.txt` is written again.
+    /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
     if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
     {
-        ctx->new_data_part->ttl_infos.last_delete_ttl_merge_time = 0;
-        ctx->new_data_part->ttl_infos.last_recompression_ttl_merge_time = 0;
+        ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
     }
 
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)

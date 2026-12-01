@@ -64,8 +64,8 @@ using Partitions = std::vector<std::string>;
 TEST(TTLMergeSelector, RowDeletePostponedByLastDeleteMerge)
 {
     PartitionsStatistics stats;
-    stats["1"].last_delete_ttl_merge_time = now - delete_timeout + 1;
-    stats["2"].last_delete_ttl_merge_time = now - delete_timeout;
+    stats["1"].delete_ttl_applied_at = now - delete_timeout + 1;
+    stats["2"].delete_ttl_applied_at = now - delete_timeout;
 
     EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), Partitions{"2"});
 }
@@ -74,7 +74,7 @@ TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
 {
     PartitionsStatistics stats;
     stats["1"];
-    stats["2"].last_recompression_ttl_merge_time = now;
+    stats["2"].recompression_ttl_applied_at = now;
 
     EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), (Partitions{"1", "2"}));
 }
@@ -82,8 +82,8 @@ TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
 TEST(TTLMergeSelector, RecompressPostponedOnlyByLastRecompressMerge)
 {
     PartitionsStatistics stats;
-    stats["1"].last_recompression_ttl_merge_time = now - recompress_timeout + 1;
-    stats["2"].last_delete_ttl_merge_time = now;
+    stats["1"].recompression_ttl_applied_at = now - recompress_timeout + 1;
+    stats["2"].delete_ttl_applied_at = now;
 
     EXPECT_EQ(selectedPartitions(TTLRecompressMergeSelector(stats, recompress_timeout, now)), Partitions{"2"});
 }
@@ -91,8 +91,8 @@ TEST(TTLMergeSelector, RecompressPostponedOnlyByLastRecompressMerge)
 TEST(TTLMergeSelector, DropIsNeverPostponed)
 {
     PartitionsStatistics stats;
-    stats["1"].last_delete_ttl_merge_time = now;
-    stats["2"].last_recompression_ttl_merge_time = now;
+    stats["1"].delete_ttl_applied_at = now;
+    stats["2"].recompression_ttl_applied_at = now;
 
     EXPECT_EQ(selectedPartitions(TTLPartDropMergeSelector(stats, now, /*max_parts_to_drop_at_once_=*/0)), (Partitions{"1", "2"}));
 }
@@ -101,7 +101,7 @@ TEST(TTLMergeSelector, TimeoutOverflowPostponesForever)
 {
     /// The due time does not fit into `time_t`: the sum must not overflow.
     PartitionsStatistics stats;
-    stats["1"].last_delete_ttl_merge_time = now;
+    stats["1"].delete_ttl_applied_at = now;
     stats["2"];
 
     EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, std::numeric_limits<Int64>::max(), now)), Partitions{"2"});
@@ -110,30 +110,30 @@ TEST(TTLMergeSelector, TimeoutOverflowPostponesForever)
 TEST(ApplyInMemoryTTLMergeTimes, UsesLatestOfStoredAndInMemoryTimes)
 {
     PartitionsStatistics stats;
-    stats["1"].last_delete_ttl_merge_time = 100;
-    stats["1"].last_recompression_ttl_merge_time = 300;
-    stats["2"].last_delete_ttl_merge_time = 100;
+    stats["1"].delete_ttl_applied_at = 100;
+    stats["1"].recompression_ttl_applied_at = 300;
+    stats["2"].delete_ttl_applied_at = 100;
 
     applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 50}}, {{"1", 250}}, /*use_stored_times=*/true);
 
-    EXPECT_EQ(stats["1"].last_delete_ttl_merge_time, 200);
-    EXPECT_EQ(stats["1"].last_recompression_ttl_merge_time, 300);
-    EXPECT_EQ(stats["2"].last_delete_ttl_merge_time, 100);
-    EXPECT_EQ(stats["2"].last_recompression_ttl_merge_time, 0);
+    EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);
+    EXPECT_EQ(stats["1"].recompression_ttl_applied_at, 300);
+    EXPECT_EQ(stats["2"].delete_ttl_applied_at, 100);
+    EXPECT_EQ(stats["2"].recompression_ttl_applied_at, 0);
 }
 
 TEST(ApplyInMemoryTTLMergeTimes, IgnoresStoredTimesWithoutSetting)
 {
     PartitionsStatistics stats;
-    stats["1"].last_delete_ttl_merge_time = 300;
-    stats["1"].last_recompression_ttl_merge_time = 300;
-    stats["2"].last_delete_ttl_merge_time = 300;
+    stats["1"].delete_ttl_applied_at = 300;
+    stats["1"].recompression_ttl_applied_at = 300;
+    stats["2"].delete_ttl_applied_at = 300;
 
     applyInMemoryTTLMergeTimes(stats, {{"1", 200}}, {}, /*use_stored_times=*/false);
 
-    EXPECT_EQ(stats["1"].last_delete_ttl_merge_time, 200);
-    EXPECT_EQ(stats["1"].last_recompression_ttl_merge_time, 0);
-    EXPECT_EQ(stats["2"].last_delete_ttl_merge_time, 0);
+    EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);
+    EXPECT_EQ(stats["1"].recompression_ttl_applied_at, 0);
+    EXPECT_EQ(stats["2"].delete_ttl_applied_at, 0);
 }
 
 TEST(ApplyInMemoryTTLMergeTimes, DoesNotAddPartitions)
@@ -145,5 +145,5 @@ TEST(ApplyInMemoryTTLMergeTimes, DoesNotAddPartitions)
     applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 200}}, {{"3", 200}}, /*use_stored_times=*/true);
 
     EXPECT_EQ(stats.size(), size_t{1});
-    EXPECT_EQ(stats["1"].last_delete_ttl_merge_time, 200);
+    EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);
 }

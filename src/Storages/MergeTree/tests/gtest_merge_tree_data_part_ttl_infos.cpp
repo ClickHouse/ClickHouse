@@ -27,34 +27,34 @@ TEST(MergeTreeDataPartTTLInfos, TTLBoundsNeedFile)
     EXPECT_TRUE(moves_only.needWriteTTLFile());
 }
 
-TEST(MergeTreeDataPartTTLInfos, OnlyMergeTimesNeedFile)
+TEST(MergeTreeDataPartTTLInfos, OnlyAppliedTimesNeedFile)
 {
-    /// A part left empty by a TTL rewrite has no TTL bounds, but must keep the times of the last TTL merges.
+    /// A part left empty by a TTL rewrite has no TTL bounds, but must keep the times when the TTL was applied.
     for (const bool recompression : {false, true})
     {
         MergeTreeDataPartTTLInfos infos;
-        (recompression ? infos.last_recompression_ttl_merge_time : infos.last_delete_ttl_merge_time) = 1'800'000'000;
+        (recompression ? infos.recompression_ttl_applied_at : infos.delete_ttl_applied_at) = 1'800'000'000;
         EXPECT_FALSE(infos.hasAnyTTLBounds());
         EXPECT_TRUE(infos.needWriteTTLFile());
     }
 }
 
-TEST(MergeTreeDataPartTTLInfos, OnlyMergeTimesRoundTrip)
+TEST(MergeTreeDataPartTTLInfos, OnlyAppliedTimesRoundTrip)
 {
     MergeTreeDataPartTTLInfos infos;
-    infos.last_delete_ttl_merge_time = 1'800'000'000;
-    infos.last_recompression_ttl_merge_time = 1'800'000'100;
+    infos.delete_ttl_applied_at = 1'800'000'000;
+    infos.recompression_ttl_applied_at = 1'800'000'100;
 
     WriteBufferFromOwnString out;
     infos.write(out);
     out.finalize();
-    EXPECT_EQ(out.str(), "ttl format version: 1\n{\"last_delete_ttl_merge\":1800000000,\"last_recompression_ttl_merge\":1800000100}");
+    EXPECT_EQ(out.str(), "ttl format version: 1\n{\"delete_ttl_applied_at\":1800000000,\"recompression_ttl_applied_at\":1800000100}");
 
     ReadBufferFromString in(out.str());
     assertString("ttl format version: 1\n", in);
     MergeTreeDataPartTTLInfos read_infos;
     read_infos.read(in);
     EXPECT_FALSE(read_infos.hasAnyTTLBounds());
-    EXPECT_EQ(read_infos.last_delete_ttl_merge_time, infos.last_delete_ttl_merge_time);
-    EXPECT_EQ(read_infos.last_recompression_ttl_merge_time, infos.last_recompression_ttl_merge_time);
+    EXPECT_EQ(read_infos.delete_ttl_applied_at, infos.delete_ttl_applied_at);
+    EXPECT_EQ(read_infos.recompression_ttl_applied_at, infos.recompression_ttl_applied_at);
 }

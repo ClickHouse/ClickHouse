@@ -15,10 +15,10 @@ struct PartitionStatistics
     size_t part_count = 0;
     size_t total_size = 0;
 
-    /// The latest TTL merge times in the partition, zero if there is none. The TTL merge selectors postpone the partition by them.
+    /// The latest times when the TTL was applied in the partition, zero if never. The TTL merge selectors postpone the partition by them.
     /// Calculated from the parts, then `applyInMemoryTTLMergeTimes` adds the times of the TTL merges kept in memory.
-    time_t last_delete_ttl_merge_time = 0;
-    time_t last_recompression_ttl_merge_time = 0;
+    time_t delete_ttl_applied_at = 0;
+    time_t recompression_ttl_applied_at = 0;
 };
 using PartitionsStatistics = std::unordered_map<std::string, PartitionStatistics>;
 
@@ -26,7 +26,7 @@ PartitionsStatistics calculateStatisticsForParts(const std::vector<MergeTreeData
 
 using PartitionIdToTTLs = std::map<String, time_t>;
 
-/// Set the TTL merge times of the partitions to the latest of the stored and the in-memory time.
+/// Set the TTL applied times of the partitions to the latest of the stored and the in-memory time.
 /// Without `use_stored_times` (`persist_ttl_merge_times`), only the in-memory times are used.
 void applyInMemoryTTLMergeTimes(
     PartitionsStatistics & partitions_stats,

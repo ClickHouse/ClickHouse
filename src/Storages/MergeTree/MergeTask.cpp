@@ -700,13 +700,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     auto & new_part_ttl_infos = global_ctx->new_data_part->ttl_infos;
     if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
     {
-        new_part_ttl_infos.last_delete_ttl_merge_time = 0;
-        new_part_ttl_infos.last_recompression_ttl_merge_time = 0;
+        new_part_ttl_infos.delete_ttl_applied_at = 0;
+        new_part_ttl_infos.recompression_ttl_applied_at = 0;
     }
     else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
-        new_part_ttl_infos.last_delete_ttl_merge_time = std::max(new_part_ttl_infos.last_delete_ttl_merge_time, global_ctx->time_of_merge);
+        new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
     else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
-        new_part_ttl_infos.last_recompression_ttl_merge_time = std::max(new_part_ttl_infos.last_recompression_ttl_merge_time, global_ctx->time_of_merge);
+        new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
 
     global_ctx->merge_list_element_ptr->is_removing_expired_values.store(
         ctx->need_remove_expired_values, std::memory_order_relaxed);

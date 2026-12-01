@@ -94,13 +94,13 @@ bool ITTLMergeSelector::needToPostponePartition(const std::string & partition_id
     if (stats == partitions_stats.end())
         return false;
 
-    const time_t last_merge_time = getLastTTLMergeTime(stats->second);
-    if (!last_merge_time)
+    const time_t applied_at = getTTLAppliedAt(stats->second);
+    if (!applied_at)
         return false;
 
     /// The timeout is a setting, so the sum may overflow; it does only for a timeout that never ends.
     Int64 due_time = 0;
-    if (common::addOverflow(static_cast<Int64>(last_merge_time), merge_timeout, due_time))
+    if (common::addOverflow(static_cast<Int64>(applied_at), merge_timeout, due_time))
         return true;
 
     return due_time > current_time;
@@ -252,7 +252,7 @@ bool TTLPartDropMergeSelector::canConsiderPart(const PartProperties & part) cons
     return part.general_ttl_info->has_any_non_finished_ttls;
 }
 
-time_t TTLPartDropMergeSelector::getLastTTLMergeTime(const PartitionStatistics &) const
+time_t TTLPartDropMergeSelector::getTTLAppliedAt(const PartitionStatistics &) const
 {
     return 0;
 }
@@ -278,9 +278,9 @@ bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) con
     return part.general_ttl_info->has_any_non_finished_row_ttls;
 }
 
-time_t TTLRowDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+time_t TTLRowDeleteMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
-    return partition_stats.last_delete_ttl_merge_time;
+    return partition_stats.delete_ttl_applied_at;
 }
 
 TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
@@ -304,9 +304,9 @@ bool TTLColumnDeleteMergeSelector::canConsiderPart(const PartProperties & part) 
     return part.general_ttl_info->has_any_non_finished_column_ttls;
 }
 
-time_t TTLColumnDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+time_t TTLColumnDeleteMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
-    return partition_stats.last_delete_ttl_merge_time;
+    return partition_stats.delete_ttl_applied_at;
 }
 
 TTLRecompressMergeSelector::TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
@@ -331,9 +331,9 @@ bool TTLRecompressMergeSelector::canConsiderPart(const PartProperties & part) co
     return part.recompression_ttl_info->will_change_codec;
 }
 
-time_t TTLRecompressMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+time_t TTLRecompressMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
-    return partition_stats.last_recompression_ttl_merge_time;
+    return partition_stats.recompression_ttl_applied_at;
 }
 
 }
