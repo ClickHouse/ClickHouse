@@ -1508,7 +1508,7 @@ struct ConvertThroughParsing
         {
             if (*parsed_end == ' ' || *parsed_end == 'T')
             {
-                auto * begin = in.buffer().begin();
+                const char * begin = in.buffer().begin();
                 size_t size = in.buffer().size();
                 if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
                 {
@@ -1516,19 +1516,8 @@ struct ConvertThroughParsing
                         --size;
                 }
 
-                if (size == strlen("YYYY-MM-DD hh:mm:ss"))
+                if (isDateTimeText({begin, size}))
                     return true;
-
-                if (size >= strlen("YYYY-MM-DD hh:mm:ss.x") && begin[19] == '.')
-                {
-                    auto * end = begin + size;
-                    in.position() = begin + 20;
-                    while (in.position() < end && isNumericASCII(*in.position()))
-                        ++in.position();
-
-                    if (in.position() == end)
-                        return true;
-                }
             }
         }
 
