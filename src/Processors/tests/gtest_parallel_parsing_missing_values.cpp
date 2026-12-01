@@ -32,24 +32,24 @@ Block makeHeader(size_t num_columns)
     return Block(std::move(columns));
 }
 
-/// Reads the whole segment and returns one chunk. It has a missing values mask only when `has_mask` is set.
-class OneChunkInputFormat final : public IInputFormat
+/// Returns one chunk for each byte of the segment. It has a missing values mask only when `has_mask` is set.
+class ChunkForEachByteInputFormat final : public IInputFormat
 {
 public:
-    OneChunkInputFormat(const Block & header, ReadBuffer & in_, bool has_mask_)
+    ChunkForEachByteInputFormat(const Block & header, ReadBuffer & in_, bool has_mask_)
         : IInputFormat(std::make_shared<const Block>(header), &in_)
         , has_mask(has_mask_)
         , mask(header.columns())
     {
     }
 
-    String getName() const override { return "OneChunkInputFormat"; }
+    String getName() const override { return "ChunkForEachByteInputFormat"; }
 
     Chunk read() override
     {
         if (in->eof())
             return {};
-        in->ignoreAll();
+        in->ignore();
 
         Columns columns;
         for (size_t i = 0; i < getPort().getHeader().columns(); ++i)
@@ -67,20 +67,22 @@ private:
 struct Case
 {
     std::string_view description;
-    size_t num_columns;
     bool inner_format_has_mask;
+    /// One chunk for each byte.
     std::string_view input;
-    /// Does the format return a chunk.
-    bool expected_chunk;
-    /// The number of columns in the mask after the read.
+    /// The number of chunks that the format returns.
+    size_t expected_chunks;
+    /// The number of columns in the mask after each read.
     size_t expected_mask_columns;
 };
 
+constexpr size_t NUM_COLUMNS = 2;
+
 void runCase(const Case & c)
 {
-    SCOPED_TRACE(fmt::format("{}: {} columns, inner mask {}", c.description, c.num_columns, c.inner_format_has_mask));
+    SCOPED_TRACE(fmt::format("{}: inner mask {}", c.description, c.inner_format_has_mask));
 
-    Block header = makeHeader(c.num_columns);
+    Block header = makeHeader(NUM_COLUMNS);
     ReadBufferFromString in(c.input);
 
     /// The whole input is one segment.
@@ -99,10 +101,10 @@ void runCase(const Case & c)
         header,
         [&](ReadBuffer & segment) -> InputFormatPtr
         {
-            return std::make_shared<OneChunkInputFormat>(header, segment, c.inner_format_has_mask);
+            return std::make_shared<ChunkForEachByteInputFormat>(header, segment, c.inner_format_has_mask);
         },
         segmentation_engine_creator,
-        "OneChunk",
+        "ChunkForEachByte",
         FormatSettings{},
         /* max_threads */ 1,
         /* min_chunk_bytes */ 1,
@@ -112,19 +114,25 @@ void runCase(const Case & c)
     ParallelParsingInputFormat format(params);
     /// `read` is public only in the base class.
     IInputFormat & base = format;
-    Chunk chunk = base.read();
 
-    ASSERT_EQ(static_cast<bool>(chunk), c.expected_chunk);
-    if (chunk)
+    /// One more read than chunks: the last read returns no chunk.
+    for (size_t i = 0; i <= c.expected_chunks; ++i)
     {
-        EXPECT_EQ(chunk.getNumColumns(), c.num_columns);
-        EXPECT_EQ(chunk.getNumRows(), ROWS);
-    }
+        SCOPED_TRACE(fmt::format("read {}", i));
 
-    const BlockMissingValues * mask = format.getMissingValues();
-    ASSERT_NE(mask, nullptr);
-    EXPECT_EQ(mask->getNumColumns(), c.expected_mask_columns);
-    EXPECT_TRUE(mask->empty());
+        Chunk chunk = base.read();
+        ASSERT_EQ(static_cast<bool>(chunk), i < c.expected_chunks);
+        if (chunk)
+        {
+            EXPECT_EQ(chunk.getNumColumns(), NUM_COLUMNS);
+            EXPECT_EQ(chunk.getNumRows(), ROWS);
+        }
+
+        const BlockMissingValues * mask = format.getMissingValues();
+        ASSERT_NE(mask, nullptr);
+        EXPECT_EQ(mask->getNumColumns(), c.expected_mask_columns);
+        EXPECT_TRUE(mask->empty());
+    }
 }
 
 }
@@ -135,14 +143,14 @@ TEST(ParallelParsingInputFormat, MissingValuesMaskHasOneEntryForEachColumn)
 
     const std::vector<Case> cases = {
         /// positive
-        {"inner format has a mask", 2, true, "data", true, 2},
-        {"inner format has no mask", 2, false, "data", true, 2},
+        {"inner format has a mask", true, "a", 1, 2},
+        {"inner format has no mask", false, "a", 1, 2},
         /// negative
-        {"empty input, no chunk, the mask keeps the header size", 2, false, "", false, 2},
+        {"empty input, no chunk, the mask keeps the header size", false, "", 0, 2},
         /// boundary
-        {"no mask, one column", 1, false, "data", true, 1},
+        {"no mask, two chunks in one segment: the loop runs twice", false, "ab", 2, 2},
         /// corner
-        {"no mask, many columns", 50, false, "data", true, 50},
+        {"mask, two chunks in one segment", true, "ab", 2, 2},
     };
 
     for (const auto & c : cases)
