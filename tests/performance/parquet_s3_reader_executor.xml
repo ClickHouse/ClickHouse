@@ -45,7 +45,9 @@
 
     <!-- Both builds must use the intended read path. Leave request counts and elapsed times to the comparison. -->
     <fill_query>
-        SELECT sum(c3) FROM parquet_s3_reader_executor SETTINGS log_comment = 'parquet_s3_reader_executor.projection'
+        WITH (SELECT sum(cityHash64(number, 3)) FROM numbers(1310720)) AS expected
+        SELECT throwIf(sum(c3) != expected, 'Unexpected Parquet projection result')
+        FROM parquet_s3_reader_executor SETTINGS log_comment = 'parquet_s3_reader_executor.projection'
     </fill_query>
     <fill_query>
         SELECT * FROM parquet_s3_reader_executor SETTINGS log_comment = 'parquet_s3_reader_executor.scan' FORMAT Null
