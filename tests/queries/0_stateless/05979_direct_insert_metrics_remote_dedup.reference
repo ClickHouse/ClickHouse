@@ -1,0 +1,6 @@
+-- no materialized views
+3
+3	3	0
+-- a materialized view on the remote server
+2
+4	2	2
