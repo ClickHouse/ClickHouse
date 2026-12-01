@@ -114,14 +114,55 @@ struct DecimalOpHelpers
     }
 
     /// The digits of the quotient of `number` and `divisor`, without leading zeros. The divisor is not zero,
-    /// and it is the absolute value of a signed number of the same width (see `magnitude`).
-    /// It is long division, a digit of the number at a time. The remainder is below the divisor, but ten times
-    /// the remainder does not always fit into the type: with a divisor of the maximum number of digits it overflowed
-    /// and gave a wrong quotient. So the multiplication is replaced with ten additions of the remainder, and
-    /// the divisor is subtracted whenever the sum reaches it. The sum stays below twice the divisor
-    /// (below the divisor plus ten when the digit is added), which fits into the unsigned type.
+    /// and it is the absolute value of a signed number of the type `Wide` (see `magnitude`).
+    /// It is long division, a digit of the number at a time: the remainder is multiplied by ten, the next digit is added,
+    /// and the result is divided by the divisor. The remainder is below the divisor, so nothing overflows as long as
+    /// ten times the divisor fits into `Wide`, and this is the usual and the fast way. A larger divisor, one of almost
+    /// the maximum number of digits, takes the way without the multiplication (`divideByLargeDivisor`):
+    /// it used to overflow and to give a wrong quotient.
+    template <typename Wide>
+    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const make_unsigned_t<Wide> & unsigned_divisor)
+    {
+        using Unsigned = make_unsigned_t<Wide>;
+        static const Unsigned max_divisor_to_multiply = static_cast<Unsigned>(std::numeric_limits<Wide>::max() / 10);
+        if (unsigned_divisor > max_divisor_to_multiply)
+            return divideByLargeDivisor<Unsigned>(number, unsigned_divisor);
+
+        /// The division of the signed type is the fast one: see `digitsOfMagnitude`.
+        const Wide divisor = static_cast<Wide>(unsigned_divisor);
+
+        VectorWithMemoryTracking<UInt8> result;
+        const auto max_index = number.size() - 1;
+
+        UInt16 idx = 0;
+        Wide temp = 0;
+
+        while (temp < divisor && max_index >= idx)
+        {
+            temp = temp * 10 + number[idx];
+            ++idx;
+        }
+
+        if (unlikely(temp == 0))
+            return {0};
+
+        while (max_index >= idx)
+        {
+            result.push_back(static_cast<UInt8>(temp / divisor));
+            temp = (temp % divisor) * 10 + number[idx];
+            ++idx;
+        }
+        result.push_back(static_cast<UInt8>(temp / divisor));
+
+        return result;
+    }
+
+    /// The same as `divide`, for a divisor so large that ten times the remainder does not fit into the type.
+    /// The multiplication is replaced with ten additions of the remainder, and the divisor is subtracted whenever
+    /// the sum reaches it. The sum stays below twice the divisor (below the divisor plus ten when the digit is added),
+    /// which fits into the unsigned type.
     template <typename Unsigned>
-    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Unsigned & divisor)
+    static VectorWithMemoryTracking<UInt8> divideByLargeDivisor(const VectorWithMemoryTracking<UInt8> & number, const Unsigned & divisor)
     {
         VectorWithMemoryTracking<UInt8> result;
         Unsigned remainder = 0;
@@ -139,7 +180,6 @@ struct DecimalOpHelpers
                 }
             }
 
-            /// A divisor below ten can be subtracted several times after the digit is added, nine times at most.
             sum += digit;
             while (sum >= divisor)
             {
