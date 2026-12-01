@@ -18,8 +18,9 @@ namespace DB
   * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
   * it is one row also where no row came.
   *
-  * Each of a few lanes groups the rows of the chunks it takes into groups of its own, split into parts by a hash of the
-  * keys, and each part of the groups of every lane is merged on its own, as the buckets of a two-level aggregation are.
+  * As `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups of its own,
+  * split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all of them is merged on
+  * its own, as the buckets of a two-level aggregation are.
   */
 class GPUAggregatingStep : public ITransformingStep
 {

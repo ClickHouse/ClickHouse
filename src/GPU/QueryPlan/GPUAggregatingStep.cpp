@@ -21,6 +21,7 @@
 #include <Common/Stopwatch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <memory>
 #include <unordered_map>
@@ -43,18 +44,20 @@ namespace ErrorCodes
 namespace
 {
 
-/// The lanes that group the rows, at most: as Sirius runs 4 to 8 tasks on a device at once, enough that one waiting for the
-/// device leaves it to the others, and few, as each keeps groups of its own.
-constexpr size_t max_lanes = 8;
+/// The streams that aggregate the rows, at most, each into groups of its own, as the `AggregatingTransform`s of
+/// `AggregatingStep`: as Sirius runs 4 to 8 tasks on a device at once, enough that one waiting for the device leaves it to
+/// the others, and few, as each keeps groups of its own.
+constexpr size_t max_aggregating_streams = 8;
 
 using Layout = GPUAggregatingStep::Layout;
 
-/// The groups of a `GROUP BY` on a stream of their own, which outlives them, split into `num_parts` parts by the keys.
+/// The groups of a `GROUP BY` on a stream of their own, which outlives them, split into `num_buckets` buckets by a hash of the
+/// keys, as those of a two-level aggregation on the CPU.
 struct GPUGroups
 {
-    GPUGroups(const Layout & layout, size_t num_parts)
+    GPUGroups(const Layout & layout, size_t num_buckets)
         : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-        , group_by(layout.key_types, layout.value_types, layout.aggregates, num_parts, cuda::stream_ref{stream->get()})
+        , group_by(layout.key_types, layout.value_types, layout.aggregates, num_buckets, cuda::stream_ref{stream->get()})
     {
     }
 
@@ -66,17 +69,31 @@ struct GPUGroups
 
 using GPUGroupsPtr = std::shared_ptr<GPUGroups>;
 
-struct LaneGroupsInfo : public ChunkInfoCloneable<LaneGroupsInfo>
+/// What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of each, and how many
+/// of them are done.
+struct GPUManyAggregatedData
 {
-    explicit LaneGroupsInfo(GPUGroupsPtr lane_) : lane(std::move(lane_)) { }
-    GPUGroupsPtr lane;
+    GPUManyAggregatedData(const Layout & layout, size_t num_streams, size_t num_buckets_)
+        : num_buckets(num_buckets_)
+    {
+        variants.reserve(num_streams);
+        for (size_t i = 0; i < num_streams; ++i)
+            variants.push_back(std::make_shared<GPUGroups>(layout, num_buckets));
+    }
+
+    const size_t num_buckets;
+    std::vector<GPUGroupsPtr> variants;
+    std::atomic<size_t> num_finished = 0;
 };
 
-struct LanePartInfo : public ChunkInfoCloneable<LanePartInfo>
+using GPUManyAggregatedDataPtr = std::shared_ptr<GPUManyAggregatedData>;
+
+/// A bucket of the groups of every `GPUAggregatingTransform`, to merge.
+struct GPUBucketInfo : public ChunkInfoCloneable<GPUBucketInfo>
 {
-    LanePartInfo(std::shared_ptr<const std::vector<GPUGroupsPtr>> lanes_, size_t part_) : lanes(std::move(lanes_)), part(part_) { }
-    std::shared_ptr<const std::vector<GPUGroupsPtr>> lanes;
-    size_t part;
+    GPUBucketInfo(GPUManyAggregatedDataPtr data_, size_t bucket_) : data(std::move(data_)), bucket(bucket_) { }
+    GPUManyAggregatedDataPtr data;
+    size_t bucket;
 };
 
 template <typename Info>
@@ -97,29 +114,32 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
     return columns;
 }
 
-/// A lane: groups the rows of the chunks it takes on a stream of its own, and then emits its groups, for the merge.
-class GPUGroupingTransform : public IAccumulatingTransform
+/// Aggregates the rows of the chunks it takes into the groups of its stream, `variants[index]` of `data`, as
+/// `AggregatingTransform` on the CPU. The last of the transforms of the step to be done emits a chunk per bucket of the
+/// groups of all of them, for the merges.
+class GPUAggregatingTransform : public IAccumulatingTransform
 {
 public:
-    GPUGroupingTransform(Layout layout_, size_t num_parts)
+    GPUAggregatingTransform(Layout layout_, GPUManyAggregatedDataPtr data_, size_t index)
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
         , layout(std::move(layout_))
-        , lane(std::make_shared<GPUGroups>(layout, num_parts))
+        , data(std::move(data_))
+        , groups(data->variants.at(index))
     {
     }
 
-    String getName() const override { return "GPUGrouping"; }
+    String getName() const override { return "GPUAggregatingTransform"; }
 
 protected:
     void consume(Chunk chunk) override
     {
         const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
-        device_batch->switchStream(lane->stream);
+        device_batch->switchStream(groups->stream);
 
         Stopwatch watch;
-        lane->group_by.addBatch(
+        groups->group_by.addBatch(
             columnsAt(*device_batch, layout.key_positions), columnsAt(*device_batch, layout.value_positions), device_batch->filterMask());
-        lane->upload_checks.insert(lane->upload_checks.end(), device_batch->uploadChecks().begin(), device_batch->uploadChecks().end());
+        groups->upload_checks.insert(groups->upload_checks.end(), device_batch->uploadChecks().begin(), device_batch->uploadChecks().end());
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
@@ -127,54 +147,26 @@ protected:
 
     Chunk generate() override
     {
-        if (generated)
+        if (!done)
+        {
+            done = true;
+            is_last = data->num_finished.fetch_add(1) + 1 == data->variants.size();
+        }
+        if (!is_last || next_bucket == data->num_buckets)
             return {};
-        generated = true;
 
         Chunk chunk(Columns{}, 1);
-        chunk.getChunkInfos().add(std::make_shared<LaneGroupsInfo>(lane));
+        chunk.getChunkInfos().add(std::make_shared<GPUBucketInfo>(data, next_bucket++));
         return chunk;
     }
 
 private:
     const Layout layout;
-    const GPUGroupsPtr lane;
-    bool generated = false;
-};
-
-/// Takes the lanes, each of its groups split into parts by a hash of the keys, and emits a chunk per part, for the merges
-/// of the parts, which run each on its own.
-class GPUSplitLanesTransform : public IAccumulatingTransform
-{
-public:
-    explicit GPUSplitLanesTransform(size_t num_parts_)
-        : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
-        , num_parts(num_parts_)
-    {
-    }
-
-    String getName() const override { return "GPUSplitLanes"; }
-
-protected:
-    void consume(Chunk chunk) override { lanes.push_back(infoOrThrow<LaneGroupsInfo>(chunk, getName())->lane); }
-
-    Chunk generate() override
-    {
-        if (!all_lanes)
-            all_lanes = std::make_shared<const std::vector<GPUGroupsPtr>>(std::move(lanes));
-        if (next_part == num_parts)
-            return {};
-
-        Chunk chunk(Columns{}, 1);
-        chunk.getChunkInfos().add(std::make_shared<LanePartInfo>(all_lanes, next_part++));
-        return chunk;
-    }
-
-private:
-    const size_t num_parts;
-    std::vector<GPUGroupsPtr> lanes;
-    std::shared_ptr<const std::vector<GPUGroupsPtr>> all_lanes;
-    size_t next_part = 0;
+    const GPUManyAggregatedDataPtr data;
+    const GPUGroupsPtr groups;
+    bool done = false;
+    bool is_last = false;
+    size_t next_bucket = 0;
 };
 
 /// The row an aggregation without keys emits where no row came, on the device as its groups are.
@@ -216,45 +208,46 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
     return device_batch;
 }
 
-/// Merges one part of the groups of every lane, on a stream of its own, and emits them, on the device. The keys of
-/// different parts differ, so the parts are the groups of the aggregation.
-class GPUMergePartTransform : public ISimpleTransform
+/// Merges a bucket of the groups of every `GPUAggregatingTransform`, on a stream of its own, and emits them, on the device, as
+/// `MergingAggregatedBucketTransform` on the CPU. The keys of different buckets differ, so the buckets are the groups of the
+/// aggregation.
+class GPUMergingAggregatedBucketTransform : public ISimpleTransform
 {
 public:
-    GPUMergePartTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
+    GPUMergingAggregatedBucketTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
         , layout(std::move(layout_))
         , result_over_no_rows(std::move(result_over_no_rows_))
     {
     }
 
-    String getName() const override { return "GPUMergePart"; }
+    String getName() const override { return "GPUMergingAggregatedBucketTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
     {
-        const auto info = infoOrThrow<LanePartInfo>(chunk, getName());
+        const auto info = infoOrThrow<GPUBucketInfo>(chunk, getName());
         chunk.clear();
 
         Stopwatch watch;
         const auto merged = std::make_shared<GPUGroups>(layout, 1);
-        for (const auto & lane : *info->lanes)
-            merged->group_by.absorbPart(lane->group_by, info->part);
+        for (const auto & groups : info->data->variants)
+            merged->group_by.absorbPart(groups->group_by, info->bucket);
         const size_t num_groups = merged->group_by.finalize();
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
 
-        /// The stream of the merge waits for those of the lanes, which wait for the uploads: the checks are filled once the
-        /// groups are copied to the host.
-        const auto with_checks = [&](GPUChunkPtr groups)
+        /// The stream of the merge waits for those of the aggregating transforms, which wait for the uploads: the checks are
+        /// filled once the groups are copied to the host.
+        const auto with_checks = [&](GPUChunkPtr result)
         {
-            for (const auto & lane : *info->lanes)
-                groups->addUploadChecks(lane->upload_checks);
-            return toChunk(std::move(groups));
+            for (const auto & groups : info->data->variants)
+                result->addUploadChecks(groups->upload_checks);
+            return toChunk(std::move(result));
         };
 
         if (num_groups == 0)
         {
-            /// An aggregation without keys, of one part, emits its results over no rows.
+            /// An aggregation without keys, of one bucket, emits its results over no rows.
             if (result_over_no_rows)
             {
                 std::vector<GPU::GPUElementType> types;
@@ -365,16 +358,19 @@ GPUAggregatingStep::GPUAggregatingStep(
 
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    const size_t num_lanes = std::min(pipeline.getNumStreams(), max_lanes);
-    /// With keys, the lanes split their groups into as many parts as there are lanes; without, the one group is one part.
-    const size_t num_parts = keys.empty() ? 1 : num_lanes;
+    const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
+    /// With keys, the groups are split into as many buckets as there are streams; without, the one group is one bucket.
+    const size_t num_buckets = keys.empty() ? 1 : num_streams;
+    auto data = std::make_shared<GPUManyAggregatedData>(layout, num_streams, num_buckets);
 
-    pipeline.resize(num_lanes);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(layout, num_parts); });
-    pipeline.resize(1);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUSplitLanesTransform>(num_parts); });
-    pipeline.resize(num_parts);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergePartTransform>(layout, result_over_no_rows); });
+    pipeline.resize(num_streams);
+    size_t index = 0;
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUAggregatingTransform>(layout, data, index++); });
+    pipeline.resize(num_buckets);
+    pipeline.addSimpleTransform([&](const SharedHeader &)
+    {
+        return std::make_shared<GPUMergingAggregatedBucketTransform>(layout, result_over_no_rows);
+    });
 }
 
 void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
