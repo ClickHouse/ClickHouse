@@ -4,9 +4,10 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include <boost/noncopyable.hpp>
+
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <mysqlxx/Exception.h>
 #include <mysqlxx/Query.h>
@@ -114,11 +115,11 @@ public:
     [[nodiscard]] bool hasResult() const { return state == State::ReadingRows; }
 
     /// The columns of the result set of the last query.
-    [[nodiscard]] const std::vector<Field> & getFields() const { return fields; }
+    [[nodiscard]] const DB::VectorWithMemoryTracking<Field> & getFields() const { return fields; }
 
     /// Reads the next row of the result set. A value is a pointer into the memory of the connection, which is valid
     /// until its next method is called, or null. Returns false if there are no more rows.
-    bool fetchRow(std::vector<const char *> & values, std::vector<size_t> & lengths);
+    bool fetchRow(DB::VectorWithMemoryTracking<const char *> & values, DB::VectorWithMemoryTracking<size_t> & lengths);
 
     /// Skips the rows which were not read, so that the connection can run the next query.
     void skipResult() noexcept;
@@ -183,7 +184,7 @@ private:
     uint64_t connection_id = 0;
     uint16_t server_status = 0;
     uint64_t insert_id = 0;
-    std::vector<Field> fields;
+    DB::VectorWithMemoryTracking<Field> fields;
 };
 
 

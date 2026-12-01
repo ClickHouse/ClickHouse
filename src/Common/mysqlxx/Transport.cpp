@@ -4,6 +4,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <base/errnoToString.h>
@@ -21,7 +22,6 @@
 #include <climits>
 #include <cstddef>
 #include <cstring>
-#include <vector>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -226,7 +226,7 @@ struct Transport::TLS
     BIO * output = nullptr;
 
     /// What is on its way between the socket and the engine.
-    std::vector<char> buffer = std::vector<char>(tls_buffer_size);
+    DB::VectorWithMemoryTracking<char> buffer = DB::VectorWithMemoryTracking<char>(tls_buffer_size);
 
     ~TLS()
     {

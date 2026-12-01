@@ -1,7 +1,6 @@
 #pragma once
 
-#include <vector>
-
+#include <Common/VectorWithMemoryTracking.h>
 #include <mysqlxx/ResultBase.h>
 #include <mysqlxx/Row.h>
 
@@ -34,8 +33,8 @@ public:
 
 private:
     /// The values of the current row: pointers into the memory of the connection (null for NULL) and their lengths.
-    std::vector<const char *> values;
-    std::vector<size_t> lengths;
+    DB::VectorWithMemoryTracking<const char *> values;
+    DB::VectorWithMemoryTracking<size_t> lengths;
 };
 
 }

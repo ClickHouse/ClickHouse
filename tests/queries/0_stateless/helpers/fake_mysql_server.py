@@ -213,8 +213,14 @@ class Connection:
         self.end_of_data(status)
 
 
+log_lock = threading.Lock()
+
+
 def log(message):
-    print(message, flush=True)
+    # The connections are served by threads: a line is written as a whole, or two of them get mixed.
+    with log_lock:
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()
 
 
 def handle_query(connection, scenario, query):

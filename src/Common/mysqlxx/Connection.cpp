@@ -762,7 +762,7 @@ void Connection::sendQuery(std::string_view query)
         skipMoreResults();
 }
 
-bool Connection::fetchRow(std::vector<const char *> & values, std::vector<size_t> & lengths)
+bool Connection::fetchRow(DB::VectorWithMemoryTracking<const char *> & values, DB::VectorWithMemoryTracking<size_t> & lengths)
 {
     if (state != State::ReadingRows)
         return false;

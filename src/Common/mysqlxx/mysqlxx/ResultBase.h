@@ -1,7 +1,6 @@
 #pragma once
 
-#include <vector>
-
+#include <Common/VectorWithMemoryTracking.h>
 #include <mysqlxx/Types.h>
 
 namespace mysqlxx
@@ -28,7 +27,7 @@ public:
     ResultBase & operator=(ResultBase &&) = delete;
 
     Connection * getConnection() { return conn; }
-    [[nodiscard]] const std::vector<Field> & getFields() const { return fields; }
+    [[nodiscard]] const DB::VectorWithMemoryTracking<Field> & getFields() const { return fields; }
     [[nodiscard]] unsigned getNumFields() const { return static_cast<unsigned>(fields.size()); }
     [[nodiscard]] const Query * getQuery() const { return query; }
 
@@ -42,7 +41,7 @@ protected:
     /// Null after the result was moved from.
     Connection * conn;
     const Query * query;
-    std::vector<Field> fields;
+    DB::VectorWithMemoryTracking<Field> fields;
 };
 
 }
