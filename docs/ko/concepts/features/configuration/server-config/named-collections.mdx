@@ -586,9 +586,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS 및 클라이언트 인증서 {#kafka-mtls-named-collection}
 
-TLS 인증서, 개인 키 및 `ssl.key.password`는 Kafka 테이블 엔진의 `kafka_*` 설정이 아니라 [확장 librdkafka 설정](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)입니다. 이름이 지정된 컬렉션에서는 DDL에서 `kafka.` 접두사를 붙여 설정하거나(예: `kafka.ssl_ca_pem`), XML에서 `<kafka>` 아래에 설정합니다(예: `<ssl_ca_location>`). `ENGINE = Kafka(collection)`에서 해당 컬렉션을 사용하면 전역 서버 `<kafka>` 구성은 머지되지 않습니다.
+TLS 인증서, 개인 키 및 `ssl.key.password`는 Kafka 테이블 엔진의 `kafka_*` 설정이 아니라 [확장 librdkafka 설정](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)입니다. 명명된 컬렉션에서는 DDL에서 `kafka.` 접두사를 붙여 설정하거나(예: `kafka.ssl_ca_pem`), XML에서 `<kafka>` 아래에 설정합니다(예: `<ssl_ca_location>`). `ENGINE = Kafka(collection)`에서 해당 컬렉션을 사용하면 전역 서버 `<kafka>` 구성은 머지되지 않습니다.
 
-SQL로 생성한 이름이 지정된 컬렉션에는 명시적으로 허용된 `librdkafka` 속성만 지정할 수 있습니다. TLS를 사용하려면 `ssl.ca.pem`, `ssl.certificate.pem` 또는 `ssl.key.pem`에 인증서나 키의 내용을 직접 전달하십시오. 파일 경로나 허용 목록에 없는 다른 속성을 사용하려면 서버 설정 파일에 컬렉션을 정의하십시오. 자세한 내용은 [이름이 지정된 컬렉션을 사용한 TLS 및 SASL](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)을 참조하십시오.
+SQL로 생성한 명명된 컬렉션에는 파일 경로처럼 ClickHouse 서버의 리소스를 사용하는 속성을 제외한 모든 `librdkafka` 속성을 지정할 수 있습니다. TLS를 사용하려면 `ssl.ca.pem`, `ssl.certificate.pem` 또는 `ssl.key.pem`에 인증서나 키의 내용을 직접 전달하십시오. 파일 경로나 허용 목록에 없는 다른 속성을 사용하려면 서버 설정 파일에 컬렉션을 정의하십시오. 자세한 내용은 [명명된 컬렉션을 사용한 TLS 및 SASL](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)을 참조하십시오.
 
 DDL 예시:
 
@@ -627,7 +627,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
 </clickhouse>
 ```
 
-`kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, `kafka_sasl_username`, `kafka_sasl_password` 값을 테이블마다 다르게 지정해야 한다면 테이블 `SETTINGS`를 사용하십시오. 전체 `CREATE TABLE` 예시는 [이름이 지정된 컬렉션을 사용한 TLS 및 SASL](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)에서 확인할 수 있습니다.
+`kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, `kafka_sasl_username`, `kafka_sasl_password` 값을 테이블마다 다르게 지정해야 한다면 테이블 `SETTINGS`를 사용하십시오. 전체 `CREATE TABLE` 예시는 [명명된 컬렉션을 사용한 TLS 및 SASL](/ko/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)에서 확인할 수 있습니다.
 
 ### OAUTHBEARER/OIDC 인증 {#oauthbearer-oidc-authentication}
 

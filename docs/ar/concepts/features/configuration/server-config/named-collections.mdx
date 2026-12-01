@@ -592,7 +592,7 @@ kafka_max_block_size = '1048576';
 
 تُعدّ شهادات TLS والمفاتيح الخاصة و`ssl.key.password` من [إعدادات librdkafka الموسّعة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)، وليست من إعدادات `kafka_*` الخاصة بمحرك جدول Kafka. في المجموعة المسمّاة، عيّنها باستخدام البادئة `kafka.` في DDL (مثل `kafka.ssl_ca_pem`) أو ضمن `<kafka>` في XML (مثل `<ssl_ca_location>`). وعندما يستخدم `ENGINE = Kafka(collection)` المجموعة، لا تُدمج تهيئة `<kafka>` العامة على مستوى الخادم.
 
-لا تقبل المجموعة المسمّاة المُنشأة باستخدام SQL إلا خصائص `librdkafka` المسموح بها صراحةً. أما بالنسبة إلى TLS، فمرّر محتوى الشهادة أو المفتاح في `ssl.ca.pem` أو `ssl.certificate.pem` أو `ssl.key.pem`. ولاستخدام مسارات الملفات أو خصائص أخرى غير مدرجة في قائمة السماح، عرّف المجموعة في ملف إعدادات الخادم. راجع [TLS وSASL مع المجموعات المسمّاة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+تقبل المجموعة المسمّاة المُنشأة باستخدام SQL جميع خصائص `librdkafka` باستثناء تلك التي تستخدم موردًا من موارد خادم ClickHouse، مثل مسارات الملفات. أما بالنسبة إلى TLS، فمرّر محتوى الشهادة أو المفتاح في `ssl.ca.pem` أو `ssl.certificate.pem` أو `ssl.key.pem`. ولاستخدام مسارات الملفات أو خصائص أخرى غير مدرجة في قائمة السماح، عرّف المجموعة في ملف إعدادات الخادم. راجع [TLS وSASL مع المجموعات المسمّاة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 مثال باستخدام DDL:
 

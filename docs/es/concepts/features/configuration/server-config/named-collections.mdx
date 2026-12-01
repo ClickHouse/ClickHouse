@@ -592,7 +592,7 @@ kafka_max_block_size = '1048576';
 
 Los certificados TLS, las claves privadas y `ssl.key.password` son [ajustes extendidos de librdkafka](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), no ajustes `kafka_*` del motor de table Kafka. En una colección con nombre, configúrelos con el prefijo `kafka.` en DDL (por ejemplo, `kafka.ssl_ca_pem`) o dentro de `<kafka>` en XML (por ejemplo, `<ssl_ca_location>`). Cuando `ENGINE = Kafka(collection)` utiliza la colección, la configuración global `<kafka>` del servidor no se fusiona con ella.
 
-Una colección con nombre creada mediante SQL solo acepta propiedades de `librdkafka` permitidas explícitamente. Para TLS, proporcione el contenido del certificado o de la clave en `ssl.ca.pem`, `ssl.certificate.pem` o `ssl.key.pem`. Para usar rutas de archivos u otras propiedades que no figuren en la lista de permitidos, defina la colección en el archivo de configuración del servidor. Consulte [TLS y SASL con colecciones con nombre](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+Una colección con nombre creada mediante SQL acepta todas las propiedades de `librdkafka`, salvo las que utilizan un recurso del servidor de ClickHouse, como las rutas de archivos. Para TLS, proporcione el contenido del certificado o de la clave en `ssl.ca.pem`, `ssl.certificate.pem` o `ssl.key.pem`. Para usar rutas de archivos u otras propiedades que no figuren en la lista de permitidos, defina la colección en el archivo de configuración del servidor. Consulte [TLS y SASL con colecciones con nombre](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 Ejemplo con DDL:
 

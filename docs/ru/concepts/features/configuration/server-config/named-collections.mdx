@@ -592,7 +592,7 @@ kafka_max_block_size = '1048576';
 
 TLS-сертификаты, закрытые ключи и `ssl.key.password` относятся к [расширенным настройкам librdkafka](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), а не к настройкам `kafka_*` движка таблицы Kafka. В именованной коллекции задавайте их с префиксом `kafka.` в DDL (например, `kafka.ssl_ca_pem`) или внутри `<kafka>` в XML (например, `<ssl_ca_location>`). Если `ENGINE = Kafka(collection)` использует коллекцию, глобальная конфигурация сервера `<kafka>` с ней не объединяется.
 
-Именованная коллекция, созданная с помощью SQL, принимает только явно разрешённые свойства `librdkafka`. Для TLS передавайте содержимое сертификата или ключа в `ssl.ca.pem`, `ssl.certificate.pem` или `ssl.key.pem`. Чтобы использовать пути к файлам или другие свойства, не входящие в список разрешённых, определите коллекцию в файле конфигурации сервера. См. [TLS и SASL с именованными коллекциями](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+Именованная коллекция, созданная с помощью SQL, принимает все свойства `librdkafka`, кроме тех, которые используют ресурсы сервера ClickHouse, например пути к файлам. Для TLS передавайте содержимое сертификата или ключа в `ssl.ca.pem`, `ssl.certificate.pem` или `ssl.key.pem`. Чтобы использовать пути к файлам или другие свойства, не входящие в список разрешённых, определите коллекцию в файле конфигурации сервера. См. [TLS и SASL с именованными коллекциями](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 Пример с DDL:
 

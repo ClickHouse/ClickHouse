@@ -584,7 +584,7 @@ kafka_max_block_size = '1048576';
 
 TLS証明書、秘密鍵、および `ssl.key.password` は [librdkafka の拡張設定](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) であり、Kafka テーブルエンジンの `kafka_*` 設定ではありません。名前付きコレクションでは、DDL の場合は `kafka.` プレフィックスを付けて (例: `kafka.ssl_ca_pem`)、XML の場合は `<kafka>` の下に (例: `<ssl_ca_location>`) 設定します。`ENGINE = Kafka(collection)` でコレクションを使用する場合、サーバー全体の `<kafka>` 設定はマージされません。
 
-SQL で作成した名前付きコレクションでは、明示的に許可された `librdkafka` プロパティしか指定できません。TLS の場合は、証明書または秘密鍵の内容を `ssl.ca.pem`、`ssl.certificate.pem`、または `ssl.key.pem` に指定します。ファイルパスや、許可リストに含まれないその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。詳しくは [名前付きコレクションによる TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
+SQL で作成した名前付きコレクションでは、ファイルのパスなど ClickHouseサーバーのリソースを使用するプロパティを除き、すべての `librdkafka` プロパティを指定できます。TLS の場合は、証明書または秘密鍵の内容を `ssl.ca.pem`、`ssl.certificate.pem`、または `ssl.key.pem` に指定します。ファイルパスや、許可リストに含まれないその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。詳しくは [名前付きコレクションによる TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
 
 DDL を使用した例:
 
