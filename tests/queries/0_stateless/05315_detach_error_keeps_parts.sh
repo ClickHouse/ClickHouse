@@ -21,7 +21,7 @@ for i in $(seq 0 19); do
     if (( i % 2 )); then rows="$rows, (1, 'b', [], NULL)"; fi
     query "CREATE TABLE t_detach_failure_$i (a UInt32, b String, c Array(UInt64), d Nullable(Float64))
         ENGINE = MergeTree PARTITION BY a % 2 ORDER BY a
-        SETTINGS disk = disk(type = 'local_blob_storage', path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/'),
+        SETTINGS disk = disk(type = 'local_blob_storage', path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/', wait_for_blob_removal = 1),
             min_bytes_for_wide_part = 1000000000, max_bytes_to_merge_at_max_space_in_pool = 1
         AS SELECT * FROM values('a UInt32, b String, c Array(UInt64), d Nullable(Float64)', $rows)"
     if (( i % 2 )); then
@@ -59,6 +59,6 @@ echo "checked parts $checked"
 echo "some DETACH failed $some_failed"
 
 # Nor may it leave the objects of its empty parts behind. A removed empty part leaves zero-length objects, so only the
-# other objects are counted, once every table is dropped.
+# other objects are counted, once every table is dropped. The disk waits for its blob removal, so DROP returns after it.
 query "DROP TABLE $(seq -s ', ' -f 't_detach_failure_%g' 0 19) SYNC"
 echo "objects left $(find "${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/" -type f -size +0 | wc -l)"
