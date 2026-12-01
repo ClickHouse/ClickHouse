@@ -5796,6 +5796,15 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    /// A `GROUP BY` of a TTL is by a prefix of the primary key of the table. The rows of a part with a previous
+    /// sorting key are not sorted by it, so the rows of a group are not next to each other, and the mutation keeps
+    /// the order and the keys of the part, which the `SET` of the TTL could change. The TTL is only recalculated
+    /// for such a part: a merge applies it, after it has sorted the rows by the sorting key of the table.
+    if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL
+        && ctx->metadata_snapshot->hasAnyGroupByTTL()
+        && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size())
+        ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
+
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {
         /// This mutation contains lightweight delete and we need to count the deleted rows,

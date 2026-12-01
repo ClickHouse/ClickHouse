@@ -2501,6 +2501,7 @@ Queries return correct results all the time:
 
 - A column that a previous sorting key depends on cannot be dropped, renamed, cleared, updated by a mutation, get a TTL or change its type while the table has data parts sorted by that key. After merges have rewritten these parts, an `ALTER` of such a column is allowed, and it replaces that previous sorting key with an empty one (`PREVIOUS ORDER BY tuple()`).
 - The new sorting key cannot use a column that is updated by a mutation which is not finished yet (`ALTER TABLE ... UPDATE`, `MATERIALIZE COLUMN`): wait for the mutation or kill it first.
+- A TTL with `GROUP BY` groups the rows by a prefix of the current primary key. For a data part with a previous sorting key it is applied only by merges: a mutation (for example, `MATERIALIZE TTL`) only recalculates the TTL of such a part.
 - Lightweight updates are not supported while the table has data parts with a previous sorting key, and the patch parts of the previous lightweight updates have to be applied before the keys are changed with `ALTER TABLE ... APPLY PATCHES`.
 - Partitions can be moved between tables (`ATTACH PARTITION FROM`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE`) only if the tables have the same previous keys.
 - The keys of a table with a `UNIQUE KEY` and of a table created with the old syntax cannot be changed this way.

@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_modify_key_summing;
 DROP TABLE IF EXISTS t_modify_key_aggregating;
 DROP TABLE IF EXISTS t_modify_key_mutation;
 DROP TABLE IF EXISTS t_modify_key_ttl;
+DROP TABLE IF EXISTS t_modify_key_ttl_group;
 DROP TABLE IF EXISTS t_modify_key_asc;
 
 SELECT '-- the parameters of the engine are checked against the new keys';
@@ -23,15 +24,16 @@ ALTER TABLE t_modify_key_aggregating MODIFY ORDER BY (d, k);
 SHOW CREATE TABLE t_modify_key_aggregating;
 
 SELECT '-- an unfinished mutation of a column cannot be left behind by a sorting key that uses the column';
-CREATE TABLE t_modify_key_mutation (a UInt64, c UInt64, m UInt64 MATERIALIZED c + 1, d UInt64)
+CREATE TABLE t_modify_key_mutation (a UInt64, c UInt64, m UInt64 MATERIALIZED c + 1, m2 UInt64 MATERIALIZED m + 1, d UInt64)
 ENGINE = MergeTree ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0;
 INSERT INTO t_modify_key_mutation (a, c, d) SELECT number, number, number FROM numbers(1000);
 SYSTEM STOP MERGES t_modify_key_mutation;
 ALTER TABLE t_modify_key_mutation UPDATE c = c + 1 WHERE 1 SETTINGS mutations_sync = 0;
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY c; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY (a, c); -- { serverError BAD_ARGUMENTS }
--- A materialized column of the key that depends on the column.
+-- A materialized column of the key that depends on the column, directly or through another materialized column.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m2; -- { serverError BAD_ARGUMENTS }
 -- Another column is fine.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY d;
 SYSTEM START MERGES t_modify_key_mutation;
@@ -54,6 +56,19 @@ OPTIMIZE TABLE t_modify_key_ttl FINAL;
 ALTER TABLE t_modify_key_ttl MODIFY COLUMN a UInt64 TTL d + INTERVAL 1 DAY SETTINGS mutations_sync = 2;
 SELECT count(), sum(a), sum(b) FROM t_modify_key_ttl;
 
+SELECT '-- a TTL with GROUP BY is by the new primary key: a mutation only recalculates it for a part with the previous sorting key, a merge applies it';
+CREATE TABLE t_modify_key_ttl_group (a UInt64, b UInt64, d DateTime)
+ENGINE = MergeTree ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0;
+INSERT INTO t_modify_key_ttl_group VALUES (10, 1, '2000-01-01 00:00:00'), (11, 1, '2000-01-01 00:00:00'), (12, 2, '2000-01-01 00:00:00');
+ALTER TABLE t_modify_key_ttl_group MODIFY ORDER BY b;
+SYSTEM STOP TTL MERGES t_modify_key_ttl_group;
+ALTER TABLE t_modify_key_ttl_group MODIFY TTL d GROUP BY b SET a = sum(a) SETTINGS materialize_ttl_after_modify = 0;
+ALTER TABLE t_modify_key_ttl_group MATERIALIZE TTL SETTINGS mutations_sync = 2;
+SELECT a, b FROM t_modify_key_ttl_group ORDER BY a;
+SYSTEM START TTL MERGES t_modify_key_ttl_group;
+OPTIMIZE TABLE t_modify_key_ttl_group FINAL;
+SELECT a, b FROM t_modify_key_ttl_group ORDER BY b;
+
 SELECT '-- an explicit ASC is accepted, as in CREATE TABLE';
 CREATE TABLE t_modify_key_asc (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS allow_experimental_reverse_key = 1;
 ALTER TABLE t_modify_key_asc MODIFY ORDER BY b ASC;
@@ -69,4 +84,5 @@ DROP TABLE t_modify_key_summing;
 DROP TABLE t_modify_key_aggregating;
 DROP TABLE t_modify_key_mutation;
 DROP TABLE t_modify_key_ttl;
+DROP TABLE t_modify_key_ttl_group;
 DROP TABLE t_modify_key_asc;

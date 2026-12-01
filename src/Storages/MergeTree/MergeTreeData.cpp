@@ -7835,15 +7835,18 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// written with the new sorting key and would remain applied to a part of the table only.
         if (!unfinished_mutations.empty())
         {
-            /// The columns that the new sorting key is calculated from, with the columns that the materialized ones of them depend on.
+            /// The columns that the new sorting key is calculated from, with the columns that the materialized ones
+            /// of them depend on, directly or through other materialized columns: a mutation calculates them again.
             NameSet new_key_columns;
-            for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
+            Names columns_to_visit = new_metadata.getColumnsRequiredForSortingKey();
+            while (!columns_to_visit.empty())
             {
+                const String name = std::move(columns_to_visit.back());
+                columns_to_visit.pop_back();
+
                 const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
                 const String name_in_storage = column ? column->getNameInStorage() : name;
-                new_key_columns.insert(name_in_storage);
-
-                if (!new_metadata.columns.has(name_in_storage))
+                if (!new_key_columns.insert(name_in_storage).second || !new_metadata.columns.has(name_in_storage))
                     continue;
 
                 const auto & default_desc = new_metadata.columns.get(name_in_storage).default_desc;
@@ -7851,7 +7854,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 {
                     IdentifierNameSet identifiers;
                     default_desc.expression->collectIdentifierNames(identifiers);
-                    new_key_columns.insert(identifiers.begin(), identifiers.end());
+                    columns_to_visit.insert(columns_to_visit.end(), identifiers.begin(), identifiers.end());
                 }
             }
 
