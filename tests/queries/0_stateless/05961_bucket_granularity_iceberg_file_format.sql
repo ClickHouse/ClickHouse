@@ -26,7 +26,9 @@ SELECT DISTINCT splitByChar('.', _path)[-1] AS extension FROM icebergLocal((SELE
 SELECT sum(id), count() FROM icebergLocalCluster('test_shard_localhost', (SELECT path FROM iceberg_path))
 SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 0;
 
--- Byte ranges of the `ORC` stripes must not be read as `Parquet` row groups either, which could duplicate rows.
+-- The same with the split offsets from the manifest. The `Iceberg` writer of ClickHouse records split offsets only for the
+-- `Parquet` file, so this does not cover an `ORC` file with several stripe offsets: such a file has no splitter and stays one
+-- task before the split offsets are read, which a table written by another engine would need to show.
 SELECT sum(id), count() FROM icebergLocalCluster('test_shard_localhost', (SELECT path FROM iceberg_path))
 SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 1;
 
