@@ -20,3 +20,13 @@ SELECT * FROM viewIfPermitted(SELECT 1 AS a, 2 AS b, 3 AS c ELSE s3('http://loca
 SELECT count() FROM s3('http://localhost:11111/test/a.tsv', format = 'TSV', structure = 'a UInt8, b UInt8, c UInt8', compression_method = 'none', no_sign = 1, storage_class_name = 'STANDARD');
 SELECT count() FROM s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', storage_class = 'STANDARD', partition_strategy = 'wildcard', partition_columns_in_data_file = 1, upload_checksum_algorithm = 'CRC32', delete_checksum_algorithm = 'CRC32');
 SELECT count() FROM s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', access_key_id = 'clickhouse', secret_access_key = 'clickhouse', session_token = '');
+
+-- `throw_on_unknown_storage_setting = 0` ignores an unknown key again, also through `compatibility`.
+SET throw_on_unknown_storage_setting = 0;
+SELECT count() FROM s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');
+CREATE TABLE t_05814_engine (a UInt8, b UInt8, c UInt8) ENGINE = S3('http://localhost:11111/test/a.tsv', 'TSV', foo_bar = 'x');
+SELECT count() FROM t_05814_engine;
+DROP TABLE t_05814_engine;
+SET throw_on_unknown_storage_setting = DEFAULT;
+SET compatibility = '26.9';
+SELECT count() FROM s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');

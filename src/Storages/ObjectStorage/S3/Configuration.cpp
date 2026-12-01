@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -51,6 +52,7 @@ namespace Setting
     extern const SettingsBool compatibility_s3_presigned_url_query_in_path;
     extern const SettingsS3UriStyle s3_uri_style;
     extern const SettingsString s3_base;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace S3AuthSetting
@@ -524,13 +526,23 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     /// A stored definition keeps loading with the keys it was created with.
     if (!is_replayed_definition)
     {
+        const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
         for (const auto & [key, _] : key_value_args)
         {
-            if (std::ranges::find(key_value_argument_names, key) == key_value_argument_names.end())
+            if (std::ranges::find(key_value_argument_names, key) != key_value_argument_names.end())
+                continue;
+
+            if (throw_on_unknown)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "Unexpected key-value argument `{}`: only {} can be passed as key-value arguments",
+                    "Unexpected key-value argument `{}`: only {} can be passed as key-value arguments. "
+                    "Set `throw_on_unknown_storage_setting = 0` to ignore it",
                     key, fmt::join(key_value_argument_names, ", "));
+
+            LOG_WARNING(
+                getLogger("StorageS3Configuration"),
+                "Ignoring unknown key-value argument `{}`, because `throw_on_unknown_storage_setting` is disabled",
+                key);
         }
     }
     if (key_value_args.contains("structure"))
