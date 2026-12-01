@@ -405,16 +405,17 @@ BlockIO InterpreterCreateUserQuery::execute()
 
     Strings names = query.names->toStrings();
     const auto authenticated_user_id = access->getUserID();
-    /// Under `EXECUTE AS` the current user is not the one who logged in. The IDs are compared rather than the
-    /// names, as the account may have been renamed since the login. `authenticated_user_id` is empty in contexts
-    /// without a session, such as a distributed DDL worker, where the initiator has already checked it.
+    /// Self-service requires the account which logged in, with the limits of its login credential. The current
+    /// user differs from it under `EXECUTE AS`. `logged_in_user_id` is empty in contexts which do not carry
+    /// the limits of the credential, such as a `SQL SECURITY DEFINER` job of a `QueryRunner` table.
+    /// The IDs are compared rather than the names, as the account may have been renamed since the login.
     const auto & logged_in_user_id = getContext()->getClientInfo().authenticated_user_id;
-    const bool impersonated = logged_in_user_id && logged_in_user_id != authenticated_user_id;
+    const bool logged_in = authenticated_user_id && logged_in_user_id == authenticated_user_id;
     /// `ON CLUSTER` requires `ALTER USER`, as `CREATE TOKEN` does not support it. The queued query is executed
     /// later and finds the account by name, so it could change an account recreated in the meantime.
     const bool self_service = isAuthenticationOnlyAlter(query)
         && names.size() == 1 && query.storage_name.empty() && query.cluster.empty()
-        && authenticated_user_id && !impersonated && names.front() == access->getUserName();
+        && logged_in && names.front() == access->getUserName();
 
     /// `CREATE USER OR REPLACE` overwrites an existing user - its authentication methods, its granted
     /// roles and its settings - so it is a drop followed by a create and requires the privileges of both.
