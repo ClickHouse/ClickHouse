@@ -1,6 +1,4 @@
 #include <Client/LineReader.h>
-#include <Common/StringUtils.h>
-#include <base/scope_guard.h>
 
 #include <iostream>
 #include <string_view>
@@ -17,9 +15,9 @@ namespace
 {
 
 /// Trim ending whitespace inplace
-void trimTrailingWhitespace(String & s)
+void trim(String & s)
 {
-    s.erase(std::find_if(s.rbegin(), s.rend(), [](char ch) { return !isWhitespaceASCII(ch); }).base(), s.end());
+    s.erase(std::find_if(s.rbegin(), s.rend(), [](int ch) { return !std::isspace(ch); }).base(), s.end());
 }
 
 struct NoCaseCompare
@@ -28,7 +26,7 @@ struct NoCaseCompare
     {
         return std::lexicographical_compare(begin(str1), end(str1), begin(str2), end(str2), [](const char c1, const char c2)
         {
-            return static_cast<unsigned char>(toLowerASCII(c1)) < static_cast<unsigned char>(toLowerASCII(c2));
+            return std::tolower(c1) < std::tolower(c2);
         });
     }
 };
@@ -124,7 +122,8 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
     {
         std::string folded(s);
         if (no_case)
-            toLowerASCII(folded);
+            std::transform(folded.begin(), folded.end(), folded.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return folded;
     };
 
@@ -263,44 +262,23 @@ LineReader::LineReader
     /// FIXME: check extender != delimiter
 }
 
-bool LineReader::isAIChatLine(std::string_view text)
-{
-    size_t i = 0;
-    while (i < text.size() && (text[i] == ' ' || text[i] == '\t'))
-        ++i;
-    return i < text.size() && text[i] == '?';
-}
-
 String LineReader::readLine(const String & first_prompt, const String & second_prompt)
 {
     String line;
     bool need_next_line = false;
-    /// AI-chat input (the `?` mode or an inline `? ...` line) is natural language rather than
-    /// SQL. In particular, it has no SQL delimiter, so pressing Enter in `--multiline` mode must
-    /// dispatch the question instead of opening the SQL continuation prompt. Decided by the first
-    /// line of the input, so that the rest of a pasted question is not taken for SQL.
-    bool is_ai_chat = false;
-    first_line_prompt = first_prompt;
 
-    SCOPE_EXIT({ reading_continuation_line = false; });
-    while (true)
+    while (auto status = readOneLine(need_next_line ? second_prompt : first_prompt))
     {
-        reading_continuation_line = !line.empty();
-        const auto status = readOneLine(need_next_line ? second_prompt : first_prompt);
-        if (!status)
-            break;
-
         if (status == RESET_LINE)
         {
             line.clear();
             need_next_line = false;
-            is_ai_chat = false;
             continue;
         }
 
         if (input.empty())
         {
-            if (!line.empty() && (!multiline || is_ai_chat) && !hasInputData())
+            if (!line.empty() && !multiline && !hasInputData())
                 break;
             continue;
         }
@@ -325,19 +303,12 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
             }
         }
 
-        if (line.empty())
-            is_ai_chat = inAIMode() || isAIChatLine(input);
-        /// Bytes still queued in the TTY are a paste in progress (without bracketed paste support):
-        /// it is folded into the same input in both modes, so a pasted multi-line question - a stack
-        /// trace, a query - reaches the agent whole instead of being split after its first line.
-        need_next_line = hasInputData() || (!is_ai_chat && (has_extender || (multiline && !has_delimiter)));
+        need_next_line = has_extender || (multiline && !has_delimiter) || hasInputData();
 
-        /// The prompt of the AI agent is natural language sent verbatim: a trailing backslash in it
-        /// is a part of the question, not a line extender.
-        if (has_extender && !is_ai_chat)
+        if (has_extender)
         {
             input.resize(input.size() - strlen(has_extender));
-            trimTrailingWhitespace(input);
+            trim(input);
             if (input.empty())
                 continue;
         }
@@ -368,7 +339,7 @@ LineReader::InputStatus LineReader::readOneLine(const String & prompt)
             return ABORT;
     }
 
-    trimTrailingWhitespace(input);
+    trim(input);
     return INPUT_LINE;
 }
 
