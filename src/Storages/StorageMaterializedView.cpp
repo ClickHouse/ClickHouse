@@ -32,6 +32,7 @@
 #include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
@@ -215,6 +216,40 @@ namespace
         return count;
     }
 
+    /// Finds a table that the query reads not through a table expression: `x IN table` (also `GLOBAL IN` and the other
+    /// variants of `IN`) and `joinGet`. Returns its name for the error message.
+    std::optional<String> findTableOperand(const IAST & ast, const ContextPtr & context)
+    {
+        if (const auto * function = ast.as<ASTFunction>())
+        {
+            const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+            if (functionIsJoinGet(function->name))
+                return function->name;
+
+            if (functionIsInOrGlobalInOperator(function->name) && arguments && arguments->children.size() > 1)
+            {
+                const auto & operand = arguments->children[1];
+                /// The name of a table is qualified with the database as `ASTTableIdentifier`.
+                if (operand->as<ASTTableIdentifier>())
+                    return operand->as<ASTTableIdentifier>()->name();
+                if (const auto * identifier = operand->as<ASTIdentifier>())
+                {
+                    /// A compound name is a table. A short name may also be an alias of an expression, e.g. of `WITH`.
+                    if (identifier->compound())
+                        return identifier->name();
+                    auto table_id = context->tryResolveStorageID(StorageID("", identifier->name()));
+                    if (!table_id.database_name.empty() && DatabaseCatalog::instance().isTableExist(table_id, context))
+                        return identifier->name();
+                }
+            }
+        }
+
+        for (const auto & child : ast.children)
+            if (auto table = findTableOperand(*child, context))
+                return table;
+        return {};
+    }
+
     void validateIncrementalDefinition(const ASTPtr & select_with_union, const ContextPtr & context)
     {
         auto & source_table_expr = getIncrementalSourceTableExpression(select_with_union);
@@ -223,6 +258,13 @@ namespace
         if (countTableExpressions(*select_with_union) != 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
+
+        /// The same for a table read by `IN table` or `joinGet`: the rows that the first refresh filtered out with
+        /// the old contents of the table would never be reconsidered after the table changes.
+        if (auto table = findTableOperand(*select_with_union, context))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Incremental refresh requires exactly one source table, but the query references another table ({}) in `IN` or `joinGet`",
+                *table);
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
         /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
