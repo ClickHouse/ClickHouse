@@ -1086,6 +1086,8 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal512> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
+        if (!buf.eof())
+            show_error();
         return decimal;
     }
 

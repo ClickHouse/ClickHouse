@@ -14,6 +14,7 @@ namespace DB::ErrorCodes
     extern const int TOO_DEEP_RECURSION;
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_PARSE_NUMBER;
+    extern const int CANNOT_RESTORE_FROM_FIELD_DUMP;
     extern const int DECIMAL_OVERFLOW;
 }
 
@@ -567,6 +568,13 @@ GTEST_TEST(Field, RestoreFromDumpDecimalMantissaOverflow)
     round_trip(DecimalField<Decimal64>(100, 1));
     round_trip(DecimalField<Decimal64>(0, 3));
     round_trip(DecimalField<Decimal64>(-1000, 18));
+    round_trip(DecimalField<Decimal512>(Decimal512(Int512(1) << 500), 100));
+    round_trip(DecimalField<Decimal512>(Decimal512(-(Int512(1) << 400)), 0));
+
+    /// A dump with bytes after the value is refused, for every width.
+    expectRestoreFromDumpError("Decimal64_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
+    expectRestoreFromDumpError("Decimal256_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
+    expectRestoreFromDumpError("Decimal512_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
 }
 
 /// The 512-bit values are stored on the heap, so that a `Field` does not grow for them.
