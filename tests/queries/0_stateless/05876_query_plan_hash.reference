@@ -14,9 +14,6 @@ different_mixed_join	2	2	0
 different_nested_loop_join	2	2	0
 different_parallel_distinct	2	2	0
 different_read_in_order	2	2	0
-different_remote_column	2	2	0
-different_remote_filter	2	2	0
-different_remote_metric	2	2	0
 different_remote_table	2	2	0
 different_skip_index	2	2	0
 different_temporary_table	2	2	0
@@ -34,7 +31,6 @@ same_map	2	1	0
 same_materialized_cte	2	1	0
 same_parameter	2	1	0
 same_remote	2	1	0
-same_remote_alias	2	1	0
 same_string	2	1	0
 same_temporary_table	2	1	0
 same_variant	2	1	0

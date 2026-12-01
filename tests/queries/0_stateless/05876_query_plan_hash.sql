@@ -14,7 +14,6 @@ DROP TABLE IF EXISTS t_plan_hash_memory_other;
 DROP TABLE IF EXISTS t_plan_hash_names;
 DROP TABLE IF EXISTS t_plan_hash_sides;
 DROP TABLE IF EXISTS t_plan_hash_count;
-DROP TABLE IF EXISTS t_plan_hash_metrics;
 DROP TABLE IF EXISTS t_plan_hash_count_other;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
@@ -36,9 +35,6 @@ INSERT INTO t_plan_hash_names SELECT number, number, number, number, number FROM
 
 CREATE TABLE t_plan_hash_sides (k UInt64, x Int64, y Int64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_sides SELECT number, number % 9, number % 5 FROM numbers(100);
-
-CREATE TABLE t_plan_hash_metrics (k UInt64, metric_100 UInt64, metric_200 UInt64) ENGINE = Memory;
-INSERT INTO t_plan_hash_metrics SELECT number, number, number * 2 FROM numbers(10);
 
 CREATE TEMPORARY TABLE t_plan_hash_temporary (a UInt64);
 INSERT INTO t_plan_hash_temporary SELECT number FROM numbers(10);
@@ -134,10 +130,6 @@ SELECT array(number, 5000000000000000000, 's') FROM numbers(2)
 SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternatives_2' FORMAT Null;
 
 -- The name of an output column is not part of the plan.
-SELECT max(x + 1) AS short FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_alias_1' FORMAT Null;
-SELECT max(x + 1) AS other FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_alias_2' FORMAT Null;
 
 -- The same temporary table of the session, read twice.
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;
@@ -211,21 +203,6 @@ SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_table_1' 
 SELECT sum(x) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory_other)
 SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_table_2' FORMAT Null;
 
--- What the shards compute, which reaches the initiator only as columns named after it.
-SELECT sum(x) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_column_1' FORMAT Null;
-SELECT sum(y) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_column_2' FORMAT Null;
-SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory) WHERE x < 5
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_1' FORMAT Null;
-SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory) WHERE x > 5
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_2' FORMAT Null;
--- Column names with digits in them.
-SELECT sum(metric_100) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_metrics)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_metric_1' FORMAT Null;
-SELECT sum(metric_200) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_metrics)
-SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_metric_2' FORMAT Null;
-
 -- Two temporary tables of the session, which are named `_tmp_<UUID>` underneath.
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'different_temporary_table_1' FORMAT Null;
 SELECT sum(a) FROM t_plan_hash_temporary_other SETTINGS log_comment = 'different_temporary_table_2' FORMAT Null;
@@ -285,5 +262,4 @@ DROP TABLE t_plan_hash_memory_other;
 DROP TABLE t_plan_hash_names;
 DROP TABLE t_plan_hash_sides;
 DROP TABLE t_plan_hash_count;
-DROP TABLE t_plan_hash_metrics;
 DROP TABLE t_plan_hash_count_other;

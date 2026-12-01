@@ -41,9 +41,6 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Interpreters/Context.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSampleRatio.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -736,25 +733,6 @@ void hashInterpolate(const InterpolateDescription & interpolate, const Block * h
         hashColumn(result, header, hash);
 }
 
-/// A query as its syntax tree: each node by its kind and, for an identifier, its name, but no
-/// literal, no sampling ratio and no alias, which `getID` leaves out. A temporary table the query
-/// creates for itself is named afresh each time it runs, see `hashStorageID`.
-void hashQueryAST(const IAST & ast, SipHash & hash)
-{
-    if (typeid_cast<const ASTLiteral *>(&ast))
-        hashString("Literal", hash);
-    else if (typeid_cast<const ASTSampleRatio *>(&ast))
-        hashString("SampleRatio", hash);
-    else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast); identifier && isTemporaryTableName(identifier->shortName()))
-        hashString("_tmp_", hash);
-    else
-        hashString(ast.getID('_'), hash);
-
-    hash.update(ast.children.size());
-    for (const auto & child : ast.children)
-        hashQueryAST(*child, hash);
-}
-
 void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
 {
     const auto & output_header = step.getOutputHeader();
@@ -956,21 +934,14 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
     }
     else if (const auto * read_from_remote = typeid_cast<const ReadFromRemote *>(&step))
     {
-        /// What the shards send can be computed columns or aggregate states, named after their
-        /// expressions, so only their types are hashed, along with the tables the shards read and
-        /// how far the shards run the query.
+        /// The plan is the initiator's: what the shards run is not part of it, so not of its hash
+        /// either. A remote read is a leaf, hashed by the tables the shards read, how far they run
+        /// the query, and the types of what they send, which are named after their expressions.
         hash.update(read_from_remote->getStage());
         hashStorageID(read_from_remote->getMainTable(), hash);
         hash.update(read_from_remote->getShards().size());
         for (const auto & shard : read_from_remote->getShards())
-        {
             hashStorageID(shard.main_table, hash);
-            /// The query the shard runs, which is what the computed columns it sends are computed
-            /// by.
-            hash.update(shard.query != nullptr);
-            if (shard.query)
-                hashQueryAST(*shard.query, hash);
-        }
         hashOutputTypes(step, hash);
     }
     else if (input_headers.empty())
