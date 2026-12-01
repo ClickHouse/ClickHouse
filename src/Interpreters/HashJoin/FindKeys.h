@@ -20,11 +20,11 @@ struct PrefetchingLookup
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
     ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
     {
-        return runOnMap<TYPE, Maps, fast_path, row_list>(args, args.table.mapOf<TYPE, Maps>(), std::forward<OnRow>(on_row));
+        return runOnMap<TYPE, Maps, fast_path, row_list>(args, args.rows.size, args.table.mapOf<TYPE, Maps>(), std::forward<OnRow>(on_row));
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename Map, typename OnRow>
-    ALWAYS_INLINE static size_t runOnMap(const FindKeysArgs & args, const Map & map, OnRow && on_row)
+    ALWAYS_INLINE static size_t runOnMap(const FindKeysArgs & args, size_t size, const Map & map, OnRow && on_row)
     {
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
         using FindResult = typename KeyGetter::FindResult;
@@ -34,7 +34,6 @@ struct PrefetchingLookup
         decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args);
 
         /// Locals, so that the stores in `on_row` do not make the loop reload them.
-        const size_t size = args.rows.size;
         const size_t first [[maybe_unused]] = args.rows.first;
         const UInt64 * const list [[maybe_unused]] = args.rows.rows;
         const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t

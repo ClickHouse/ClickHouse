@@ -25,7 +25,7 @@ struct InactiveSerialLookup
         constexpr auto simd = TYPE == HashJoin::Type::key32 ? HashJoin::Type::fingerprint_key32 : HashJoin::Type::fingerprint_key64;
         constexpr auto scalar = TYPE == HashJoin::Type::key32 ? HashJoin::Type::scalar_fingerprint_key32 : HashJoin::Type::scalar_fingerprint_key64;
         const auto & cells = args.table.type() == simd ? args.table.mapOf<simd, Maps>().serialCells() : args.table.mapOf<scalar, Maps>().serialCells();
-        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
+        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, args.rows.size, cells, std::forward<OnRow>(on_row));
     }
 };
 
@@ -64,7 +64,7 @@ struct InactivePartitionedLookup
         constexpr auto ordinary = TYPE == two_level_fingerprint_key32 ? two_level_key32 : two_level_key64;
         using Bucket = typename JoinMapOf<ordinary, Maps>::Impl;
         const InactivePartitionedCells<JoinMapOf<TYPE, Maps>, Bucket> cells{args.table.mapOf<TYPE, Maps>()};
-        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
+        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, args.rows.size, cells, std::forward<OnRow>(on_row));
     }
 };
 

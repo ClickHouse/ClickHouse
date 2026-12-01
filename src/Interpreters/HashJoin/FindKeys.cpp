@@ -12,6 +12,8 @@ template <typename Maps, bool fast_path, bool row_list>
 void findFingerprintHits(
     const FindKeysArgs & args, bool may_stop, absl::FunctionRef<bool(std::span<const FingerprintHit<Maps>>, size_t)> consume)
 {
+    /// An exhausted row limit stops on the first row, even on a miss. Probe that row so the caller can resume after it.
+    const size_t size = may_stop && args.max_output_rows == 0 ? std::min<size_t>(1, args.rows.size) : args.rows.size;
     constexpr size_t hits_per_batch = 64;
     std::array<FingerprintHit<Maps>, hits_per_batch> hits;
     size_t count = 0;
@@ -43,11 +45,11 @@ void findFingerprintHits(
             /// The original cell storage stays owned by the map. A disabled index cannot be re-enabled.
             if (!map.fingerprintsEnabled())
             {
-                PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, map.serialCells(), on_row);
+                PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, size, map.serialCells(), on_row);
                 return;
             }
         }
-        PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, map, on_row);
+        PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, size, map, on_row);
     };
     switch (args.table.type())
     {
@@ -57,8 +59,8 @@ void findFingerprintHits(
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a prepared numeric fingerprint table");
     }
-    if (!stopped && delivered < args.rows.size)
-        consume(std::span(hits).first(count), args.rows.size);
+    if (!stopped && delivered < size)
+        consume(std::span(hits).first(count), size);
 }
 
 #define INSTANTIATE_FINGERPRINT_SEARCH(MAPS, FAST, LIST) \
