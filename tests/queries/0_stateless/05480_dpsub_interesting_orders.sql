@@ -319,6 +319,10 @@ WHERE explain LIKE '%Algorithm:%';
 SELECT 'ANY RIGHT', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
     SELECT sum(sorted1.v + sorted2.v) FROM sorted1 ANY RIGHT JOIN sorted2 ON sorted1.k = sorted2.k)
 WHERE explain LIKE '%Algorithm:%';
+SELECT 'ANY LEFT, sharded', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.v + sorted2.v) FROM sorted1 ANY LEFT JOIN sorted2 ON sorted1.k = sorted2.k);
+SELECT 'ANY RIGHT, sharded', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.v + sorted2.v) FROM sorted1 ANY RIGHT JOIN sorted2 ON sorted1.k = sorted2.k);
 
 SELECT '-- a chain of LEFT joins on the key of the left table: both joins merge, sharded, the first result is not sorted again';
 SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sort % before JOIN%'),
@@ -400,6 +404,12 @@ SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_
 SELECT 'hash, FULL keys', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
 FROM (EXPLAIN PLAN SELECT sum(sorted1.k) + sum(sorted2.k) FROM sorted1 FULL JOIN sorted2 ON sorted1.k = sorted2.k)
 SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SELECT 'ANY LEFT, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted2.k) FROM sorted1 ANY LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'ANY RIGHT, left key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.k) FROM sorted1 ANY RIGHT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
 
 DROP TABLE IF EXISTS outer_a;
 DROP TABLE IF EXISTS outer_b;

@@ -91,6 +91,8 @@ RIGHT	merge join
 FULL	merge join
 ANY LEFT	merge join
 ANY RIGHT	merge join
+ANY LEFT, sharded	1	0	1
+ANY RIGHT, sharded	1	0	1
 -- a chain of LEFT joins on the key of the left table: both joins merge, sharded, the first result is not sorted again
 2	0	4	4	2
 -- the same without optimize_sorting_by_input_stream_properties: the result of the first join is sorted again
@@ -119,6 +121,8 @@ LEFT chain, right keys	2	0	2
 full_sorting_merge, right key	1	0	1
 hash, right key	0	1	1
 hash, FULL keys	0	1	1
+ANY LEFT, right key	1	0	1
+ANY RIGHT, left key	1	0	1
 -- results equal those of the hash join, with join_use_nulls = 0 and 1
 merge join
 RIGHT	merge join
