@@ -136,7 +136,7 @@ static void fillCommonColumns(MutableColumns & res_columns, size_t & col, const 
     /// cluster
     res_columns[col++]->insert(cluster_name);
 
-    /// query — secrets are masked according to the current user's displaySecretsInShowAndSelect permission
+    /// query — secrets masked via AST re-formatting; unparseable entries always show a placeholder
     res_columns[col++]->insert(masked_query);
 
     Map settings_map;
