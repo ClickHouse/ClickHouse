@@ -3,6 +3,7 @@
 #include <Processors/ISource.h>
 #include <Storages/Pulsar/StoragePulsar.h>
 
+#include <functional>
 #include <optional>
 
 namespace DB
@@ -21,7 +22,8 @@ public:
         UInt64 max_execution_time_,
         bool commit_in_suffix_ = false,
         std::optional<UInt64> cancel_epoch_ = {},
-        bool direct_reader_ = false);
+        bool direct_reader_ = false,
+        std::function<bool()> views_changed_ = {});
 
     ~PulsarSource() override;
 
@@ -53,6 +55,10 @@ private:
     /// SYSTEM STOP/CANCEL STREAMING advances the epoch; the source snapshots it at creation
     /// and stops polling (requesting redelivery) once it moves.
     const UInt64 cancel_epoch;
+    /// Set by a streaming cycle: whether the views that the cycle inserts into have changed since it was
+    /// prepared. The source then stops reading and returns the block it has, so the cycle ends and stops
+    /// using the views. Otherwise `DROP` or `DETACH` of a view would wait for a poll of an idle topic.
+    const std::function<bool()> views_changed;
 
     bool is_finished = false;
     /// Whether `generate` returned the end of the stream, i.e. the read was not aborted.

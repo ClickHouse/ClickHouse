@@ -142,6 +142,10 @@ private:
 
     void streaming();
     bool checkDependencies(const StorageID & table_id);
+    /// The names of the views that an insert into the table is pushed to: its dependent views and,
+    /// through the target tables of the materialized ones, their dependent views as well.
+    NameSet getDependentViewNames(const StorageID & table_id) const;
+    void collectDependentViewNames(const StorageID & table_id, NameSet & views) const;
     bool streamToViews(UInt64 cycle_epoch);
 
     ContextMutablePtr addSettings(ContextPtr local_context) const;

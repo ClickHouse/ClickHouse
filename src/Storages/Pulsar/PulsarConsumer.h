@@ -6,6 +6,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 
 namespace DB
@@ -24,7 +25,10 @@ public:
         LoggerPtr logger_, std::unique_ptr<Pulsar::Consumer> consumer_, size_t max_batch_size_, std::chrono::milliseconds poll_timeout_);
 
     ReadBufferPtr getNextMessage();
-    ReadBufferPtr consume();
+    /// Returns the next message, or `nullptr` if there is none. When no message is buffered, polls
+    /// the broker and waits for messages for at most the poll timeout. While it waits, `should_stop`
+    /// is called about ten times a second, and the wait ends as soon as it returns true.
+    ReadBufferPtr consume(const std::function<bool()> & should_stop);
 
     /// Acknowledge all consumed messages. Must be called only after the blocks built
     /// from these messages have been durably written, to keep at-least-once delivery.

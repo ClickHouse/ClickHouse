@@ -2038,10 +2038,17 @@ def test_repeated_broker_identity_setting_rejected(pulsar_cluster):
         assert f"`{setting}` is specified 2 times" in error
 
 
+LONG_POLL_SETTINGS = (
+    ", pulsar_poll_timeout_ms = 600000, pulsar_flush_interval_ms = 600000"
+    ", pulsar_poll_max_batch_size = 1"
+)
+
+
 def test_shutdown_interrupts_long_poll(pulsar_cluster):
-    # The streaming task of an idle topic is blocked in the client for up to
-    # `pulsar_poll_timeout_ms`. Shutting the table down must interrupt that poll
-    # instead of waiting for it to time out.
+    # The streaming task of an idle topic waits for messages for up to
+    # `pulsar_poll_timeout_ms` (and no longer than `pulsar_flush_interval_ms`, so both
+    # are long here). Shutting the table down must interrupt that wait instead of
+    # waiting for it to time out.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query("DROP TABLE IF EXISTS test.pulsar_long_poll SYNC")
     instance.query(
@@ -2049,7 +2056,7 @@ def test_shutdown_interrupts_long_poll(pulsar_cluster):
             "test.pulsar_long_poll",
             "long_poll_topic",
             "long_poll_group",
-            extra_settings=", pulsar_poll_timeout_ms = 600000, pulsar_poll_max_batch_size = 1",
+            extra_settings=LONG_POLL_SETTINGS,
         )
     )
     instance.query(pulsar_table("test.pulsar_writer", "long_poll_topic", "long_poll_writer_group"))
@@ -2075,9 +2082,59 @@ def test_shutdown_interrupts_long_poll(pulsar_cluster):
         timeout=120,
     )
 
-    # The view is dropped only after the table is detached: dropping it first would
-    # wait for the streaming cycle, that is, for the poll itself.
     instance.query("DETACH TABLE test.pulsar_long_poll SYNC", timeout=60)
     instance.query("DROP TABLE test.consumer SYNC")
     instance.query("ATTACH TABLE test.pulsar_long_poll")
     instance.query("DROP TABLE test.pulsar_long_poll SYNC")
+
+
+def test_view_drop_interrupts_long_poll(pulsar_cluster):
+    # A streaming cycle keeps the views it inserts into in use until it ends, and on
+    # an idle topic it waits for messages for up to `pulsar_poll_timeout_ms`. Dropping
+    # the view must end that wait instead of waiting for it, and the message that the
+    # cycle has already read must still reach the target table.
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    instance.query("DROP TABLE IF EXISTS test.pulsar_view_drop SYNC")
+    instance.query(
+        pulsar_table(
+            "test.pulsar_view_drop",
+            "view_drop_long_poll_topic",
+            "view_drop_long_poll_group",
+            extra_settings=LONG_POLL_SETTINGS,
+        )
+    )
+    instance.query(
+        pulsar_table(
+            "test.pulsar_writer",
+            "view_drop_long_poll_topic",
+            "view_drop_long_poll_writer_group",
+        )
+    )
+    instance.query(
+        """
+        CREATE TABLE test.view (key UInt64, value UInt64)
+        ENGINE = MergeTree ORDER BY key
+        """
+    )
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+        SELECT key, value FROM test.pulsar_view_drop
+        """
+    )
+
+    # As in the test above: the only message is returned right away, and the cycle
+    # then waits for the next one, which never comes.
+    instance.query("INSERT INTO test.pulsar_writer VALUES (1, 1)")
+    instance.wait_for_log_line(
+        r"Storage Pulsar\(pulsar_view_drop\).*Polled messages: 1",
+        timeout=120,
+    )
+
+    instance.query("DROP TABLE test.consumer SYNC", timeout=60)
+
+    # The cycle ended by writing what it had read: a synchronous `DROP` returns only
+    # after the cycle has stopped using the view.
+    assert instance.query("SELECT key, value FROM test.view") == "1\t1\n"
+
+    instance.query("DROP TABLE test.pulsar_view_drop SYNC")

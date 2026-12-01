@@ -2,11 +2,22 @@
 
 #include <IO/ReadBufferFromMemory.h>
 #include <Common/Exception.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+
+#include <algorithm>
 
 
 namespace DB
 {
+
+namespace
+{
+
+/// How often a poll that is waiting for messages checks whether it has to stop.
+constexpr UInt64 POLL_SLICE_MS = 100;
+
+}
 
 PulsarConsumer::PulsarConsumer(
     LoggerPtr logger_, std::unique_ptr<Pulsar::Consumer> consumer_, size_t max_batch_size_, std::chrono::milliseconds poll_timeout_)
@@ -39,7 +50,7 @@ ReadBufferPtr PulsarConsumer::getNextMessage()
     return nullptr;
 }
 
-ReadBufferPtr PulsarConsumer::consume()
+ReadBufferPtr PulsarConsumer::consume(const std::function<bool()> & should_stop)
 {
     if (hasPolledMessages())
         return getNextMessage();
@@ -51,10 +62,23 @@ ReadBufferPtr PulsarConsumer::consume()
     Pulsar::Messages new_messages;
     try
     {
-        /// On the timeout the client returns whatever messages were collected (possibly none).
+        /// The client waits for messages without looking at the state of the query or of the table, and
+        /// `pulsar_poll_timeout_ms` may be long. So the poll is made of short ones: on its timeout the client
+        /// returns whatever messages were collected (possibly none), and after every short poll that
+        /// returned nothing, `should_stop` decides whether to go on waiting.
         /// An exception is not an idle topic, and must not be mistaken for one, otherwise
         /// background streaming would silently stall forever.
-        new_messages = consumer->batchReceive(max_batch_size, poll_timeout);
+        const auto poll_timeout_ms = static_cast<UInt64>(poll_timeout.count());
+        Stopwatch watch;
+        while (true)
+        {
+            const UInt64 elapsed_ms = watch.elapsedMilliseconds();
+            const UInt64 slice_ms = elapsed_ms < poll_timeout_ms ? std::min(POLL_SLICE_MS, poll_timeout_ms - elapsed_ms) : 0;
+            new_messages = consumer->batchReceive(max_batch_size, std::chrono::milliseconds(slice_ms));
+            /// A slice shorter than usual was the last one of the poll.
+            if (!new_messages.empty() || slice_ms < POLL_SLICE_MS || should_stop())
+                break;
+        }
     }
     catch (...)
     {

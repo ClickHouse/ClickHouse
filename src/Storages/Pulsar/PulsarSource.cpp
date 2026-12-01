@@ -34,6 +34,9 @@ namespace ErrorCodes
 namespace
 {
 
+/// How often a source of a streaming cycle checks whether the views of the cycle have changed.
+constexpr UInt64 VIEWS_CHECK_INTERVAL_MS = 100;
+
 /// Whether the exception thrown while parsing a message was caused by the state of the server or of the query
 /// (a memory limit, a failed allocation, a timeout, a cancellation, an internal error) rather than by the message.
 /// Such a failure says nothing about the message, so the message must be neither skipped nor turned into an
@@ -66,7 +69,8 @@ PulsarSource::PulsarSource(
     UInt64 max_execution_time_,
     bool commit_in_suffix_,
     std::optional<UInt64> cancel_epoch_,
-    bool direct_reader_)
+    bool direct_reader_,
+    std::function<bool()> views_changed_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns_)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -80,6 +84,7 @@ PulsarSource::PulsarSource(
     , commit_in_suffix(commit_in_suffix_)
     , direct_reader(direct_reader_)
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
+    , views_changed(std::move(views_changed_))
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
 {
@@ -226,12 +231,41 @@ Chunk PulsarSource::generateImpl()
 
     bool cancelled = false;
 
+    /// `KILL QUERY` or the client cancels the query through `isCancelled`, `SYSTEM STOP/CANCEL STREAMING`
+    /// through the epoch.
+    auto is_cancelled = [&] { return isCancelled() || storage.isConsumeCancelRequested(cancel_epoch); };
+
+    auto is_time_limit_exceeded = [&] { return max_execution_time != 0 && stopwatch.elapsedMilliseconds() > max_execution_time; };
+
+    /// Whether the views of the streaming cycle have changed: then the block is returned as it is, so that the
+    /// cycle ends. The views are looked up in the catalog, so they are compared several times a second
+    /// rather than for every message.
+    bool flush_for_changed_views = false;
+    UInt64 last_views_check_ms = 0;
+    auto have_views_changed = [&]
+    {
+        if (views_changed && !flush_for_changed_views)
+        {
+            const UInt64 now_ms = stopwatch.elapsedMilliseconds();
+            if (now_ms - last_views_check_ms >= VIEWS_CHECK_INTERVAL_MS)
+            {
+                last_views_check_ms = now_ms;
+                flush_for_changed_views = views_changed();
+            }
+        }
+        return flush_for_changed_views;
+    };
+
+    /// Checked while a poll is waiting for messages, so that a poll of an idle topic, which lasts for up to
+    /// `pulsar_poll_timeout_ms`, delays neither a cancellation, nor the flush of the block, nor `DROP` or
+    /// `DETACH` of a view that the streaming cycle inserts into (the view is in use until the cycle ends).
+    auto should_stop_polling = [&] { return is_cancelled() || is_time_limit_exceeded() || have_views_changed(); };
+
     while (true)
     {
-        /// `KILL QUERY` or the client cancels the query through `isCancelled`, `SYSTEM STOP/CANCEL STREAMING`
-        /// through the epoch. Without the former, a direct SELECT reading messages that parse to zero rows
+        /// Without the check of `isCancelled`, a direct SELECT reading messages that parse to zero rows
         /// would never reach its row limit or the failed-poll limit and would ignore the cancellation.
-        if (isCancelled() || storage.isConsumeCancelRequested(cancel_epoch))
+        if (is_cancelled())
         {
             cancelled = true;
             break;
@@ -239,11 +273,11 @@ Chunk PulsarSource::generateImpl()
 
         size_t new_rows = 0;
         exception_message.reset();
-        if (auto buf = consumer->consume())
+        if (auto buf = consumer->consume(should_stop_polling))
         {
             /// The cancel may have arrived while `consume` was blocked polling; check again so the
             /// just-polled message is dropped with the rest of the block rather than acknowledged.
-            if (isCancelled() || storage.isConsumeCancelRequested(cancel_epoch))
+            if (is_cancelled())
             {
                 cancelled = true;
                 break;
@@ -296,8 +330,8 @@ Chunk PulsarSource::generateImpl()
             total_rows += new_rows;
         }
 
-        if (total_rows >= max_block_size || (max_execution_time != 0 && stopwatch.elapsedMilliseconds() > max_execution_time)
-            || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS)
+        if (total_rows >= max_block_size || is_time_limit_exceeded() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS
+            || have_views_changed())
             break;
     }
 

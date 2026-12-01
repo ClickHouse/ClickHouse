@@ -736,6 +736,29 @@ bool StoragePulsar::checkDependencies(const StorageID & table_id)
     return true;
 }
 
+NameSet StoragePulsar::getDependentViewNames(const StorageID & table_id) const
+{
+    NameSet views;
+    collectDependentViewNames(table_id, views);
+    return views;
+}
+
+void StoragePulsar::collectDependentViewNames(const StorageID & table_id, NameSet & views) const
+{
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table_id))
+    {
+        /// The dependencies may form a cycle, so a view is visited once.
+        if (!views.insert(view_id.getFullTableName()).second)
+            continue;
+
+        /// An insert into a materialized view is pushed further, to the views of its target table.
+        auto view = DatabaseCatalog::instance().tryGetTable(view_id, getContext());
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(view.get()))
+            if (auto target = materialized_view->tryGetTargetTable())
+                collectDependentViewNames(target->getStorageID(), views);
+    }
+}
+
 void StoragePulsar::scheduleStreamingTasksImpl()
 {
     streamer->schedule();
@@ -845,6 +868,18 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     /// in `streaming` and the resolution of the view chain below.
     FailPointInjection::pauseFailPoint(FailPoints::pulsar_streaming_pause_before_insert);
 
+    /// The cycle keeps the views it inserts into in use (and locked) until it ends, so a synchronous `DROP`
+    /// or `DETACH` of such a view waits for the cycle, which may itself be waiting for messages from an idle
+    /// topic for as long as `pulsar_poll_timeout_ms`. A view that is being removed leaves the dependencies
+    /// right away, so the sources compare the dependencies with the ones seen here while they read, and
+    /// return what they have read once the two differ. The dependencies are taken before the chain is
+    /// resolved: a change in between only ends the cycle earlier, while a snapshot taken after the
+    /// resolution would miss a view removed in between.
+    auto views_changed = [this, table_id, views = getDependentViewNames(table_id)]
+    {
+        return getDependentViewNames(table_id) != views;
+    };
+
     // Only insert into dependent views and expect that input blocks contain virtual columns
     InterpreterInsertQuery interpreter(
         insert,
@@ -897,7 +932,9 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
             log,
             max_execution_time.totalMilliseconds(),
             /* commit_in_suffix */ false,
-            cycle_epoch);
+            cycle_epoch,
+            /* direct_reader */ false,
+            views_changed);
         sources.emplace_back(source);
         pipes.emplace_back(source);
     }
@@ -1278,7 +1315,7 @@ Optional parameters:
 - `pulsar_skip_broken_messages` – Parser tolerance to schema-incompatible messages per block. Default: `0`. If `pulsar_skip_broken_messages = N` then the engine skips up to *N* Pulsar messages that cannot be parsed in each block (a message equals a row of data); a skipped message is dropped as a whole and is acknowledged together with the block. One more broken message in the same block fails the block, and its messages are not acknowledged.
 - `pulsar_poll_timeout_ms` – Timeout for a single poll from Pulsar. Default: [stream_poll_timeout_ms](/reference/settings/session-settings/stream#stream_poll_timeout_ms).
 - `pulsar_poll_max_batch_size` – The maximum number of messages to be polled in a single Pulsar poll. Default: [max_block_size](/reference/settings/session-settings/max-block-size#max_block_size).
-- `pulsar_flush_interval_ms` – Timeout for flushing data read from Pulsar. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms).
+- `pulsar_flush_interval_ms` – Timeout for flushing data read from Pulsar. When it expires, the messages read so far are flushed, even if a poll is still waiting for more. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms).
 - `pulsar_handle_error_mode` – How to handle errors for the Pulsar engine. Possible values: `default` (the exception will be thrown if we fail to parse a message), `stream` (the exception message and raw message will be saved in the virtual columns `_error` and `_raw_message`).
 - `pulsar_max_rows_per_message` – The maximum number of rows written in one Pulsar message for row-based formats. Default: `1`.
 - `pulsar_commit_on_select` – Acknowledge polled messages when a direct `SELECT` query is made from the table. Default: `false`.
@@ -1326,6 +1363,8 @@ To stop receiving streamed data or to change the conversion logic, detach the ma
 DETACH TABLE consumer;
 ATTACH TABLE consumer;
 ```
+
+Detaching or dropping the materialized view does not wait for a poll in progress, however long `pulsar_poll_timeout_ms` is: the engine stops waiting for more messages, writes the messages it has already read, and releases the view.
 
 ## Virtual columns {#virtual-columns}
 
