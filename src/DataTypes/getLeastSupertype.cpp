@@ -11,6 +11,7 @@
 
 #include <DataTypes/getLeastSupertype.h>
 
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
@@ -28,6 +29,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -321,6 +323,29 @@ GeometryNamesConflict findGeometryNamesConflict(const Types & types)
             return GeometryNamesConflict::Here;
     }
 
+    /// An aggregate state does not expose its argument types as children.
+    if (typeid_cast<const DataTypeAggregateFunction *>(&*types[0]))
+    {
+        VectorWithMemoryTracking<DataTypes> arguments;
+        for (const auto & type : types)
+        {
+            arguments.push_back(assert_cast<const DataTypeAggregateFunction &>(*type).getArgumentsDataTypes());
+            if (arguments.back().size() != arguments[0].size())
+                return GeometryNamesConflict::None;
+        }
+
+        VectorWithMemoryTracking<const IDataType *> argument(types.size());
+        for (size_t position = 0; position < arguments[0].size(); ++position)
+        {
+            for (size_t i = 0; i < types.size(); ++i)
+                argument[i] = arguments[i][position].get();
+
+            if (findGeometryNamesConflict(argument) != GeometryNamesConflict::None)
+                return GeometryNamesConflict::Nested;
+        }
+        return GeometryNamesConflict::None;
+    }
+
     const size_t num_children = types[0]->getNumberOfChildren();
     if (num_children == 0)
         return GeometryNamesConflict::None;
@@ -398,6 +423,31 @@ DataTypePtr tryGetGeometryCommonType(const DataTypes & types)
             return nullptr;
     }
     return geometry;
+}
+
+bool isGeometryVariant(const IDataType & type)
+{
+    const auto * custom_name = type.getCustomName();
+    return custom_name && custom_name->getName() == "Geometry";
+}
+
+/// True when `common_type` has a `Geometry` at a position where `type` has another type.
+bool promotesIntoGeometry(const IDataType & common_type, const IDataType & type)
+{
+    checkStackSize();
+
+    if (isGeometryVariant(common_type))
+        return !isGeometryVariant(type);
+
+    const size_t num_children = common_type.getNumberOfChildren();
+    if (num_children != type.getNumberOfChildren())
+        return anyInTypeTree(common_type, isGeometryVariant);
+
+    for (size_t child = 0; child < num_children; ++child)
+        if (promotesIntoGeometry(*common_type.getChild(child), *type.getChild(child)))
+            return true;
+
+    return false;
 }
 
 }
@@ -782,6 +832,10 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                         continue; /// Path not in current type — drop it.
 
                     auto common_type = getLeastSupertype<on_error>(DataTypes{type, it->second});
+                    /// A CAST between JSON types re-parses a changed path from text, which has no geometry discriminator.
+                    if (common_type && (promotesIntoGeometry(*common_type, *type) || promotesIntoGeometry(*common_type, *it->second)))
+                        common_type = throwOrReturn<on_error>(
+                            DataTypes{type, it->second}, "because a JSON path cannot be converted to Geometry", ErrorCodes::NO_COMMON_TYPE);
                     if (!common_type)
                         continue; /// Types are incompatible — drop the path.
 

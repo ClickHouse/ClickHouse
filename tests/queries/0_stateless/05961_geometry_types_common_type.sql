@@ -106,6 +106,20 @@ SELECT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]], "b" : 1}'::JSON(a Ring, b UI
 SELECT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]], "b" : 1}'::JSON(a LineString, b UInt16) AS j UNION ALL SELECT '{"a" : [[0, 0]], "b" : 1}'::JSON(a Ring, b UInt8)) ORDER BY ALL;
 SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Ring) AS j UNION ALL SELECT '{"b" : 1}'::JSON(b UInt8) UNION ALL SELECT '{"a" : [[1, 1]]}'::JSON(a LineString));
 SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Ring) AS j UNION ALL SELECT '{"a" : [[1, 1]]}'::JSON(a LineString) UNION ALL SELECT '{"b" : 1}'::JSON(b UInt8));
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Geometry) AS j UNION ALL SELECT '{"a" : [[0, 0]]}'::JSON(a Ring) UNION ALL SELECT '{"a" : [[1, 1]]}'::JSON(a LineString));
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Ring) AS j UNION ALL SELECT '{"a" : [[1, 1]]}'::JSON(a LineString) UNION ALL SELECT '{"a" : [[0, 0]]}'::JSON(a Geometry));
+SELECT toTypeName(j), dynamicType(j.a) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Ring) AS j UNION ALL SELECT '{"a" : [[1, 1]]}'::JSON(a Geometry)) ORDER BY ALL;
+SELECT toTypeName(j), dynamicType(j.a) FROM (SELECT '{"a" : [[1, 1]]}'::JSON(a Geometry) AS j UNION ALL SELECT '{"a" : [[0, 0]]}'::JSON(a Ring)) ORDER BY ALL;
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]], "b" : 1}'::JSON(a Geometry, b UInt8) AS j UNION ALL SELECT '{"a" : [[0, 0]], "b" : 1}'::JSON(a Geometry, b UInt16));
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Geometry) AS j UNION ALL SELECT '{"a" : [[0, 0]]}'::JSON(a Dynamic));
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[0, 0]]}'::JSON(a Dynamic) AS j UNION ALL SELECT '{"a" : [[0, 0]]}'::JSON(a Geometry)) SETTINGS use_variant_as_common_type = 0;
+SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[[0, 0]], [[1, 1]]]}'::JSON(a Tuple(Ring, Geometry)) AS j UNION ALL SELECT '{"a" : [[[0, 0]], 1]}'::JSON(a Tuple(Geometry, Dynamic)));
+SELECT * FROM (SELECT '{"a" : [[[0, 0]], 1]}'::JSON(a Tuple(Geometry, Dynamic)) AS j UNION ALL SELECT '{"a" : [[[0, 0]], [[1, 1]]]}'::JSON(a Tuple(Ring, Geometry))) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+
+SELECT 'Aggregate states';
+SELECT id, toTypeName(s), variantType(finalizeAggregation(s)) FROM (SELECT 1 AS id, groupArrayState(materialize([(0., 0.), (1., 1.)]::Ring)) AS s UNION ALL SELECT 2, groupArrayState(materialize([(0., 0.), (1., 1.)]::LineString))) ORDER BY id;
+SELECT id, toTypeName(s), variantType(finalizeAggregation(s)) FROM (SELECT 1 AS id, groupArrayState(materialize([(0., 0.), (1., 1.)]::LineString)) AS s UNION ALL SELECT 2, groupArrayState(materialize([(0., 0.), (1., 1.)]::Ring))) ORDER BY id;
+SELECT * FROM (SELECT groupArrayState(materialize([(0., 0.)]::Ring)) AS s UNION ALL SELECT groupArrayState(materialize([(0., 0.)]::LineString))) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 
 SELECT 'Geometry with its alternatives';
 SELECT number, toTypeName(g), wkt(g) FROM (SELECT number, if(number < 2, if(number = 0, [(0., 0.), (1., 1.)]::Ring, [(2., 2.), (3., 3.)]::LineString), [(4., 4.), (5., 5.)]::Ring) AS g FROM numbers(3)) ORDER BY number;
