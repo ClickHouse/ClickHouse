@@ -6,7 +6,7 @@
 namespace DB
 {
 
-class QueryPlan;
+struct PlanWalk;
 
 /// The hash of the shape of a plan: equal for two plans that differ only in their constants, and
 /// different whenever planning or optimization made a different choice.
@@ -27,7 +27,7 @@ class QueryPlan;
 ///
 /// Only the child plans the steps have already built are hashed, so that hashing a plan does not
 /// change the work the query does (see `IQueryPlanStep::getBuiltChildPlans`).
-UInt64 hashQueryPlanShape(const QueryPlan & plan);
+UInt64 hashQueryPlanShape(const PlanWalk & walk);
 
 /// `hash` as the fixed-width hex string the plan document carries it as. A JSON number cannot carry
 /// it: readers that parse numbers as doubles, JavaScript among them, lose everything past 2^53.

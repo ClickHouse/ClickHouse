@@ -41,6 +41,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -1043,35 +1044,51 @@ void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
         hashOtherSource(step, hash);
 }
 
-UInt64 hashNode(const QueryPlan::Node & node)
+}
+
+UInt64 hashQueryPlanShape(const PlanWalk & walk)
 {
-    SipHash hash;
-    hashAnyStep(*node.step, hash);
+    if (walk.steps.empty())
+        return 0;
 
-    hash.update(node.children.size());
-    for (const auto * child : node.children)
-        hash.update(hashNode(*child));
+    UnorderedMapWithMemoryTracking<UInt64, const VisitedStep *> steps_by_id;
+    for (const auto & visited : walk.steps)
+        steps_by_id.emplace(visited.id, &visited);
 
-    const auto child_plans = node.step->getBuiltChildPlans();
-    hash.update(child_plans.size());
-    for (const auto * child_plan : child_plans)
+    /// The hash of the subtree under each step: the step's own choices, then the hashes of its
+    /// children and of the roots of the child plans it holds, in the order the walk lists them. A
+    /// child plan held by several steps is hashed once.
+    UnorderedMapWithMemoryTracking<UInt64, UInt64> hashes;
+
+    struct Frame
     {
-        if (child_plan && child_plan->getRootNode())
-            hash.update(hashNode(*child_plan->getRootNode()));
-        else
-            hash.update(0);
+        const VisitedStep * step = nullptr;
+        size_t next_child = 0;
+    };
+
+    StackWithMemoryTracking<Frame> stack;
+    stack.push({.step = steps_by_id.at(walk.root_id)});
+    while (!stack.empty())
+    {
+        auto & frame = stack.top();
+        if (frame.next_child < frame.step->children.size())
+        {
+            const UInt64 child = frame.step->children[frame.next_child++];
+            if (!hashes.contains(child))
+                stack.push({.step = steps_by_id.at(child)});
+            continue;
+        }
+
+        SipHash hash;
+        hashAnyStep(*frame.step->step, hash);
+        hash.update(frame.step->children.size());
+        for (UInt64 child : frame.step->children)
+            hash.update(hashes.at(child));
+        hashes.emplace(frame.step->id, hash.get64());
+        stack.pop();
     }
 
-    return hash.get64();
-}
-
-}
-
-UInt64 hashQueryPlanShape(const QueryPlan & plan)
-{
-    if (const auto * root = plan.getRootNode())
-        return hashNode(*root);
-    return 0;
+    return hashes.at(walk.root_id);
 }
 
 String formatQueryPlanShapeHash(UInt64 hash)
