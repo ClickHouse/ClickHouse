@@ -13,7 +13,8 @@ namespace DB
 
 struct SlidingIndex
 {
-    VectorWithMemoryTracking<bool> partition_starts;
+    /// Rows of the block where a new partition starts, in ascending order.
+    VectorWithMemoryTracking<int64_t> partition_starts;
     VectorWithMemoryTracking<int64_t> peer_group_indexes;
 };
 

@@ -1,7 +1,5 @@
 #include <Processors/Transforms/Window/Partition.h>
 
-#include <algorithm>
-
 namespace DB
 {
 
@@ -17,42 +15,35 @@ void Partition::beginAt(const SlidingBlocks & blocks, RowNumber first_row)
     partition_bounds.rows_count = 1;
     partition_bounds.start_visible = true;
     partition_bounds.end_visible = false;
-
-    /// Fast path for one-row partitions, e.g. a unique `PARTITION BY` key, where this runs once per row.
-    const RowNumber & end = partition_bounds.end;
-    if (end < blocks.end() && blocks.blockAt(end.block).index.partition_starts[end.row])
-    {
-        finish();
-        return;
-    }
-
     advance(blocks);
 }
 
 void Partition::advance(const SlidingBlocks & blocks)
 {
-    /// A short partition ends before a call to `std::find` would pay off.
-    constexpr size_t rows_to_test_one_by_one = 16;
-
     RowNumber & end = partition_bounds.end;
     while (!partition_bounds.end_visible && end < blocks.end())
     {
-        const VectorWithMemoryTracking<bool> & partition_starts = blocks.blockAt(end.block).index.partition_starts;
+        const SlidingBlock & block = blocks.blockAt(end.block);
+        const VectorWithMemoryTracking<int64_t> & partition_starts = block.index.partition_starts;
 
-        size_t next_start = static_cast<size_t>(end.row);
-        const size_t one_by_one_end = std::min(partition_starts.size(), next_start + rows_to_test_one_by_one);
-        while (next_start < one_by_one_end && !partition_starts[next_start])
-            ++next_start;
+        size_t index = next_start_block == end.block ? next_start_index : 0;
+        while (index < partition_starts.size() && partition_starts[index] < end.row)
+            ++index;
 
-        /// `std::find` on a vector of bools tests a whole word of rows at a time.
-        if (next_start == one_by_one_end && next_start < partition_starts.size())
-            next_start = static_cast<size_t>(std::find(partition_starts.begin() + next_start, partition_starts.end(), true) - partition_starts.begin());
+        next_start_block = end.block;
+        next_start_index = index;
 
-        const int64_t rows_passed = static_cast<int64_t>(next_start) - end.row;
-        partition_bounds.rows_count += rows_passed;
-        end = blocks.move(end, rows_passed);
-        if (next_start < partition_starts.size())
+        if (index < partition_starts.size())
+        {
+            partition_bounds.rows_count += partition_starts[index] - end.row;
+            end.row = partition_starts[index];
             finish();
+        }
+        else
+        {
+            partition_bounds.rows_count += block.rows_count - end.row;
+            end = RowNumber{end.block + 1, 0};
+        }
     }
 }
 
