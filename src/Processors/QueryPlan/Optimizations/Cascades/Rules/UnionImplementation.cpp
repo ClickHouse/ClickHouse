@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Common/typeid_cast.h>
+#include <algorithm>
 #include <memory>
 
 namespace DB
@@ -44,7 +45,8 @@ protected:
                 return result;
 
         auto node_counts = getCandidateNodeCounts(memo.getContext().cluster_node_count);
-        if (required_properties.distribution.node_count > 1)
+        if (required_properties.distribution.node_count > 1
+            && std::ranges::find(node_counts, required_properties.distribution.node_count) == node_counts.end())
             node_counts.push_back(required_properties.distribution.node_count);
 
         for (size_t node_count : node_counts)

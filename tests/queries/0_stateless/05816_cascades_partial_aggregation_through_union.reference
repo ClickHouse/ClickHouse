@@ -1,15 +1,42 @@
 -- the union runs on every node, so the aggregation over it is split into partial and merge
-GatherExchange
-  Expression ((Project names + Projection))
+Expression (Project names)
+  GatherExchange
+    Expression ((Before ORDER BY + Projection))
+      Sorting
+        MergingAggregated
+          ShuffleExchange
+            Aggregating
+              Union
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                  ReadFromMergeTree (ParallelRead default.t_union_agg_left)
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                  ReadFromMergeTree (ParallelRead default.t_union_agg_right)
+0	49500000000
+1	49999600000
+2	49999700000
+3	49999800000
+4	49999900000
+5	500000
+6	500000
+7	500000
+8	500000
+9	500000
+10	-50000000000
+11	-50000100000
+12	-50000200000
+13	-50000300000
+14	-50000400000
+-- overlapping keys, NULL values and several aggregates
+Expression ((Project names + (Before ORDER BY + Projection)))
+  Sorting
     MergingAggregated
-      ShuffleExchange
+      GatherExchange
         Aggregating
           Union
             Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
               ReadFromMergeTree (ParallelRead default.t_union_agg_left)
             Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
               ReadFromMergeTree (ParallelRead default.t_union_agg_right)
--- overlapping keys, NULL values and several aggregates
 0	49500000000	99000	10	999990	99000
 1	49999600000	100000	1	999991	100000
 2	49999700000	100000	2	999992	100000
@@ -26,8 +53,31 @@ GatherExchange
 13	-50000300000	100000	-999998	-8	100000
 14	-50000400000	100000	-999999	-9	100000
 -- partial states in bucket order reach a memory-efficient merge one stream per node
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+      MergingAggregated
+        GatherExchange
+          Aggregating
+            Union
+              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                ReadFromMergeTree (ParallelRead default.t_union_agg_left)
+              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                ReadFromMergeTree (ParallelRead default.t_union_agg_right)
 15	-499500000	2000000
 -- UNION DISTINCT
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Change column names to column identifiers))
+      Distinct (Local DISTINCT)
+        GatherExchange
+          Union
+            Distinct (Preliminary DISTINCT)
+              Expression ((Project names + (Projection + Change column names to column identifiers)))
+                ReadFromMergeTree (ParallelRead default.t_union_agg_left)
+            Distinct (Preliminary DISTINCT)
+              Expression ((Project names + (Projection + Change column names to column identifiers)))
+                ReadFromMergeTree (ParallelRead default.t_union_agg_right)
 15	105
 -- the union counts the rows of every branch: a high-NDV branch keeps the same plan on either side
 Expression ((Project names + Projection))
