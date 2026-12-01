@@ -4,14 +4,17 @@
 #include <Core/Types.h>
 #include <Poco/Dynamic/Var.h>
 
+#include <string_view>
+
 namespace DataLake
 {
 
 String trim(const String & str);
 
-std::vector<String> splitTypeArguments(const String & type_str);
+/// Returned views point into `type_str`.
+std::vector<std::string_view> splitTypeArguments(std::string_view type_str);
 
-DB::DataTypePtr getType(const String & type_name, bool nullable, const String & prefix = "");
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix = "");
 
 /// Converts Iceberg types to Glue/Hive strings; ClickHouse reads exact types from `metadata.json`.
 String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
