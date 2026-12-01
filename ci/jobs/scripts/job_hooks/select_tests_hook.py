@@ -17,7 +17,6 @@ handling is unchanged.
 """
 
 import json
-import os
 import traceback
 
 from ci.jobs.scripts.find_tests import (
@@ -30,16 +29,6 @@ from ci.praktika.info import Info
 from ci.praktika.result import Result
 
 
-def _ensure_github_token():
-    """`Targeting._github_get` reads `GITHUB_TOKEN`; the runner may expose the
-    read token as `PRAKTIKA_GITHUB_READ_TOKEN` instead (see runner.py). Mirror
-    its precedence so the diff fetch is authenticated on the host."""
-    if not os.environ.get("GITHUB_TOKEN"):
-        token = os.environ.get("PRAKTIKA_GITHUB_READ_TOKEN")
-        if token:
-            os.environ["GITHUB_TOKEN"] = token
-
-
 def check():
     info = Info()
     # The parameter is part of the job name, e.g.
@@ -49,8 +38,9 @@ def check():
         print(f"[{info.job_name}] is not a targeted check - nothing to select")
         return True
 
-    _ensure_github_token()
-
+    # `Targeting._github_get` fetches the PR diff from the public GitHub API
+    # unauthenticated, exactly as the in-docker selection did before this moved
+    # host-side (see `get_diff_text`: public repos need no token).
     targeter = Targeting(info=info)
     assert targeter.job_type, f"Unsupported job type for [{info.job_name}]"
 
