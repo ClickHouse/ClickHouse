@@ -572,8 +572,6 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     if (smj_ptr)
         null_direction_hint = smj_ptr->getNullDirection();
 
-    max_block_bytes = join_ptr->getTableJoin().maxJoinedBlockBytes();
-
     if (strictness == JoinStrictness::Asof)
         setAsofInequality(join_ptr->getTableJoin().getAsofInequality());
 }
@@ -796,99 +794,68 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
     chassert(cursors.size() == 2);
     auto & state = *all_join_state;
 
-    if (!state.emitting)
+    for (size_t i = 0; i < 2; ++i)
     {
-        for (size_t i = 0; i < 2; ++i)
+        if (state.complete[i])
+            continue;
+
+        if (cursors[i].isValid() && state.keys[i].equals(cursors[i]))
         {
-            if (state.complete[i])
-                continue;
-
-            if (cursors[i].isValid() && state.keys[i].equals(cursors[i]))
-            {
-                size_t pos = cursors[i].getRow();
-                size_t num = nextDistinct(cursors[i]);
-                stat.matched_rows.side(i) += num;
-                state.addRange(i, cursors[i].getCurrent().clone(), pos, num);
-            }
-            state.complete[i] = cursors[i].isValid() || cursors[i].fullyCompleted();
+            size_t pos = cursors[i].getRow();
+            size_t num = nextDistinct(cursors[i]);
+            stat.matched_rows.side(i) += num;
+            state.addRange(i, cursors[i].getCurrent().clone(), pos, num);
         }
-
-        if (!state.complete[0] && !state.complete[1])
-            return Status(state.numRows(0) <= state.numRows(1) ? 0 : 1);
-
-        size_t other = state.complete[0] ? 1 : 0;
-        bool batch_full = (max_block_size && state.numRows(other) >= max_block_size)
-            || (max_block_bytes && state.numBytes(other) >= max_block_bytes);
-        if (!state.complete[other] && !batch_full)
-            return Status(other);
-
-        if (state.empty())
-        {
-            all_join_state.reset();
-            return {};
-        }
-
-        stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
-        state.emitting = true;
+        state.complete[i] = cursors[i].isValid() || cursors[i].fullyCompleted();
     }
 
-    MutableColumns result_cols = getEmptyResultColumns();
+    if (!state.complete[0] && !state.complete[1])
+        return Status(state.numRows(0) <= state.numRows(1) ? 0 : 1);
 
-    size_t fixed_row_bytes = 0;
-    VectorWithMemoryTracking<const IColumn *> variable_size_cols;
-    for (const auto & col : result_cols)
-    {
-        /// `valuesHaveFixedSize` does not mean a fixed row size: `LowCardinality` reports the size of its dictionary values.
-        const auto * nullable = checkAndGetColumn<ColumnNullable>(col.get());
-        if ((nullable ? nullable->getNestedColumn() : *col).isFixedAndContiguous())
-            fixed_row_bytes += col->sizeOfValueIfFixed();
-        else
-            variable_size_cols.push_back(col.get());
-    }
+    /// Each left range is joined with every right row, so right ranges can be dropped only when there is one left range.
+    size_t other = state.complete[0] ? 1 : 0;
+    if (!state.complete[other] && (state.numRanges(other) == 0 || (other == 1 && state.numRanges(0) > 1)))
+        return Status(other);
 
-    size_t total_rows = 0;
-    size_t total_bytes = 0;
-    bool product_done = false;
-    while ((!max_block_size || total_rows < max_block_size) && (!max_block_bytes || total_bytes < max_block_bytes))
+    stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
+
+    if (state.output_rows == 0)
+        state.output = getEmptyResultColumns();
+
+    bool valid = !state.empty();
+    while (valid && (!max_block_size || state.output_rows < max_block_size))
     {
         const auto & left_range = state.getLeft();
         const auto & right_range = state.getRight();
 
-        total_rows += left_range.length;
+        state.output_rows += left_range.length;
 
         size_t i = 0;
         /// Copy left block
         for (const auto & col : left_range.chunk.getColumns())
-            result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
+            state.output[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
         /// And replicate current right column
         for (const auto & col : right_range.chunk.getColumns())
-            result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
-
-        if (max_block_bytes)
-        {
-            total_bytes = total_rows * fixed_row_bytes;
-            for (const auto * col : variable_size_cols)
-                total_bytes += col->byteSize();
-        }
-
-        if (!state.next())
-        {
-            product_done = true;
-            break;
-        }
+            state.output[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+        valid = state.next();
     }
 
-    if (product_done && state.complete[0] && state.complete[1])
-    {
-        all_join_state.reset();
-    }
-    else if (product_done)
+    bool key_done = state.complete[0] && state.complete[1];
+    if (!valid && !key_done)
     {
         state.dropIncompleteSide();
-        state.emitting = false;
+        if (!max_block_size || state.output_rows < max_block_size)
+            return Status(other);
     }
 
-    return Status(Chunk(std::move(result_cols), total_rows));
+    Chunk result(std::move(state.output), state.output_rows);
+    state.output_rows = 0;
+    if (!valid && key_done)
+        all_join_state.reset();
+
+    if (!result.getNumRows())
+        return {};
+    return Status(std::move(result));
 }
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinState()

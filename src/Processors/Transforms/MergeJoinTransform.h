@@ -88,9 +88,8 @@ public:
     MatchedRanges matched;
 };
 
-/// Rows of one key on both sides. The side with fewer collected rows is read until a side has all its rows of the key;
-/// then the other side is read in batches of `max_block_size` rows or `max_joined_block_size_bytes`, each joined with
-/// them and dropped.
+/// Rows of one key on both sides, joined as each left range with every right row. Once one side has all its rows of the
+/// key, the other side is joined and dropped range by range where this keeps the order of the joined rows.
 class AllJoinState : boost::noncopyable
 {
 public:
@@ -123,7 +122,6 @@ public:
     void addRange(size_t source_num, Chunk chunk, size_t begin, size_t length)
     {
         num_rows[source_num] += length;
-        num_bytes[source_num] += chunk.bytes();
         if (source_num == 0)
             left.emplace_back(std::move(chunk), begin, length);
         else
@@ -154,13 +152,12 @@ public:
         size_t side = complete[0] ? 1 : 0;
         (side == 0 ? left : right).clear();
         num_rows[side] = 0;
-        num_bytes[side] = 0;
         lidx = 0;
         ridx = 0;
     }
 
     [[nodiscard]] size_t numRows(size_t source_num) const { return num_rows[source_num]; }
-    [[nodiscard]] size_t numBytes(size_t source_num) const { return num_bytes[source_num]; }
+    [[nodiscard]] size_t numRanges(size_t source_num) const { return source_num == 0 ? left.size() : right.size(); }
     [[nodiscard]] size_t blocksStored() const { return left.size() + right.size(); }
     [[nodiscard]] const Range & getLeft() const { return left[lidx]; }
     [[nodiscard]] const Range & getRight() const { return right[ridx]; }
@@ -169,7 +166,10 @@ public:
     JoinKeyRow keys[2];
 
     bool complete[2] = {false, false};
-    bool emitting = false;
+
+    /// The block being filled, kept while the next range of the key is read.
+    MutableColumns output;
+    size_t output_rows = 0;
 
 private:
     bool nextLeft()
@@ -198,7 +198,6 @@ private:
     VectorWithMemoryTracking<Range> left;
     VectorWithMemoryTracking<Range> right;
     size_t num_rows[2] = {0, 0};
-    size_t num_bytes[2] = {0, 0};
 
     size_t lidx = 0;
     size_t ridx = 0;
@@ -335,7 +334,6 @@ private:
     JoinAnalyzeMode analyze_mode;
 
     size_t max_block_size;
-    size_t max_block_bytes = 0;
     int null_direction_hint = 1;
 
     struct Statistic
