@@ -294,10 +294,10 @@ DatabaseDataLake::DatabaseDataLake(
     {
         /// Nothing can use the database before it is constructed, so if the catalog is unavailable,
         /// the reason is not needed: `getCatalog` tries to build the catalog again anyway.
+        const auto settings = database_settings.get();
         String unavailable_reason;
-        auto catalog = createCatalogOrLeaveUnavailable(unavailable_reason);
-        std::lock_guard lock(catalog_mutex);
-        catalog_impl = std::move(catalog);
+        if (auto catalog = createCatalogOrLeaveUnavailable(*settings, unavailable_reason))
+            catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{settings, std::move(catalog)}));
     }
 }
 
@@ -361,13 +361,10 @@ void DatabaseDataLake::validateSettings(bool is_existing_definition)
     }
 }
 
-std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog() const
+std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const DatabaseDataLakeSettings & settings) const
 {
     /// This runs either from the constructor (CREATE, eager) or from `getCatalog` on first access (ATTACH, lazy),
     /// possibly from several threads at once.
-    const auto settings_version = database_settings.get();
-    const DatabaseDataLakeSettings & settings = *settings_version;
-
     if (settings[DatabaseDataLakeSetting::catalog_type].value == DatabaseDataLakeCatalogType::NONE)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unspecified catalog type");
 
@@ -604,32 +601,18 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog() const
 
 std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::getCatalog() const
 {
-    UInt64 version = 0;
-    {
-        std::lock_guard lock(catalog_mutex);
-        if (catalog_impl)
-            return catalog_impl;
-        version = catalog_version;
-    }
+    const auto settings = database_settings.get();
+    if (const auto current = catalog_impl.get(); current && current->settings == settings)
+        return current->catalog;
 
-    /// Lazily build the catalog on first access for databases attached at startup (see ctor).
-    /// It is built without `catalog_mutex`, because it can take long: for example, a REST catalog reads its config over
-    /// the network, with retries. Then a slow or unreachable catalog does not block the other users of the database, such
-    /// as `ALTER DATABASE ... MODIFY SETTING` that fixes the catalog settings, and each query waits only for its own attempt.
-    /// Several queries can build the catalog at the same time. The first built catalog is cached, and the others are dropped.
+    /// Lazily build the catalog on first access for databases attached at startup (see ctor), or after the settings
+    /// changed. It can take long: for example, a REST catalog reads its config over the network, with retries. Nothing
+    /// is locked meanwhile, so a slow catalog does not block other users of the database, such as `ALTER DATABASE`, and
+    /// each query waits only for its own attempt. If several queries build it at the same time, the last one is kept.
     String unavailable_reason;
-    auto catalog = createCatalogOrLeaveUnavailable(unavailable_reason);
-
-    if (catalog)
+    if (auto catalog = createCatalogOrLeaveUnavailable(*settings, unavailable_reason))
     {
-        std::lock_guard lock(catalog_mutex);
-        /// Another query has built the catalog meanwhile.
-        if (catalog_impl)
-            return catalog_impl;
-        /// If the settings were changed while the catalog was built, it may have been built with the previous settings.
-        /// Then it serves only this query, which started before the change, and the next access builds the catalog again.
-        if (version == catalog_version)
-            catalog_impl = catalog;
+        catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{settings, catalog}));
         return catalog;
     }
 
@@ -646,11 +629,12 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::getCatalog() const
         unavailable_reason);
 }
 
-std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavailable(String & unavailable_reason) const
+std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavailable(
+    const DatabaseDataLakeSettings & settings, String & unavailable_reason) const
 {
     try
     {
-        return createCatalog();
+        return createCatalog(settings);
     }
     catch (const Exception & e)
     {
@@ -672,12 +656,6 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavai
         }
         throw;
     }
-}
-
-void DatabaseDataLake::resetCatalog() const
-{
-    catalog_impl = nullptr;
-    ++catalog_version;
 }
 
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
@@ -2033,12 +2011,11 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         [](const auto & change)
         { return change.name == DatabaseDataLakeSettings::getSettingName(DatabaseDataLakeSetting::use_unity_catalog_v2); });
 
+    /// Only a catalog built with the current settings is altered. Otherwise the next access builds it with the new settings.
     std::shared_ptr<DataLake::ICatalog> local_catalog_snapshot;
-    if (!implementation_changed)
-    {
-        std::lock_guard lock(catalog_mutex);
-        local_catalog_snapshot = catalog_impl;
-    }
+    if (const auto current_catalog = catalog_impl.get();
+        !implementation_changed && current_catalog && current_catalog->settings == current_settings)
+        local_catalog_snapshot = current_catalog->catalog;
 
     /// Prepare the new catalog state without publishing it: validation, the eager token
     /// fetch and the config reload may throw, and then nothing has changed yet.
@@ -2067,15 +2044,10 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         std::lock_guard lock(mutex);
         database_engine_definition = std::move(new_engine_definition_text);
     }
-    if (!local_catalog_snapshot)
-    {
-        /// The catalog was not built when the ALTER started, or the implementation was switched.
-        /// If a concurrent query built it meanwhile, it used the old settings: drop it so the next
-        /// access rebuilds it with the new ones. A query that is building it right now does not
-        /// cache it for the same reason.
-        std::lock_guard lock(catalog_mutex);
-        resetCatalog();
-    }
+    /// The catalog now matches the new settings, so it is kept. Without it, the next access builds the catalog with the
+    /// new settings, also if a concurrent query has built one with the previous settings meanwhile.
+    if (local_catalog_snapshot)
+        catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{database_settings.get(), local_catalog_snapshot}));
 
     /// The cached tables with background compaction run with the previous table settings, and a query may not
     /// look them up again, for example once the compaction is disabled. `tryGetTableImpl` does not cache a table

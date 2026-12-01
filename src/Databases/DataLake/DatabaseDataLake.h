@@ -138,11 +138,14 @@ private:
     /// inaccessible -- mirroring the behavior of persistent S3/S3Queue tables.
     const bool is_loading_from_existing_metadata;
 
-    mutable std::mutex catalog_mutex;
-    mutable std::shared_ptr<DataLake::ICatalog> catalog_impl TSA_GUARDED_BY(catalog_mutex);
-    /// Incremented by `resetCatalog`. A catalog that `getCatalog` started to build before a reset was built with the
-    /// previous settings, so it is not cached.
-    mutable UInt64 catalog_version TSA_GUARDED_BY(catalog_mutex) = 0;
+    /// The catalog and the settings it was built with. `getCatalog` builds the catalog again when the settings differ
+    /// from `database_settings`, so a catalog built while `ALTER DATABASE` changed them is not used after the change.
+    struct CatalogWithSettings
+    {
+        MultiVersion<DatabaseDataLakeSettings>::Version settings;
+        std::shared_ptr<DataLake::ICatalog> catalog;
+    };
+    mutable MultiVersion<CatalogWithSettings> catalog_impl;
 
     void validateSettings(bool is_existing_definition);
 
@@ -151,17 +154,13 @@ private:
     /// so on ATTACH (server startup) it is deferred to the first access via `getCatalog` instead
     /// of running eagerly in the constructor. That keeps one misconfigured or unreachable database
     /// from blocking server startup. On CREATE it still runs eagerly so problems are reported up
-    /// front. It does not need `catalog_mutex`, and it must not be called under it: a slow catalog
-    /// would block every other user of the database.
-    std::shared_ptr<DataLake::ICatalog> createCatalog() const;
+    /// front. No lock is held meanwhile, so a slow catalog does not block other users of the database.
+    std::shared_ptr<DataLake::ICatalog> createCatalog(const DatabaseDataLakeSettings & settings) const;
 
     /// `createCatalog`, but when loading from existing metadata a catalog that resolves the now-restricted server
     /// identity is left unavailable instead of propagating, so server startup is not aborted: returns nullptr and
     /// sets `unavailable_reason`. A user-initiated create/attach stays fail-closed and the `ACCESS_DENIED` propagates.
-    std::shared_ptr<DataLake::ICatalog> createCatalogOrLeaveUnavailable(String & unavailable_reason) const;
-
-    /// Drop the cached catalog so the next `getCatalog` rebuilds it from the current settings.
-    void resetCatalog() const TSA_REQUIRES(catalog_mutex);
+    std::shared_ptr<DataLake::ICatalog> createCatalogOrLeaveUnavailable(const DatabaseDataLakeSettings & settings, String & unavailable_reason) const;
 
     std::shared_ptr<StorageObjectStorageConfiguration> getConfiguration(
         DatabaseDataLakeStorageType type,

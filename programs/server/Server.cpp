@@ -545,6 +545,7 @@ namespace ServerSetting
     extern const ServerSettingsString distributed_ddl_replicas_path;
     extern const ServerSettingsInt32 distributed_ddl_pool_size;
     extern const ServerSettingsBool prometheus_keeper_metrics_only;
+    extern const ServerSettingsBool enable_iceberg_rest_catalog;
     extern const ServerSettingsBool startup_scripts_throw_on_error;
     extern const ServerSettingsUInt64 keeper_server_socket_receive_timeout_sec;
     extern const ServerSettingsUInt64 keeper_server_socket_send_timeout_sec;
@@ -3780,14 +3781,9 @@ try
             ServerType(ServerType::Type::PROMETHEUS));
     }
 
-    /// Start the Iceberg REST catalog before loading tables. It needs Keeper, object storage and access control, but no
-    /// tables. Startup, on the other hand, can need the catalog: a `DataLakeCatalog` database of this server may point to
-    /// it, and a refreshable materialized view or a startup script that uses such a database runs before the regular
-    /// servers are started. If the catalog were started with them, its socket would be bound, but nobody would handle
-    /// requests, so such a request would wait for its timeout, and the startup could wait for the request.
-    /// Like the Prometheus endpoint above, the server is created in the regular `servers` list, so runtime
-    /// reconfiguration, `SYSTEM START/STOP LISTEN` and shutdown handle it as usual, and the later `createServers` call
-    /// skips it because it is already listening.
+    /// Start the Iceberg REST catalog before loading tables, like Prometheus above: it needs no tables, but a refreshable view
+    /// or a startup script can query a `DataLakeCatalog` database that points to it before the regular servers start.
+    if (config().has("iceberg_rest_catalog") && server_settings[ServerSetting::enable_iceberg_rest_catalog])
     {
         std::lock_guard lock(servers_lock);
         createServers(
