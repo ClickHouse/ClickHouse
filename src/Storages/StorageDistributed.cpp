@@ -186,9 +186,11 @@ namespace Setting
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
     extern const SettingsUInt64 insert_shard_id;
+    extern const SettingsLoadBalancing load_balancing;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
@@ -196,6 +198,7 @@ namespace Setting
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
+    extern const SettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
 }
@@ -1363,6 +1366,52 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 }
 
 
+/// A shard without one of `tables` can be skipped, so do not take a replica without it while another replica has it.
+/// The result is empty if no replica has one of the tables. Otherwise it has the last of them.
+static std::vector<IConnectionPool::Entry> getReplicasForInsertSelect(
+    const Cluster::ShardInfo & shard_info,
+    const ConnectionTimeouts & timeouts,
+    const Settings & settings,
+    PoolMode pool_mode,
+    std::optional<bool> skip_unavailable_endpoints,
+    std::initializer_list<StorageID> tables)
+{
+    const bool check_tables = shard_info.getAllNodeCount() > 1 && settings[Setting::skip_unavailable_shards]
+        && settings[Setting::skip_unavailable_shards_mode] != SkipUnavailableShardsMode::UNAVAILABLE;
+
+    std::vector<QualifiedTableName> tables_to_check;
+    for (const auto & table : tables)
+    {
+        /// With a cluster secret the check does not know the default database of the user.
+        if (check_tables && table && (table.hasDatabase() || !shard_info.default_database.empty()))
+            tables_to_check.push_back(table.getQualifiedName());
+    }
+
+    if (tables_to_check.empty())
+        return shard_info.pool->getMany(timeouts, settings, pool_mode, /*async_callback=*/ {}, skip_unavailable_endpoints);
+
+    std::vector<IConnectionPool::Entry> connections;
+    for (const auto & table : tables_to_check)
+    {
+        Settings check_settings = settings;
+        check_settings[Setting::max_replica_delay_for_distributed_queries] = 0;
+        /// Only the last check chooses the replica. If both advanced the counter, every second replica would never be chosen.
+        if (&table != &tables_to_check.back() && settings[Setting::load_balancing] == LoadBalancing::ROUND_ROBIN)
+            check_settings[Setting::load_balancing] = LoadBalancing::RANDOM;
+
+        connections.clear();
+        for (auto & result : shard_info.pool->getManyChecked(
+                 timeouts, check_settings, pool_mode, table, /*async_callback=*/ {}, skip_unavailable_endpoints))
+            connections.push_back(std::move(result.entry));
+
+        if (connections.empty())
+            break;
+    }
+
+    return connections;
+}
+
+
 std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistributedTables(const StorageDistributed & src_distributed, const ASTInsertQuery & query, ContextPtr local_context) const
 {
     const auto & settings = local_context->getSettingsRef();
@@ -1476,6 +1525,10 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         query_context->setSettings(stripped_settings);
     }
 
+    /// With `parallel_distributed_insert_select = 1` it is this table, the shard writes through it.
+    /// It is a copy, because the interpreter of a local shard changes the query.
+    const StorageID destination_table = new_query->table_id;
+
     size_t available_shards = 0;
     for (size_t shard_index : collections::range(0, shards_info.size()))
     {
@@ -1495,7 +1548,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         else
         {
             auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
-            auto connections = shard_info.pool->getMany(timeouts, settings, PoolMode::GET_ONE);
+            auto connections = getReplicasForInsertSelect(
+                shard_info, timeouts, settings, PoolMode::GET_ONE, std::nullopt, {src_distributed.remote_storage, destination_table});
             if (connections.empty() || connections.front().isNull())
             {
                 if (settings[Setting::skip_unavailable_shards])
@@ -1510,10 +1564,13 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
                     std::move(connections), new_query_str, std::make_shared<Block>(Block{}), query_context,
                     /*throttler=*/nullptr, Scalars{}, Tables{}, QueryProcessingStage::Complete,
                     /*query_plan=*/nullptr, /*extension=*/std::nullopt, shard_info.pool);
-            remote_query_executor->addShardTable(src_distributed.remote_storage);
-            remote_query_executor->addShardTable(remote_storage);
-            /// With `parallel_distributed_insert_select = 1` it is this table, the shard writes through it.
-            remote_query_executor->addShardTable(new_query->table_id);
+            /// Otherwise the exception is about one of the replicas, and the shard is not unavailable.
+            if (shard_info.getAllNodeCount() == 1)
+            {
+                remote_query_executor->addShardTable(src_distributed.remote_storage);
+                remote_query_executor->addShardTable(remote_storage);
+                remote_query_executor->addShardTable(destination_table);
+            }
             QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
                 remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));
             remote_pipeline.complete(std::make_shared<EmptySink>(remote_query_executor->getSharedHeader()));
@@ -1672,8 +1729,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
-        auto try_results = replicas.pool->getMany(
-            timeouts, current_settings, PoolMode::GET_MANY, /*async_callback*/ {}, /*skip_unavailable_endpoints*/ true);
+        auto try_results = getReplicasForInsertSelect(
+            replicas, timeouts, current_settings, PoolMode::GET_MANY, /*skip_unavailable_endpoints=*/ true, {new_query->table_id});
 
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
