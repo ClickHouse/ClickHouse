@@ -997,6 +997,8 @@ The rewrite applies to queries on a single IVF table which order by the distance
 
 Each IVF table owns a quantizer table, which holds the centroids, and a dictionary, named `_ivf_quantizer_<uuid>` and `_ivf_centroids_dict_<uuid>` after the table UUID.
 They are dropped together with the table and cannot be dropped or renamed on their own.
+Like the inner tables of materialized views, they are not protected otherwise: do not insert into, alter, truncate, detach or exchange
+them, because the IVF table relies on their contents.
 They are accessed with the grants of the user: inserting into an IVF table also requires `dictGet` on its dictionary, and searching
 also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
 them already; other users must be granted them explicitly, for example
