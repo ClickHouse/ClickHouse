@@ -22,8 +22,8 @@ cd "$CUR_DIR/data_iceberg/doris" || exit 1
 # and five more rows are inserted with the new schema.
 # The arrays and maps of the rows with id 5 and 15 are NULL, which is read as empty arrays and maps.
 # The widened decimal inside an array used to make the tables unreadable (https://github.com/ClickHouse/ClickHouse/issues/130024).
-# Currently a subcolumn of the evolved struct (`rename_col7.add`, `rename_col7.x`) fails with NOT_FOUND_COLUMN_IN_BLOCK
-# (https://github.com/ClickHouse/ClickHouse/issues/128304), while the whole struct is read correctly.
+# A subcolumn of the evolved struct (`rename_col7.add`, `rename_col7.x`) used to fail with NOT_FOUND_COLUMN_IN_BLOCK
+# on the data files written with the old schema (https://github.com/ClickHouse/ClickHouse/issues/128304).
 for table in complex_orc_v1_schema_change complex_orc_v2_schema_change complex_parquet_v1_schema_change complex_parquet_v2_schema_change
 do
     echo "$table"

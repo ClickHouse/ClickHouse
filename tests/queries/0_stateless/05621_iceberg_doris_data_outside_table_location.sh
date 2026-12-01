@@ -17,8 +17,8 @@ cd "$CUR_DIR/data_iceberg/doris" || exit 1
 # Created with the Iceberg Java API: the table location is `s3a://warehouse/wh/test_db/multi_partition2`,
 # four existing Parquet files `s3://warehouse/data/multi_partition2/*.parquet` are appended
 # with the partition values (identity `id`, `hour(ts)`) given explicitly.
-# The scheme of the data files (`s3://`) differs from the scheme of the table location (`s3a://`), and currently
-# the path is mangled into `arehouse/data/multi_partition2/...`, so the query fails with FILE_DOESNT_EXIST
+# The scheme of the data files (`s3://`) differs from the scheme of the table location (`s3a://`). Such a path
+# used to be mangled into `arehouse/data/multi_partition2/...`, and the query failed with FILE_DOESNT_EXIST
 # (https://github.com/ClickHouse/ClickHouse/issues/129990).
 echo "multi_partition2"
 $CLICKHOUSE_LOCAL -q "
