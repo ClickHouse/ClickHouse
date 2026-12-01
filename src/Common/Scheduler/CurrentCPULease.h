@@ -5,15 +5,15 @@
 namespace DB
 {
 
-/// The CPU lease of the current executor thread, published by `WorkloadResources` in the pipeline executor,
-/// so `CPULeaseParkGuard` can park it deep in a processor's `work` or in the executor's idle wait.
-/// No-op when the thread has no CPU lease.
+/// The CPU lease that the current thread runs on, published by `WorkloadResources` in the pipeline executor.
+/// `CPULeaseParkGuard` parks it deep in a processor's `work` or in the executor's idle wait, and a pipeline executor
+/// started on this thread runs on it instead of taking a CPU slot of its own.
 
 ISlotLease * getCurrentCPULease();
 void setCurrentCPULease(ISlotLease * lease);
 
-/// RAII: parks the current thread's CPU lease (if any) for a non-CPU wait and unparks it on scope exit.
-/// Nesting-safe: only the outermost guard parks.
+/// RAII: parks the current thread's CPU lease (if any, and if it can be parked) for a non-CPU wait
+/// and unparks it on scope exit. Nesting-safe: only the outermost guard parks.
 class CPULeaseParkGuard
 {
 public:

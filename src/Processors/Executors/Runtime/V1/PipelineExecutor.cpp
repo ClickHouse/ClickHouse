@@ -79,17 +79,12 @@ struct WorkloadResources
             last_renew_ns = clock_gettime_ns();
         }
 
-        // Publish own lease, or hide the outer executor's lease from a nested executor
-        // that does not park (it may have no lease at all)
+        // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any),
+        // which stays published, so a non-CPU wait in the nested pipeline parks it.
         prev_cpu_lease = getCurrentCPULease();
-        if (lease && lease->isParkingEnabled())
+        if (lease)
         {
             setCurrentCPULease(lease);
-            publishes_lease = true;
-        }
-        else if (prev_cpu_lease)
-        {
-            setCurrentCPULease(nullptr);
             publishes_lease = true;
         }
     }
@@ -250,6 +245,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeUntil`.
+    if (num_threads == 1 && getCurrentCPULease())
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -280,7 +279,9 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     });
     if (!is_execution_initialized)
     {
-        initializeExecution(1, true);
+        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+        initializeExecution(1, /*concurrency_control=*/ !getCurrentCPULease());
 
         // Acquire slot until we are done
         single_thread_cpu_slot = cpu_slots->acquire();

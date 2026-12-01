@@ -5,7 +5,7 @@ namespace DB
 
 namespace
 {
-    /// The CPU lease of the currently-running executor worker thread, or nullptr.
+    /// The CPU lease that the current thread runs on, or nullptr.
     thread_local ISlotLease * current_cpu_lease = nullptr;
     /// Number of active CPULeaseParkGuard scopes on this thread (for nesting).
     thread_local size_t cpu_park_depth = 0;
@@ -22,7 +22,7 @@ void setCurrentCPULease(ISlotLease * lease)
 }
 
 CPULeaseParkGuard::CPULeaseParkGuard()
-    : lease(current_cpu_lease)
+    : lease(current_cpu_lease && current_cpu_lease->isParkingEnabled() ? current_cpu_lease : nullptr)
     , parked(false)
 {
     if (lease)

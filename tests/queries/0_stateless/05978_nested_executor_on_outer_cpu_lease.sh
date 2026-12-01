@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Tags: no-parallel
+# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+
+# A processor can run a nested pipeline on a thread of the outer executor, which already runs on a CPU lease:
+# the writer of a materialized CTE, or `dictGet` on a `direct` dictionary. The nested executor must not take a CPU slot
+# of its own: in a workload with one slot it would wait for the slot that this thread holds.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+WORKLOAD="${CLICKHOUSE_DATABASE}_one_slot"
+# Not per database: `CREATE OR REPLACE` then also replaces the resource of a killed run
+RESOURCE="test_05978_cpu"
+
+cleanup()
+{
+    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id LIKE '${CLICKHOUSE_DATABASE}_nested_%' FORMAT Null" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}_worker" 2>/dev/null
+}
+trap cleanup EXIT
+
+# The aggregation in the view makes one lookup of the dictionary take several CPU quanta.
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
+    INSERT INTO t SELECT number FROM numbers(1000000);
+    CREATE VIEW v AS SELECT number % 10 AS k, sum(cityHash64(number)) AS v FROM numbers(10000000) GROUP BY k;
+    CREATE DICTIONARY d (k UInt64, v UInt64) PRIMARY KEY k
+        SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT());
+
+    DROP RESOURCE IF EXISTS ${RESOURCE}_worker;
+    CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
+    CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
+"
+
+run()
+{
+    timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_nested_$1" -q "$2
+        SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1" \
+        || echo "The query has not finished"
+}
+
+queries()
+{
+    echo "materialized CTE"
+    # A CTE referenced once is inlined, so it is referenced twice to be materialized.
+    run "cte_$1" "
+        WITH c AS MATERIALIZED (SELECT number FROM numbers(10000000))
+        SELECT count(), any(b.m) FROM c AS a, (SELECT max(number) AS m FROM c) AS b" 8
+
+    echo "materialized CTE built for the primary key analysis"
+    # The sets for the primary key are built at planning time, by a pipeline that materializes the CTE.
+    run "cte_planning_$1" "
+        WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(10000000))
+        SELECT count() FROM t WHERE k IN (SELECT k FROM c) AND k NOT IN (SELECT k FROM c WHERE k < 10)" 8
+
+    echo "dictGet on a direct dictionary"
+    run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
+}
+
+echo "A lease that can be parked"
+queries parkable
+
+# Separate resources for the master thread and for the worker threads make the leases not parkable.
+$CLICKHOUSE_CLIENT -m -q "
+    DROP WORKLOAD ${WORKLOAD};
+    DROP RESOURCE ${RESOURCE};
+    CREATE RESOURCE ${RESOURCE} (MASTER THREAD);
+    CREATE RESOURCE ${RESOURCE}_worker (WORKER THREAD);
+    CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
+"
+
+echo "A lease that cannot be parked"
+queries not_parkable
