@@ -722,7 +722,7 @@ ORDER BY ...;
 `dimensions` 参数表示向量长度。
 
 * `Quantized('rabitq', dimensions)` — 每个坐标使用一个符号位，再加上一个无偏余弦校正因子 (`dimensions/8 + 4` 字节) 。体积小、`popcount` 成本低，是一个很强的默认选择。仅估算余弦距离，`L2Distance` 的相关说明见下文。
-* `Quantized('turboquant', dimensions)` — 每个坐标使用两位 (1 位 MSE 编码和 1 位残差编码) ，可获得保真度更高的候选结果 (`dimensions/4 + 4` 字节) 。仅估算余弦距离，`L2Distance` 的相关说明见下文。
+* `Quantized('turboquant', dimensions)` — 每个坐标使用两位：即对每个经过随机旋转的坐标进行 2 位 Lloyd-Max 编码，再加上一个无偏余弦校正因子 (`dimensions/4 + 4` 字节) 。召回率高于 `rabitq`，但大小是其两倍。仅估算余弦距离，`L2Distance` 的相关说明见下文。
 * `Quantized('int8', dimensions)` — 每个坐标使用一个 `Int8` 编码，再加上向量范数 (`dimensions + 4` 字节) ；体积最大，但也是最忠实的平坦编码。支持 `L2Distance` 和 `cosineDistance`。
 * `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka：只保留前 `leading_dimensions` 个坐标，并存为 `Int8` (带每向量标度) 或 `BFloat16`。适用于使用 Matryoshka Representation Learning 训练的嵌入向量，可生成极小的编码。支持 `L2Distance` 和 `cosineDistance`。
 * `Quantized('product', dimensions, nbits, m)` — Product Quantization：按分片使用通过 k-means 训练得到的码本；每个向量会变成 `m` 个、每个 `nbits` 位的编码 (因此 `dimensions` 必须是 `m` 的倍数) 。这是最紧凑的方案，且单位字节召回率最高，但代价是在 insert 时需要执行训练步骤。支持 `L2Distance` 和 `cosineDistance`。
@@ -731,7 +731,7 @@ ORDER BY ...;
 
 对于 `Array(Int8)` 和 `Array(UInt8)` 列，不支持 `int8` 方法以及格式为 `int8` 的 `prefix` 方法，因为它们的编码并不比原始向量更小。
 `UInt8` 嵌入向量通常是经过 128 偏移的有符号值。`rabitq` 和 `turboquant` 方法假定向量分布在原点附近，因此对于 `Array(UInt8)` 列，它们会在编码前将已存储向量和参考向量的每个元素减去 128。
-因此，候选短名单按偏移后向量的余弦距离排序，而最终结果则按原始向量的精确 `cosineDistance` 重新打分。
+因此，候选短名单按偏移后向量的余弦距离排序，而最终结果则按原始向量的精确 `cosineDistance` 重新评分。
 
 #### 使用编解码器 {#quantized-codecs-searching}
 

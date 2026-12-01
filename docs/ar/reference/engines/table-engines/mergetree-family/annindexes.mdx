@@ -722,8 +722,8 @@ ORDER BY ...;
 الوسيط `dimensions` هو طول المتجه.
 
 * `Quantized('rabitq', dimensions)` — بت إشارة واحد لكل إحداثي، بالإضافة إلى معامل تصحيح غير متحيز لجيب التمام (`dimensions/8 + 4` بايت). خيار افتراضي صغير وقوي ومنخفض الكلفة حسابيًا مع `popcount`. يقدّر مسافة جيب التمام فقط، وراجع ما يلي بخصوص `L2Distance`.
-* `Quantized('turboquant', dimensions)` — بتّان لكل إحداثي (شيفرة MSE من 1 بت وشيفرة متبقية من 1 بت) للحصول على مرشحين أعلى دقة (`dimensions/4 + 4` بايت). يقدّر مسافة جيب التمام فقط، وراجع ما يلي بخصوص `L2Distance`.
-* `Quantized('int8', dimensions)` — شيفرة `Int8` واحدة لكل إحداثي، بالإضافة إلى معيار المتجه (`dimensions + 4` بايت)؛ وهو أكبر ترميز مسطّح لكنه الأوفى تمثيلًا. يدعم `L2Distance` و `cosineDistance`.
+* `Quantized('turboquant', dimensions)` — بتّان لكل إحداثي: رمز Lloyd-Max من 2 بت لكل إحداثي بعد تدويره عشوائيًا، بالإضافة إلى معامل تصحيح غير متحيز لجيب التمام (`dimensions/4 + 4` بايت). يحقق استرجاعًا أعلى من `rabitq` مقابل ضعف الحجم. يقدّر مسافة جيب التمام فقط، وراجع ما يلي بخصوص `L2Distance`.
+* `Quantized('int8', dimensions)` — رمز `Int8` واحد لكل إحداثي، بالإضافة إلى معيار المتجه (`dimensions + 4` بايت)؛ وهو أكبر رمز مسطّح لكنه الأوفى تمثيلًا. يدعم `L2Distance` و `cosineDistance`.
 * `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka: يحتفظ فقط بأول `leading_dimensions` من الإحداثيات، بصيغة `Int8` (مع مقياس لكل متجه) أو `BFloat16`. رموز صغيرة جدًا للتضمينات المدرَّبة باستخدام Matryoshka Representation Learning. يدعم `L2Distance` و `cosineDistance`.
 * `Quantized('product', dimensions, nbits, m)` — Product Quantization: جدول ترميز لكل جزء مُدرَّب باستخدام k-means؛ ويتحول كل متجه إلى `m` رموز من `nbits` بتات (لذا يجب أن تكون `dimensions` من مضاعفات `m`). وهو الخيار الأكثر اكتنازًا والأعلى استرجاعًا لكل بايت، لكن على حساب خطوة تدريب أثناء الإدراج. يدعم `L2Distance` و `cosineDistance`.
 

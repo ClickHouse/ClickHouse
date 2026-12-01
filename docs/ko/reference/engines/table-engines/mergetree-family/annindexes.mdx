@@ -716,22 +716,22 @@ ORDER BY ...;
 
 코덱은 나중에 `ALTER TABLE`을 사용하여 추가하거나 변경할 수 없습니다.
 
-#### 양자화 방식 {#quantized-codecs-methods}
+#### 양자화 메서드 {#quantized-codecs-methods}
 
-각 양자화 방식은 크기와 정확도 간에 서로 다른 절충 관계가 있습니다.
+각 양자화 메서드는 크기와 정확도 간에 서로 다른 절충 관계가 있습니다.
 `dimensions` 인수는 벡터 길이입니다.
 
 * `Quantized('rabitq', dimensions)` — 좌표당 1개의 부호 비트와 편향 없는 코사인 보정 계수(`dimensions/8 + 4`바이트)를 사용합니다. 작고, `popcount` 계산 비용이 낮으며, 기본값으로 쓰기 좋은 강력한 선택지입니다. 코사인 거리만 추정합니다. `L2Distance`는 아래를 참고하십시오.
-* `Quantized('turboquant', dimensions)` — 더 높은 충실도의 후보를 위해 좌표당 2비트(1비트 MSE 코드와 1비트 잔차 코드)를 사용합니다(`dimensions/4 + 4`바이트). 코사인 거리만 추정합니다. `L2Distance`는 아래를 참고하십시오.
+* `Quantized('turboquant', dimensions)` — 좌표당 2비트를 사용합니다. 무작위로 회전된 각 좌표의 2비트 Lloyd-Max 코드와 편향 없는 코사인 보정 계수로 구성됩니다(`dimensions/4 + 4`바이트). 크기는 `rabitq`의 2배이지만 재현율이 더 높습니다. 코사인 거리만 추정합니다. `L2Distance`는 아래를 참고하십시오.
 * `Quantized('int8', dimensions)` — 좌표당 `Int8` 코드 1개와 벡터 노름을 사용합니다(`dimensions + 4`바이트). 크기는 가장 크지만 원본 보존도가 가장 높은 플랫 코드입니다. `L2Distance`와 `cosineDistance`를 지원합니다.
 * `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka: 앞의 `leading_dimensions`개 좌표만 유지하고, `Int8`(벡터별 스케일 포함) 또는 `BFloat16`으로 저장합니다. Matryoshka Representation Learning으로 학습된 임베딩에 매우 작은 코드를 제공합니다. `L2Distance`와 `cosineDistance`를 지원합니다.
 * `Quantized('product', dimensions, nbits, m)` — Product Quantization: 파트별 코드북을 k-means로 학습하며, 각 벡터는 `nbits`비트 코드 `m`개로 표현됩니다(따라서 `dimensions`는 `m`의 배수여야 합니다). 가장 컴팩트한 옵션이며 바이트당 재현율도 가장 높지만, 삽입 시 학습 단계가 필요합니다. `L2Distance`와 `cosineDistance`를 지원합니다.
 
 `rabitq`와 `turboquant`는 `dimensions`가 8의 배수여야 합니다.
 
-`Array(Int8)` 및 `Array(UInt8)` 컬럼에서는 `int8` 메서드와 포맷이 `int8`인 `prefix` 메서드를 지원하지 않습니다. 이들 방식의 코드가 원본 벡터보다 작지 않기 때문입니다.
+`Array(Int8)` 및 `Array(UInt8)` 컬럼에서는 `int8` 메서드와 포맷이 `int8`인 `prefix` 메서드를 지원하지 않습니다. 이들 메서드의 코드가 원본 벡터보다 작지 않기 때문입니다.
 `UInt8` 임베딩은 일반적으로 부호 있는 값을 128만큼 이동한 값입니다. `rabitq`와 `turboquant` 메서드는 벡터가 원점을 중심으로 분포한다고 가정하므로, `Array(UInt8)` 컬럼에서는 인코딩 전에 저장된 벡터와 기준 벡터의 각 원소에서 128을 뺍니다.
-따라서 최종 후보 목록은 이동된 벡터의 코사인 거리를 기준으로 순위가 매겨지지만, 최종 결과는 원본 벡터의 정확한 `cosineDistance`로 다시 점수를 매깁니다.
+따라서 최종 후보 목록은 이동된 벡터의 코사인 거리를 기준으로 순위가 매겨지지만, 최종 결과는 원본 벡터의 정확한 `cosineDistance`로 재점수화합니다.
 
 #### 코덱 사용 {#quantized-codecs-searching}
 

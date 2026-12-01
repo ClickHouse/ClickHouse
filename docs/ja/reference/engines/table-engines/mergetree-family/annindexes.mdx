@@ -716,20 +716,21 @@ ORDER BY ...;
 
 コーデックは後から `ALTER TABLE` で追加または変更することはできません。
 
-#### 量子化方式 {#quantized-codecs-methods}
+#### 量子化メソッド {#quantized-codecs-methods}
 
-各量子化方式には、サイズと精度の間で異なるトレードオフがあります。`dimensions` 引数はベクトル長です。
+各量子化メソッドには、サイズと精度の間で異なるトレードオフがあります。
+`dimensions` 引数はベクトル長です。
 
 * `Quantized('rabitq', dimensions)` — 各座標に 1 ビットの符号ビットと、バイアスのないコサイン補正係数 (`dimensions/8 + 4` バイト) を持ちます。小さく、`popcount` での計算負荷が低い、強力なデフォルトです。推定できるのはコサイン距離のみです。`L2Distance` については後述を参照してください。
-* `Quantized('turboquant', dimensions)` — 各座標に 2 ビット (1 ビットの MSE コードと 1 ビットの残差コード) を使い、より高忠実度な候補を実現します (`dimensions/4 + 4` バイト) 。推定できるのはコサイン距離のみです。`L2Distance` については後述を参照してください。
+* `Quantized('turboquant', dimensions)` — 各座標に 2 ビットを使います。ランダムに回転させた各座標の 2 ビットの Lloyd-Max コードに加え、バイアスのないコサイン補正係数を持ちます (`dimensions/4 + 4` バイト) 。サイズは `rabitq` の 2 倍ですが、再現率はより高くなります。推定できるのはコサイン距離のみです。`L2Distance` については後述を参照してください。
 * `Quantized('int8', dimensions)` — 各座標に 1 つの `Int8` コードとベクトルノルムを持ちます (`dimensions + 4` バイト) 。サイズは最大ですが、最も忠実なフラットコードです。`L2Distance` と `cosineDistance` に対応します。
 * `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka: 先頭の `leading_dimensions` 個の座標だけを、`Int8` (ベクトルごとの scale 付き) または `BFloat16` として保持します。Matryoshka Representation Learning で学習した埋め込み向けの非常に小さなコードです。`L2Distance` と `cosineDistance` に対応します。
 * `Quantized('product', dimensions, nbits, m)` — Product Quantization: パーツごとのコードブックを k-means で学習し、各ベクトルを `nbits` ビットの `m` 個のコードに変換します (そのため `dimensions` は `m` の倍数である必要があります) 。最もコンパクトな選択肢で、1 バイトあたりの再現率も最も高い一方、insert 時に学習ステップが必要です。`L2Distance` と `cosineDistance` に対応します。
 
 `rabitq` と `turboquant` では、`dimensions` は 8 の倍数である必要があります。
 
-`Array(Int8)` および `Array(UInt8)` カラムでは、`int8` 方式と、フォーマット `int8` を指定した `prefix` 方式はサポートされていません。これらのコードは元のベクトルより小さくならないためです。
-`UInt8` の埋め込みは、通常、符号付きの値を 128 だけシフトしたものです。`rabitq` と `turboquant` 方式は原点の周囲に分布するベクトルを前提としているため、`Array(UInt8)` カラムでは、エンコード前に保存済みベクトルと参照ベクトルの各要素から 128 を減算します。
+`Array(Int8)` および `Array(UInt8)` カラムでは、`int8` メソッドと、フォーマット `int8` を指定した `prefix` メソッドはサポートされていません。これらのコードは元のベクトルより小さくならないためです。
+`UInt8` の埋め込みは、通常、符号付きの値を 128 だけシフトしたものです。`rabitq` と `turboquant` メソッドは原点の周囲に分布するベクトルを前提としているため、`Array(UInt8)` カラムでは、エンコード前に保存済みベクトルと参照ベクトルの各要素から 128 を減算します。
 そのため、候補リストはシフト後のベクトルのコサイン距離で順位付けされますが、最終結果は元のベクトルに対する厳密な `cosineDistance` で再スコアリングされます。
 
 #### コーデック の使用 {#quantized-codecs-searching}
