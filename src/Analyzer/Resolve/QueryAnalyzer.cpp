@@ -5545,7 +5545,21 @@ void QueryAnalyzer::resolveFirstArgumentOfTableFunctionWrapper(FunctionNode & wr
     const auto argument_node_type = argument->getNodeType();
     const bool is_subquery = argument_node_type == QueryTreeNodeType::QUERY || argument_node_type == QueryTreeNodeType::UNION;
 
-    resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/, is_subquery /*allow_table_expression*/);
+    /// The argument is resolved as a separate expression, so the diagnostics of the analyzer print it (e.g. the scope
+    /// of an unknown identifier) without the enclosing wrapper, and the masking of secret arguments of the table function
+    /// does not apply to them. The argument may contain secrets (e.g. the request body of `url`), so hide the message,
+    /// keeping the error code.
+    try
+    {
+        resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/, is_subquery /*allow_table_expression*/);
+    }
+    catch (const Exception & e)
+    {
+        throw Exception(e.code(),
+            "Cannot analyze the first argument of `{}` in table function {}. The error message is hidden, because the argument "
+            "may contain secrets. Run the expression separately to see the error",
+            wrapper_function.getFunctionName(), table_function_name);
+    }
 
     if (is_subquery)
     {
