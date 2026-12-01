@@ -809,6 +809,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "How to reduce memory usage of INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)",
+      "description": "Why INSERT INTO ... SELECT can fail with MEMORY_LIMIT_EXCEEDED, and how max_insert_threads, max_threads and min_insert_block_size_rows trade memory for speed and number of parts.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "How to restore a replica after storage failure",
       "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replicas is lost/corrupted.",
@@ -826,6 +838,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "How to troubleshoot failed asynchronous inserts",
+      "description": "Use system.asynchronous_insert_log to find asynchronous inserts that failed to parse or to flush, read the exception, and see which other inserts of the batch were lost.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -876,6 +900,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "How to work around \"CREATE AS SELECT is not supported with Replicated databases\"",
+      "description": "CREATE TABLE ... AS SELECT with a replicated table engine is rejected in a Replicated database. Create the table with EMPTY AS SELECT and fill it with INSERT ... SELECT instead.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400 \"HTTP request URI invalid or too long\": why the query is not in system.query_log and how to fix it",
+      "description": "The HTTP interface rejects a request whose URL exceeds http_max_uri_size (1 MiB) before a query exists, so system.query_log has no record of it. Move large values from the URL to the request body.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1018,6 +1065,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "ON CLUSTER queries fail after replacing a failed replica",
+      "description": "After a replica is lost and replaced, ON CLUSTER queries time out or fail on the new host. Update the cluster definition, recreate the tables on the new host and drop the lost replica.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1061,6 +1120,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "Resolving \"Cannot parse escape sequence: missing second part of surrogate pair\" when inserting JSON",
+      "description": "Why a JSON insert fails with CANNOT_PARSE_ESCAPE_SEQUENCE (code 25) on an unpaired surrogate or a broken unicode escape, and how to skip such rows or store them as is.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Resolving SSL certificate verify error in ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1092,6 +1163,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "Resolving UNKNOWN_DATABASE or UNKNOWN_TABLE errors in subqueries and joins with remote and remoteSecure",
+      "description": "A subquery or JOIN in a query that reads from remote or remoteSecure runs on the remote server, where your local table does not exist. GLOBAL IN and GLOBAL JOIN send the local data along.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSON schema",
       "description": "Choose the right schema approach for JSON data in ClickHouse — typed columns, hybrid, native JSON, or String storage",
@@ -1100,6 +1182,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "S3Queue fails with \"There is no Zookeeper configuration in server config\" on a single-node server",
+      "description": "An S3Queue table needs ClickHouse Keeper even on a single self-managed server. Resolve the NO_ELEMENTS_IN_CONFIG error by enabling the embedded ClickHouse Keeper in clickhouse-server.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1182,6 +1276,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "Troubleshooting high memory usage: growing working set or allocator fragmentation?",
+      "description": "How to tell from jemalloc.allocated, jemalloc.active and jemalloc.resident whether high memory usage is live data or allocator fragmentation, and what a purge can return.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1359,6 +1465,54 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "Why does a long-running INSERT ... SELECT over HTTP time out without a response?",
+      "description": "A long INSERT ... SELECT over the HTTP interface sends nothing until it finishes, so clients and load balancers drop the idle connection. Run it in the background or send progress headers.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "Why does a small INSERT into a table with many columns use so much memory?",
+      "description": "An INSERT that writes Wide parts reserves about 2 MiB of write buffers per column stream of every open part, whatever the number of rows. How to find such inserts and reduce the memory.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "Why does my query return zero rows without an error when max_execution_time is set?",
+      "description": "A query stopped by max_execution_time with timeout_overflow_mode = break ends without an error and can return an empty result. How to confirm it in system.query_log and fix it.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "Why is a system log table such as system.s3queue_log missing after I enabled it?",
+      "description": "System log tables such as system.s3queue_log are created by the first flush, not at server startup. Create them with SYSTEM FLUSH LOGS or with prepare_system_log_tables_on_startup.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
