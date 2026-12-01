@@ -595,6 +595,9 @@ public:
 
     bool supportsFinal() const override;
 
+    bool supportsParallelInsert() const override { return true; }
+    bool isInsertOrderSensitive() const override;
+
     bool supportsSubcolumns() const override { return true; }
 
     bool hasBucketedMapSerialization() const override;
