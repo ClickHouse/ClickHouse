@@ -8,7 +8,8 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
-#include <unordered_set>
+#include <fstream>
+#include <string>
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -17,6 +18,13 @@ namespace
 {
 
 using GuardPage = CoroutineStack::GuardPage;
+
+/// The allocators of sanitizers keep the freed blocks in a quarantine and map every large block separately.
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || defined(THREAD_SANITIZER)
+constexpr bool sanitizer_allocator = true;
+#else
+constexpr bool sanitizer_allocator = false;
+#endif
 
 /// The kernel reads the byte on behalf of the process, so for a guard page
 /// it is the error EFAULT of a system call instead of a fatal signal.
@@ -118,10 +126,30 @@ void checkLayout(GuardPage guard_page)
     stack.deallocate(context);
 }
 
+/// Whether the page is in a mapping (it may be not resident).
+bool isMapped(const char * address)
+{
+    unsigned char residency = 0;
+    return 0 == ::mincore(const_cast<char *>(address), getPageSize(), &residency) || errno != ENOMEM;
+}
+
+size_t countMappings()
+{
+    std::ifstream maps("/proc/self/maps");
+    size_t count = 0;
+    std::string line;
+    while (std::getline(maps, line))
+        ++count;
+    return count;
+}
+
 /// The guard page is removed when the stack is freed, so that the next owner of the memory can use all of it.
 void checkRemoval(GuardPage guard_page)
 {
-    const size_t page_size = getPageSize();
+    /// The check looks at the memory after it is freed, which the sanitizers do not allow.
+    if (sanitizer_allocator)
+        GTEST_SKIP() << "Not for the allocators of sanitizers";
+
     static constexpr size_t num_stacks = 64;
 
     CoroutineStack stack(CoroutineStack::default_stack_size, guard_page);
@@ -129,36 +157,27 @@ void checkRemoval(GuardPage guard_page)
     for (size_t i = 0; i < num_stacks; ++i)
         contexts.push_back(stack.allocate());
 
-    const size_t size = contexts.front().size;
-    std::unordered_set<const void *> freed;
+    std::vector<const char *> freed;
     for (auto & context : contexts)
     {
-        freed.insert(static_cast<const char *>(context.sp) - context.size);
+        freed.push_back(static_cast<const char *>(context.sp) - context.size);
         stack.deallocate(context);
     }
 
-    /// Only a block that the allocator gives again can tell if its guard page was removed.
-    size_t reused = 0;
-    std::vector<void *> blocks;
-    for (size_t i = 0; i < num_stacks; ++i)
+    /// An allocator that keeps the freed block mapped also keeps a guard page that was left in it.
+    /// An allocator that unmaps the block (and maybe maps another one at the same address) tells nothing.
+    size_t still_mapped = 0;
+    for (const char * allocation : freed)
     {
-        void * block = ::aligned_alloc(page_size, size);
-        ASSERT_NE(block, nullptr);
-        blocks.push_back(block);
+        if (!isMapped(allocation))
+            continue;
 
-        if (freed.contains(block))
-        {
-            ++reused;
-            EXPECT_TRUE(isAccessible(static_cast<const char *>(block)));
-        }
+        ++still_mapped;
+        EXPECT_TRUE(isAccessible(allocation));
     }
 
-    for (void * block : blocks)
-        ::free(block);
-
-    /// For example, the allocators of sanitizers keep the freed blocks in a quarantine.
-    if (reused == 0)
-        GTEST_SKIP() << "The allocator did not reuse the freed stacks";
+    if (still_mapped == 0)
+        GTEST_SKIP() << "The allocator does not keep the freed stacks mapped";
 }
 
 }
@@ -199,6 +218,40 @@ TEST(CoroutineStack, AdditionalGuardPageIsRemoved)
 TEST(CoroutineStack, LowestGuardPageIsRemoved)
 {
     checkRemoval(GuardPage::Lowest);
+}
+
+/// The reason to have the guard page in release builds only with `MADV_GUARD_INSTALL`:
+/// a guard page installed with `mprotect` adds two mappings for every live stack.
+TEST(CoroutineStack, LightweightGuardPageDoesNotSplitMapping)
+{
+    if (!memoryGuardIsLightweight())
+        GTEST_SKIP() << "The kernel does not have MADV_GUARD_INSTALL";
+
+    /// The comparison below needs an allocator that gives the freed blocks again.
+    if (sanitizer_allocator)
+        GTEST_SKIP() << "Not for the allocators of sanitizers";
+
+    static constexpr size_t num_stacks = 64;
+
+    auto mappings_with_live_stacks = [&](GuardPage guard_page)
+    {
+        CoroutineStack stack(CoroutineStack::default_stack_size, guard_page);
+        std::vector<boost::context::stack_context> contexts;
+        for (size_t i = 0; i < num_stacks; ++i)
+            contexts.push_back(stack.allocate());
+
+        const size_t mappings = countMappings();
+
+        for (auto & context : contexts)
+            stack.deallocate(context);
+        return mappings;
+    };
+
+    /// The first round also lets the allocator map the memory that the second round uses again.
+    const size_t without_guard_page = mappings_with_live_stacks(GuardPage::None);
+    const size_t with_guard_page = mappings_with_live_stacks(GuardPage::Lowest);
+
+    EXPECT_LT(with_guard_page, without_guard_page + num_stacks);
 }
 
 /// A stack of a few pages does not give a page away, so the guard page is added to it.
