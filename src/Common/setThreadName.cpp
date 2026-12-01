@@ -193,40 +193,48 @@ void setThreadName(ThreadName name)
     setThreadNameImpl(name, std::string(thread_name_view));
 }
 
-/// The OS-level name; nullopt where it cannot be read.
-static std::optional<std::string> getThreadComm()
+#if defined(OS_DARWIN)
+constexpr size_t THREAD_COMM_SIZE = MAXTHREADNAMESIZE;
+#else
+constexpr size_t THREAD_COMM_SIZE = THREAD_NAME_SIZE;
+#endif
+
+/// Reads the OS-level name; false where it cannot be read.
+/// Into a buffer of the caller: getThreadName is called while an allocation is sampled, so it must not allocate.
+static bool readThreadComm(char (&comm)[THREAD_COMM_SIZE])
 {
 #if defined(OS_DARWIN)
-    char comm[MAXTHREADNAMESIZE] = {};
-    if (pthread_getname_np(pthread_self(), comm, sizeof(comm)))
+    if (pthread_getname_np(pthread_self(), comm, THREAD_COMM_SIZE))
         throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_getname_np()");
-    return comm;
+    return true;
 #elif defined(OS_SUNOS)
     // Skip os-level thread name lookup on illumos, since we skip thread renames in setThreadName.
-    return std::nullopt;
+    return false;
 #elif defined(OS_WASM)
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
-    return std::nullopt;
+    return false;
 #elif defined(OS_FREEBSD)
 // TODO: make test. freebsd will have this function soon https://freshbsd.org/commit/freebsd/r337983
 //    if (pthread_get_name_np(pthread_self(), comm, THREAD_NAME_SIZE))
 //        throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_get_name_np()");
-    return std::nullopt;
+    return false;
 #else
-    char comm[THREAD_NAME_SIZE] = {};
     if (0 != prctl(PR_GET_NAME, comm, 0, 0, 0))
     {
         if (errno != ENOSYS && errno != EPERM)    /// It's ok if the syscall is unsupported or not allowed in some environments.
             throw DB::ErrnoException(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with prctl(PR_GET_NAME)");
-        return std::nullopt;
+        return false;
     }
-    return comm;
+    return true;
 #endif
 }
 
 std::optional<ThreadNamePair> saveThreadName()
 {
-    ThreadNamePair snapshot{.comm = getThreadComm(), .cached = thread_name};
+    ThreadNamePair snapshot{.comm = std::nullopt, .cached = thread_name};
+    char comm[THREAD_COMM_SIZE] = {};
+    if (readThreadComm(comm))
+        snapshot.comm = comm;
     if (!snapshot.comm && snapshot.cached == ThreadName::UNKNOWN)
         return std::nullopt;
     return snapshot;
@@ -251,8 +259,9 @@ ThreadName getThreadName()
     if (thread_name != ThreadName::UNKNOWN)
         return thread_name;
 
-    if (auto comm = getThreadComm())
-        return parseThreadName(*comm);
+    char comm[THREAD_COMM_SIZE] = {};
+    if (readThreadComm(comm))
+        return parseThreadName(std::string_view{comm});
     return ThreadName::UNKNOWN;
 }
 
