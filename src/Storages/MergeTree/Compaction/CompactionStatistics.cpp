@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/TypeTree.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
@@ -2087,6 +2088,15 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 }
             }
             range.min = std::min(range.min, column_block_size);
+            /// A `Quantized` column applies its column-level block size only to its vector stream: its array
+            /// offsets and quantized-code streams keep the table-level size (see `use_column_block_sizes` in
+            /// MergeTreeDataPartWriterWide::addStreams), so such a column writes streams of both sizes.
+            const auto * custom_serialization = column.type->getCustomSerialization();
+            if (custom_serialization && typeid(*custom_serialization) == typeid(SerializationQuantizedVector))
+            {
+                range.min = std::min(range.min, table_max_compress_block_size);
+                range.max = std::max(range.max, table_max_compress_block_size);
+            }
             /// The writer rounds the size of a stream up to one value of its type (see
             /// largestFixedSizeSubstreamValue), after clamping it. Only the largest size follows the rounding:
             /// the other streams of the column keep the configured one.
@@ -2590,22 +2600,43 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     {
         return eager_stream_buffers(compress_block_size) + marks_eager_buffers(/*adaptive_stream=*/ false);
     };
-    /// The data chain of an adaptive stream starts at adaptive_write_buffer_initial_size rounded up to one value
-    /// of the stream's type (see largestFixedSizeSubstreamValue). The adaptive sizes are not per-writer, so
-    /// take the largest value any writer of this merge can meet: the output columns and the columns of every
-    /// projection. It differs from the setting only for a table with a value wider than the initial size.
-    const UInt64 adaptive_data_initial_size = [&]
-    {
-        UInt64 result = settings[MergeTreeSetting::adaptive_write_buffer_initial_size];
-        for (const auto & column : output_columns)
-            result = std::max(result, largestFixedSizeSubstreamValue(*column.type));
-        for (const auto & projection : metadata_snapshot->getProjections())
-            for (const auto & column : projection.metadata->getColumns().getAllPhysical())
-                result = std::max(result, largestFixedSizeSubstreamValue(*column.type));
-        return result;
-    }();
+    /// The data chain of an adaptive stream starts at adaptive_write_buffer_initial_size, rounded up to one value
+    /// of the stream's type (see largestFixedSizeSubstreamValue). The rounding is per substream: only a stream
+    /// whose values are wider than the initial size starts larger, the other streams of the writer keep the
+    /// configured size. So the eager price of an adaptive stream is the configured size, and every writer adds
+    /// the excess of its own wide-valued streams (adaptive_wide_value_surcharge). Taking one size for all the
+    /// streams - the largest value of any column or projection of the table - would charge a wide value of
+    /// one column (or of a projection this merge does not even write) to every adaptive stream of the merge.
+    const UInt64 adaptive_initial_buffer_setting = settings[MergeTreeSetting::adaptive_write_buffer_initial_size];
     const UInt64 adaptive_eager_buffers_per_stream
-        = eager_stream_buffers(adaptive_data_initial_size) + marks_eager_buffers(/*adaptive_stream=*/ true);
+        = eager_stream_buffers(adaptive_initial_buffer_setting) + marks_eager_buffers(/*adaptive_stream=*/ true);
+    /// The extra eager buffers of the adaptive streams of a writer that writes `written_columns` whose values
+    /// are wider than the adaptive initial size, on top of adaptive_eager_buffers_per_stream. A stream is charged
+    /// here whether it ends up adaptive or not: a non-adaptive one is priced at the writer's largest block size,
+    /// which already includes the rounding (see resolve_compress_block_size_range), so this can only over-price
+    /// it, and only for a column with values wider than the initial size.
+    const auto adaptive_wide_value_surcharge = [&](const NamesAndTypesList & written_columns) -> UInt64
+    {
+        const UInt64 configured_stream_buffers = eager_stream_buffers(adaptive_initial_buffer_setting);
+        UInt64 result = 0;
+        for (const auto & column : written_columns)
+        {
+            column.type->getDefaultSerialization()->enumerateStreams(
+                [&](const ISerialization::SubstreamPath & substream_path)
+                {
+                    if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
+                        return;
+                    const auto & substream_type = substream_path.back().data.type;
+                    if (!substream_type || !substream_type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+                        return;
+                    const UInt64 value_size = substream_type->getSizeOfValueInMemory();
+                    if (value_size > adaptive_initial_buffer_setting)
+                        result = saturatingAdd(result, eager_stream_buffers(value_size) - configured_stream_buffers);
+                },
+                column.type);
+        }
+        return result;
+    };
     /// The count-based rule of MergeTreeDataPartWriterWide::addStreams compares the number of DISTINCT
     /// streams the writer opens in the part (streams_to_open_in_part) with
     /// min_columns_to_activate_adaptive_write_buffer - not the number of columns in its list: a single wide
@@ -2651,12 +2682,18 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// adaptive sizes are not per-writer - none of the settings behind them is allowed in a projection's
     /// WITH SETTINGS (see ALLOWED_PROJECTION_SETTINGS), so every writer resolves them from the table
     /// settings.
-    const auto eager_write_buffers
-        = [&](const WriterStreamCounts & counts, UInt64 non_adaptive_compress_block_size, UInt64 min_compress_block_size) -> UInt64
+    const auto eager_write_buffers = [&](const WriterStreamCounts & counts,
+                                         const NamesAndTypesList & written_columns,
+                                         UInt64 non_adaptive_compress_block_size,
+                                         UInt64 min_compress_block_size) -> UInt64
     {
         const size_t non_adaptive = non_adaptive_stream_count(counts, min_compress_block_size);
-        return non_adaptive * eager_stream_buffers_with_marks(non_adaptive_compress_block_size)
-            + (counts.total - non_adaptive) * adaptive_eager_buffers_per_stream;
+        if (counts.total == non_adaptive)
+            return non_adaptive * eager_stream_buffers_with_marks(non_adaptive_compress_block_size);
+        return saturatingAdd(
+            non_adaptive * eager_stream_buffers_with_marks(non_adaptive_compress_block_size)
+                + (counts.total - non_adaptive) * adaptive_eager_buffers_per_stream,
+            adaptive_wide_value_surcharge(written_columns));
     };
 
     /// The multipart ceiling alone is not a per-stream upper bound: the compressor block lives in
@@ -2681,7 +2718,18 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// compressor block size (the buf_size MergeTreeWriterStream opens it with) and its marks file from
     /// MARKS_FILE_BUFFER_SIZE. Replay each stream from its real start when the destination disk is known;
     /// the pre-disk-selection guess keeps its worst case (`guessed_size`).
-    const UInt64 adaptive_initial_size = adaptive_data_initial_size;
+    /// The worst-case replay below is an upper bound that the data-volume bounds cap (see output_memory), so it
+    /// takes one adaptive initial size for every stream: the largest value any writer of this merge can meet.
+    const UInt64 adaptive_initial_size = [&]
+    {
+        UInt64 result = adaptive_initial_buffer_setting;
+        for (const auto & column : output_columns)
+            result = std::max(result, largestFixedSizeSubstreamValue(*column.type));
+        for (const auto & projection : metadata_snapshot->getProjections())
+            for (const auto & column : projection.metadata->getColumns().getAllPhysical())
+                result = std::max(result, largestFixedSizeSubstreamValue(*column.type));
+        return result;
+    }();
     const auto stream_remote_write_buffer_size = [&](UInt64 buf_size, bool adaptive_stream, UInt64 written_bytes, UInt64 guessed_size) -> UInt64
     {
         if (remote_write_buffer_memories.empty())
@@ -2843,7 +2891,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
 
     const UInt64 output_eager_write_buffers = output_is_compact
         ? compact_eager_buffers(output_compact_block_size, output_compact_compressors)
-        : eager_write_buffers(output_stream_counts, base_max_compress_block_size, base_min_compress_block_size);
+        : eager_write_buffers(output_stream_counts, part_view_output_columns, base_max_compress_block_size, base_min_compress_block_size);
     /// The data every stream writes is bounded by what the merge reads plus the synthesized fixed-size
     /// defaults; the marks are written by every stream's marks compressor (a single one for a compact part).
     const UInt64 output_written_bytes = saturatingAdd(sum_input_bytes_uncompressed, default_filled_value_bytes);
@@ -3043,7 +3091,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                     max_gathering_column_eager_buffers
                         = std::max(
                             max_gathering_column_eager_buffers,
-                            eager_write_buffers(column_stream_counts, base_max_compress_block_size, base_min_compress_block_size));
+                            eager_write_buffers(column_stream_counts, single_column, base_max_compress_block_size, base_min_compress_block_size));
 
                     UInt64 column_uncompressed = 0;
                     for (const auto & part : source_and_patch_parts)
@@ -3087,7 +3135,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 /// size - the direction that can only over-price, and bounded by the streams of
                 /// max_merge_delayed_streams_for_parallel_write column writers.
                 const UInt64 vertical_data_bound = saturatingAdd(
-                    eager_write_buffers(merging_stream_counts, base_max_compress_block_size, base_min_compress_block_size)
+                    eager_write_buffers(merging_stream_counts, part_view_merging_columns, base_max_compress_block_size, base_min_compress_block_size)
                         + max_gathering_column_eager_buffers
                         + saturatingStreamsTimesBuffer(delayed_streams, eager_stream_buffers_with_marks(base_max_compress_block_size))
                         + 3 * (merging_uncompressed + max_gathering_column_uncompressed)
@@ -3653,7 +3701,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 {
                     return is_compact
                         ? compact_eager_buffers(projection_compact_block_size, projection_compact_compressors)
-                        : eager_write_buffers(projection_wide_stream_counts, projection_max_compress_block_size, projection_min_compress_block_size);
+                        : eager_write_buffers(projection_wide_stream_counts, projection_column_list, projection_max_compress_block_size, projection_min_compress_block_size);
                 };
                 const UInt64 projection_eager_write_buffers = std::max(
                     projection_format_eager_buffers(temp_projection_is_compact),
