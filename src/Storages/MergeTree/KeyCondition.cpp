@@ -2801,8 +2801,7 @@ static bool tupleElementNamesDiffer(const DataTypePtr & left, const DataTypePtr 
 }
 
 /// Converts text compared with an operand holding a `DateTime` or `DateTime64` into the operand's type as the
-/// comparison does (its format settings; a `Tuple` element-wise by position). `column` holds the single row.
-/// False means no atom: the text does not convert, or a cast of named tuples would reorder the elements.
+/// comparison does, a `Tuple` element-wise by position. Returns false when no atom should be built.
 static bool tryConvertDateTimeTextLikeComparison(
     const DataTypePtr & operand_type, ColumnPtr & column, DataTypePtr & type, const FormatSettings & format_settings)
 {
