@@ -45,7 +45,7 @@ measure()
     query --query 'SYSTEM FLUSH LOGS query_log'
     query --param_id="$id" --query "
         SELECT memory_usage, ProfileEvents['HashJoinFingerprintBytes']
-        FROM system.query_log WHERE query_id = {id:String} AND type = 'QueryFinish'"
+        FROM system.query_log WHERE current_database = currentDatabase() AND query_id = {id:String} AND type = 'QueryFinish'"
 }
 
 # Measure the ordinary peak on this server. Leave room for half the tag bytes, so the join
