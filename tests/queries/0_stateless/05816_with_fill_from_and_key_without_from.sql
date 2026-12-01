@@ -92,7 +92,7 @@ SETTINGS use_with_fill_by_sorting_prefix = 1;
 SELECT * FROM values('a Float64, b Int64, c Float64, d Float64', (0, 0, 0, 0), (nan, 0, 0, 0), (nan, 0, 0, 0), (nan, 2, 0, 0))
 ORDER BY a WITH FILL FROM 4, b WITH FILL, c WITH FILL FROM 2 TO 2, d WITH FILL STALENESS 2;
 
--- With a Nullable key, a TO without FROM, or FROM = TO, a later key without FROM is filled as without this rule.
+-- With a Nullable or floating-point key, a TO without FROM, or FROM = TO, a later key without FROM is filled as without this rule.
 SELECT * FROM values('a Int64, b Int64', (0, 0), (1, 0), (2, 0), (2, 2))
 ORDER BY a WITH FILL FROM 1 TO 1, b WITH FILL;
 
@@ -107,3 +107,9 @@ ORDER BY a WITH FILL TO 1, b WITH FILL FROM 5, c WITH FILL;
 
 SELECT * FROM values('a Int64, b Int64, c Int64', (0, 0, 0), (1, 0, 1), (1, 2, 2), (1, 2, 5))
 ORDER BY a WITH FILL FROM 1, b WITH FILL TO 0, c WITH FILL;
+
+SELECT * FROM values('a Int64, b Float64', (0, 0), (1, 3), (1, nan), (2, 0))
+ORDER BY a WITH FILL FROM 1, b DESC NULLS LAST WITH FILL;
+
+SELECT * FROM values('a Int64, b Int64, c Float64', (0, 0, 0), (1, 1, 0), (1, 0, nan))
+ORDER BY a WITH FILL FROM 1, b DESC WITH FILL, c ASC NULLS FIRST WITH FILL FROM 0;

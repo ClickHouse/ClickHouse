@@ -492,7 +492,6 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
             row[pos] = next_original_row[pos];
             for (size_t i = pos + 1; i < size(); ++i)
                 row[i] = Field{};
-            from_key.reset();
             value_changed = false;
             return false;
         }
