@@ -54,10 +54,13 @@ RUN arch=${TARGETARCH:-amd64} \
     && rm /tmp/seaweedfs.tar.gz \
     && chmod +x /weed \
     && for attempt in 1 2 3 4 5; do \
-        curl -fsSL --connect-timeout 60 --max-time 600 "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" | tar -xz -C /usr/local/bin/ && break; \
+        curl -fsSL --connect-timeout 60 --max-time 600 \
+            "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" -o /tmp/azurite-rs.tar.gz \
+        && tar -xzf /tmp/azurite-rs.tar.gz -C /usr/local/bin/ && break; \
         [ "$attempt" -lt 5 ] || exit 1; \
         sleep 15; \
     done \
+    && rm /tmp/azurite-rs.tar.gz \
     && mv /usr/local/bin/azurite-rs-linux-${arch} /usr/local/bin/azurite-rs \
     && chmod +x /usr/local/bin/azurite-rs
 
