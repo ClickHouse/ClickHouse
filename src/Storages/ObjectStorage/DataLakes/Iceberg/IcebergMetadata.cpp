@@ -2272,7 +2272,9 @@ void IcebergMetadata::drop(
                     throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure during Iceberg drop {} deletion", kind);
                 });
             LOG_DEBUG(log, "Deleting Iceberg {} file on drop: {}", kind, file);
-            object_storage->removeObjectIfExists(StoredObject(file));
+            /// A decorator such as `CachedObjectStorage` removes only its own state, so remove through every layer.
+            for (ObjectStoragePtr storage = object_storage; storage; storage = storage->getUnderlying())
+                storage->removeObjectIfExists(StoredObject(file));
             any_object_deleted = true;
         }
         catch (...)
