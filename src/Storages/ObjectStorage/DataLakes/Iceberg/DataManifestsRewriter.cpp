@@ -268,16 +268,8 @@ void DataManifestsRewriter::collect(
         }
 
         auto manifest_file = fetch->get();
-
-        /// A rewrite cannot round-trip per-file `key_metadata` (data-file encryption keys).
-        if (!has_encrypted_data_files)
-        {
-            auto deserializer = manifest_file.getDeserializer();
-            if (deserializer->hasPath(c_data_file_key_metadata))
-                for (size_t row = 0; row < deserializer->rows(); ++row)
-                    if (!deserializer->getValueFromRowByName(row, c_data_file_key_metadata).isNull())
-                        has_encrypted_data_files = true;
-        }
+        auto deserializer = manifest_file.getDeserializer();
+        const bool manifest_has_key_metadata = deserializer->hasPath(c_data_file_key_metadata);
 
         auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, current_schema_id);
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
@@ -299,6 +291,12 @@ void DataManifestsRewriter::collect(
             const auto & entry = *data_file->parsed_entry;
             if (skip_file && skip_file(entry.file_path_key))
                 continue;
+
+            /// A rewrite cannot round-trip per-file `key_metadata` (data-file encryption keys). Only the files the
+            /// rewrite keeps matter: a `DELETED` entry, a skipped file and a manifest kept as it is are not rewritten.
+            if (manifest_has_key_metadata
+                && !deserializer->getValueFromRowByName(static_cast<size_t>(entry.row_number), c_data_file_key_metadata).isNull())
+                has_encrypted_data_files = true;
 
             /// Files of different specs or schemas are never merged into one manifest: a manifest carries a single spec
             /// and one `schema` header. `FieldVisitorDump`'s type tag prevents UInt64/Int64 collisions.
