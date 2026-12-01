@@ -171,6 +171,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// - What does not need it: a change to the bytes a step writes in `IQueryPlanStep::serialize`. The step
 ///   bumps its own serialization version instead, with the value of the current release as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
+/// - TODO: a change of the hashing that the tasks of a distributed plan must agree on (shuffle keys, Bloom filters, file
+///   bucketing) needs it too.
 ///
 /// Last bumped for release 26.12.
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
@@ -430,4 +432,9 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
 static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54498;
+
+/// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
+/// `DBMS_TCP_PROTOCOL_VERSION` does not change them; raise it on purpose, at most once per release.
+static constexpr auto DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION = 54498;
+static_assert(DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION <= DBMS_TCP_PROTOCOL_VERSION);
 }
