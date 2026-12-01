@@ -74,7 +74,8 @@ enum class CompressionMethodByte : uint8_t
     ZXC             = 0x9f,
     PCO             = 0xa0,
     GDeflate        = 0xa1,
-    FSST            = 0xa2,
+    Wallaby         = 0xa2,
+    FSST            = 0xa3,
 };
 
 }
