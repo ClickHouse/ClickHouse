@@ -523,13 +523,14 @@ void Transport::waitForData()
             continue;
         }
 
+        /// The deadline is checked first: if both have passed, it tells what the server did not complete.
         Int64 remaining_ms = timeout.totalMilliseconds() - static_cast<Int64>(watch.elapsedMilliseconds());
+        if (deadline)
+            remaining_ms = std::min(remaining_ms, static_cast<Int64>(getMillisecondsUntilDeadline()));
         if (remaining_ms <= 0)
             throw Exception(ErrorCodes::SOCKET_TIMEOUT,
                 "Timeout exceeded while waiting for a response of the Oracle server {} ({} seconds)",
                 peer_description, timeout.totalSeconds());
-        if (deadline)
-            remaining_ms = std::min(remaining_ms, static_cast<Int64>(getMillisecondsUntilDeadline()));
 
 #if USE_SSL
         /// Decrypted data may wait inside the TLS layer, where `poll` does not see it.
