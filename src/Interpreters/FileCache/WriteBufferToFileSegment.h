@@ -4,6 +4,9 @@
 #include <Interpreters/FileCache/FileSegment.h>
 #include <IO/IReadableWriteBuffer.h>
 #include <Disks/IO/CachedOnDiskWriteBufferFromFile.h>
+#include <Common/LoggingFormatStringHelpers.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -38,6 +41,11 @@ public:
 
 protected:
     void finalizeImpl() override;
+
+    /// Writes the data of the buffer to the file segment. If the cache has no space for the data,
+    /// writes nothing and returns the reason: the file segment then keeps what was written to it
+    /// before and takes no more writes, and the data is still in the buffer.
+    std::optional<PreformattedMessage> tryWriteToFileSegment();
 
 private:
 

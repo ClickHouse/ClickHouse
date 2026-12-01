@@ -51,6 +51,8 @@ namespace ProfileEvents
     extern const Event ExternalProcessingFilesTotal;
     extern const Event ExternalProcessingCompressedBytesTotal;
     extern const Event ExternalProcessingUncompressedBytesTotal;
+    extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event ExternalProcessingCompressedBytesFallbackFromCache;
 
 #if ENABLE_DISTRIBUTED_CACHE
     extern const Event DistrCacheTemporaryFilesCreated;
@@ -63,6 +65,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_USE_DISTRIBUTED_CACHE;
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
@@ -113,7 +116,7 @@ size_t getTemporaryFileReserveSize(size_t data_size, size_t min_free_disk_space)
 }
 
 TemporaryFileHolder::TemporaryFileHolder(const TemporaryDataMetrics & metrics)
-    : metric_increment(metrics.current_metric)
+    : metric_increment(std::in_place, metrics.current_metric)
 {
     ProfileEvents::increment(ProfileEvents::ExternalProcessingFilesTotal);
     if (metrics.num_files)
@@ -162,7 +165,7 @@ public:
         return fmt::format("fscache://{}", segment_holder->front().getPath());
     }
 
-private:
+protected:
     FileSegmentsHolderPtr segment_holder;
     size_t buffer_size;
 };
@@ -292,19 +295,16 @@ public:
         , path_to_file("tmp" + toString(UUIDHelpers::generateV4()))
         , buffer_size(settings.buffer_size)
     {
-        LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Creating temporary file '{}'", path_to_file);
-        if (reserve_size > 0)
-        {
-            auto reservation = volume->reserve(reserve_size);
-            if (!reservation)
-                throwNotEnoughSpace(reserve_size, volume->getDisks());
-            disk = reservation->getDisk();
-        }
-        else
-        {
-            disk = volume->getDisk();
-        }
-        chassert(disk);
+        chooseDisk(volume, reserve_size);
+    }
+
+    /// The file with the tail of a temporary file that began in the cache: see `TemporaryFileInLocalCacheWithFallback`.
+    TemporaryFileOnLocalDisk(PartOfAnotherFile part, const VolumePtr & volume, size_t reserve_size, size_t buffer_size_)
+        : TemporaryFileHolder(part)
+        , path_to_file("tmp" + toString(UUIDHelpers::generateV4()))
+        , buffer_size(buffer_size_)
+    {
+        chooseDisk(volume, reserve_size);
     }
 
     std::unique_ptr<WriteBuffer> write() override
@@ -353,9 +353,251 @@ public:
     }
 
 private:
+    void chooseDisk(const VolumePtr & volume, size_t reserve_size)
+    {
+        LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Creating temporary file '{}'", path_to_file);
+        if (reserve_size > 0)
+        {
+            auto reservation = volume->reserve(reserve_size);
+            if (!reservation)
+                throwNotEnoughSpace(reserve_size, volume->getDisks());
+            disk = reservation->getDisk();
+        }
+        else
+        {
+            disk = volume->getDisk();
+        }
+        chassert(disk);
+    }
+
     DiskPtr disk;
     String path_to_file;
     size_t buffer_size;
+};
+
+/// The write buffer of `TemporaryFileInLocalCacheWithFallback`. Writes to the file segment while the
+/// cache has space for the data, and passes the rest of the data to the buffer of the fallback file.
+class WriteBufferToFileSegmentWithFallback final : public WriteBufferToFileSegment
+{
+public:
+    /// Creates the fallback file. Called once, with the reason, when the cache has no space for the data.
+    using FallbackCreator = std::function<std::unique_ptr<WriteBuffer>(const PreformattedMessage & reason)>;
+
+    WriteBufferToFileSegmentWithFallback(FileSegment * file_segment_, size_t buffer_size, FallbackCreator create_fallback_)
+        : WriteBufferToFileSegment(file_segment_, buffer_size)
+        , create_fallback(std::move(create_fallback_))
+    {
+    }
+
+    void nextImpl() override
+    {
+        if (!fallback_out)
+        {
+            auto no_space = tryWriteToFileSegment();
+            if (!no_space)
+                return;
+            fallback_out = create_fallback(*no_space);
+        }
+
+        fallback_out->write(working_buffer.begin(), offset());
+        ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesFallbackFromCache, offset());
+    }
+
+    void sync() override
+    {
+        WriteBufferToFileSegment::sync();
+        if (fallback_out)
+            fallback_out->sync();
+    }
+
+protected:
+    void finalizeImpl() override
+    {
+        WriteBufferToFileSegment::finalizeImpl();
+        if (fallback_out)
+            fallback_out->finalize();
+    }
+
+    void cancelImpl() noexcept override
+    {
+        WriteBufferToFileSegment::cancelImpl();
+        if (fallback_out)
+            fallback_out->cancel();
+    }
+
+private:
+    /// The buffer of the file segment reads only the file in the cache.
+    std::unique_ptr<ReadBuffer> getReadBufferImpl() override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A temporary file with a fallback from the cache is read through its holder");
+    }
+
+    FallbackCreator create_fallback;
+    std::unique_ptr<WriteBuffer> fallback_out;
+};
+
+/// Reads a file whose first `head_size` bytes are in one file and the rest in another.
+/// Unlike `ConcatReadBufferFromFile`, passes the bounds of the read to the tail, which can be a remote file.
+class ReadBufferFromHeadAndTail final : public SeekableReadBuffer
+{
+public:
+    ReadBufferFromHeadAndTail(std::unique_ptr<SeekableReadBuffer> head_, size_t head_size_, std::unique_ptr<SeekableReadBuffer> tail_)
+        : SeekableReadBuffer(nullptr, 0)
+        , head(std::move(head_))
+        , head_size(head_size_)
+        , tail(std::move(tail_))
+        , current(head.get())
+    {
+        chassert(head_size);
+        useBufferOfCurrent();
+    }
+
+    off_t getPosition() override
+    {
+        return currentStart() + current->getPosition() + (pos - current->position());
+    }
+
+    off_t seek(off_t off, int whence) override
+    {
+        const off_t current_position = getPosition();
+        off_t new_position = 0;
+        if (whence == SEEK_SET)
+            new_position = off;
+        else if (whence == SEEK_CUR)
+            new_position = current_position + off;
+        else
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek expects SEEK_SET or SEEK_CUR as whence");
+
+        if (new_position < 0)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek to a negative position {}", new_position);
+
+        /// The position stays in the data that is already in the buffer.
+        const off_t shift = new_position - current_position;
+        if (working_buffer.begin() - pos <= shift && shift <= working_buffer.end() - pos)
+        {
+            pos += shift;
+            return new_position;
+        }
+
+        current = static_cast<size_t>(new_position) < head_size ? head.get() : tail.get();
+        const off_t position_in_current = current->seek(new_position - currentStart(), SEEK_SET);
+        useBufferOfCurrent();
+        return currentStart() + position_in_current;
+    }
+
+    void setReadUntilPosition(size_t position) override
+    {
+        if (position <= head_size)
+            return;
+
+        /// The tail may drop its buffer, which this buffer uses.
+        current->position() = pos;
+        tail->setReadUntilPosition(position - head_size);
+        useBufferOfCurrent();
+    }
+
+    void setReadUntilEnd() override
+    {
+        current->position() = pos;
+        tail->setReadUntilEnd();
+        useBufferOfCurrent();
+    }
+
+private:
+    bool nextImpl() override
+    {
+        current->position() = pos;
+        bool has_data = !current->eof();
+        if (!has_data && current == head.get())
+        {
+            current = tail.get();
+            tail->seek(0, SEEK_SET);
+            has_data = !tail->eof();
+        }
+
+        useBufferOfCurrent();
+        return has_data;
+    }
+
+    /// The position in the whole file at which the current file begins.
+    [[nodiscard]] off_t currentStart() const { return current == head.get() ? 0 : static_cast<off_t>(head_size); }
+
+    /// Takes the data of the current file from its position on, so the position of this buffer is the one of the file.
+    void useBufferOfCurrent() { BufferBase::set(current->position(), current->available(), 0); }
+
+    std::unique_ptr<SeekableReadBuffer> head;
+    const size_t head_size;
+    std::unique_ptr<SeekableReadBuffer> tail;
+    SeekableReadBuffer * current;
+};
+
+/// A temporary file that is written to the cache while the cache has space for it. When the cache has
+/// no space for the next portion of data, that portion and all the data after it are written to a file
+/// on the fallback volume: the file then has its head in the cache and its tail on a disk of the volume.
+class TemporaryFileInLocalCacheWithFallback final : public TemporaryFileInLocalCache
+{
+public:
+    TemporaryFileInLocalCacheWithFallback(
+        FileCache & file_cache, VolumePtr fallback_volume_, size_t reserve_size_, const TemporaryDataOnDiskSettings & settings_)
+        : TemporaryFileInLocalCache(file_cache, reserve_size_, settings_)
+        , fallback_volume(std::move(fallback_volume_))
+        , reserve_size(reserve_size_)
+    {
+    }
+
+    std::unique_ptr<WriteBuffer> write() override
+    {
+        return std::make_unique<WriteBufferToFileSegmentWithFallback>(
+            &segment_holder->front(), buffer_size, [this](const PreformattedMessage & reason) { return startTail(reason); });
+    }
+
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
+    {
+        if (!tail)
+            return TemporaryFileInLocalCache::read(buffer_size_);
+
+        const size_t head_size = segment_holder->front().getDownloadedSize();
+        if (!head_size)
+            return tail->read(buffer_size_);
+
+        return std::make_unique<ReadBufferFromHeadAndTail>(
+            TemporaryFileInLocalCache::read(std::min(buffer_size_, head_size)), head_size, tail->read(buffer_size_));
+    }
+
+    [[nodiscard]] String describeFilePath() const override
+    {
+        if (!tail)
+            return TemporaryFileInLocalCache::describeFilePath();
+        return fmt::format("{} + {}", TemporaryFileInLocalCache::describeFilePath(), tail->describeFilePath());
+    }
+
+    /// The appends go to the disk of the tail once the file has it.
+    [[nodiscard]] const DiskPtr & getDisk() const override
+    {
+        if (!tail)
+            return TemporaryFileHolder::getDisk();
+        return tail->getDisk();
+    }
+
+private:
+    std::unique_ptr<WriteBuffer> startTail(const PreformattedMessage & reason)
+    {
+        LOG_DEBUG(getLogger("TemporaryFileInLocalCacheWithFallback"),
+            "The cache has no space for temporary file {}, writing the rest of it to volume '{}': {}",
+            TemporaryFileInLocalCache::describeFilePath(), fallback_volume->getName(), reason.text);
+
+        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, reserve_size, buffer_size);
+        auto out = file->write();
+
+        /// The file has its tail from now on.
+        tail = std::move(file);
+        ProfileEvents::increment(ProfileEvents::ExternalProcessingFilesFallbackFromCache);
+        return out;
+    }
+
+    const VolumePtr fallback_volume;
+    const size_t reserve_size;
+    std::unique_ptr<TemporaryFileOnLocalDisk> tail;
 };
 
 TemporaryFileProvider createTemporaryFileProvider(VolumePtr volume)
@@ -375,6 +617,18 @@ TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache)
     return [file_cache](const TemporaryDataOnDiskSettings & settings, size_t max_size) -> std::unique_ptr<TemporaryFileHolder>
     {
         return std::make_unique<TemporaryFileInLocalCache>(*file_cache, max_size, settings);
+    };
+}
+
+TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache, VolumePtr fallback_volume)
+{
+    if (!file_cache || !file_cache->isInitialized())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "File cache is not initialized");
+    if (!fallback_volume)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Volume is not initialized");
+    return [file_cache, fallback_volume](const TemporaryDataOnDiskSettings & settings, size_t max_size) -> std::unique_ptr<TemporaryFileHolder>
+    {
+        return std::make_unique<TemporaryFileInLocalCacheWithFallback>(*file_cache, fallback_volume, max_size, settings);
     };
 }
 

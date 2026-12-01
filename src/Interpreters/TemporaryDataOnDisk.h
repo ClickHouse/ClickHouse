@@ -68,6 +68,9 @@ struct TemporaryDataOnDiskSettings
 using TemporaryFileProvider = std::function<std::unique_ptr<TemporaryFileHolder>(const TemporaryDataOnDiskSettings &, size_t)>;
 TemporaryFileProvider createTemporaryFileProvider(VolumePtr volume);
 TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache);
+/// The files are written to the cache while it has space for them. When the cache has no space for the
+/// next portion of a file, that portion and the rest of the file are written to `fallback_volume`.
+TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache, VolumePtr fallback_volume);
 
 /// The size to reserve for a temporary file of `data_size` bytes that keeps `min_free_disk_space` bytes free.
 /// Throws `NOT_ENOUGH_SPACE` if the sum is not representable (`min_free_disk_space` comes from an unrestricted setting).
@@ -203,8 +206,13 @@ public:
 
     virtual ~TemporaryFileHolder() = default;
 
+protected:
+    /// For a file that holds a part of another temporary file: the metrics count that other file.
+    struct PartOfAnotherFile {};
+    explicit TemporaryFileHolder(PartOfAnotherFile) {}
+
 private:
-    CurrentMetrics::Increment metric_increment;
+    std::optional<CurrentMetrics::Increment> metric_increment;
 };
 
 /// Reads raw data from temporary file

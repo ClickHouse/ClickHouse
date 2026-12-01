@@ -60,6 +60,12 @@ WriteBufferToFileSegment::WriteBufferToFileSegment(FileSegmentsHolderPtr segment
 /// If it throws an exception, the file segment will be incomplete, so you should not use it in the future.
 void WriteBufferToFileSegment::nextImpl()
 {
+    if (auto no_space = tryWriteToFileSegment())
+        throw Exception(std::move(*no_space), ErrorCodes::NOT_ENOUGH_SPACE);
+}
+
+std::optional<PreformattedMessage> WriteBufferToFileSegment::tryWriteToFileSegment()
+{
     auto downloader [[maybe_unused]] = file_segment->getOrSetDownloader();
     if (downloader != FileSegment::getCallerId())
     {
@@ -96,7 +102,7 @@ void WriteBufferToFileSegment::nextImpl()
                 toString(kind), ReadableSize(stat.non_releasable_size), ReadableSize(stat.releasable_size));
         }
 
-        throw Exception(ErrorCodes::NOT_ENOUGH_SPACE, "Failed to reserve {} bytes for {}: reason {}, {}(segment info: {})",
+        return PreformattedMessage::create("Failed to reserve {} bytes for {}: reason {}, {}(segment info: {})",
             bytes_to_write,
             file_segment->getKind() == FileSegmentKind::Ephemeral ? "temporary file" : "the file in cache",
             failure_reason,
@@ -116,6 +122,8 @@ void WriteBufferToFileSegment::nextImpl()
         LOG_WARNING(getLogger("WriteBufferToFileSegment"), "Failed to write to the underlying buffer ({})", file_segment->getInfoForLog());
         throw;
     }
+
+    return {};
 }
 
 void WriteBufferToFileSegment::finalizeImpl()

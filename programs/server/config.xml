@@ -693,6 +693,7 @@
 
     <!-- Policy from the <storage_configuration> for the temporary files.
          If not set <tmp_path> is used, otherwise <tmp_path> is ignored.
+         With <temporary_data_in_cache>, the policy takes the temporary data that the cache has no space for.
 
          Notes:
          - move_factor              is ignored

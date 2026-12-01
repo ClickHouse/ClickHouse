@@ -987,7 +987,8 @@ public:
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
-    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
+    /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
+    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
     void setTemporaryStoragePolicy(const String & policy_name, size_t max_size);
     void setTemporaryStoragePath(const String & path, size_t max_size);
 #if !ENABLE_DISTRIBUTED_CACHE
@@ -2445,6 +2446,9 @@ private:
     void checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const;
 
     StoragePolicySelectorPtr getStoragePolicySelector(std::lock_guard<std::mutex> & lock) const;
+
+    /// The volume of a storage policy for temporary data, with the old temporary files removed from its disks.
+    VolumePtr getVolumeForTemporaryData(const String & policy_name) const;
 
     DiskSelectorPtr getDiskSelector(std::lock_guard<std::mutex> & lock) const;
 

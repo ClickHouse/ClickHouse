@@ -355,7 +355,8 @@ Recommendations for using object storage as `tmp_policy`:
 </Note>
 
 <Note>
-- Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+- `tmp_path` is not used if `tmp_policy` is set.
+- `tmp_policy` can be used together with [`temporary_data_in_cache`](/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): temporary data is then written to the cache, and the data that the cache has no space for is written to the volume of the policy.
 - `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` and are ignored.
 - Policy should have exactly *one volume*
 
@@ -412,8 +413,13 @@ In this section, you should specify the disk name with the type `cache`.
 In that case, the cache and temporary data will share the same space, and the disk cache can be evicted to create temporary data.
 
 <Note>
-Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+`tmp_path` is not used if `temporary_data_in_cache` is set.
 </Note>
+
+If the cache has no space for the temporary data of a query, the query fails with the `NOT_ENOUGH_SPACE` error.
+To avoid that, set [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy) as well, for example, with a disk in object storage.
+A temporary file is then written to the cache while the cache has space for it, and the rest of the file is written to the volume of the policy.
+The profile events `ExternalProcessingFilesFallbackFromCache` and `ExternalProcessingCompressedBytesFallbackFromCache` show how much temporary data did not fit in the cache.
 
 **Example**
 
@@ -440,6 +446,50 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 </storage_configuration>
 
 <temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+</clickhouse>
+```
+
+**Example**
+
+Temporary data is stored in the cache `tiny_local_cache`, and the data that the cache has no space for is stored in the object storage of `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+    <disks>
+        <local_disk>
+            <type>local</type>
+            <path>/local_disk/</path>
+        </local_disk>
+
+        <tiny_local_cache>
+            <type>cache</type>
+            <disk>local_disk</disk>
+            <path>/tiny_local_cache/</path>
+            <max_size>10G</max_size>
+        </tiny_local_cache>
+
+        <s3_tmp>
+            <type>s3_plain</type>
+            <endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+            <access_key_id>...</access_key_id>
+            <secret_access_key>...</secret_access_key>
+        </s3_tmp>
+    </disks>
+
+    <policies>
+        <tmp_in_s3>
+            <volumes>
+                <main>
+                    <disk>s3_tmp</disk>
+                </main>
+            </volumes>
+        </tmp_in_s3>
+    </policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
 </clickhouse>
 ```
 )", 0) \
@@ -1948,7 +1998,7 @@ Note that configuration files that are loaded separately from the main server co
 Path on the local filesystem to store temporary data for processing large queries.
 
 <Note>
-- Only one option can be used to configure temporary data storage: tmp_path, tmp_policy, temporary_data_in_cache.
+- `tmp_path` is not used if `tmp_policy` or `temporary_data_in_cache` is set.
 - The trailing slash is mandatory.
 </Note>
 

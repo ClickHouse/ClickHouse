@@ -1,6 +1,7 @@
 # pylint: disable=unused-argument
 # pylint: disable=redefined-outer-name
 
+import time
 import uuid
 
 import pytest
@@ -21,6 +22,14 @@ node_remote = cluster.add_instance(
     main_configs=["configs/config.d/remote_storage_configuration.xml"],
     with_minio=True,
     stay_alive=True,
+)
+
+# `temporary_data_in_cache` together with `tmp_policy`: the cache takes 8 MiB of temporary data, and the
+# rest is written to the disk of the policy in the object storage.
+node_cache_remote = cluster.add_instance(
+    "node_cache_remote",
+    main_configs=["configs/config.d/cache_remote_storage_configuration.xml"],
+    with_minio=True,
 )
 
 
@@ -198,6 +207,68 @@ def test_remote_disk_in():
         f"{{{query_id}}}.*Created set on disk with 2000000 keys .* in temporary file disk(disk_s3_plain)"
     )
     assert_set_read_from_disk(node_remote, query_id)
+
+
+def test_cache_with_fallback_to_remote_disk():
+    # Every query writes more temporary data than the cache takes: a temporary file is written to the cache
+    # while the cache has space for it, and the rest of the file is written to the object storage.
+    # `temporary_files_codec` is `NONE`, so the size of the temporary data is the size of the data.
+    cases = [
+        # The runs of the external sort are read from the beginning to the end.
+        (
+            "SELECT number FROM numbers(3000000) ORDER BY sipHash64(number) LIMIT 5 OFFSET 2999995",
+            {
+                "max_bytes_ratio_before_external_sort": 0,
+                "max_bytes_before_external_sort": 1 << 22,
+            },
+        ),
+        # The lookups in the set of `IN` read the blocks of the set at their offsets in the file.
+        (IN_QUERY, IN_SETTINGS),
+        # The grace hash join reads the parts of a bucket file from their positions.
+        (
+            "SELECT count(), sum(t1.number) FROM numbers(3000000) t1 JOIN numbers(3000000) t2 USING number",
+            {
+                "join_algorithm": "grace_hash",
+                "max_bytes_before_external_join": 1 << 23,
+            },
+        ),
+    ]
+
+    for query, settings in cases:
+        # The same query in memory.
+        expected = node_cache_remote.query(query)
+
+        query_id = str(uuid.uuid4())
+        assert (
+            node_cache_remote.query(
+                query,
+                settings={"temporary_files_codec": "NONE", **settings},
+                query_id=query_id,
+            )
+            == expected
+        ), query
+
+        node_cache_remote.query("SYSTEM FLUSH LOGS query_log")
+        assert node_cache_remote.query(
+            "SELECT ProfileEvents['ExternalProcessingFilesFallbackFromCache'] > 0, "
+            "ProfileEvents['ExternalProcessingCompressedBytesFallbackFromCache'] > 0 "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ) == "1\t1\n", query
+
+        # The files in the object storage are removed with the query. The server may still be releasing
+        # the resources of the query when the client has got the result.
+        deadline = time.monotonic() + 60
+        while True:
+            objects = [
+                obj.object_name
+                for obj in cluster.minio_client.list_objects(
+                    cluster.minio_bucket, "data/disks/mtp_cache/", recursive=True
+                )
+            ]
+            if not objects:
+                break
+            assert time.monotonic() < deadline, (query, objects)
+            time.sleep(0.2)
 
 
 @pytest.mark.parametrize(
