@@ -13,8 +13,8 @@ query_id="${CLICKHOUSE_DATABASE}_url_body_analysis_error_${RANDOM}${RANDOM}"
 for body in "(SELECT 'body-secret-marker' AS token, missing_column)" "concat('body-secret-marker', missing_column)"; do
     error=$($CLICKHOUSE_CLIENT --query_id "${query_id}" --query "
         SELECT * FROM url('http://127.0.0.1:1/', JSONEachRow, 'body String', body(${body}))" 2>&1)
-    echo "$error" | grep -c 'UNKNOWN_IDENTIFIER'
-    echo "$error" | grep -c 'body-secret-marker'
+    echo "$error" | grep -q 'UNKNOWN_IDENTIFIER' && echo "error code ok"
+    echo "$error" | grep -q 'body-secret-marker' && echo "secret leaked to the client"
 done
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
