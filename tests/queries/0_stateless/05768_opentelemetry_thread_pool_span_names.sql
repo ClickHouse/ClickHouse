@@ -1,12 +1,14 @@
 -- The span of a thread pool job is named after the job: the name is passed to the pool at scheduling
 -- (by the callback runner, or with `attachedJob` through `ThreadFromGlobalPool` and the pools).
 SET opentelemetry_start_trace_probability = 1;
+-- The temporary table below is filled from system tables, which parallel replicas would read on another replica.
+SET enable_parallel_replicas = 0;
 
 -- The initiator merges the aggregated blocks of the shards on the aggregator's pool; the result is
 -- pulled by the executor thread of the TCP handler.
 SET log_comment = 'otel pool spans: query';
 SELECT number % 200000 AS k, count() FROM remote('127.0.0.{1,2}', numbers_mt(500000)) GROUP BY k FORMAT Null
-    SETTINGS max_threads = 4, group_by_two_level_threshold = 1000, distributed_aggregation_memory_efficient = 0, enable_parallel_replicas = 0;
+    SETTINGS max_threads = 4, group_by_two_level_threshold = 1000, distributed_aggregation_memory_efficient = 0;
 
 SET opentelemetry_start_trace_probability = 0, log_comment = '';
 SYSTEM FLUSH LOGS query_log, opentelemetry_span_log;
