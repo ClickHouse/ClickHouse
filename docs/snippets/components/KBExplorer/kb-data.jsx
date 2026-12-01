@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "ALTER TABLE ... MODIFY REFRESH fails on an APPEND refreshable materialized view",
+      "description": "Changing the schedule of an APPEND refreshable materialized view fails with NOT_IMPLEMENTED unless the statement repeats APPEND. Switching modes needs CREATE OR REPLACE.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "Can I use CUBE, ROLLUP or GROUPING SETS in a materialized view?",
+      "description": "GROUP BY modifiers work in an incremental materialized view. Store a GROUPING column in the target table so that subtotal rows do not mix with real empty or zero keys.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -526,6 +548,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "How to aggregate data into several time buckets with a single materialized view",
+      "description": "Use ARRAY JOIN in one materialized view to write 5-minute, hourly and daily aggregates into a single AggregatingMergeTree table, and check them against the source table.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "setup-installation/llvm-clang-up-to-date",
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
@@ -759,6 +792,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "How to keep the latest row per group: materialized view versus projection",
+      "description": "Get the latest row for each key with LIMIT BY or argMax, then precompute it with an AggregatingMergeTree materialized view or with an aggregate projection.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "How to Measure Query Processing Time Without Returning Rows",
       "description": "Learn how to use the `FORMAT Null` option in ClickHouse to measure query processing time without returning any rows to the client.",
@@ -819,6 +863,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "How to rotate the credentials of an S3Queue table without reprocessing files",
+      "description": "Replace the access key of an S3Queue table by creating a second table with the new credentials on the same keeper_path, exchanging the two tables and dropping the old one.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "How to route malformed Kafka messages to a dead-letter topic with the Kafka table engine",
+      "description": "Use kafka_handle_error_mode = stream and two materialized views to insert well-formed Kafka messages into a table and send messages that fail to parse to a dead-letter topic.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -826,6 +894,28 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "How to store the source file name and path when ingesting with S3Queue",
+      "description": "Keep the name and path of the source file for every row ingested through an S3Queue table by selecting the _path and _file virtual columns in the materialized view.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "How to turn an array of objects in a JSON response into table rows",
+      "description": "Read a JSON document whose records are nested in an array of objects, such as a REST API response, and expand the array into one table row per object with ARRAY JOIN.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -1359,6 +1449,29 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "Why does inserting an ISO 8601 date and time string into a Date column fail?",
+      "description": "The date_time_input_format setting applies to DateTime and DateTime64 only. A Date column accepts YYYY-MM-DD, so a value such as 2018-06-08T01:02:03.000Z must be converted during the insert.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "Why does my materialized view with a JOIN insert empty strings, zeros or 1970-01-01?",
+      "description": "A materialized view matches the columns of its SELECT to the target table by name. A JOIN column named like o.order_id matches nothing, so the target gets default values.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {
