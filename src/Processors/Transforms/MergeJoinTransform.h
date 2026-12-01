@@ -156,6 +156,14 @@ public:
         ridx = 0;
     }
 
+    Chunk takeOutput()
+    {
+        Chunk chunk(std::move(output), output_rows);
+        output.clear();
+        output_rows = 0;
+        return chunk;
+    }
+
     [[nodiscard]] size_t numRows(size_t source_num) const { return num_rows[source_num]; }
     [[nodiscard]] size_t blocksStored() const { return left.size() + right.size(); }
     [[nodiscard]] const Range & getLeft() const { return left[lidx]; }
@@ -166,6 +174,10 @@ public:
 
     bool complete[2] = {false, false};
     bool emitting = false;
+
+    /// Joined rows not returned yet: the products of the dropped ranges are collected up to `min_joined_block_size_rows/bytes`.
+    MutableColumns output;
+    size_t output_rows = 0;
 
 private:
     bool nextLeft()
@@ -330,6 +342,8 @@ private:
     JoinAnalyzeMode analyze_mode;
 
     size_t max_block_size;
+    size_t min_block_rows = 0;
+    size_t min_block_bytes = 0;
     int null_direction_hint = 1;
 
     struct Statistic

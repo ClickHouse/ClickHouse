@@ -38,6 +38,11 @@ SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_keys AS k ALL RIGHT JO
 SELECT length(h.payload), s.i % 8192 FROM fsm_hot AS h ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON h.k = s.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
 SELECT length(h.payload), s.i % 8192 FROM (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ALL INNER JOIN fsm_hot AS h ON s.k = h.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
 
+-- One row of the key on one side and one row per block on the other: the joined rows are still returned in one block.
+-- Parallel replicas would split the rows of the key between the replicas.
+SELECT max(blockSize()), count() FROM (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ALL INNER JOIN fsm_keys AS k ON s.k = k.k SETTINGS enable_parallel_replicas = 0;
+SELECT max(blockSize()), count() FROM fsm_keys AS k ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON k.k = s.k SETTINGS enable_parallel_replicas = 0;
+
 DROP TABLE fsm_hot;
 DROP TABLE fsm_keys;
 

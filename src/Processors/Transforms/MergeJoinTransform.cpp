@@ -572,6 +572,9 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     if (smj_ptr)
         null_direction_hint = smj_ptr->getNullDirection();
 
+    min_block_rows = join_ptr->getTableJoin().minJoinedBlockRows();
+    min_block_bytes = join_ptr->getTableJoin().minJoinedBlockBytes();
+
     if (strictness == JoinStrictness::Asof)
         setAsofInequality(join_ptr->getTableJoin().getAsofInequality());
 }
@@ -816,21 +819,25 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
 
         if (state.empty())
         {
-            if (state.complete[0] && state.complete[1])
-            {
-                all_join_state.reset();
+            if (!state.complete[0] || !state.complete[1])
+                return Status(state.complete[0] ? 1 : 0);
+
+            Chunk result = state.takeOutput();
+            all_join_state.reset();
+            if (!result.hasRows())
                 return {};
-            }
-            return Status(state.complete[0] ? 1 : 0);
+            return Status(std::move(result));
         }
 
         stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
         state.emitting = true;
     }
 
-    MutableColumns result_cols = getEmptyResultColumns();
+    if (state.output.empty())
+        state.output = getEmptyResultColumns();
+    MutableColumns & result_cols = state.output;
+    size_t & total_rows = state.output_rows;
 
-    size_t total_rows = 0;
     bool product_done = false;
     while (!max_block_size || total_rows < max_block_size)
     {
@@ -853,18 +860,26 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
         }
     }
 
-    if (product_done)
+    bool group_done = state.complete[0] && state.complete[1];
+    if (product_done && !group_done)
     {
-        if (state.complete[0] && state.complete[1])
-            all_join_state.reset();
-        else
-        {
-            state.dropIncompleteSide();
-            state.emitting = false;
-        }
+        state.dropIncompleteSide();
+        state.emitting = false;
+
+        size_t total_bytes = 0;
+        for (const auto & col : result_cols)
+            total_bytes += col->byteSize();
+        bool below_min = (min_block_rows || min_block_bytes)
+            && (!min_block_rows || total_rows < min_block_rows)
+            && (!min_block_bytes || total_bytes < min_block_bytes);
+        if (below_min && (!max_block_size || total_rows < max_block_size))
+            return Status(state.complete[0] ? 1 : 0);
     }
 
-    return Status(Chunk(std::move(result_cols), total_rows));
+    Chunk result = state.takeOutput();
+    if (product_done && group_done)
+        all_join_state.reset();
+    return Status(std::move(result));
 }
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinState()
