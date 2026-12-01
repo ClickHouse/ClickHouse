@@ -11,7 +11,7 @@ used to configure integrations with external sources. You can use named collecti
 dictionaries, tables, table functions, and object storage.
 
 <Note>
-DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
+DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. Enablement is per service: every new service starts with DDL-created named collections disabled, even if other services in the same organization already have them enabled, so contact Support for each service that needs them. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
 </Note>
 
 Named collections can be configured with DDL or in configuration files and are applied
