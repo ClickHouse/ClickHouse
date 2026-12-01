@@ -46,7 +46,10 @@ SELECT log_comment, ProfileEvents['HashJoinAutoFingerprintCandidates'] > 0,
        (ProfileEvents['HashJoinAutoFingerprintProbeEstimate'] > 0) = expect_estimate,
        (ProfileEvents['HashJoinAutoFingerprintSelected'] > 0) = expect_estimate
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '05983_')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+  AND log_comment IN ('05983_intersect_left', '05983_except_left', '05983_except_right',
+                      '05983_nested_build_break', '05983_nested_build_uncapped', '05983_nested_probe',
+                      '05983_set_break', '05983_set_uncapped')
 ORDER BY log_comment, event_time_microseconds DESC LIMIT 1 BY log_comment;
 
 DROP VIEW fp_short_child;
