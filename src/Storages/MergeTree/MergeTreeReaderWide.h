@@ -399,6 +399,13 @@ private:
     /// Whether every regular column of the stripe is served from the cache.
     bool isColumnsCacheStripeServed(size_t stripe);
 
+    /// Whether the cache keeps the entry of every regular column of the stripe that it does not hold yet, estimated from
+    /// the sizes of the columns in the part, see `ColumnsCache::keepsNewEntry`.
+    bool columnsCacheKeepsStripe(size_t stripe);
+
+    /// The uncompressed bytes per row of each column in the part, for `columnsCacheKeepsStripe`; filled on first use.
+    std::vector<double> part_bytes_per_row;
+
     void resetAccumulation();
 
     /// Copy the rows [offset, offset + rows) of granule `mark`, just read from the part, for the

@@ -279,9 +279,12 @@ ColumnsCache::ColumnsCache(
     double size_ratio)
     : configured_max_size_in_bytes(max_size_in_bytes)
     , effective_max_size_in_bytes(max_size_in_bytes)
+    /// SLRU keeps its protected segment within `size_ratio` of the size, see `SLRUCachePolicy`.
+    , unreserved_share((cache_policy.empty() || cache_policy == "SLRU") ? 1.0 - std::clamp(size_ratio, 0.0, 1.0) : 1.0)
 {
     const size_t num_shards = numberOfShards(max_size_in_bytes);
     const size_t shard_max_size = (max_size_in_bytes + num_shards - 1) / num_shards;
+    unreserved_shard_size.store(static_cast<size_t>(static_cast<double>(shard_max_size) * unreserved_share), std::memory_order_relaxed);
     const size_t shard_max_count = max_count ? (max_count + num_shards - 1) / num_shards : 0;
     shards.reserve(num_shards);
     for (size_t i = 0; i < num_shards; ++i)
@@ -525,10 +528,11 @@ size_t ColumnsCache::setManyImpl(
             continue;
         }
 
-        /// An entry whose weight exceeds the size limit of its shard would be evicted right after
-        /// insertion. Reject it up front.
+        /// An entry whose weight exceeds the size limit of its shard, or, new to its shard, the room the shard has for a
+        /// new entry, would be evicted right after insertion - in the latter case after the probationary entries of the
+        /// shard. Reject it up front.
         const size_t weight = ColumnsCacheWeightFunction{}(*merged);
-        if (weight > shard_max_size)
+        if (weight > shard_max_size || (from_shard && !existing && !keepsNewEntry(merged->key, weight)))
             continue;
 
         if (position != position_by_key.end())
@@ -924,6 +928,14 @@ void ColumnsCache::setShardsMaxSize(size_t total_max_size_in_bytes)
     const size_t shard_max_size = (total_max_size_in_bytes + shards.size() - 1) / shards.size();
     for (auto & shard : shards)
         shard->setMaxSizeInBytes(shard_max_size);
+    unreserved_shard_size.store(static_cast<size_t>(static_cast<double>(shard_max_size) * unreserved_share), std::memory_order_relaxed);
+}
+
+bool ColumnsCache::keepsNewEntry(const Key & key, size_t weight) const
+{
+    if (weight <= unreserved_shard_size.load(std::memory_order_relaxed))
+        return true;
+    return weight <= shards[shardIndex(key)]->maxSizeOfNewEntry();
 }
 
 void ColumnsCache::setEffectiveMaxSize(size_t max_size_in_bytes)

@@ -41,6 +41,9 @@ public:
     [[nodiscard]] virtual size_t count() const = 0;
     [[nodiscard]] virtual size_t maxSizeInBytes() const = 0;
     [[nodiscard]] virtual size_t maxCount() const = 0;
+    /// The weight of the heaviest entry that `set` can add under a new key and keep: a heavier one is evicted at once,
+    /// after the entries that are evicted to make room for it.
+    [[nodiscard]] virtual size_t maxSizeOfNewEntry() const { return maxSizeInBytes(); }
 
     virtual void setMaxCount(size_t /*max_count*/) = 0;
     virtual void setMaxSizeInBytes(size_t /*max_size_in_bytes*/) = 0;
