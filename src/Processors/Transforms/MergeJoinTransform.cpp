@@ -838,7 +838,9 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
     VectorWithMemoryTracking<const IColumn *> variable_size_cols;
     for (const auto & col : result_cols)
     {
-        if (col->valuesHaveFixedSize())
+        /// `valuesHaveFixedSize` does not mean a fixed row size: `LowCardinality` reports the size of its dictionary values.
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(col.get());
+        if ((nullable ? nullable->getNestedColumn() : *col).isFixedAndContiguous())
             fixed_row_bytes += col->sizeOfValueIfFixed();
         else
             variable_size_cols.push_back(col.get());
