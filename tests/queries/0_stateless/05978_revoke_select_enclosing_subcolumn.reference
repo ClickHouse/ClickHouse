@@ -1,0 +1,9 @@
+GRANT table, REVOKE(p.a): p+ p.a- p.a.secret- p.a.visible- p.outside+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ j.c+ j.c.:Int64+ j.c.d+
+GRANT(p.a): p- p.a+ p.a.secret+ p.a.visible+ p.outside- v.`Tuple(a UInt64)`- v.`Tuple(a UInt64)`.a- j.c- j.c.:Int64- j.c.d-
+GRANT table, REVOKE(p.a.secret): p+ p.a+ p.a.secret- p.a.visible+ p.outside+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ j.c+ j.c.:Int64+ j.c.d+
+GRANT table, REVOKE(v.Tuple(a UInt64)): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v.`Tuple(a UInt64)`- v.`Tuple(a UInt64)`.a- j.c+ j.c.:Int64+ j.c.d+
+GRANT table, REVOKE(j.c): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ j.c- j.c.:Int64- j.c.d+
+GRANT(j.c): p- p.a- p.a.secret- p.a.visible- p.outside- v.`Tuple(a UInt64)`- v.`Tuple(a UInt64)`.a- j.c+ j.c.:Int64+ j.c.d-
+role: GRANT table, REVOKE(p.a): p+ p.a- p.a.secret- p.a.visible- p.outside+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ j.c+ j.c.:Int64+ j.c.d+
+remote: p.a.secret-
+GRANT(p), REVOKE(p.a): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v.`Tuple(a UInt64)`- v.`Tuple(a UInt64)`.a- j.c- j.c.:Int64- j.c.d-

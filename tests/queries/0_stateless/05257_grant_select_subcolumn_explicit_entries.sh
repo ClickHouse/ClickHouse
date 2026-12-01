@@ -79,67 +79,8 @@ check "role: GRANT table, REVOKE(p)"
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`p.s\`) ON $t TO $role; GRANT $role TO $user"
 check "role: GRANT(p.s)"
 
-t2="${CLICKHOUSE_DATABASE}.t2"
-$CLICKHOUSE_CLIENT -q "
-CREATE TABLE t2 (p Tuple(a Tuple(secret UInt64, visible UInt64), outside UInt64), v Variant(Tuple(a UInt64), String), j JSON)
-ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t2 SELECT ((424242, 7), 9), tuple(1)::Tuple(a UInt64), '{\"c\": {\"d\": 1}}';
-"
-
-# A subcolumn read through another one inherits its grants, so a GRANT or REVOKE on `p.a` applies to `p.a.secret`.
-check2()
-{
-    local line="$1:" out
-    for column in p p.a p.a.secret p.a.visible p.outside 'v.`Tuple(a UInt64)`' 'v.`Tuple(a UInt64)`.a' j.c 'j.c.:Int64' j.c.d; do
-        if out=$($CLICKHOUSE_CLIENT --user "$user" -q "SELECT $column FROM t2 FORMAT Null" 2>&1); then
-            line="$line $column+"
-        elif echo "$out" | grep -q 'ACCESS_DENIED'; then
-            line="$line $column-"
-        else
-            line="$line $column:$out"
-        fi
-    done
-    echo "$line"
-}
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $user; REVOKE SELECT(\`p.a\`) ON $t2 FROM $user"
-check2 "GRANT table, REVOKE(p.a)"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`p.a\`) ON $t2 TO $user"
-check2 "GRANT(p.a)"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $user; REVOKE SELECT(\`p.a.secret\`) ON $t2 FROM $user"
-check2 "GRANT table, REVOKE(p.a.secret)"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $user; REVOKE SELECT(\`v.Tuple(a UInt64)\`) ON $t2 FROM $user"
-check2 "GRANT table, REVOKE(v.Tuple(a UInt64))"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $user; REVOKE SELECT(\`j.c\`) ON $t2 FROM $user"
-check2 "GRANT table, REVOKE(j.c)"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`j.c\`) ON $t2 TO $user"
-check2 "GRANT(j.c)"
-
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $role; REVOKE SELECT(\`p.a\`) ON $t2 FROM $role; GRANT $role TO $user"
-check2 "role: GRANT table, REVOKE(p.a)"
-
-# `prefer_localhost_replica = 0` sends the query to the local shard as the remote user instead of running it in-process.
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t2 TO $user; REVOKE SELECT(\`p.a\`) ON $t2 FROM $user"
-if out=$($CLICKHOUSE_CLIENT -q "SELECT p.a.secret FROM remote('127.0.0.1', currentDatabase(), t2, '$user', '') SETTINGS prefer_localhost_replica = 0 FORMAT Null" 2>&1); then
-    echo "remote: p.a.secret+"
-elif echo "$out" | grep -q 'ACCESS_DENIED'; then
-    echo "remote: p.a.secret-"
-else
-    echo "remote: p.a.secret:$out"
-fi
-
-# Like `GRANT(p), REVOKE(p.s)` above: `p.a` inherits nothing that could be revoked, so this REVOKE has no effect.
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(p) ON $t2 TO $user; REVOKE SELECT(\`p.a\`) ON $t2 FROM $user"
-check2 "GRANT(p), REVOKE(p.a)"
-
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;
 DROP ROLE $role;
 DROP TABLE t;
-DROP TABLE t2;
 "
