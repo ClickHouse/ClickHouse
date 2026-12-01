@@ -411,7 +411,7 @@ void encodeTurboQuant(const std::vector<float> & p1, const std::vector<float> & 
     /// MSE signs s = sign(a); residual r = a - c0 * s into `work2`.
     for (size_t i = 0; i < dimensions; ++i)
     {
-        const float a = static_cast<float>(work1[i] * inv_norm);
+        const float a = static_cast<float>(static_cast<double>(work1[i]) * inv_norm);
         if (a >= 0.0f)
         {
             dst[i >> 3] |= static_cast<char>(1u << (i & 7u));
@@ -459,7 +459,7 @@ TurboQuantQuery buildTurboQuantQuery(const std::vector<float> & p1, const std::v
         nrm2 += static_cast<double>(work1[i]) * static_cast<double>(work1[i]);
     const double inv_norm = (nrm2 > 0.0) ? 1.0 / std::sqrt(nrm2) : 0.0;
     for (size_t i = 0; i < dimensions; ++i)
-        work1[i] = static_cast<float>(work1[i] * inv_norm); /// q1 = unit(P1 y)
+        work1[i] = static_cast<float>(static_cast<double>(work1[i]) * inv_norm); /// q1 = unit(P1 y)
 
     TurboQuantQuery out;
     out.mse = buildRaBitQQuery(work1.data(), dimensions);
@@ -668,7 +668,7 @@ void VectorQuantizer::encode(Encoder & encoder, const float * vec, char * dst)
                 ? std::sqrt(static_cast<double>(dimensions) / rnorm_sq)
                 : 0.0;
             for (size_t i = 0; i < dimensions; ++i)
-                dst[i] = static_cast<char>(LloydMax::quantize(static_cast<float>(encoder.work[i] * scale)));
+                dst[i] = static_cast<char>(LloydMax::quantize(static_cast<float>(static_cast<double>(encoder.work[i]) * scale)));
             std::memcpy(dst + dimensions, &norm, sizeof(float));
             return;
         }
@@ -737,7 +737,7 @@ VectorQuantizer::QueryPtr VectorQuantizer::prepareQuery(std::string_view method,
                 rnorm_sq += static_cast<double>(work[i]) * static_cast<double>(work[i]);
             const double inv_rnorm = (rnorm_sq > 0.0) ? 1.0 / std::sqrt(rnorm_sq) : 0.0;
             for (size_t i = 0; i < dimensions; ++i)
-                work[i] = static_cast<float>(work[i] * inv_rnorm);
+                work[i] = static_cast<float>(static_cast<double>(work[i]) * inv_rnorm);
             query->rabitq = buildRaBitQQuery(work.data(), dimensions);
             break;
         }
@@ -775,7 +775,7 @@ VectorQuantizer::QueryPtr VectorQuantizer::prepareQuery(std::string_view method,
             const double inv_rnorm = (rnorm_sq > 0.0) ? 1.0 / std::sqrt(rnorm_sq) : 0.0;
             query->int8.q_dir.resize(dimensions);
             for (size_t i = 0; i < dimensions; ++i)
-                query->int8.q_dir[i] = static_cast<float>(work[i] * inv_rnorm);
+                query->int8.q_dir[i] = static_cast<float>(static_cast<double>(work[i]) * inv_rnorm);
             query->int8.inv_sqrt_d = (dimensions > 0) ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(dimensions))) : 0.0f;
             query->int8.is_l2 = is_l2;
             query->int8.q_norm = ref_norm;
