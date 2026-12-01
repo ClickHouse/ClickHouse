@@ -944,8 +944,19 @@ bool overwriteIsPositionDeleteOnly(const SnapshotSummaryUpdateOverwrite & update
     {
         case SnapshotSummaryOperation::APPEND:
             return summary->getUpdate<SnapshotSummaryUpdateAppend>();
-        case SnapshotSummaryOperation::DELETE:
+        case SnapshotSummaryOperation::DELETE: {
+            const auto update = summary->getUpdate<SnapshotSummaryUpdateDelete>();
+            if (update.deleted_data_files != 0 || update.removed_records != 0 || update.removed_position_delete_files != 0
+                || update.removed_equality_delete_files != 0)
+                throw DB::Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Iceberg compaction does not support a table history with a snapshot that removes files, such as `DROP PARTITION`: "
+                    "snapshot {} removes {} data files and {} delete files. The table is left unchanged.",
+                    history_record.snapshot_id,
+                    update.deleted_data_files,
+                    update.removed_position_delete_files + update.removed_equality_delete_files);
             return std::nullopt;
+        }
         case SnapshotSummaryOperation::OVERWRITE: {
             if (overwriteIsPositionDeleteOnly(summary->getUpdate<Iceberg::SnapshotSummaryUpdateOverwrite>()))
                 return std::nullopt;
