@@ -1,0 +1,42 @@
+#!/usr/bin/expect -f
+
+# The interactive `help` command runs its own queries with `make_distributed_plan` switched off.
+# A session that asks for Stateless Workers must not make them fail with a settings conflict.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file"
+expect ":) "
+
+send -- "SET distributed_plan_workers_num = 2\r"
+expect "Ok."
+expect ":) "
+
+# A word that matches nothing exercises all three `system.documentation` queries of the help command.
+send -- "help zzzzzzzzzzzznotanentity\r"
+expect {
+    "The help command failed:" { exit 1 }
+    "No documentation found for 'zzzzzzzzzzzznotanentity'." { }
+}
+expect ":) "
+
+send -- "\4"
+expect eof

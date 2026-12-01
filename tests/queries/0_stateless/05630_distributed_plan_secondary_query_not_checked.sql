@@ -20,6 +20,10 @@ INSERT INTO t_secondary_local SELECT number FROM numbers(10);
 -- re-enters executeQuery as a secondary query.
 SET prefer_localhost_replica = 0;
 SET distributed_plan_execute_locally = 1, distributed_plan_workers_num = 3;
+-- A shard drops a passed setting that is equal to its own value, unless `compatibility` is passed
+-- too. Without it the `make_distributed_plan = 0` of the child would not reach the shard, and
+-- nothing there could conflict.
+SET compatibility = '26.11';
 
 SELECT count() FROM merge(currentDatabase(), '^t_secondary_dist$') WHERE x IN (SELECT number FROM numbers(5));
 

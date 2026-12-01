@@ -5377,6 +5377,11 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         /// validation refuses a `SETTINGS` clause that touches it.
         pin_setting("make_distributed_plan", false);
 
+        /// A session or a settings profile that asks for Stateless Workers would conflict with that
+        /// switch and fail the query, so what it asks for is reset as well.
+        pin_setting("distributed_plan_workers_num", static_cast<UInt64>(0));
+        pin_setting("distributed_plan_worker_cluster", String{});
+
         /// The distributed index analysis (`distributed_index_analysis`) sends the analysis of the
         /// indexes of a `MergeTree` table to the replicas of `cluster_for_parallel_replicas`, and
         /// neither of the two switches above gates it. It is turned off the same way; the
@@ -6763,6 +6768,10 @@ Block ClientBase::fetchInternalQueryResult(
     /// The distributed query plan would dispatch the internal query to the stateless workers of the
     /// cluster in the same way, so it is switched off as well.
     settings_to_send->set("make_distributed_plan", false);
+    /// A session or a settings profile that asks for Stateless Workers would conflict with that
+    /// switch and fail the query, so what it asks for is reset as well.
+    settings_to_send->set("distributed_plan_workers_num", static_cast<UInt64>(0));
+    settings_to_send->set("distributed_plan_worker_cluster", String{});
     /// So would the distributed index analysis, which sends the analysis of the indexes of a
     /// `MergeTree` table (some `system` tables are such) to the replicas of the cluster.
     settings_to_send->set("distributed_index_analysis", false);
