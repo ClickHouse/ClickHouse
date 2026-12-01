@@ -1,0 +1,38 @@
+Duplicates and range endpoints
+x = 1	1	4000
+x < 1	1	3000
+x <= 1	1	7000
+x > 1	1	5000
+x >= 1	1	9000
+x >= 0 AND x <= 2	1	12000
+x >= 0 AND x < 2	1	7000
+x > 0 AND x <= 2	1	9000
+x > 0 AND x < 2	1	4000
+x = 3	1	0
+x < 0	1	0
+LowCardinality
+x < 5	1	50
+x = 3	1	10
+x >= 7	1	30
+Few distinct values in three parts
+x = -10	1	2394
+x = 47.5	1	36
+x = -8.75	1	0
+x = 1000	1	0
+x < 5	1	8759
+x <= 5	1	9587
+x > 47.5	1	0
+x >= 47.5	1	36
+x > -8.75 AND x < 20	1	10143
+x >= -10 AND x <= 47.5	1	15000
+Few distinct values after OPTIMIZE FINAL
+x = -10	1	2394
+x = 47.5	1	36
+x = -8.75	1	0
+x = 1000	1	0
+x < 5	1	8759
+x <= 5	1	9587
+x > 47.5	1	0
+x >= 47.5	1	36
+x > -8.75 AND x < 20	1	10143
+x >= -10 AND x <= 47.5	1	15000

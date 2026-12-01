@@ -52,7 +52,10 @@ bool tryEstimateWithStatistics(
         if (!stats.empty())
         {
             for (const auto & [column_name, stat] : stats)
-                builder.addStatistics(column_name, stat);
+            {
+                const auto * column = metadata->getColumns().tryGet(column_name);
+                builder.addStatistics(column_name, stat, column ? &column->statistics : nullptr);
+            }
             has_any_stats = true;
         }
     }

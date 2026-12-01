@@ -1,0 +1,15 @@
+one part	parts	1
+one part	f = 5000	1	40000
+one part	(f <= 5000) - (f < 5000) = (f = 5000)	1
+one part	f = 7000	1	1	15000	15100
+one part	(f <= 7000) - (f < 7000) = (f = 7000)	1
+four parts	parts	4
+four parts	f = 5000	1	40000
+four parts	(f <= 5000) - (f < 5000) = (f = 5000)	1
+four parts	f = 7000	1	1	15000	15100
+four parts	(f <= 7000) - (f < 7000) = (f = 7000)	1
+merged	parts	1
+merged	f = 5000	1	40000
+merged	(f <= 5000) - (f < 5000) = (f = 5000)	1
+merged	f = 7000	1	1	15000	15100
+merged	(f <= 7000) - (f < 7000) = (f = 7000)	1

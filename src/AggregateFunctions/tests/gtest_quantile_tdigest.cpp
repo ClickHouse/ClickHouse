@@ -100,6 +100,95 @@ void checkCompressedCentroidsRoundTrip()
     EXPECT_TRUE(Digest().getCompressedCentroids().empty());
 }
 
+/// `count` centroids with the means `start + step * i` in order and the counts `1 + i % count_period`.
+template <typename Digest>
+std::vector<typename Digest::Centroid> makeSortedCentroids(size_t count, Float64 start, Float64 step, size_t count_period)
+{
+    std::vector<typename Digest::Centroid> centroids;
+    for (size_t i = 0; i < count; ++i)
+        centroids.emplace_back(start + step * static_cast<Float64>(i), static_cast<Float64>(1 + i % count_period));
+    return centroids;
+}
+
+template <typename Digest>
+void expectCompressedInOrder(const Digest & digest, Float64 expected_rows)
+{
+    const auto centroids = digest.getCompressedCentroids();
+    ASSERT_LE(centroids.size(), Digest::getMaxCentroids());
+    Float64 rows = 0;
+    for (size_t i = 0; i < centroids.size(); ++i)
+    {
+        if (i > 0)
+            EXPECT_LE(centroids[i - 1].mean, centroids[i].mean) << i;
+        rows += static_cast<Float64>(centroids[i].count);
+    }
+    EXPECT_EQ(rows, expected_rows);
+}
+
+template <typename Digest>
+void checkMergeSortedCentroids()
+{
+    /// Means of both sides coincide at the multiples of 6, and the right side repeats every mean.
+    const auto left = makeSortedCentroids<Digest>(1500, -3000, 3, 7);
+    auto right = makeSortedCentroids<Digest>(900, -1000, 2, 5);
+    const auto right_once = right;
+    right.clear();
+    for (const auto & centroid : right_once)
+    {
+        right.push_back(centroid);
+        right.push_back(centroid);
+    }
+    Float64 rows = 0;
+    for (const auto & centroid : left)
+        rows += static_cast<Float64>(centroid.count);
+    for (const auto & centroid : right)
+        rows += static_cast<Float64>(centroid.count);
+
+    /// The same state as adding the centroids and compressing, which sorts them.
+    Digest expected;
+    expected.restoreCompressed(left);
+    Digest right_digest;
+    right_digest.restoreCompressed(right);
+    expected.merge(right_digest);
+    expected.compress();
+
+    Digest merged;
+    merged.restoreCompressed(left);
+    merged.mergeSortedCentroids(right);
+    EXPECT_EQ(serializeDigest(merged), serializeDigest(expected));
+    expectCompressedInOrder(merged, rows);
+
+    /// Into an empty digest.
+    Digest from_empty;
+    from_empty.mergeSortedCentroids(right);
+    Digest expected_from_empty;
+    expected_from_empty.merge(right_digest);
+    expected_from_empty.compress();
+    EXPECT_EQ(serializeDigest(from_empty), serializeDigest(expected_from_empty));
+
+    /// Nothing to merge leaves a compressed digest as it is, and an empty digest empty.
+    const String merged_state = serializeDigest(merged);
+    merged.mergeSortedCentroids({});
+    EXPECT_EQ(serializeDigest(merged), merged_state);
+    Digest empty;
+    empty.mergeSortedCentroids({});
+    EXPECT_TRUE(empty.getCompressedCentroids().empty());
+    EXPECT_EQ(serializeDigest(empty), serializeDigest(Digest()));
+
+    /// A digest with added centroids is compressed first.
+    Digest added;
+    Digest added_compressed;
+    for (Float64 value : makeShuffledValues(5000))
+    {
+        added.add(value);
+        added_compressed.add(value);
+    }
+    added_compressed.compress();
+    added.mergeSortedCentroids(right);
+    added_compressed.mergeSortedCentroids(right);
+    EXPECT_EQ(serializeDigest(added), serializeDigest(added_compressed));
+}
+
 }
 
 /// The serialized states and quantiles of the default instantiation (`Float32` centroids) are the ones that the
@@ -201,6 +290,89 @@ TEST(QuantileTDigest, CompressedCentroidsRoundTrip)
 {
     checkCompressedCentroidsRoundTrip<TDigestFloat32>();
     checkCompressedCentroidsRoundTrip<TDigestFloat64>();
+}
+
+TEST(QuantileTDigest, MergeSortedCentroids)
+{
+    checkMergeSortedCentroids<TDigestFloat32>();
+    checkMergeSortedCentroids<TDigestFloat64>();
+}
+
+TEST(QuantileTDigest, MergeSortedCentroidsKeepsEqualMeansInOrder)
+{
+    using Centroid = TDigestFloat64::Centroid;
+    /// Twelve rows are too few to combine any two centroids, so the merged order is visible: the centroids of the digest
+    /// come first among equal means.
+    TDigestFloat64 digest;
+    digest.restoreCompressed(std::vector<Centroid>{Centroid(1.0, 1.0), Centroid(1.0, 2.0), Centroid(5.0, 1.0)});
+    digest.mergeSortedCentroids(std::vector<Centroid>{Centroid(0.0, 1.0), Centroid(1.0, 3.0), Centroid(5.0, 4.0)});
+
+    const auto centroids = digest.getCompressedCentroids();
+    const std::vector<std::pair<Float64, Float64>> expected = {{0.0, 1.0}, {1.0, 1.0}, {1.0, 2.0}, {1.0, 3.0}, {5.0, 1.0}, {5.0, 4.0}};
+    ASSERT_EQ(centroids.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        EXPECT_EQ(centroids[i].mean, expected[i].first) << i;
+        EXPECT_EQ(centroids[i].count, expected[i].second) << i;
+    }
+    EXPECT_EQ(digest.getCountEqual(1.0), 6.0);
+    EXPECT_EQ(digest.getCountEqual(5.0), 5.0);
+    EXPECT_EQ(digest.getCountLessThan(1e9), 12.0);
+}
+
+TEST(QuantileTDigest, MergeSortedCentroidsStaysWithinMaxCentroids)
+{
+    /// Merging many runs of the maximum number of centroids, with equal and with growing counts.
+    TDigestFloat64 digest;
+    Float64 rows = 0;
+    for (size_t run = 0; run < 40; ++run)
+    {
+        const auto centroids = makeSortedCentroids<TDigestFloat64>(
+            TDigestFloat64::getMaxCentroids(), static_cast<Float64>(run), 40, run % 2 ? 1 : 1000000);
+        for (const auto & centroid : centroids)
+            rows += static_cast<Float64>(centroid.count);
+        digest.mergeSortedCentroids(centroids);
+        ASSERT_LE(digest.getCompressedCentroids().size(), TDigestFloat64::getMaxCentroids()) << run;
+    }
+    expectCompressedInOrder(digest, rows);
+    EXPECT_EQ(digest.getCountLessThan(1e9), rows);
+}
+
+TEST(QuantileTDigest, MergeSortedCentroidsChecksCentroids)
+{
+    /// In debug and sanitizer builds constructing a `LOGICAL_ERROR` aborts the process, so the throw cannot be caught.
+#ifndef DEBUG_OR_SANITIZER_BUILD
+    using Centroid = TDigestFloat64::Centroid;
+    const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
+    const Float64 inf = std::numeric_limits<Float64>::infinity();
+
+    const std::vector<std::vector<Centroid>> invalid = {
+        {Centroid(nan, 1.0)},
+        {Centroid(1.0, 0.0)},
+        {Centroid(1.0, -1.0)},
+        {Centroid(1.0, nan)},
+        {Centroid(1.0, inf)},
+        {Centroid(1.0, 1.0), Centroid(2.0, 1.0), Centroid(1.5, 1.0)},
+    };
+    for (size_t i = 0; i < invalid.size(); ++i)
+    {
+        TDigestFloat64 digest;
+        for (Float64 value : makeShuffledValues(1000))
+            digest.add(value);
+        const String state = serializeDigest(digest);
+        try
+        {
+            digest.mergeSortedCentroids(invalid[i]);
+            ADD_FAILURE() << "invalid centroids " << i << " were merged";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::LOGICAL_ERROR) << i;
+        }
+        /// The digest was not modified.
+        EXPECT_EQ(serializeDigest(digest), state) << i;
+    }
+#endif
 }
 
 TEST(QuantileTDigest, RestoreCompressedChecksCentroids)

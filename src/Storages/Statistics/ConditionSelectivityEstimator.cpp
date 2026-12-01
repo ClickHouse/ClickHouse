@@ -706,7 +706,8 @@ void ConditionSelectivityEstimatorBuilder::subtractDeletedRows(UInt64 rows)
     estimator->total_rows -= std::min(rows, estimator->total_rows);
 }
 
-void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats)
+void ConditionSelectivityEstimatorBuilder::addStatistics(
+    const String & column_name, const ColumnStatisticsPtr & column_stats, const ColumnStatisticsDescription * declared_statistics)
 {
     if (column_stats == nullptr)
         return;
@@ -719,7 +720,7 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     /// the same structure.
     if (column_estimator.stats == nullptr)
     {
-        column_estimator.stats = column_stats->cloneEmpty();
+        column_estimator.stats = column_stats->cloneEmpty(declared_statistics);
         column_estimator.stats->merge(column_stats);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))

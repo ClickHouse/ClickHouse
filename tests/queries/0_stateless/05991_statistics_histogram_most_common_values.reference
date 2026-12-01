@@ -1,0 +1,26 @@
+Every condition is estimated	1
+The 12 most common values, within the maximum error of the large summary
+large = 7919	1
+large = 15838	1
+large = 23757	1
+large = 31676	1
+large = 39595	1
+large = 47514	1
+large = 55433	1
+large = 63352	1
+large = 71271	1
+large = 79190	1
+large = 87109	1
+large = 95028	1
+The large summary is more accurate than the small one
+equal	1
+range	1
+Most common value
+d = 0	1
+u = 0	1
+v = 0	1
+Untracked values with uniq
+u = 5002	1	10
+u = 5001	1	0
+v = 5002	1	10
+v = 5001	1	0

@@ -2668,6 +2668,57 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 
     [CountMin](https://en.wikipedia.org/wiki/Count%E2%80%93min_sketch) sketches which provide an approximate count of the frequency of each value in a column.
 
+- `histogram(M)`
+
+    A summary of the most common values of size `M` (rounded up, see below) for numeric columns,
+    combined with a mergeable [t-digest](https://github.com/tdunning/t-digest) of the other values.
+    The parameter is required and must be between `1` and `768`.
+
+    Every row is counted by a [Misra-Gries](https://en.wikipedia.org/wiki/Misra%E2%80%93Gries_summary)
+    summary of the most common values first. When the summary runs out of space, it subtracts the
+    median of its counters from all of them, and the evicted rows are added to the t-digest, which has
+    `Float64` centroids. The counters and the t-digest therefore account for every row exactly once,
+    and the t-digest describes only the remaining (residual) values. ClickHouse persists both
+    structures in each part, merges them for the selected parts, and derives the estimates from the
+    merged state.
+
+    `M` is rounded up to a summary size of 6, 12, 24, 48, 96, 192, 384 or 768 values: `1` to `6` track
+    up to 6 values, `7` to `12` up to 12, and so on up to `385` to `768`, which track up to 768 values.
+    When the summary runs out of space, at most half of its values stay tracked, and it can become
+    empty, so it can track fewer than `M` values. The counter of a tracked value underestimates its row
+    count by at most the maximum error of the summary, which is at most `2 * rows / (size + 2)` for the
+    smallest size among the merged parts, and every value with more rows than the maximum error is
+    tracked. Columns with at most as many distinct values as the summary size (also across all merged
+    parts) are represented exactly: the t-digest stays empty, and both equality and range estimates are
+    exact.
+
+    The statistic improves estimates for `=`, `<`, `<=`, `>`, `>=`, and bounded range predicates. A
+    tracked value also remembers the rows that the summary subtracted from its counter while it was
+    tracked. It is counted with its counter, these rows, and the rows that the t-digest keeps at exactly
+    that value besides them, which together are at most its counter plus the maximum error. A tracked
+    value whose counter plus subtracted rows exceed the maximum error is certainly one of the most
+    common values, and its equality estimate is the rows it is counted with. A value that is not tracked
+    is known to be absent if no row was evicted or if it is outside of the range of the evicted values.
+    Otherwise it has at most as many rows as the maximum error, which caps its estimate: with `uniq` or
+    `uniq_v2`, the rows that are not certainly most common values spread over the remaining distinct
+    values, else the estimate of the other available statistics, or the default estimate of an equality
+    if there is none. The other tracked values are estimated the same way, between the rows they are
+    counted with and their counter plus the maximum error. Range estimates count each tracked value with
+    the rows it is counted with, and the other rows with the cumulative distribution of the t-digest,
+    interpolated between the means of its centroids, after the rows counted with the tracked values are
+    taken out of it.
+
+    The statistic is deterministic: the same rows produce byte-identical statistics regardless of how
+    they are split into blocks, and merging the same parts produces identical results on all replicas.
+    After `ALTER TABLE ... MODIFY STATISTICS` changes the parameter, the parts built before keep their
+    parameter until they are merged or the statistic is materialized again, and both merges and
+    estimates use the parameter of the table definition. A merge builds the statistic of a part from its rows again if the part has a smaller
+    summary than declared that ran out of space; a smaller summary that never ran out of space is exact
+    and is merged.
+    Estimates are approximate and use a `Float64` projection of the values, both for the t-digest and
+    for the most common values, so adjacent integers above `2^53` and similarly large decimal values
+    can lose precision.
+
 ### Supported data types {#supported-data-types}
 
 |          | (U)Int*, Float*, Decimal(*), Date*, Boolean, Enum* | IPv4 | String or FixedString | UUID | Any other type |
@@ -2678,6 +2729,7 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 | tdigest  | ✔                                                  | ✗    | ✗                     | ✗    | ✗              |
 | uniq     | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
 | uniq_v2  | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
+| histogram | ✔                                                 | ✔    | ✗                     | ✗    | ✗              |
 
 All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers of the listed types. `basic` may additionally be declared on any other type (including composite types such as `Array`, `Tuple`, and `Map`), where it records only the default-value count.
 
@@ -2691,6 +2743,7 @@ All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers 
 | tdigest  | ✗                        | ✔ (numeric columns only)       |
 | uniq     | ✔                        | ✗                              |
 | uniq_v2  | ✔                        | ✗                              |
+| histogram | ✔ (most common values; exact for low-cardinality columns) | ✔ |
 
 `basic` answers an equality filter exactly only when the compared value matches the column's
 internal storage default (raw integer `0` for numeric types, `''` / N zero bytes for `String` /
