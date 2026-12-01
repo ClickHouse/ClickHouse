@@ -68,12 +68,16 @@ protected:
     /// See `setRangesReadSink`. Maintained by the buffers that read from a file.
     CompressedBlockRanges * ranges_read = nullptr;
 
-    /// A block that continues the last range, or that it covers already, which reading on or loading the block again
-    /// gives, extends it instead of taking a range of its own.
+    /// A block that touches the last range extends it instead of taking a range of its own: one that follows it,
+    /// from reading on, one that precedes it, from reading backwards, or one inside it, from loading a block again.
     void recordBlockRead(size_t begin, size_t end)
     {
-        if (!ranges_read->empty() && ranges_read->back().first <= begin && begin <= ranges_read->back().second)
-            ranges_read->back().second = std::max(ranges_read->back().second, end);
+        if (!ranges_read->empty() && begin <= ranges_read->back().second && ranges_read->back().first <= end)
+        {
+            auto & last = ranges_read->back();
+            last.first = std::min(last.first, begin);
+            last.second = std::max(last.second, end);
+        }
         else
             ranges_read->emplace_back(begin, end);
     }

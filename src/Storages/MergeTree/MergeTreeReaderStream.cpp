@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 namespace ProfileEvents
 {
     extern const Event RuntimeDataflowStatisticsCountedRanges;
-    extern const Event RuntimeDataflowStatisticsCountedRangesFreed;
+    extern const Event RuntimeDataflowStatisticsCountedRangesLimitReached;
     extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
@@ -407,14 +407,16 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
             for (const auto & [begin, end] : stream->ranges)
             {
                 chassert(begin <= end);
-                /// A stream mostly goes on from where its last range ended. That range is extended in place while
-                /// it is among the appended ones, which are in no order. Whatever is there now is checked to be
-                /// a range the new one continues, so a position a merge made stale does no harm.
+                /// A stream mostly goes on from where its last range ended, or, reading backwards, from where it
+                /// began. That range is extended in place while it is among the appended ones, which are in no
+                /// order. Whatever is there now is checked to be a range the new one touches, so a position a merge
+                /// made stale does no harm.
                 if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
                 {
                     auto & last = ranges[stream->last_range];
-                    if (last.file == *stream->file && last.begin <= begin && begin <= last.end)
+                    if (last.file == *stream->file && begin <= last.end && last.begin <= end)
                     {
+                        last.begin = std::min<UInt64>(last.begin, begin);
                         last.end = std::max<UInt64>(last.end, end);
                         continue;
                     }
@@ -476,7 +478,7 @@ void ReadRangesRegistry::countAllAndFree()
     if (block->read_ranges.load(std::memory_order_relaxed) <= block->max_counted_ranges)
         return;
 
-    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesFreed);
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
     /// Reset before the ranges are freed, so that what the other threads charge meanwhile stays charged. The ranges
     /// they add to a registry already freed are kept; those added to one not yet freed are freed and only bring the
     /// next sweep earlier.
