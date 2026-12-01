@@ -75,12 +75,8 @@ ManyAggregatedData::~ManyAggregatedData()
             // It doesn't make sense to spawn a thread if the variant is not going to actually destroy anything.
             if (variant->aggregator)
             {
-                pool->scheduleOrThrowOnError(
-                    [my_variant = std::move(variant), thread_group = CurrentThread::getGroup()]() mutable
-                    {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::AGGREGATOR_DESTRUCTION);
-                        my_variant.reset();
-                    });
+                pool->scheduleOrThrowOnError(attachedJob(
+                    ThreadName::AGGREGATOR_DESTRUCTION, [my_variant = std::move(variant)]() mutable { my_variant.reset(); }));
             }
         }
 
@@ -873,9 +869,11 @@ public:
         }
     }
 
-    PipelineUpdate updatePipeline() override
+    void updatePipeline(PipelineUpdate & update) override
     {
-        for (auto & source : processors)
+        update.to_add = std::move(processors);
+
+        for (auto & source : update.to_add)
         {
             auto & out = source->getOutputs().front();
             inputs.emplace_back(out.getHeader(), this);
@@ -883,8 +881,6 @@ public:
             inputs.back().setNeeded();
             source->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
         }
-
-        return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
     }
 
     IProcessor::Status prepare() override
@@ -1330,15 +1326,26 @@ private:
             params->aggregator.mergeWithoutKeyDataImpl(*data, shared_data->is_cancelled);
             if (updater)
                 updater->recordAggregationStateSizes(*first, /*bucket=*/-1);
-            auto agg_chunk = params->aggregator.prepareChunkAndFillWithoutKey(
-                *first, params->final, first->type != AggregatedDataVariants::Type::without_key);
-            if (updater)
-                updater->recordAggregationKeySizes(
-                    agg_chunk.chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());
 
-            if (agg_chunk.chunk.getNumRows() > 0)
-                single_level_chunks.emplace_back(convertToChunk(std::move(agg_chunk)));
+            /// The merge of single-level tables under `group_by_overflow_mode = 'any'` folds the keys that do not
+            /// fit into `max_rows_to_group_by` into the overflow row, so for them the overflow row is emitted only
+            /// after that merge, in `mergeSingleLevel`.
+            if (first->type == AggregatedDataVariants::Type::without_key || first->isTwoLevel())
+                emitWithoutKeyChunk();
         }
+    }
+
+    void emitWithoutKeyChunk()
+    {
+        AggregatedDataVariantsPtr & first = data->at(0);
+        auto agg_chunk = params->aggregator.prepareChunkAndFillWithoutKey(
+            *first, params->final, first->type != AggregatedDataVariants::Type::without_key);
+        if (updater)
+            updater->recordAggregationKeySizes(
+                agg_chunk.chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());
+
+        if (agg_chunk.chunk.getNumRows() > 0)
+            single_level_chunks.emplace_back(convertToChunk(std::move(agg_chunk)));
     }
 
     void mergeSingleLevel()
@@ -1383,6 +1390,10 @@ private:
             else
                 throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
         }
+
+        /// The overflow row of single-level data, deferred by `initialize` until the merge has folded the refused keys into it.
+        if (params->params.overflow_row)
+            emitWithoutKeyChunk();
 
         const size_t max_rows_per_block = Aggregator::singleLevelChunkRowsForFanOut(first->sizeWithoutOverflowRow(), output_streams);
         if (max_rows_per_block)
@@ -1741,18 +1752,18 @@ void AggregatingTransform::work()
     }
 }
 
-IProcessor::PipelineUpdate AggregatingTransform::updatePipeline()
+void AggregatingTransform::updatePipeline(PipelineUpdate & update)
 {
     if (processors.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can not updatePipeline in AggregatingTransform. This is a bug.");
-    auto & out = processors.back()->getOutputs().front();
+    update.to_add = std::move(processors);
+
+    auto & out = update.to_add.back()->getOutputs().front();
     inputs.emplace_back(out.getHeader(), this);
     connect(out, inputs.back());
     is_pipeline_created = true;
-    for (auto & proc : processors)
+    for (auto & proc : update.to_add)
         proc->inheritQueryPlanStepFromParent(*this, getGeneratingStepGroup());
-
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 void AggregatingTransform::consume(Chunk chunk)
