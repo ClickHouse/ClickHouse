@@ -1,15 +1,15 @@
 alias to broken
-CHECK ALL TABLES: ACCESS_DENIED
+CHECK ALL TABLES: 
 a_log	0
 broken	0
 valid	0
 alias to valid
-CHECK ALL TABLES: ACCESS_DENIED
+CHECK ALL TABLES: 
 a_log	0
 broken	0
 valid	0
 alias to a_log
-CHECK ALL TABLES: ACCESS_DENIED
+CHECK ALL TABLES: 
 a_log	0
 broken	0
 valid	0

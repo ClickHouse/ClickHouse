@@ -11,8 +11,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# `CHECK ALL TABLES` goes through the databases from the last name to the first and stops at the first table
-# it is denied, so the name makes this database the one it starts with.
+# `CHECK ALL TABLES` goes through the databases from the last name to the first and skips the tables the user may
+# not check, including an `Alias` whose chain the user may not check, without loading them.
 DB="zzz_${CLICKHOUSE_DATABASE}_lazy"
 USER="user_${CLICKHOUSE_DATABASE}"
 

@@ -11,8 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# `CHECK ALL TABLES` goes through the databases from the last name to the first and stops at the first table
-# it is denied, so the names make it visit the aliases before the tables they point to.
+# `CHECK ALL TABLES` goes through the databases from the last name to the first and skips the tables the user may
+# not check, including an `Alias` whose chain the user may not check, so the names make it visit the aliases before
+# the tables they point to.
 DB_ALIASES="zzzz_${CLICKHOUSE_DATABASE}_aliases"
 DB="aaa_${CLICKHOUSE_DATABASE}_lazy"
 USER="user_${CLICKHOUSE_DATABASE}"
@@ -42,7 +43,7 @@ function check_all_tables()
     $CLICKHOUSE_CLIENT -q "SELECT name, is_loaded FROM system.tables WHERE database = '$DB' ORDER BY name"
 }
 
-# One alias at a time, so that each of them is the first table the user is denied.
+# One alias at a time, so that each of them is the first table the user may not check through.
 for target in broken valid a_log
 do
     echo "alias to $target"
