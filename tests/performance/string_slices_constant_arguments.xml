@@ -1,0 +1,10 @@
+<test>
+    <query>SELECT substring(materialize('hello 世界'), 2, 5) FROM numbers(50000000) FORMAT Null</query>
+    <query>SELECT substringUTF8(materialize('привет мир, как дела'), 3, 9) FROM numbers(30000000) FORMAT Null</query>
+    <query>SELECT substringUTF8(materialize('привет мир, как дела'), 4) FROM numbers(30000000) FORMAT Null</query>
+    <query>SELECT substring(materialize('hello world'), -4) FROM numbers(50000000) FORMAT Null</query>
+    <query>SELECT left(materialize('hello world'), 5) FROM numbers(50000000) FORMAT Null</query>
+    <query>SELECT leftUTF8(materialize('hello world'), 5) FROM numbers(50000000) FORMAT Null</query>
+    <query>SELECT right(materialize('hello world'), 5) FROM numbers(50000000) FORMAT Null</query>
+    <query>SELECT rightUTF8(materialize('hello 世界'), 3) FROM numbers(50000000) FORMAT Null</query>
+</test>
