@@ -126,7 +126,8 @@ Maximum uncompressed size in bytes of a row group of a data part in `Parquet` fo
 Acts for row groups as `index_granularity_bytes` acts for granules: the number of rows of a row group is calculated
 from the average size of the rows of the block of data that is written, so that the row group does not exceed
 the limit. A row group can exceed it if the sizes of the rows of one block differ a lot, and a row that is larger
-than the limit is a row group by itself. `0` means that the size of row groups is restricted only by
+than the limit is a row group by itself. A row of a `LowCardinality` column is counted with its value, however
+many rows have the same one. `0` means that the size of row groups is restricted only by
 `parquet_row_group_granularity_rows`.
 )", 0, \
         {"26.12", 128 * 1024 * 1024, 128 * 1024 * 1024, "New setting"}) \

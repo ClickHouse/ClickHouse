@@ -53,30 +53,9 @@ private:
 
     void fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block) override;
 
-    /// The estimate of the uncompressed size of the values of the rows of a block as they are stored in a row group,
-    /// for `parquet_row_group_granularity_bytes`. The values of a row group are the values of consecutive rows.
-    struct BlockSizeForRowGroups
-    {
-        /// The size of the values that every row has, on average.
-        double bytes_per_row = 0;
-
-        /// A column of `LowCardinality` is stored with its dictionary: a value that many rows refer to is stored once.
-        /// So a row group has at most all the values of the dictionary that the rows of the block refer to,
-        /// and at most the values of its own rows.
-        struct Dictionary
-        {
-            size_t bytes = 0;
-            double full_values_bytes_per_row = 0;
-        };
-        std::vector<Dictionary> dictionaries;
-
-        /// The size of a row group of `rows` rows of the block, not less than what any such row group has.
-        [[nodiscard]] size_t getBytes(size_t rows) const;
-        /// The largest number of rows, up to `max_rows`, that a row group of `max_bytes` can take.
-        [[nodiscard]] size_t getRowsThatFit(size_t max_bytes, size_t max_rows) const;
-    };
-
-    [[nodiscard]] BlockSizeForRowGroups getBlockSizeForRowGroups(const Block & block) const;
+    /// The estimate of the uncompressed size of the values of the rows of a block as they are written to the file,
+    /// for `parquet_row_group_granularity_bytes`.
+    [[nodiscard]] size_t getBlockSizeForRowGroups(const Block & block) const;
 
     /// Fills the marks for the rows of a block: the granules are the row groups of the Parquet file, they are limited
     /// by `parquet_row_group_granularity_rows` and `parquet_row_group_granularity_bytes`.
@@ -118,8 +97,8 @@ private:
     /// Rows that are accumulated until there are enough of them for a row group.
     MutableColumns buffered_columns;
     size_t buffered_rows = 0;
-    /// The size of these rows as it is counted for the limit on the size of a row group, see `BlockSizeForRowGroups`.
-    size_t buffered_bytes = 0;
+    /// The same rows as they are counted for the marks, see `fillIndexGranularityForParquetPart`.
+    ParquetRowGroupsFilling row_groups_filling;
 
     /// data_hashing -> data_file
     std::unique_ptr<WriteBufferFromFileBase> data_file;

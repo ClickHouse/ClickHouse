@@ -197,6 +197,49 @@ void fillIndexGranularityForCompactPart(
     }
 }
 
+void fillIndexGranularityForParquetPart(
+    MergeTreeIndexGranularity & index_granularity,
+    ParquetRowGroupsFilling & filling,
+    size_t rows_in_block,
+    double bytes_per_row,
+    size_t max_rows,
+    size_t max_bytes)
+{
+    auto get_rows_that_fit = [&](double free_bytes, size_t free_rows)
+    {
+        if (max_bytes == 0 || bytes_per_row <= 0)
+            return free_rows;
+        const double rows = free_bytes / bytes_per_row;
+        return rows >= static_cast<double>(free_rows) ? free_rows : static_cast<size_t>(rows);
+    };
+
+    /// The first rows of the block go to the row group that is not full.
+    size_t index_offset = 0;
+    if (filling.open_rows != 0)
+    {
+        const size_t free_rows = max_rows > filling.open_rows ? max_rows - filling.open_rows : 0;
+        const double free_bytes = std::max(static_cast<double>(max_bytes) - filling.open_bytes, 0.0);
+        index_offset = get_rows_that_fit(free_bytes, free_rows);
+        index_granularity.adjustLastMark(filling.open_rows + index_offset);
+
+        /// All the rows of the block wait in that row group too.
+        if (rows_in_block < index_offset)
+        {
+            filling.open_rows += rows_in_block;
+            filling.open_bytes += bytes_per_row * static_cast<double>(rows_in_block);
+            return;
+        }
+    }
+
+    /// At least one row: a row that is larger than the limit is a row group by itself.
+    const size_t rows_in_row_group = std::max<size_t>(get_rows_that_fit(static_cast<double>(max_bytes), max_rows), 1);
+    fillIndexGranularityForWidePart(index_granularity, index_offset, rows_in_row_group, rows_in_block);
+
+    /// The rows after the last full row group.
+    filling.open_rows = (rows_in_block - index_offset) % rows_in_row_group;
+    filling.open_bytes = bytes_per_row * static_cast<double>(filling.open_rows);
+}
+
 /// Whether the block-uncompressed-bytes figure is actually used to pick the granularity.
 /// It is ignored (a plain adaptive object is returned) for empty/blocks-as-granules/compact
 /// parts and for the non-const adaptive path. Callers use this to avoid computing an

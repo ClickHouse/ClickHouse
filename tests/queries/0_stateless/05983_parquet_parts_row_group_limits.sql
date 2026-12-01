@@ -14,6 +14,8 @@ DROP TABLE IF EXISTS t_parquet_rg_merge;
 DROP TABLE IF EXISTS t_parquet_rg_mutation;
 DROP TABLE IF EXISTS t_parquet_rg_dictionary;
 DROP TABLE IF EXISTS t_parquet_rg_dictionary_merge;
+DROP TABLE IF EXISTS t_parquet_rg_dictionary_src;
+DROP TABLE IF EXISTS t_parquet_rg_dictionary_dst;
 DROP TABLE IF EXISTS t_parquet_rg_binary;
 DROP TABLE IF EXISTS t_parquet_rg_memory_src;
 DROP TABLE IF EXISTS t_parquet_rg_memory_dst;
@@ -69,22 +71,22 @@ SELECT count(), sum(length(s)) FROM t_parquet_rg_mutation;
 
 SELECT 'dictionary';
 
--- A value of a `LowCardinality` column is stored once in a row group, however many rows refer to it, so the size
--- of a row group is not proportional to the number of its rows: two rows with different values of 300 KB do not fit
--- into 512 KiB, while two rows with the same value do, and any number of rows with one value does.
+-- A `LowCardinality` column is written to the file as the full values of its rows (the encoder of Parquet makes
+-- the dictionary of a row group from them), so every row is counted with its value, however many rows have the same
+-- one: two rows with a value of 300 KB do not fit into 512 KiB, whether the values are the same or not.
 CREATE TABLE t_parquet_rg_dictionary (x LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288;
 
 INSERT INTO t_parquet_rg_dictionary SELECT if(number < 2, repeat('a', 300000), repeat('b', 300000)) FROM numbers(4);
 
-SELECT max(rows_in_granule) <= 2, sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary);
+SELECT groupArray(rows_in_granule) FROM (SELECT rows_in_granule FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary) ORDER BY mark_number);
 
-INSERT INTO t_parquet_rg_dictionary SELECT repeat('c', 300000) FROM numbers(1000);
+-- While the rows with small values share a row group.
+INSERT INTO t_parquet_rg_dictionary SELECT repeat('c', 300) FROM numbers(1000);
 
 SELECT max(rows_in_granule), sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary) WHERE part_name LIKE 'all_2_2_%';
 
--- The same when the values come in different blocks: a row group that waits for the rows of the next block
--- does not take the rows with another value.
+-- The same when the values come in different blocks.
 CREATE TABLE t_parquet_rg_dictionary_merge (id UInt64, x LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288, merge_max_block_size = 2;
 
@@ -95,6 +97,25 @@ OPTIMIZE TABLE t_parquet_rg_dictionary_merge FINAL;
 SELECT part_type, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_dictionary_merge' AND active;
 SELECT groupArray(rows_in_granule) FROM (SELECT rows_in_granule FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary_merge) ORDER BY mark_number);
 SELECT count(), sum(length(x)) FROM t_parquet_rg_dictionary_merge;
+
+-- The full values of the rows of a row group are in memory while it is written. Here all the rows have the same
+-- value of 256 KiB from a shared dictionary, and a row group takes as many of them as fit into the limit for bytes,
+-- not all the 512 rows, whose 128 MiB of the full values do not fit into the memory limit of the query.
+CREATE TABLE t_parquet_rg_dictionary_src (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_parquet_rg_dictionary_src SELECT number, toLowCardinality(materialize(repeat('x', 262144))) FROM numbers(512);
+
+CREATE TABLE t_parquet_rg_dictionary_dst (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288;
+
+-- The statistics of a column of strings are calculated from the full values of all the rows of a block, in any part format.
+INSERT INTO t_parquet_rg_dictionary_dst SELECT * FROM t_parquet_rg_dictionary_src
+SETTINGS max_threads = 1, max_insert_threads = 1, max_memory_usage = 30000000, materialize_statistics_on_insert = 0;
+
+SELECT part_type, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_dictionary_dst' AND active;
+SELECT max(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary_dst);
+SELECT count(), sum(length(v)) FROM t_parquet_rg_dictionary_dst;
 
 SELECT 'binary';
 
@@ -139,6 +160,8 @@ DROP TABLE t_parquet_rg_merge;
 DROP TABLE t_parquet_rg_mutation;
 DROP TABLE t_parquet_rg_dictionary;
 DROP TABLE t_parquet_rg_dictionary_merge;
+DROP TABLE t_parquet_rg_dictionary_src;
+DROP TABLE t_parquet_rg_dictionary_dst;
 DROP TABLE t_parquet_rg_binary;
 DROP TABLE t_parquet_rg_memory_src;
 DROP TABLE t_parquet_rg_memory_dst;
