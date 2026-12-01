@@ -56,6 +56,9 @@ private:
     /// Like `computeIndexGranularity`, but the granules are the row groups of the Parquet file.
     [[nodiscard]] size_t computeRowGroupGranularity(const Block & block) const;
 
+    /// The uncompressed size of the values of the block as they are stored in the file, for the limit on the size of row groups.
+    [[nodiscard]] size_t getBlockSizeForRowGroupGranularity(const Block & block) const;
+
     void writeDataBlockPrimaryIndexAndSkipIndices(const Block & block, const Granules & granules);
 
     /// Write a row group for each granule into the Parquet file, and the marks of the row groups.

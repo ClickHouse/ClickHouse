@@ -1,0 +1,7 @@
+id	Default
+s	Sparse
+Parquet	100000	1	1
+100000	100
+Wide
+Parquet	1000	1	1
+1000	1026890

@@ -469,17 +469,42 @@ Granules getGranulesToWrite(const MergeTreeIndexGranularity & index_granularity,
 
 }
 
+size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroupGranularity(const Block & block) const
+{
+    /// The limit is on the size of the values that a row group stores, which is what `writeColumnChunks` writes and
+    /// counts as the uncompressed size of the part, and not on the size of the block in memory. The latter can be
+    /// many times smaller: a sparse column has only the values that are not default, and a `LowCardinality` column
+    /// that shares its dictionary, as a column read from a `Wide` part does, does not count the dictionary at all.
+    size_t res = 0;
+    for (const auto & column_to_write : columns_to_write)
+    {
+        const auto & [name, type] = column_to_write.name_and_type;
+        ColumnPtr column_in_file = removeSpecialRepresentations(block.getByName(name).column)->convertToFullColumnIfConst();
+
+        /// The values of a binary column are serialized only when they are written, so its size is estimated
+        /// as for the other formats of parts, which accounts for the states of aggregate functions.
+        if (column_to_write.binary)
+            res += getBlockSizeForGranularity(Block{ColumnWithTypeAndName(column_in_file, type, name)});
+        else
+            res += columnUncompressedBytes(*column_in_file);
+    }
+    return res;
+}
+
 size_t MergeTreeDataPartWriterParquet::computeRowGroupGranularity(const Block & block) const
 {
     size_t row_group_bytes = index_granularity_info.index_granularity_bytes;
+    /// A zero limit for bytes means that the size of row groups is restricted only by rows.
+    bool can_use_adaptive_granularity = settings.can_use_adaptive_granularity && row_group_bytes != 0;
+    /// The size of the block is used only to split it by the limit for bytes.
+    bool uses_block_size = can_use_adaptive_granularity && !settings.blocks_are_granules_size;
     return DB::computeIndexGranularity(
         block.rows(),
-        row_group_bytes ? getBlockSizeForGranularity(block) : 0,
+        uses_block_size ? getBlockSizeForRowGroupGranularity(block) : 0,
         row_group_bytes,
         index_granularity_info.fixed_index_granularity,
         settings.blocks_are_granules_size,
-        /// A zero limit for bytes means that the size of row groups is restricted only by rows.
-        settings.can_use_adaptive_granularity && row_group_bytes != 0);
+        can_use_adaptive_granularity);
 }
 
 void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPermutation * permutation, Block * /*permuted_columns_cache*/)
