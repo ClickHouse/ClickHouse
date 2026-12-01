@@ -54,21 +54,34 @@ namespace
 
 using PartToRead = ReadFromGPUCompressedColumns::PartToRead;
 
-struct SharedState
+/// The parts that the sources of a GPU read take one at a time, whichever is free first, like `MergeTreeReadPool`.
+class GPUReadPool
 {
-    std::vector<PartToRead> parts;
-    MergeTreeReaderSettings reader_settings = MergeTreeReaderSettings::createFromSettings();
-    /// The columns read, and the element types the device takes them as.
-    std::vector<NameAndTypePair> read_columns;
-    std::vector<GPU::GPUElementType> column_types;
-    /// The rows of a batch at most, a range of marks each.
-    size_t batch_rows = 0;
-    size_t num_readers = 1;
+public:
+    explicit GPUReadPool(std::vector<PartToRead> parts_) : parts(std::move(parts_)) { }
 
-    std::atomic<size_t> next_part{0};
+    /// The next part no source took yet, if any.
+    const PartToRead * takePart()
+    {
+        const size_t index = next.fetch_add(1);
+        return index < parts.size() ? &parts[index] : nullptr;
+    }
+
+private:
+    const std::vector<PartToRead> parts;
+    std::atomic<size_t> next{0};
 };
 
-using SharedStatePtr = std::shared_ptr<SharedState>;
+/// What every source of the read reads: the same for all of them.
+struct GPUReadSettings
+{
+    /// The columns read, and the element types the device takes them as.
+    std::vector<NameAndTypePair> columns;
+    std::vector<GPU::GPUElementType> column_types;
+    MergeTreeReaderSettings reader_settings = MergeTreeReaderSettings::createFromSettings();
+    /// The rows of a batch at most, a range of marks each.
+    size_t batch_rows = 0;
+};
 
 GPU::GPUCodec codecOrThrow(UInt8 method, const String & column_name, const IMergeTreeDataPart & part)
 {
@@ -89,16 +102,16 @@ constexpr size_t max_batch_rows = (1UL << 31) - 1;
 /// The rows of a batch of `batch_bytes` on the device. A row of a `String` takes its bytes and its size there, as many as
 /// a row of the column takes in the parts on average, and those of the parts of no rows a byte and a size: counting it as
 /// one byte, a batch of `l_shipmode` of TPC-H took twelve times its share, and 32 readers ran out of the 24 GB of an A10G.
-size_t batchRowsOf(const SharedState & state, size_t batch_bytes)
+size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings & read, size_t batch_bytes)
 {
     size_t rows = 0;
-    for (const auto & part : state.parts)
+    for (const auto & part : parts)
         rows += part.part->rows_count;
 
     double row_bytes = 0;
-    for (size_t i = 0; i < state.read_columns.size(); ++i)
+    for (size_t i = 0; i < read.columns.size(); ++i)
     {
-        const GPU::GPUElementType type = state.column_types[i];
+        const GPU::GPUElementType type = read.column_types[i];
         if (type != GPU::GPUElementType::String)
         {
             row_bytes += static_cast<double>(GPU::sizeOf(type));
@@ -106,8 +119,8 @@ size_t batchRowsOf(const SharedState & state, size_t batch_bytes)
         }
 
         size_t bytes = 0;
-        for (const auto & part : state.parts)
-            bytes += part.part->getColumnSize(state.read_columns[i].name).data_uncompressed;
+        for (const auto & part : parts)
+            bytes += part.part->getColumnSize(read.columns[i].name).data_uncompressed;
         row_bytes += rows == 0 ? 1.0 + sizeof(UInt64) : std::max(static_cast<double>(bytes) / static_cast<double>(rows), 1.0 + sizeof(UInt64));
     }
     return std::clamp<size_t>(static_cast<size_t>(static_cast<double>(batch_bytes) / std::max(row_bytes, 1.0)), 1, max_batch_rows);
@@ -234,9 +247,9 @@ constexpr size_t remote_read_buffer_bytes = 4UL << 20;
 /// were no faster.
 constexpr size_t local_disk_readers = 4;
 
-size_t automaticReaders(const SharedState & state)
+size_t automaticReaders(const std::vector<PartToRead> & parts)
 {
-    if (std::ranges::any_of(state.parts, [](const PartToRead & part) { return part.part->isStoredOnRemoteDisk(); }))
+    if (std::ranges::any_of(parts, [](const PartToRead & part) { return part.part->isStoredOnRemoteDisk(); }))
         return remote_disk_readers;
     return local_disk_readers;
 }
@@ -248,16 +261,17 @@ size_t automaticReaders(const SharedState & state)
 class GPUReadSource : public ISource
 {
 public:
-    GPUReadSource(SharedStatePtr state_, QueryStatusPtr query_status_)
+    GPUReadSource(std::shared_ptr<GPUReadPool> pool_, std::shared_ptr<const GPUReadSettings> read_, QueryStatusPtr query_status_)
         : ISource(gpuPortHeader(), /*enable_auto_progress=*/false)
-        , state(std::move(state_))
+        , pool(std::move(pool_))
+        , read(std::move(read_))
         , query_status(std::move(query_status_))
     {
         for (Staged & staged : batches)
         {
-            staged.host.columns.resize(state->column_types.size());
-            for (size_t i = 0; i < state->column_types.size(); ++i)
-                staged.host.columns[i].type = state->column_types[i];
+            staged.host.columns.resize(read->column_types.size());
+            for (size_t i = 0; i < read->column_types.size(); ++i)
+                staged.host.columns[i].type = read->column_types[i];
         }
     }
 
@@ -345,7 +359,7 @@ private:
 
     void stage(const Reader::ColumnBlock & block)
     {
-        const String & name = state->read_columns[block.column].name;
+        const String & name = read->columns[block.column].name;
         codecOrThrow(block.block.method, block.stream == Reader::Stream::Sizes ? name + ".size" : name, *current->part);
         ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
 
@@ -379,18 +393,18 @@ private:
     /// Opens the next part no source took yet, of the columns read, in ranges of a batch each.
     std::optional<OpenPart> openNextPart()
     {
-        const size_t part_index = state->next_part.fetch_add(1);
-        if (part_index >= state->parts.size())
+        const PartToRead * part_to_read = pool->takePart();
+        if (!part_to_read)
             return std::nullopt;
 
-        const PartToRead & part_to_read = state->parts[part_index];
-        const IMergeTreeDataPart & part = *part_to_read.part;
+        const IMergeTreeDataPart & part = *part_to_read->part;
         auto reader = std::make_unique<Reader>(
-            part, state->read_columns, state->reader_settings, batchRangesOf(part, part_to_read.ranges, state->batch_rows));
-        return OpenPart{.part = part_to_read.part, .reader = std::move(reader)};
+            part, read->columns, read->reader_settings, batchRangesOf(part, part_to_read->ranges, read->batch_rows));
+        return OpenPart{.part = part_to_read->part, .reader = std::move(reader)};
     }
 
-    const SharedStatePtr state;
+    const std::shared_ptr<GPUReadPool> pool;
+    const std::shared_ptr<const GPUReadSettings> read;
     const QueryStatusPtr query_status;
     const std::shared_ptr<GPU::StreamPtr> stream = std::make_shared<GPU::StreamPtr>(GPU::createStream());
     /// One filled while the device expands the other.
@@ -423,28 +437,28 @@ ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
 
 void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    auto state = std::make_shared<SharedState>();
-    state->parts = std::move(parts);
-    state->reader_settings = MergeTreeReaderSettings::createFromContext(context);
-    auto & remote_buffer_size = state->reader_settings.read_settings.remote_fs_settings.buffer_size;
+    auto read = std::make_shared<GPUReadSettings>();
+    read->reader_settings = MergeTreeReaderSettings::createFromContext(context);
+    auto & remote_buffer_size = read->reader_settings.read_settings.remote_fs_settings.buffer_size;
     remote_buffer_size = std::max(remote_buffer_size, remote_read_buffer_bytes);
-    state->num_readers = num_readers != 0 ? num_readers : automaticReaders(*state);
-
     for (const auto & column : *output_header)
     {
-        state->read_columns.emplace_back(column.name, column.type);
-        state->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
+        read->columns.emplace_back(column.name, column.type);
+        read->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
+    std::vector<PartToRead> parts_to_read = parts;
+    const size_t readers = num_readers != 0 ? num_readers : automaticReaders(parts_to_read);
     /// Of the parts whole, before a large one is read in pieces, a reader each.
-    state->batch_rows = batchRowsOf(*state, batchBytesFor(batch_bytes, state->num_readers));
-    splitPartsAmongReaders(state->parts, 2 * state->num_readers);
+    read->batch_rows = batchRowsOf(parts_to_read, *read, batchBytesFor(batch_bytes, readers));
+    splitPartsAmongReaders(parts_to_read, 2 * readers);
 
-    const size_t num_sources = std::max<size_t>(1, std::min(state->num_readers, state->parts.size()));
+    const size_t num_sources = std::max<size_t>(1, std::min(readers, parts_to_read.size()));
+    auto pool = std::make_shared<GPUReadPool>(std::move(parts_to_read));
     Pipes sources;
     sources.reserve(num_sources);
     for (size_t i = 0; i < num_sources; ++i)
-        sources.emplace_back(std::make_shared<GPUReadSource>(state, settings.process_list_element));
+        sources.emplace_back(std::make_shared<GPUReadSource>(pool, read, settings.process_list_element));
     Pipe pipe = Pipe::unitePipes(std::move(sources));
 
     for (const auto & processor : pipe.getProcessors())
