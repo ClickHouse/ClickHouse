@@ -1674,6 +1674,12 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
+std::optional<Int32> IcebergSchemaProcessor::tryGetLegacyOnlySchemaId() const
+{
+    SharedLockGuard lock(mutex);
+    return legacy_only_schema_id;
+}
+
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
 {
     if (metadata_object->has(f_schemas))
@@ -1684,6 +1690,16 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
             auto schema = schemas->getObject(j);
             addIcebergTableSchema(schema);
         }
+        std::lock_guard lock(mutex);
+        has_metadata_with_schemas = true;
+        legacy_only_schema_id.reset();
+    }
+    else if (metadata_object->has(f_schema))
+    {
+        const Int32 legacy_schema_id = tryGetInt32Value(metadata_object->getObject(f_schema), f_schema_id).value_or(0);
+        std::lock_guard lock(mutex);
+        if (!has_metadata_with_schemas)
+            legacy_only_schema_id = legacy_schema_id;
     }
     if (metadata_object->has(f_snapshots))
     {

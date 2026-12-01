@@ -93,6 +93,34 @@ json.dump(metadata, open(path, 'w'))
     done
 done
 
+# The manifest has no `schema`, `schema-id` and `partition-spec` in its Avro header, as in the Hive + Iceberg 0.11 tables of Impala,
+# and the snapshot that added it is in the metadata without `schema-id`, or is not there at all. The legacy `schema` is the only
+# schema the table had, so its files are read with it.
+for mode in snapshot_present snapshot_missing; do
+    echo "--- legacy, manifest without schema, $mode"
+    rm -rf "$TMP_DIR/no_schema"
+    cp -r "$T" "$TMP_DIR/no_schema"
+    python3 -c "
+import glob, json, sys
+for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
+    data = open(path, 'rb').read()
+    open(path, 'wb').write(data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1))
+if sys.argv[2] == 'snapshot_missing':
+    path = sys.argv[1] + '/metadata/v2.metadata.json'
+    metadata = json.load(open(path))
+    metadata['current-snapshot-id'] = 1
+    metadata['snapshots'][0]['snapshot-id'] = 1
+    metadata['snapshot-log'][0]['snapshot-id'] = 1
+    json.dump(metadata, open(path, 'w'))
+" "$TMP_DIR/no_schema" "$mode"
+    local_query "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
+    local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
+    local_query "
+        CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
+        SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
+    "
+done
+
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel
 # to the first snapshot returns the current schema.
 for mode in absent null; do

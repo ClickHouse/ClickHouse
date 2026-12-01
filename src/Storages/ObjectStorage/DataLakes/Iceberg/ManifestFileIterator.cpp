@@ -578,13 +578,16 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             manifest_schema_id = *header_schema_id;
         else if (auto snapshot_schema_id = schema_processor.tryGetSchemaIdForSnapshot(inherited_snapshot_id_))
             manifest_schema_id = *snapshot_schema_id;
+        else if (auto legacy_schema_id = schema_processor.tryGetLegacyOnlySchemaId())
+            manifest_schema_id = *legacy_schema_id;
         else
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the snapshot {} that added it is not in the "
-                "table metadata, so the schema of its data files is unknown",
+                "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} "
+                "that added it, so the schema of its data files is unknown",
                 path_to_manifest_file_,
                 f_schema,
+                f_schema_id,
                 f_schema_id,
                 inherited_snapshot_id_);
         if (!schema_processor.isSchemaRegisteredFromMetadata(manifest_schema_id))

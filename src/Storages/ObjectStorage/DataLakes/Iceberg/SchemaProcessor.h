@@ -175,6 +175,8 @@ public:
     void registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id);
     Int32 getSchemaIdForSnapshot(Int64 snapshot_id) const;
     std::optional<Int32> tryGetSchemaIdForSnapshot(Int64 snapshot_id) const;
+    /// The id of the legacy `schema` while no registered metadata.json has `schemas`, so it is the only schema the table had.
+    std::optional<Int32> tryGetLegacyOnlySchemaId() const;
 
     /// Registers what metadata.json binds: the last column id, the schemas, the schema of every snapshot and the partition specs.
     void registerMetadata(const Poco::JSON::Object::Ptr & metadata_object);
@@ -192,6 +194,8 @@ private:
     mutable std::map<std::pair<Int32, std::string>, Int32> clickhouse_ids_by_source_names TSA_GUARDED_BY(mutex);
     std::optional<Int32> current_schema_id TSA_GUARDED_BY(mutex) = 0;
     std::unordered_map<Int64, Int32> schema_id_by_snapshot TSA_GUARDED_BY(mutex);
+    std::optional<Int32> legacy_only_schema_id TSA_GUARDED_BY(mutex);
+    bool has_metadata_with_schemas TSA_GUARDED_BY(mutex) = false;
     std::unordered_map<Int32, Poco::JSON::Array::Ptr> partition_spec_fields_by_ids TSA_GUARDED_BY(mutex);
     std::unordered_set<Int32> conflicting_partition_spec_ids TSA_GUARDED_BY(mutex);
     /// Schema-ids whose registered copy came from a manifest file header and has not been confirmed
