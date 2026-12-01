@@ -788,64 +788,83 @@ Columns MergeJoinAlgorithm::getEmptyResultColumns(size_t pos) const
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState()
 {
-    if (all_join_state && all_join_state->finished())
-    {
-        all_join_state.reset();
-    }
+    if (!all_join_state)
+        return {};
 
-    if (all_join_state)
+    chassert(cursors.size() == 2);
+    auto & state = *all_join_state;
+
+    if (!state.emitting)
     {
-        chassert(cursors.size() == 2);
-        /// Accumulate blocks with same key in all_join_state
         for (size_t i = 0; i < 2; ++i)
         {
-            if (cursors[i].isValid() && all_join_state->keys[i].equals(cursors[i]))
+            if (state.complete[i])
+                continue;
+
+            if (cursors[i].isValid() && state.keys[i].equals(cursors[i]))
             {
                 size_t pos = cursors[i].getRow();
                 size_t num = nextDistinct(cursors[i]);
                 stat.matched_rows.side(i) += num;
-                all_join_state->addRange(i, cursors[i].getCurrent().clone(), pos, num);
+                state.addRange(i, cursors[i].getCurrent().clone(), pos, num);
             }
+            state.complete[i] = cursors[i].isValid() || cursors[i].fullyCompleted();
         }
 
-        for (size_t i = 0; i < cursors.size(); ++i)
+        if (!state.complete[0] && !state.complete[1])
+            return Status(0);
+
+        if (state.empty())
         {
-            if (!cursors[i].isValid() && !cursors[i].fullyCompleted())
+            if (state.complete[0] && state.complete[1])
             {
-                return Status(i);
+                all_join_state.reset();
+                return {};
             }
-        }
-        /// If current position is valid, then we've found new key, can join accumulated data
-
-        stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, all_join_state->blocksStored());
-
-        /// join all rows with current key
-        MutableColumns result_cols = getEmptyResultColumns();
-
-        size_t total_rows = 0;
-        while (!max_block_size || total_rows < max_block_size)
-        {
-            const auto & left_range = all_join_state->getLeft();
-            const auto & right_range = all_join_state->getRight();
-
-            total_rows += left_range.length;
-
-            size_t i = 0;
-            /// Copy left block
-            for (const auto & col : left_range.chunk.getColumns())
-                result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
-            /// And replicate current right column
-            for (const auto & col : right_range.chunk.getColumns())
-                result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
-            bool valid = all_join_state->next();
-            if (!valid)
-                break;
+            return Status(state.complete[0] ? 1 : 0);
         }
 
-        if (total_rows)
-            return Status(Chunk(std::move(result_cols), total_rows));
+        stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
+        state.emitting = true;
     }
-    return {};
+
+    MutableColumns result_cols = getEmptyResultColumns();
+
+    size_t total_rows = 0;
+    bool product_done = false;
+    while (!max_block_size || total_rows < max_block_size)
+    {
+        const auto & left_range = state.getLeft();
+        const auto & right_range = state.getRight();
+
+        total_rows += left_range.length;
+
+        size_t i = 0;
+        /// Copy left block
+        for (const auto & col : left_range.chunk.getColumns())
+            result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
+        /// And replicate current right column
+        for (const auto & col : right_range.chunk.getColumns())
+            result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+        if (!state.next())
+        {
+            product_done = true;
+            break;
+        }
+    }
+
+    if (product_done)
+    {
+        if (state.complete[0] && state.complete[1])
+            all_join_state.reset();
+        else
+        {
+            state.dropIncompleteSide();
+            state.emitting = false;
+        }
+    }
+
+    return Status(Chunk(std::move(result_cols), total_rows));
 }
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinState()

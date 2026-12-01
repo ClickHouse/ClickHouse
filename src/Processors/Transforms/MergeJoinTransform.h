@@ -88,7 +88,8 @@ public:
     MatchedRanges matched;
 };
 
-/// Accumulate blocks with same key and cross-join them
+/// Rows of one key on both sides. Once a side has all its rows of the key, the collected rows
+/// of the other side are joined with them and dropped.
 class AllJoinState : boost::noncopyable
 {
 public:
@@ -142,6 +143,15 @@ public:
     }
 
     [[nodiscard]] bool finished() const { return lidx >= left.size(); }
+    [[nodiscard]] bool empty() const { return left.empty() || right.empty(); }
+
+    void dropIncompleteSide()
+    {
+        chassert(complete[0] != complete[1]);
+        (complete[0] ? right : left).clear();
+        lidx = 0;
+        ridx = 0;
+    }
 
     [[nodiscard]] size_t blocksStored() const { return left.size() + right.size(); }
     [[nodiscard]] const Range & getLeft() const { return left[lidx]; }
@@ -149,6 +159,9 @@ public:
 
     /// Left and right types can be different because of nullable
     JoinKeyRow keys[2];
+
+    bool complete[2] = {false, false};
+    bool emitting = false;
 
 private:
     bool nextLeft()
