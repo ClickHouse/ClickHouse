@@ -1291,9 +1291,41 @@ static std::optional<Field> tryConvertEnumNameConstant(const Field & value_field
     return tryConvertFieldToType(Field(std::move(name)), *enum_type, nullptr, {}, /* strict */ true);
 }
 
+/// True when `type` holds a `Dynamic` or `Variant` anywhere. `has`, `indexOf` and the `Map` lookups
+/// compare such a needle with the registered `equals` after peeling the concrete alternative it
+/// holds (arrayIndex.h), which may match elements whose bytes differ from the constant's, e.g. a
+/// `FixedString` alternative against the zero-padding-insensitive `String` elements. A single
+/// exact-byte probe cannot represent every match, so the index is not used for such a constant.
+static bool containsTypeErasingType(const IDataType & type)
+{
+    if (isDynamic(type) || isVariant(type))
+        return true;
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+        return containsTypeErasingType(*nullable_type->getNestedType());
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsTypeErasingType(*low_cardinality_type->getDictionaryType());
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        return containsTypeErasingType(*array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+        return containsTypeErasingType(*map_type->getKeyType()) || containsTypeErasingType(*map_type->getValueType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (containsTypeErasingType(*element))
+                return true;
+    }
+
+    return false;
+}
+
 static Field convertConstantForArrayIndexFunction(
     const Field & value_field, const DataTypePtr & value_type, const DataTypePtr & nested_type, const DataTypePtr & actual_type)
 {
+    /// A NULL result makes the callers decline the index, see `containsTypeErasingType`.
+    if (value_type && containsTypeErasingType(*value_type))
+        return {};
+
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
@@ -1519,6 +1551,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 /// `has(<constant array>, <indexed scalar>)` compares `Field`s directly
                 /// (arrayIndex.h `executeConst`), so it needs the padded form and no coercion;
                 /// a string searched for an `Enum` is compared by its name.
+                if (value_type && containsTypeErasingType(*value_type))
+                    return false;
+
                 const DataTypePtr actual_type = BloomFilter::getPrimitiveType(index_type);
                 ColumnPtr column = createColumnFromConstantArray(value_field, value_type, actual_type, /*coerce_like_search_function=*/ false);
 
@@ -1648,6 +1683,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
         /// Without the `Map` type the padded and the coerced form cannot be told apart.
         if (!element_type && searchFunctionCoercesConstant(value_type, actual_type))
+            return false;
+
+        if (value_type && containsTypeErasingType(*value_type))
             return false;
 
         Field converted_field = element_type

@@ -1094,24 +1094,38 @@ private:
     }
 
     /// The erased columns of one operand, one per erased position of its type, each kept alive by
-    /// the holder at the same index.
+    /// the holder at the same index, together with the types of their alternatives and, for a
+    /// Dynamic column, the discriminator of its shared variant.
     struct ErasedSites
     {
         VectorWithMemoryTracking<const ColumnVariant *> variants;
         VectorWithMemoryTracking<ColumnPtr> holders;
+        VectorWithMemoryTracking<DataTypes> alternative_types;
+        VectorWithMemoryTracking<std::optional<ColumnVariant::Discriminator>> shared_variant_discriminators;
     };
+
+    /// The type reached by descending `type` through the Tuple positions of `path`.
+    static DataTypePtr typeAtPath(const DataTypePtr & type, const ErasedPath & path)
+    {
+        DataTypePtr current = type;
+        for (size_t position : path)
+            current = assert_cast<const DataTypeTuple &>(*removeNullable(current)).getElement(position);
+        return removeNullable(current);
+    }
 
     /// Every erased column inside `column`, or nothing when the column shape does not match `type`
     /// or an erased column is not aligned with the `expected_size` rows of `column`.
-    static std::optional<ErasedSites> findErasedSites(const IColumn & column, const IDataType & type, size_t expected_size)
+    static std::optional<ErasedSites> findErasedSites(const IColumn & column, const DataTypePtr & type, size_t expected_size)
     {
         ErasedPath prefix;
         VectorWithMemoryTracking<ErasedPath> paths;
-        collectErasedPaths(type, prefix, paths);
+        collectErasedPaths(*type, prefix, paths);
 
         ErasedSites sites;
         sites.variants.reserve(paths.size());
         sites.holders.reserve(paths.size());
+        sites.alternative_types.reserve(paths.size());
+        sites.shared_variant_discriminators.reserve(paths.size());
 
         for (const auto & path : paths)
         {
@@ -1119,6 +1133,23 @@ private:
             const auto * variant_column = findVariantAtPath(column, path, holder);
             if (!variant_column || variant_column->size() != expected_size)
                 return {};
+
+            if (const auto * dynamic_column = checkAndGetColumn<ColumnDynamic>(holder.get()))
+            {
+                sites.alternative_types.push_back(
+                    assert_cast<const DataTypeVariant &>(*dynamic_column->getVariantInfo().variant_type).getVariants());
+                sites.shared_variant_discriminators.push_back(dynamic_column->getSharedVariantDiscriminator());
+            }
+            else
+            {
+                auto site_type = typeAtPath(type, path);
+                const auto * variant_type = typeid_cast<const DataTypeVariant *>(site_type.get());
+                if (!variant_type)
+                    return {};
+
+                sites.alternative_types.push_back(variant_type->getVariants());
+                sites.shared_variant_discriminators.push_back(std::nullopt);
+            }
 
             sites.variants.push_back(variant_column);
             sites.holders.push_back(std::move(holder));
@@ -1132,16 +1163,18 @@ private:
     using GroupKey = UInt32;
     static constexpr GroupKey no_group = std::numeric_limits<GroupKey>::max();
 
-    /// The one global discriminator every element of `row` carries, NULL_DISCRIMINATOR when it holds
-    /// only NULLs, or nothing when its elements disagree. NULLs are skipped: the peel answers those
+    using Positions = VectorWithMemoryTracking<size_t>;
+    using Alternatives = VectorWithMemoryTracking<ColumnVariant::Discriminator>;
+
+    /// The one global discriminator every one of `positions` carries, NULL_DISCRIMINATOR when they
+    /// hold only NULLs, or nothing when they disagree. NULLs are skipped: the peel answers those
     /// from the null maps.
-    static std::optional<ColumnVariant::Discriminator> rowAlternative(
-        const ColumnVariant & variant_column, size_t begin, size_t end)
+    static std::optional<ColumnVariant::Discriminator> rowAlternative(const ColumnVariant & variant_column, const Positions & positions)
     {
         const auto & local_discriminators = variant_column.getLocalDiscriminators();
         std::optional<ColumnVariant::Discriminator> alternative;
 
-        for (size_t position = begin; position < end; ++position)
+        for (size_t position : positions)
         {
             auto local = local_discriminators[position];
             if (local == ColumnVariant::NULL_DISCRIMINATOR)
@@ -1157,18 +1190,46 @@ private:
         return alternative.value_or(ColumnVariant::NULL_DISCRIMINATOR);
     }
 
-    /// Append to `alternatives` what the positions [begin, end) carry at every erased site, or
-    /// return false when they disagree at any of them.
-    static bool appendRowAlternatives(
-        const ErasedSites & sites, size_t begin, size_t end, VectorWithMemoryTracking<ColumnVariant::Discriminator> & alternatives)
+    /// Append to `alternatives` what `positions` carry at every erased site, or return false when
+    /// they disagree at any of them. An alternative that erases again inside, such as a
+    /// Tuple(Dynamic) held by a Dynamic, is descended into: the peel exposes its erased positions
+    /// and must find them uniform as well, which the declared type alone cannot tell.
+    static bool appendAlternatives(const ErasedSites & sites, const Positions & positions, Alternatives & alternatives)
     {
-        for (const auto * variant_column : sites.variants)
+        checkStackSize();
+
+        for (size_t site = 0; site < sites.variants.size(); ++site)
         {
-            auto alternative = rowAlternative(*variant_column, begin, end);
+            const auto & variant_column = *sites.variants[site];
+            auto alternative = rowAlternative(variant_column, positions);
             if (!alternative)
                 return false;
 
             alternatives.push_back(*alternative);
+
+            if (*alternative == ColumnVariant::NULL_DISCRIMINATOR || alternative == sites.shared_variant_discriminators[site])
+                continue;
+
+            const auto & alternative_type = sites.alternative_types[site][*alternative];
+            if (!hasTypeErasingElement(*alternative_type))
+                continue;
+
+            const auto & alternative_column = variant_column.getVariantByGlobalDiscriminator(*alternative);
+            auto nested_sites = findErasedSites(alternative_column, alternative_type, alternative_column.size());
+            if (!nested_sites)
+                return false;
+
+            const auto local_discriminator = variant_column.localDiscriminatorByGlobal(*alternative);
+            const auto & local_discriminators = variant_column.getLocalDiscriminators();
+
+            Positions nested_positions;
+            nested_positions.reserve(positions.size());
+            for (size_t position : positions)
+                if (local_discriminators[position] == local_discriminator)
+                    nested_positions.push_back(variant_column.offsetAt(position));
+
+            if (!appendAlternatives(*nested_sites, nested_positions, alternatives))
+                return false;
         }
 
         return true;
@@ -1176,7 +1237,8 @@ private:
 
     /// One group label per row, keyed by the alternatives it carries at every erased position of
     /// both sides: a group is only answerable as a whole if every member peels the same way at each
-    /// of them, so a Tuple with several erased fields is keyed by all of them and not by the first.
+    /// of them, so a Tuple with several erased fields is keyed by all of them and not by the first,
+    /// and an alternative erasing again inside is keyed by what it holds there too.
     /// A row whose own elements disagree at some position is labelled no_group, and nothing means no
     /// group formed at all. A side that erases nothing adds nothing to the key, so grouping keys off
     /// whichever side is erased.
@@ -1186,20 +1248,19 @@ private:
     {
         const auto & offsets = array.getOffsets();
 
-        auto element_sites = findErasedSites(array.getData(), *element_type, array.getData().size());
+        auto element_sites = findErasedSites(array.getData(), element_type, array.getData().size());
         if (!element_sites)
             return {};
 
-        auto needle_sites = findErasedSites(needle, *needle_type, offsets.size());
+        auto needle_sites = findErasedSites(needle, needle_type, offsets.size());
         if (!needle_sites)
             return {};
-
-        using Alternatives = VectorWithMemoryTracking<ColumnVariant::Discriminator>;
 
         VectorWithMemoryTracking<GroupKey> labels(offsets.size(), no_group);
         MapWithMemoryTracking<Alternatives, GroupKey> group_keys;
         Alternatives alternatives;
-        alternatives.reserve(element_sites->variants.size() + needle_sites->variants.size());
+        Positions element_positions;
+        Positions needle_positions(1);
         ColumnArray::Offset current_offset = 0;
 
         for (size_t row = 0; row < offsets.size(); ++row)
@@ -1207,9 +1268,14 @@ private:
             const auto row_begin = current_offset;
             current_offset = offsets[row];
 
+            element_positions.clear();
+            for (size_t position = row_begin; position < current_offset; ++position)
+                element_positions.push_back(position);
+            needle_positions[0] = row;
+
             alternatives.clear();
-            if (!appendRowAlternatives(*element_sites, row_begin, offsets[row], alternatives)
-                || !appendRowAlternatives(*needle_sites, row, row + 1, alternatives))
+            if (!appendAlternatives(*element_sites, element_positions, alternatives)
+                || !appendAlternatives(*needle_sites, needle_positions, alternatives))
                 continue;
 
             labels[row] = group_keys.try_emplace(alternatives, static_cast<GroupKey>(group_keys.size())).first->second;
