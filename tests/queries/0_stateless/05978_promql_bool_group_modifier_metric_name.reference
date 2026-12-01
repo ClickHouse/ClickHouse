@@ -1,0 +1,6 @@
+[('__name__','foo'),('shape','circle'),('size','l')]	1
+[('__name__','bar'),('size','l')]	1
+[('__name__','foo'),('shape','circle'),('size','l')]	1
+[('shape','circle'),('size','l')]	1
+[('shape','circle'),('size','l')]	1
+[('__name__','foo'),('shape','circle'),('size','l')]	7

@@ -4206,26 +4206,27 @@ def test_comparison_operators_with_bool_modifier():
         ],
     )
 
-    # group_right(__name__) with bool: bool always drops __name__ unconditionally,
-    # so __name__ in group_right(__name__) is ignored.
+    # group_right(__name__) with bool copies __name__ from the one side (foo), like Prometheus 3.11+ does.
+    # Prometheus 3.7 drops it after copying, so the HTTP API result differs from it.
     do_query_test(
         "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "[('__name__','foo'),('shape','circle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "[('__name__','foo'),('shape','square'),('size','s')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
+        clickhouse_http_api_result_is_same_as_prometheus=False,
     )
 
     # on(__name__, shape) uses __name__ as part of the join key.
