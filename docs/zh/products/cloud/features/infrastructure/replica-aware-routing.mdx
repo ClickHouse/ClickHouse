@@ -6,10 +6,7 @@ keywords: ['cloud', '粘性端点', '粘性', '端点', '粘性路由', '路由'
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/zh/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="副本感知路由" />
 
@@ -31,14 +28,12 @@ import { EnterprisePlanFeatureBadge } from "/snippets/zh/components/EnterprisePl
 
 ## 配置副本感知路由 {#configuring-replica-aware-routing}
 
-Enterprise 客户可在 ClickHouse Cloud 控制台的服务设置页面启用副本感知路由。打开你的服务，进入 **Settings**，然后为需要的接口打开相应开关：
+Enterprise 客户可在 ClickHouse Cloud 控制台的服务设置页面启用副本感知路由。打开你的服务，进入 **设置**，然后为需要的接口打开相应开关：
 
-* 一个开关用于基于 `X-ClickHouse-Replica-Tag` 请求头启用 HTTP 路由。
+* 一个开关用于基于 `X-ClickHouse-Replica-Tag` 请求头启用基于 HTTP 的路由。
 * 另一个开关用于基于 SNI override 启用原生协议路由。
 
 两者可任选其一，也可同时启用。无需重启，通常不到一分钟即可生效。
-
-这些开关正在 Enterprise 层级套餐中逐步上线。如果你的服务尚未提供，可提交 [support](https://clickhouse.com/support/program) 工单并附上服务 ID，以便提前开启该功能。
 
 ## 基于 HTTP 的路由 {#http-based-routing}
 

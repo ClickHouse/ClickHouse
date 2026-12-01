@@ -6,10 +6,7 @@ keywords: ['cloud', 'sticky endpoints', 'sticky', 'endpoints', 'sticky routing',
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/fr/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="Routage tenant compte des répliques" />
 
@@ -34,11 +31,9 @@ Les deux s’activent séparément et reposent sur le même hachage cohérent de
 Les clients Enterprise activent le routage tenant compte des répliques depuis la page des paramètres du service dans la ClickHouse Cloud console. Ouvrez votre service, rendez-vous dans **Settings**, puis activez le toggle correspondant à l&#39;interface souhaitée :
 
 * Un toggle active le routage HTTP basé sur l&#39;en-tête `X-ClickHouse-Replica-Tag`.
-* Un second toggle active le routage en protocole natif via l&#39;override SNI.
+* Un second toggle active le routage par protocole natif via l&#39;override SNI.
 
 Activez l&#39;un, l&#39;autre, ou les deux. Aucun redémarrage n&#39;est nécessaire et la prise d&#39;effet peut prendre moins d&#39;une minute.
-
-Ces toggles sont progressivement déployés sur les plans de l&#39;Enterprise tier. S&#39;ils ne sont pas encore disponibles sur votre service, ouvrez un ticket auprès du [support](https://clickhouse.com/support/program) en indiquant votre service ID afin que la feature soit activée plus tôt.
 
 ## Routage HTTP {#http-based-routing}
 

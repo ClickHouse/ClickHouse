@@ -345,7 +345,7 @@ clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --sta
 
 삭제 방지(`create --deletion-protection` 또는 `update --deletion-protection true|false`)가 설정된 서비스는 `--force`를 지정하더라도 `delete`가 오류 코드 `deletion_protected`를 반환하며 삭제를 거부합니다. 서비스를 삭제하려면 먼저 이 설정을 해제하십시오.
 
-그 밖의 서비스 명령 그룹으로는 `settings` (list, get, schema, set, unset), `scaling-schedule`, `upgrade-window`, `replica-aware-routing` (베타), `jwt-provider` (베타, Enterprise 티어), `snapshot` (베타), `private-endpoint`, `query-endpoint`, `backup-config`, `prometheus`가 있습니다. 자세한 내용은 [클라우드 서비스 생성 및 운영](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md)을 참조하십시오.
+그 밖의 서비스 명령 그룹으로는 `settings` (list, get, schema, set, unset), `scaling-schedule`, `upgrade-window`, `replica-aware-routing`, `jwt-provider` (베타, Enterprise 티어), `snapshot` (베타), `private-endpoint`, `query-endpoint`, `backup-config`, `prometheus`가 있습니다. 자세한 내용은 [클라우드 서비스 생성 및 운영](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md)을 참조하십시오.
 
 ### 쿼리 API {#query-api}
 

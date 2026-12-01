@@ -6,10 +6,7 @@ keywords: ['cloud', 'sticky endpoints', 'sticky', 'endpoints', 'sticky routing',
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/es/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/es/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="Enrutamiento con reconocimiento de réplicas" />
 
@@ -34,11 +31,9 @@ Ambas se habilitan por separado y utilizan el mismo hash consistente detrás del
 Los clientes Enterprise habilitan el enrutamiento con reconocimiento de réplicas desde la página de configuración del servicio en la ClickHouse Cloud console. Abra su servicio, vaya a **Settings** y active el toggle de la interfaz que desee:
 
 * Un toggle habilita el enrutamiento basado en HTTP mediante el encabezado `X-ClickHouse-Replica-Tag`.
-* Otro toggle independiente habilita el enrutamiento por protocolo nativo mediante la sobrescritura de SNI.
+* Otro toggle independiente habilita el enrutamiento mediante el protocolo nativo mediante la sobrescritura de SNI.
 
 Puede habilitar uno de los dos o ambos. No es necesario reiniciar y puede surtir efecto en menos de un minuto.
-
-Los toggles se están desplegando progresivamente en los planes del tier Enterprise. Si aún no están disponibles en su servicio, abra un ticket de [soporte](https://clickhouse.com/support/program) indicando el ID de su servicio para que se active la feature antes.
 
 ## Enrutamiento basado en HTTP {#http-based-routing}
 

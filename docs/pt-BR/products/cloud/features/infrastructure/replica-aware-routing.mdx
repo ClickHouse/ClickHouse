@@ -6,10 +6,7 @@ keywords: ['cloud', 'endpoints sticky', 'sticky', 'endpoints', 'roteamento stick
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/pt-BR/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="Roteamento com reconhecimento de réplicas" />
 
@@ -31,14 +28,12 @@ Ambos são habilitados separadamente e usam o mesmo hash consistente por trás d
 
 ## Configurando o roteamento com reconhecimento de réplicas {#configuring-replica-aware-routing}
 
-Clientes Enterprise habilitam o roteamento com reconhecimento de réplicas na página de configurações do service no ClickHouse Cloud console. Abra seu service, vá em **Settings** e ative o toggle da interface desejada:
+Clientes Enterprise habilitam o roteamento com reconhecimento de réplicas na página de configurações do serviço no ClickHouse Cloud console. Abra seu serviço, vá em **Settings** e ative o toggle da interface desejada:
 
 * Um toggle habilita o roteamento baseado em HTTP pelo cabeçalho `X-ClickHouse-Replica-Tag`.
-* Um toggle separado habilita o roteamento pelo protocolo nativo via override de SNI.
+* Um toggle separado habilita o roteamento por protocolo nativo via override de SNI.
 
 Habilite um deles ou ambos. Não é necessário reiniciar, e o efeito pode levar menos de um minuto para ser aplicado.
-
-Os toggles estão sendo disponibilizados gradualmente nos planos do tier Enterprise. Se ainda não estiverem disponíveis no seu service, abra um ticket de [suporte](https://clickhouse.com/support/program) com o ID do seu service para que o recurso seja ativado antes.
 
 ## Roteamento baseado em HTTP {#http-based-routing}
 

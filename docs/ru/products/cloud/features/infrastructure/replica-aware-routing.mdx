@@ -2,14 +2,11 @@
 title: 'Маршрутизация с учетом реплик'
 slug: /manage/replica-aware-routing
 description: 'Направляйте связанные запросы на одну и ту же реплику ClickHouse Cloud для временных таблиц, сеансов, повторного использования кэша и согласованности чтения после записи'
-keywords: ['cloud', 'липкие конечные точки', 'липкая', 'конечные точки', 'липкая маршрутизация', 'маршрутизация', 'маршрутизация с учетом реплик', 'X-ClickHouse-Replica-Tag', 'привязка к сеансу', 'временные таблицы', 'согласованность чтения после записи', 'sni', 'tls-sni-override']
+keywords: ['cloud', 'липкие конечные точки', 'липкая', 'конечные точки', 'липкая маршрутизация', 'маршрутизация', 'маршрутизация с учетом реплик', 'X-ClickHouse-Replica-Tag', 'привязка сеанса', 'временные таблицы', 'согласованность чтения после записи', 'sni', 'tls-sni-override']
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/ru/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="Маршрутизация с учетом реплик" />
 
@@ -34,11 +31,9 @@ import { EnterprisePlanFeatureBadge } from "/snippets/ru/components/EnterprisePl
 Клиенты уровня Enterprise включают маршрутизацию с учетом реплик на странице настроек сервиса в ClickHouse Cloud console. Откройте свой сервис, перейдите в раздел **Settings** и включите переключатель для нужного интерфейса:
 
 * Один переключатель включает маршрутизацию на основе HTTP по заголовку `X-ClickHouse-Replica-Tag`.
-* Отдельный переключатель включает routing по native-протоколу через override SNI.
+* Отдельный переключатель включает маршрутизацию по собственному протоколу через переопределение SNI.
 
 Можно включить один из них или оба. Перезапуск не требуется, изменения вступают в силу менее чем за минуту.
-
-Переключатели постепенно появляются в планах уровня Enterprise. Если на вашем сервисе их ещё нет, создайте тикет в [поддержку](https://clickhouse.com/support/program), указав ID сервиса, чтобы возможность включили раньше.
 
 ## Маршрутизация на основе HTTP {#http-based-routing}
 

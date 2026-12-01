@@ -345,7 +345,7 @@ clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --sta
 
 启用删除保护 (`create --deletion-protection` 或 `update --deletion-protection true|false`) 后，`delete` 将拒绝删除该服务并返回错误代码 `deletion_protected`，即使使用 `--force` 也无效；删除前请先关闭删除保护。
 
-其他服务命令组包括 `settings` (list、get、schema、set、unset) 、`scaling-schedule`、`upgrade-window`、`replica-aware-routing` (Beta) 、`jwt-provider` (Beta，Enterprise 层级) 、`snapshot` (Beta) 、`private-endpoint`、`query-endpoint`、`backup-config` 和 `prometheus`。详见[创建和运维云服务](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md)。
+其他服务命令组包括 `settings` (list、get、schema、set、unset) 、`scaling-schedule`、`upgrade-window`、`replica-aware-routing`、`jwt-provider` (Beta，Enterprise 层级) 、`snapshot` (Beta) 、`private-endpoint`、`query-endpoint`、`backup-config` 和 `prometheus`。详见[创建和运维云服务](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md)。
 
 ### 查询 API {#query-api}
 

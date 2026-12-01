@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T19:15:32.560Z",
+          "updatedAt": "2026-12-01T19:19:13.036Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T19:15:32.712Z",
+          "updatedAt": "2026-12-01T19:19:13.192Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T19:15:32.861Z",
+          "updatedAt": "2026-12-01T19:19:13.346Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T19:15:32.787Z",
+          "updatedAt": "2026-12-01T19:19:13.269Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T19:15:32.484Z",
+          "updatedAt": "2026-12-01T19:19:12.958Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T19:15:32.637Z",
+          "updatedAt": "2026-12-01T19:19:13.113Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T19:15:32.322Z",
+          "updatedAt": "2026-12-01T19:19:12.798Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T19:15:32.401Z",
+          "updatedAt": "2026-12-01T19:19:12.876Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -81967,47 +81967,47 @@
     },
     {
       "fileId": "1485b59e55065d39944a24a23d30aeace37dd8746b155123e6fd7e2b3b962877",
-      "versionId": "dbb9f46495609d2887ab594b5a3664c1329c02fd5fbc5715ab4e3f1f93069a25",
+      "versionId": "7bce7cf13be9d040f8dafad836c6e0475e6030f283d26552ff590071c2c99ec2",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.272Z",
-          "fileName": "ru/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "3a63210f54976f8a04fee8e073f34c04069fc4024aba08f33c549e48600c6249"
-        },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.523Z",
+          "updatedAt": "2026-12-01T19:19:18.149Z",
           "fileName": "ko/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "fdf3fb29ee94c20f35bed0dd8fe4257af14c7a626f1ff8916793d114fe7e386e"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.635Z",
-          "fileName": "pt-BR/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "bae8ca9c7ed3d5c47cce0bf93cb40fe63c690dd2c94fce123898163db6b57ce2"
+          "postProcessHash": "55a4d922c539ee62f4887ac3cc1b10a1a3afefe6596020271b50c431e3a72734"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.779Z",
+          "updatedAt": "2026-12-01T19:19:18.150Z",
           "fileName": "ja/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "17444afe42f49a3c2bdbbeaac3894b1fb12801e60cb7b7d3913ae39f72b1ff49"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.832Z",
-          "fileName": "fr/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "5c060bee2082b1312565581fe148e626731f3964037e29687e1b07e5e5d2c0eb"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.836Z",
-          "fileName": "es/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "03ad6e2aa2fa431a9aac92c576cc7142b11408c68d6b0d4221f5cbd964637baa"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.837Z",
-          "fileName": "ar/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "03a852f2ec3e96aef43f425c25985fff6e0f95c94bfbe34d21b22bcbfbb1ff78"
+          "postProcessHash": "1a7bb3a582468f11b97e4027c4a6bb2c4521b88f04d5748cbe0fed826644e4c8"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.862Z",
+          "updatedAt": "2026-12-01T19:19:18.151Z",
           "fileName": "zh/products/cloud/features/infrastructure/replica-aware-routing.mdx",
-          "postProcessHash": "8b9410ac59237d97a8da2ebb59b642debbdd03ad584e05fff2409421dde4e19e"
+          "postProcessHash": "9ae23b946b967a0f00bd623d2f092a3d1eb32c265d3ba743935d3a121e85600a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T19:19:18.151Z",
+          "fileName": "pt-BR/products/cloud/features/infrastructure/replica-aware-routing.mdx",
+          "postProcessHash": "d92cf02aa89fefaab2cb4b802098fccf2a2661e7cdab2be4a6155be2084209d1"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T19:19:18.151Z",
+          "fileName": "es/products/cloud/features/infrastructure/replica-aware-routing.mdx",
+          "postProcessHash": "a58810b5a571eb1755b49141344be65e5d6f5dd731bfcf5d06e0d4851c5e3f8b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T19:19:18.152Z",
+          "fileName": "ar/products/cloud/features/infrastructure/replica-aware-routing.mdx",
+          "postProcessHash": "bfdd412ff0e73e38f61f2a33138e7866c3106776ee3280df7222358a23687734"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T19:19:18.152Z",
+          "fileName": "fr/products/cloud/features/infrastructure/replica-aware-routing.mdx",
+          "postProcessHash": "95e7491079a90c3285b96d9ee4d08ac3ad5b2486455136b92371f31546532b21"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T19:19:18.153Z",
+          "fileName": "ru/products/cloud/features/infrastructure/replica-aware-routing.mdx",
+          "postProcessHash": "e1240210ca7c0bc41a919adf6baf32925111309fef33602dab045df26a5cba54"
         }
       },
       "fileName": "products/cloud/features/infrastructure/replica-aware-routing.mdx"
@@ -152890,47 +152890,47 @@
     },
     {
       "fileId": "ed993934e7b911a106e2e139d261f920c255fae9c5ac89c86df053af943732c2",
-      "versionId": "02971d6f2fd03f747f3ffd5218ca0085442fd548167fbe8039bc21bf8bfbce63",
+      "versionId": "4878618faef2d1e40a62d516079526200c01e2e90a07dc14e5d1b9dadbb29e63",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.815Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "ee888391ed2bd15047f595c77cde3938745df457363a83a93cf04a3b573ac836"
-        },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.819Z",
+          "updatedAt": "2026-12-01T19:19:18.146Z",
           "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "e84b5290381abc578b0d9ed30262972cb289d083b55238b9c8eb716c8b3954d6"
+          "postProcessHash": "fdbefcd200633f13951d71995e87c379f4d4e95d545c1ece669de28abfbd7f24"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.867Z",
+          "updatedAt": "2026-12-01T19:19:18.146Z",
           "fileName": "es/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "86aac4380ba7c092057ec71a354c70db2e56515346169ab19b205375e980420f"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.870Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "3aca7acf18127fa99c10b2df3b57d7f42da3b0120d1a1cd7ed498d1a6c0be6d9"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.871Z",
-          "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "060c5d193fe879b30ec2c8cb11b6f41b4c28b187e2128cf7c9c883fee2a2b904"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.880Z",
-          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "034611d8a9bb9d212007cd5c4381ca19e5aeec50381e9d5692a11f9bd85cc7de"
+          "postProcessHash": "454e61eeb8085a2bfcf41bb9243b00b65a0eea9f162e69bb167d08a67c44b801"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.882Z",
+          "updatedAt": "2026-12-01T19:19:18.147Z",
           "fileName": "ko/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "282ba5928d25e1689ae5afc00ae5eabfc995f7e7c8df7f486ed7d45894a548ae"
+          "postProcessHash": "87039e507f7b33185af7cff60991f2130fe087bd0b83e55291a57291061e3715"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T19:19:18.148Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
+          "postProcessHash": "bc2721ddb383475d582a99c631268cc988a1846ce1187c4c1d70582b9f3b18dc"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.883Z",
+          "updatedAt": "2026-12-01T19:19:18.148Z",
           "fileName": "fr/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
-          "postProcessHash": "1203ad3313719d15504a1c87886a69ffc3e762076fcf66d9277c7790cb502f60"
+          "postProcessHash": "05de560efee3b4f17b19544f5cbcb37067c4a3e5293f57a1cc9497595eb1322f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-01T19:19:18.148Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
+          "postProcessHash": "e060173aca88a3e647df113c47a86b73dcb380514b6754189daaf30f8272daa8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-01T19:19:18.149Z",
+          "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
+          "postProcessHash": "77e13b1220829e23a8b3763424bb83298f5dc2335fc229c76117598cf4a379a2"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T19:19:18.150Z",
+          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx",
+          "postProcessHash": "dfa8f05b493e223dd93ac8758f87a65c35e15066a4d30d2b7a2213a3be0e3de2"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/native-tools/clickhousectl.mdx"

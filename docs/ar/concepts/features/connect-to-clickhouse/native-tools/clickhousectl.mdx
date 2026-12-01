@@ -345,7 +345,7 @@ clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --sta
 
 عند تفعيل الحماية من الحذف (`create --deletion-protection`، أو `update --deletion-protection true|false`)، يرفض الأمر `delete` حذف الخدمة ويُرجع رمز الخطأ `deletion_protected`، حتى عند استخدام `--force`؛ لذا عطّل هذه الحماية قبل الحذف.
 
-تشمل مجموعات أوامر الخدمة الأخرى `settings` ‏(list وget وschema وset وunset)، و`scaling-schedule`، و`upgrade-window`، و`replica-aware-routing` ‏(تجريبي)، و`jwt-provider` ‏(تجريبي، مستوى Enterprise)، و`snapshot` ‏(تجريبي)، و`private-endpoint`، و`query-endpoint`، و`backup-config`، و`prometheus`. لمزيد من التفاصيل، راجع [إنشاء خدمة سحابية وتشغيلها](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md).
+تشمل مجموعات أوامر الخدمة الأخرى `settings` ‏(list وget وschema وset وunset)، و`scaling-schedule`، و`upgrade-window`، و`replica-aware-routing`، و`jwt-provider` ‏(تجريبي، مستوى Enterprise)، و`snapshot` ‏(تجريبي)، و`private-endpoint`، و`query-endpoint`، و`backup-config`، و`prometheus`. لمزيد من التفاصيل، راجع [إنشاء خدمة سحابية وتشغيلها](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md).
 
 ### واجهة برمجة تطبيقات الاستعلام {#query-api}
 

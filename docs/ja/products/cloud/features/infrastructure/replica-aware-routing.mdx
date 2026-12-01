@@ -6,10 +6,7 @@ keywords: ['cloud', 'sticky endpoints', 'sticky', 'endpoints', 'sticky routing',
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<BetaBadge />
 
 <EnterprisePlanFeatureBadge feature="レプリカ対応ルーティング" />
 
@@ -34,11 +31,9 @@ import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePl
 Enterprise のお客様は、ClickHouse Cloud コンソールのサービス設定ページからレプリカ対応ルーティングを有効化できます。対象のサービスを開き、**Settings** に移動して、利用したいインターフェイスのトグルをオンにしてください。
 
 * 一方のトグルは、`X-ClickHouse-Replica-Tag` ヘッダーを用いた HTTP ベースのルーティングを有効にします。
-* もう一方のトグルは、SNI オーバーライド を用いたネイティブプロトコルのルーティングを有効にします。
+* もう一方のトグルは、SNI オーバーライド を用いたネイティブプロトコルによるルーティングを有効にします。
 
 いずれか一方でも、両方でも有効にできます。再起動は不要で、反映までにかかる時間は 1 分未満です。
-
-これらのトグルは Enterprise tier のプランへ順次展開されています。お使いのサービスでまだ利用できない場合は、サービス ID を添えて [サポート](https://clickhouse.com/support/program) チケットを起票いただければ、早期に機能を有効化できます。
 
 ## HTTP ベースのルーティング {#http-based-routing}
 
