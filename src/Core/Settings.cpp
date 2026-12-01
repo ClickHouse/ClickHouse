@@ -4814,7 +4814,7 @@ Possible values:
 - Any positive integer, starting from 2.
 )", 0) \
     DECLARE(NonZeroUInt64, grace_hash_join_initial_buckets, 1, R"(
-The number of buckets the `grace_hash` join algorithm starts with. The rows of both tables are distributed between the buckets by the hash of the join keys; only one bucket is kept in memory, and the others are written to disk and joined later. When the bucket in memory exceeds the memory limits, the number of buckets is doubled, up to `grace_hash_join_max_buckets`. A `hash` join that switches to `grace_hash` part-way through its build (see `max_bytes_before_external_join`) starts with 2 buckets instead of 1 when the rows it holds have at least 2 keys and `grace_hash_join_max_buckets` is at least 4.
+The number of buckets the `grace_hash` join algorithm starts with. The rows of both tables are distributed between the buckets by the hash of the join keys; only one bucket is kept in memory, and the others are written to disk and joined later. When the bucket in memory exceeds the memory limits, the number of buckets is doubled, up to `grace_hash_join_max_buckets`.
 
 The value is rounded up to a power of two. A larger value avoids redistributing rows when the right table is known to be large, at the cost of more temporary files.
 )", 0, \
@@ -4823,6 +4823,16 @@ The value is rounded up to a power of two. A larger value avoids redistributing 
 Limit on the number of grace hash join buckets
 )", 0, \
         {"26.11", 1024, 1024, "The setting is no longer experimental. The default is unchanged."}) \
+    DECLARE(Bool, grace_hash_join_split_at_switch, true, R"(
+A `hash` join that switches to `grace_hash` part-way through its build (see `max_bytes_before_external_join`) starts the `grace_hash` join with 2 buckets instead of 1.
+The bucket kept in memory then does not have to be split right after the switch.
+Applies only when `grace_hash_join_initial_buckets` is 1, `grace_hash_join_max_buckets` is at least 4 and the rows the join holds have at least 2 keys.
+
+A join that switches near the end of its build writes half of both tables to disk, which 1 bucket keeps in memory.
+It can then be slower, and it can fail near `max_bytes_in_join`, a temporary data quota or `grace_hash_join_max_buckets` where 1 bucket completes.
+Disable the setting to start with 1 bucket.
+)", 0, \
+        {"26.12", false, true, "New setting: a `hash` join that switches to `grace_hash` starts it with 2 buckets. `compatibility` below 26.12 starts it with 1 bucket, as before."}) \
     DECLARE(UInt64, max_rows_in_set_to_optimize_join, 0, R"(
 Maximal size of the set to filter joined tables by each other's row sets before joining.
 

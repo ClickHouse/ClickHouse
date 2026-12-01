@@ -1,11 +1,8 @@
--- Tags: no-parallel-replicas
--- no-parallel-replicas: EXPLAIN ANALYZE rejects distributed plans (NOT_IMPLEMENTED).
-
 -- A `hash` join that switches to `grace_hash` part-way through its build starts with 2 buckets, so it does not
 -- split the bucket right after the switch, unless the rows it holds have a single key or `grace_hash_join_max_buckets` is
 -- below 4. Results match the in-memory join.
 
-SET join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0, grace_hash_join_initial_buckets = 1;
+SET join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0, grace_hash_join_initial_buckets = 1, grace_hash_join_split_at_switch = 1;
 SET collect_hash_table_stats_during_joins = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
 SET enable_parallel_replicas = 0, max_threads = 1, max_block_size = 8192, join_use_nulls = 0;
 
@@ -37,6 +34,14 @@ WHERE explain ILIKE '%rehashes%';
 -- The bucket kept in memory is reserved like the one a split of 1 bucket keeps, so it fits without splitting again.
 SELECT 'reserved: buckets, rehashes', extract(explain, 'buckets ([0-9.]+)'), extract(explain, 'rehashes ([0-9.]+)')
 FROM (EXPLAIN ANALYZE SELECT count(), sum(length(r2.v)) FROM numbers(500000) AS l INNER JOIN r2 ON l.number = r2.k SETTINGS max_bytes_before_external_join = 35000000)
+WHERE explain ILIKE '%rehashes%';
+
+-- With the reserve of a split, the 2 buckets fit the memory limit of the join like the 1 bucket that splits.
+SELECT 'max_bytes_in_join', count(), sum(length(r.v)) FROM (SELECT number AS k FROM numbers(2000000)) AS l INNER JOIN (SELECT number AS k, toString(number) AS v FROM numbers(2000000)) AS r USING (k) SETTINGS max_block_size = 65536, max_bytes_before_external_join = 220000000, max_bytes_in_join = 135000000;
+
+-- Disabled, the join starts with 1 bucket and splits it.
+SELECT 'disabled: buckets, rehashes', extract(explain, 'buckets ([0-9.]+)'), extract(explain, 'rehashes ([0-9.]+)')
+FROM (EXPLAIN ANALYZE SELECT count(), sum(cityHash64(l.k, r.k, r.v)) FROM l INNER JOIN r ON l.k = r.k SETTINGS max_bytes_before_external_join = 40000000, grace_hash_join_split_at_switch = 0)
 WHERE explain ILIKE '%rehashes%';
 
 -- With at most 2 buckets the join starts with 1, so it can still split once, as before: also when the 2 keys it holds

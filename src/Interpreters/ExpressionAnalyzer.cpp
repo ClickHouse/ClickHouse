@@ -107,6 +107,7 @@ namespace Setting
     extern const SettingsBool allow_suspicious_types_in_order_by;
     extern const SettingsNonZeroUInt64 grace_hash_join_initial_buckets;
     extern const SettingsNonZeroUInt64 grace_hash_join_max_buckets;
+    extern const SettingsBool grace_hash_join_split_at_switch;
 }
 
 
@@ -1070,6 +1071,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                     context->getTempDataOnDisk(),
                     settings[Setting::grace_hash_join_initial_buckets],
                     settings[Setting::grace_hash_join_max_buckets],
+                    settings[Setting::grace_hash_join_split_at_switch],
                     build_layout);
             }
         }
@@ -1133,6 +1135,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                     context->getTempDataOnDisk(),
                     settings[Setting::grace_hash_join_initial_buckets],
                     settings[Setting::grace_hash_join_max_buckets],
+                    settings[Setting::grace_hash_join_split_at_switch],
                     build_layout);
             }
         }

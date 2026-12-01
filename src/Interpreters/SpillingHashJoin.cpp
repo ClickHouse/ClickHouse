@@ -41,6 +41,7 @@ SpillingHashJoin::SpillingHashJoin(
     TemporaryDataOnDiskScopePtr tmp_data_,
     size_t initial_num_buckets_,
     size_t max_num_buckets_,
+    bool split_at_switch_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
     bool any_take_last_row_)
@@ -51,6 +52,7 @@ SpillingHashJoin::SpillingHashJoin(
     , tmp_data(std::move(tmp_data_))
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
+    , split_at_switch(split_at_switch_)
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
 {
@@ -249,12 +251,16 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
         /// `GraceHashJoin::hasMemoryOverflow`, so one bucket splits right after it unless the build is nearly done; 2 buckets
         /// replace that split, unless one key cannot be split or the cap leaves no room for another split.
         const size_t held_keys = hash_join->getTotalRowCount();
-        const bool split_at_switch = !spill_immediately && initial_num_buckets == 1 && held_keys >= 2 && max_num_buckets >= 4;
+        const bool split_now
+            = split_at_switch && !spill_immediately && initial_num_buckets == 1 && held_keys >= 2 && max_num_buckets >= 4;
         const size_t num_buckets
-            = spill_immediately || split_at_switch ? std::max<size_t>(initial_num_buckets, 2) : initial_num_buckets;
-        /// That split comes once the table is full, at a power-of-two number of keys, and reserves half of them for the
-        /// bucket it keeps (`GraceHashJoin::repartitionCurrentBucket`).
-        const size_t reserve_num = split_at_switch ? std::bit_floor(held_keys) / 2 : 0;
+            = spill_immediately || split_now ? std::max<size_t>(initial_num_buckets, 2) : initial_num_buckets;
+        /// Reserve as the split of 1 bucket does (`GraceHashJoin::repartitionCurrentBucket`): half of the rows before the block
+        /// that overflowed it. Held rows just past a power of two mean the hash table has just grown past the threshold, and
+        /// the split comes at the same growth.
+        const size_t held_floor = std::bit_floor(held_keys);
+        const size_t split_keys = held_keys - held_floor <= held_floor / 8 ? held_floor : held_keys;
+        const size_t reserve_num = split_now ? split_keys / 2 : 0;
 
         grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,

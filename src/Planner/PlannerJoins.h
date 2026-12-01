@@ -255,6 +255,7 @@ struct JoinAlgorithmParams
 
     UInt64 grace_hash_join_initial_buckets;
     UInt64 grace_hash_join_max_buckets;
+    bool grace_hash_join_split_at_switch;
 
     UInt64 max_size_to_preallocate_for_joins;
     UInt64 max_threads;
