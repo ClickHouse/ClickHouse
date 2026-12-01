@@ -32,6 +32,10 @@ SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table1.y` -
 1	5	1
 10	0	2
 11	0	3
+SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table999.id` -> `__table999.id` + id, [1])) AS c FROM t_m) ORDER BY id;
+1	5	1
+10	0	2
+11	0	3
 SELECT * FROM (SELECT id, b + 1 AS y, sum(id) OVER () AS c FROM t_m) ORDER BY id;
 1	6	22
 10	1	22
