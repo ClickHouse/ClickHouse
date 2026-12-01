@@ -265,7 +265,8 @@ private:
         ObjectStorageQueueMetadata & metadata,
         time_t transaction_start_time,
         const std::string & exception_message = {},
-        int error_code = 0) const;
+        int error_code = 0,
+        bool rows_persisted = true) const;
 
     const bool can_be_moved_between_databases;
     /// Set when `zk_path` was expanded from a `{database}` macro, to the database name it was expanded

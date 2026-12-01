@@ -875,6 +875,10 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
                         "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "
                         "the data was already inserted and the file is treated as processed without moving the pointer",
                         path, *state.last_processed_path);
+                    /// No pointer update is needed, but this committer's claim on the file (its processing node)
+                    /// must still be released, otherwise it would be left behind for an already-processed file.
+                    if (created_processing_node)
+                        requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
                     return;
                 }
                 /// The reader had no destination (no views): its rows were consumed and discarded, so mark the

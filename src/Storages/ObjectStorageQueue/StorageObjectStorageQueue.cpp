@@ -1292,6 +1292,9 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+        /// The batch's destination is fixed when the insert pipeline is built above; capture it now because the
+        /// table's ready-view count can change while this batch is still reading, and commit must use this batch's own.
+        const bool batch_rows_persisted = getDependencies() > 0;
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
@@ -1385,7 +1388,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     *metadata,
                     transaction_start_time,
                     message,
-                    error_code);
+                    error_code,
+                    batch_rows_persisted);
 
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
@@ -1421,7 +1425,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failed after insert");
         });
 
-        commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time, {}, 0, batch_rows_persisted);
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
@@ -1490,7 +1494,8 @@ void StorageObjectStorageQueue::commit(
     ObjectStorageQueueMetadata & metadata,
     time_t transaction_start_time,
     const std::string & exception_message,
-    int error_code) const
+    int error_code,
+    bool rows_persisted) const
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedRows, inserted_rows);
 
@@ -1506,11 +1511,12 @@ void StorageObjectStorageQueue::commit(
     auto created_nodes = std::make_shared<LastProcessedFileInfoMap>();
     for (auto & source : sources)
     {
-        // A background batch's rows are persisted only if views exist (the pipeline is destination-less otherwise).
+        // `rows_persisted` is this batch's own destination, captured when its insert pipeline was built
+        // (not the table's current ready-view count, which can change while the batch is still reading).
         source->prepareCommitRequests(
             requests, insert_succeeded, successful_objects,
             last_processed_file_per_partition, created_nodes, exception_message, error_code,
-            getDependencies() > 0);
+            rows_persisted);
     }
 
     // Use partition-based processing for both HIVE and REGEX modes
