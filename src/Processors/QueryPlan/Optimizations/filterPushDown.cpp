@@ -791,31 +791,30 @@ static FiltersForJoinSides splitFilterForJoinSides(
 
         auto dag = ActionsDAG::buildFilterActionsDAGWithReplacedNodes(chosen, keys_of_stream);
 
-        UnorderedMapWithMemoryTracking<std::string_view, ActionsDAG::NodeRawConstPtrs> inputs;
+        /// The conjunct leaves the filter above the JOIN, so it must not silently read the other side here.
         for (const auto * input : dag.getInputs())
-        {
-            /// The conjunct leaves the filter above the JOIN, so it must not silently read the other side here.
             if (!header.has(input->result_name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Filter pushed to one side of JOIN reads column {} that this side does not have. DAG:\n{}",
                     input->result_name, dag.dumpDAG());
-            inputs[input->result_name].push_back(input);
-        }
 
         /// The filter column becomes a constant after the filter, so it must not be a column that the JOIN reads.
-        auto & outputs = dag.getOutputs();
-        if (header.has(outputs[0]->result_name))
-            outputs[0] = &dag.addAlias(*outputs[0], "__filter" + outputs[0]->result_name);
+        auto & filter_column = dag.getOutputs()[0];
+        if (header.has(filter_column->result_name))
+            filter_column = &dag.addAlias(*filter_column, "__filter" + filter_column->result_name);
 
-        UnorderedMapWithMemoryTracking<std::string_view, size_t> used_inputs;
+        /// The inputs are the columns of the stream, in the order of the stream, and all of them pass through to the JOIN.
+        /// Then a filter that is pushed further as a whole leaves a pass-through expression (see `isPassthroughActions`).
+        ActionsDAG side_filter;
         for (const auto & column : header.getColumnsWithTypeAndName())
-        {
-            const auto & inputs_of_name = inputs[column.name];
-            const size_t position = used_inputs[column.name]++;
-            outputs.push_back(position < inputs_of_name.size() ? inputs_of_name[position] : &dag.addInput(column));
-        }
+            side_filter.getOutputs().push_back(&side_filter.addInput(column));
+        const auto stream_columns = side_filter.getOutputs();
 
-        return dag;
+        ActionsDAG::NodeMapping side_inputs;
+        side_filter.mergeInplace(std::move(dag), side_inputs, /*remove_dangling_inputs=*/ true);
+        side_filter.getOutputs().resize(1);
+        side_filter.getOutputs().append_range(stream_columns);
+        return side_filter;
     };
 
     const auto left_conjuncts = choose_conjuncts(for_left, left);
