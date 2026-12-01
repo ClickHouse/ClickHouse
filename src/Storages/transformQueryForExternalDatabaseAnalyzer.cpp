@@ -243,7 +243,7 @@ public:
                 const IColumn & inner_column = result_column->getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
+                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
                 node = std::make_shared<ConstantNode>(out.str(), std::move(result_type));
             }
         }
