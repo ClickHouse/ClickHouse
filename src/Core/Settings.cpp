@@ -11223,6 +11223,18 @@ Use hash tables that store the join keys alone, without a reference to a right r
 Experimental fingerprint lookup for hash joins with a single 32-bit or 64-bit integer key. Choose `0` for ordinary lookup, `1` for scalar fingerprint comparisons, `2` for SIMD fingerprint comparisons or `4` for automatic selection on Arm.
 
 Automatic mode samples keys that reach an eligible in-memory table. It considers table capacity, key reuse, match frequency and the number of probes available to repay construction. When the planner's row estimate is unavailable, the current probe block can supply a budget. Before preparing the tags, automatic mode checks the extra bytes against the join limits and available query memory. Later blocks can switch back to ordinary lookup if matching or repeated keys become frequent. Direct-indexed tables use their existing lookup.
+
+With `allow_feature_tier` set to `1` or higher, SQL users inherit this experimental setting from their profile. The built-in default is `4`, including for sessions using an earlier `compatibility` version. To select ordinary lookup for users of the `default` profile, place this override in `users.d/join-fingerprints.xml`:
+
+```xml
+<clickhouse>
+    <profiles>
+        <default>
+            <experimental_join_fingerprint_mode>0</experimental_join_fingerprint_mode>
+        </default>
+    </profiles>
+</clickhouse>
+```
 )", EXPERIMENTAL, \
         {"26.12", 0, 4, "New setting. Enable automatic fingerprint lookup for experimental comparison."}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
