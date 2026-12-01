@@ -7,6 +7,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
@@ -108,6 +109,11 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
+}
+
+namespace FailPoints
+{
+    extern const char grpc_call_start_thread_fail[];
 }
 
 namespace
@@ -992,6 +998,10 @@ namespace
         };
         try
         {
+            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
+            {
+                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
+            });
             /// The thread returns when the call is finished, so it does not take one of the slots reserved
             /// for the long-lived threads of the global pool.
             call_thread = ThreadFromGlobalPool{ThreadFromGlobalPoolScheduleMode::ReturningFailIfNoWorker, runner_function};
@@ -2148,17 +2158,9 @@ private:
             }
             catch (...)
             {
-                /// Never leave the half-published `Call` in `current_calls`: it would block the
-                /// empty-call fast path of the shutdown, so `shutdownQueue` would never be called.
+                /// An exception here would stop the queue thread, and with it every other call.
+                tryLogCurrentException(log, "Cannot start a call");
                 current_calls.erase(new_call_ptr);
-
-                if (getCurrentExceptionCode() != ErrorCodes::CANNOT_SCHEDULE_TASK)
-                    throw;
-
-                /// Letting the saturation exception escape would kill the completion-queue
-                /// thread. Treat the call as a rejected connection instead: `Call::start` has
-                /// already cancelled the RPC, so destroying the call only releases the responder.
-                tryLogCurrentException(log, "Cannot start a worker thread for a new call");
             }
         }
     }
