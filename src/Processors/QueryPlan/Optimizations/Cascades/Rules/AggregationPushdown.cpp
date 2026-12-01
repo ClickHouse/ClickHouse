@@ -118,17 +118,16 @@ private:
 /// `AggregateFunction` state is an empty state that silently contributes nothing where the
 /// original plan counts rows - so push-left forbids `isRightOrFull` kinds and push-right
 /// forbids `isLeftOrFull` (`Full`, `Cross`, `Comma` and `Paste` never qualify).
-/// Per strictness (multiplicities verified against `processMatch` in `HashJoinMethodsImpl.h`):
+/// Per strictness:
 /// - `All`: a pushed row is emitted once per matching other-side row (or once default-extended
 ///   for an outer kind) - a function of its join-condition columns only, which are all partial
 ///   group keys, so groups are duplicated uniformly and the merge above restores the result.
 /// - `Any`/`Semi`/`Anti`: legal only when the strictness filters the pushed side itself
 ///   (kind == pushed side): each pushed row is then emitted at most once, kept or dropped by a
 ///   predicate on its join-condition columns only. `Inner` + `Any` is excluded: it emits at
-///   most one row per join *key* (`setUsedOnce` claims the key for the first probe row), so a
-///   group of `m` raw rows contributes one raw row originally but its whole `m`-row state when
-///   pushed. `RightAny` (deduplicate right keys) is excluded for the same per-key reason, and
-///   `Asof` resolves the closest match per individual row.
+///   most one row per join *key*, so a group of `m` raw rows contributes one raw row originally
+///   but its whole `m`-row state when pushed. `RightAny` (deduplicate right keys) is excluded
+///   for the same per-key reason, and `Asof` resolves the closest match per individual row.
 bool isPushdownAllowed(JoinKind kind, JoinStrictness strictness, JoinTableSide side)
 {
     const JoinKind pushed_side_kind = side == JoinTableSide::Left ? JoinKind::Left : JoinKind::Right;
@@ -170,6 +169,10 @@ void addJoinCandidate(VectorWithMemoryTracking<MatchedJoin> & result, GroupExpre
 
     const auto * join_step = typeid_cast<const JoinStepLogical *>(join_expression->getQueryPlanStep());
     if (!join_step || join_expression->inputs.size() != 2)
+        return;
+
+    /// Aggregating an arm before a set-operation join would aggregate the duplicate rows that the join removes.
+    if (join_step->getJoinOperator().set_operation != JoinSetOperation::None)
         return;
 
     MatchedJoin match;
