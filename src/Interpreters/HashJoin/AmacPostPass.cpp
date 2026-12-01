@@ -5,8 +5,8 @@ namespace DB::JoinProbe
 namespace
 {
 
-template <bool need_replication, bool add_missing, bool keeps_rows_without_match = false>
-size_t finishAmacMatches(JoinRightColumnsData & data)
+template <bool add_missing>
+size_t replicateAmacMatches(JoinRightColumnsData & data)
 {
     auto & added = data.added_columns;
     auto & output = added.lazy_output;
@@ -15,13 +15,8 @@ size_t finishAmacMatches(JoinRightColumnsData & data)
     const bool need_filter = added.need_filter;
     const bool record_refs = added.record_row_refs;
     added.offsets_to_replicate.resize(rows);
-    if constexpr (need_replication)
-    {
-        if (need_filter)
-            added.filter.resize(rows);
-    }
-    else
-        output.probe_output = ProbeOutput::FilteredOffsets;
+    if (need_filter)
+        added.filter.resize(rows);
 
     size_t kept = 0;
     size_t total = 0;
@@ -29,22 +24,17 @@ size_t finishAmacMatches(JoinRightColumnsData & data)
     for (size_t i = 0; i < rows; ++i)
     {
         const MatchWord word = refs[i];
-        if constexpr (need_replication)
-        {
-            if (need_filter)
-                added.filter[i] = word != 0;
-            total += word ? refWordRows(word) : add_missing;
-            if constexpr (add_missing)
-                defaults += !word;
-        }
-        else
-            total += word != 0;
+        if (need_filter)
+            added.filter[i] = word != 0;
+        total += word ? refWordRows(word) : add_missing;
+        if constexpr (add_missing)
+            defaults += !word;
         added.offsets_to_replicate[i] = total;
 
         if constexpr (!add_missing)
         {
             if (record_refs)
-                refs[kept] = keeps_rows_without_match ? 0 : word;
+                refs[kept] = word;
             kept += word != 0;
         }
     }
@@ -53,7 +43,7 @@ size_t finishAmacMatches(JoinRightColumnsData & data)
         if constexpr (!add_missing)
             refs.resize_assume_reserved(kept);
         output.row_count = total;
-        output.hash_table_matches = keeps_rows_without_match ? 0 : total - defaults;
+        output.hash_table_matches = total - defaults;
 #ifndef NDEBUG
         for (MatchWord word : refs)
             if (word)
@@ -62,13 +52,14 @@ size_t finishAmacMatches(JoinRightColumnsData & data)
     }
     else
         refs.clear();
-    output.output_by_row_list = need_replication;
+    output.output_by_row_list = true;
     return rows;
 }
 
-}
-
-size_t compactOrderedAmacRows(JoinRightColumnsData & data)
+/// Keeps the left rows with a nonzero match word in `matched_rows`, in row order, so that `ScatteredBlock::filter` keeps a
+/// block whose rows are all kept as is. A kept `LEFT ANTI` row has a token for a word and no right row.
+template <bool keeps_rows_without_match>
+size_t compactAmacMatches(JoinRightColumnsData & data)
 {
     auto & added = data.added_columns;
     auto & output = added.lazy_output;
@@ -82,11 +73,10 @@ size_t compactOrderedAmacRows(JoinRightColumnsData & data)
     for (size_t i = 0; i < rows; ++i)
     {
         const MatchWord word = refs[i];
-        const bool hit = word != 0;
         added.matched_rows[kept] = i;
         if (record_refs)
-            refs[kept] = word;
-        kept += hit;
+            refs[kept] = keeps_rows_without_match ? 0 : word;
+        kept += word != 0;
     }
 
     added.matched_rows.resize_assume_reserved(kept);
@@ -94,19 +84,22 @@ size_t compactOrderedAmacRows(JoinRightColumnsData & data)
     if (record_refs)
     {
         output.row_count = kept;
-        output.hash_table_matches = kept;
+        output.hash_table_matches = keeps_rows_without_match ? 0 : kept;
 #ifndef NDEBUG
-        for (MatchWord word : refs)
-            added.checkColumnsOfRef(word);
+        if constexpr (!keeps_rows_without_match)
+            for (MatchWord word : refs)
+                added.checkColumnsOfRef(word);
 #endif
     }
     return rows;
 }
 
+}
+
 AddMatchesFn selectAmacPostPass(bool need_replication, bool add_missing, bool keeps_rows_without_match)
 {
     if (need_replication)
-        return add_missing ? &finishAmacMatches<true, true> : &finishAmacMatches<true, false>;
-    return keeps_rows_without_match ? &finishAmacMatches<false, false, true> : &finishAmacMatches<false, false>;
+        return add_missing ? &replicateAmacMatches<true> : &replicateAmacMatches<false>;
+    return keeps_rows_without_match ? &compactAmacMatches<true> : &compactAmacMatches<false>;
 }
 }

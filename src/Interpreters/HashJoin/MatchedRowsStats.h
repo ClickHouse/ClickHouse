@@ -177,9 +177,8 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
     else if constexpr (source == LeftMatchedSource::OutputFilter || source == LeftMatchedSource::OutputFilterComplement)
     {
         chassert(added_columns.need_filter);
-        /// These joins emit at most one row per left row. The probe either selects those rows or gives them 0/1 replication counts.
-        const auto & offsets = added_columns.offsets_to_replicate;
-        const size_t kept = offsets.empty() ? added_columns.matched_rows.size() : offsets.back();
+        /// These joins emit at most one row per left row, and the probe selects those rows by `matched_rows`.
+        const size_t kept = added_columns.matched_rows.size();
         return source == LeftMatchedSource::OutputFilter ? kept : probed_rows - kept;
     }
     else
