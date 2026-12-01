@@ -164,7 +164,8 @@ struct MatchImpl
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -206,7 +207,7 @@ struct MatchImpl
                     VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
 
                     /// Like the RE2 path below, call the matcher only on the rows that contain the required substring.
-                    RegexpPrefilter<case_insensitive> prefilter(needle, haystack_data, haystack_offsets);
+                    RegexpPrefilter<case_insensitive> prefilter(needle, haystack_data, haystack_offsets, prefilter_statistics);
                     prefilter.forEachRow(
                         [&](size_t i, const UInt8 * search_from) ALWAYS_INLINE
                         {

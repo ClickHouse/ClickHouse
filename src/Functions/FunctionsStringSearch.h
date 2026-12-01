@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/RegexpPrefilterStatistics.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
@@ -123,6 +124,8 @@ private:
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether the JIT path searches for the required substring, decided on the first rows of all blocks.
+    mutable RegexpPrefilterStatistics prefilter_statistics;
 
 public:
     static constexpr auto name = Impl::name;
@@ -459,12 +462,12 @@ public:
             const String needle = col_needle_const->getValue<String>();
             const auto & haystack_chars = col_haystack_vector->getChars();
             const auto & haystack_offsets = col_haystack_vector->getOffsets();
-            /// Only impls that opt in (currently `MatchImpl`) take the JIT compile-count threshold;
+            /// Only impls that opt in (currently `MatchImpl`) take the JIT compile-count threshold and the prefilter statistics;
             /// all others keep their original signature.
-            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
+            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, &prefilter_statistics); })
                 Impl::vectorConstant(
                     haystack_chars, haystack_offsets, needle, column_start_pos,
-                    vec_res, null_map.get(), input_rows_count, regexp_jit_min_count);
+                    vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, &prefilter_statistics);
             else
                 Impl::vectorConstant(
                     haystack_chars, haystack_offsets, needle, column_start_pos,

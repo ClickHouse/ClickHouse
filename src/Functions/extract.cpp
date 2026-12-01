@@ -69,7 +69,8 @@ struct ExtractImpl
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr)
     {
         res_data.reserve(data.size() / 5);
         res_offsets.resize(input_rows_count);
@@ -87,7 +88,7 @@ struct ExtractImpl
                 VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
 
                 /// Call the matcher only on the rows that contain the required substring; the others extract nothing.
-                RegexpPrefilter</* case_insensitive */ false> prefilter(pattern, data, offsets);
+                RegexpPrefilter</* case_insensitive */ false> prefilter(pattern, data, offsets, prefilter_statistics);
 
                 size_t res_offset = 0;
                 prefilter.forEachRow(
