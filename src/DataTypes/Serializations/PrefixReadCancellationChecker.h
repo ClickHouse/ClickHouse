@@ -33,6 +33,10 @@ public:
 /// True when `exception_ptr` holds a `PrefixReadCancelledException`.
 bool isPrefixReadCancelled(std::exception_ptr exception_ptr);
 
+/// True for the cancellation of the current query (`KILL QUERY`, a client disconnect or `max_execution_time`),
+/// which can surface from inside a part read and says nothing about the part.
+bool isQueryCancellation(std::exception_ptr exception_ptr);
+
 /// Polls query cancellation from inside a structure-prefix read, which the executor cannot interrupt
 /// because it only checks between `work()` calls. Throttles on elapsed time, not on an iteration
 /// count: name lengths span four orders of magnitude, so "every N iterations" is unbounded.

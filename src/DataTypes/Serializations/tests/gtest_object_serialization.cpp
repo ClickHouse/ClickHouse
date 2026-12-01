@@ -1644,16 +1644,18 @@ struct ObjectPrefixFanOutResult
     bool threw = false;
 };
 
-/// Serves one chunk and then fails with a RETRYABLE error, which `isRetryableException` recognises by
-/// code (`checkDataPart.cpp`, the `catch (const Exception &)` arm). Stands in for a remote or S3 read
-/// dropping mid-prefix, without a socket: what the collector has to get right is only that such a
-/// failure is a genuine one, so it must not be replaced by another task's cancellation and must not
-/// itself displace another task's corruption.
-class RetryableFailureReadBuffer : public ReadBuffer
+/// Serves one chunk and then fails with `failure_code`, without a socket. With a RETRYABLE code, which
+/// `isRetryableException` recognises by code (`checkDataPart.cpp`, the `catch (const Exception &)` arm),
+/// it stands in for a remote or S3 read dropping mid-prefix: such a failure is a genuine one, so it must
+/// not be replaced by another task's cancellation and must not itself displace another task's
+/// corruption. With a cancellation code it stands in for lower-level I/O (the S3 client,
+/// `FileSegment::wait`) observing the cancellation itself, which throws a plain query-cancellation
+/// exception that `PrefixReadCancellationChecker` never wraps.
+class FailingReadBuffer : public ReadBuffer
 {
 public:
-    RetryableFailureReadBuffer(std::string data_, size_t chunk_size_)
-        : ReadBuffer(nullptr, 0), data(std::move(data_)), chunk_size(chunk_size_)
+    FailingReadBuffer(std::string data_, size_t chunk_size_, int failure_code_)
+        : ReadBuffer(nullptr, 0), data(std::move(data_)), chunk_size(chunk_size_), failure_code(failure_code_)
     {
     }
 
@@ -1661,7 +1663,7 @@ private:
     bool nextImpl() override
     {
         if (served)
-            throw Exception(ErrorCodes::NETWORK_ERROR, "Simulated connection reset mid-prefix");
+            throw Exception(failure_code, "Simulated read failure mid-prefix");
 
         served = true;
         const size_t size = std::min(chunk_size, data.size());
@@ -1671,6 +1673,7 @@ private:
 
     std::string data;
     size_t chunk_size;
+    int failure_code;
     bool served = false;
 };
 
@@ -1679,7 +1682,8 @@ ObjectPrefixFanOutResult readObjectPrefixWithTwoPathStreams(
     const std::string & path_b_prefix,
     const std::function<void()> & cancel,
     size_t cancel_after_bytes,
-    bool path_a_fails_retryable = false)
+    bool path_a_fails_retryable = false,
+    int path_b_failure_code = 0)
 {
     /// Sorted, because the structure prefix declares a SORTED path list and the fan-out batches it in
     /// that order: "a" is read by the EARLIER task, which is the case that only passes when the
@@ -1703,12 +1707,16 @@ ObjectPrefixFanOutResult readObjectPrefixWithTwoPathStreams(
 
     ReadBufferFromString structure_stream(structure_bytes);
     ReadBufferFromString path_a_stream(path_a_prefix);
-    RetryableFailureReadBuffer path_a_retryable_stream(path_a_prefix, 8);
+    FailingReadBuffer path_a_retryable_stream(path_a_prefix, 8, ErrorCodes::NETWORK_ERROR);
     ReadBuffer * path_a_buffer = path_a_fails_retryable
         ? static_cast<ReadBuffer *>(&path_a_retryable_stream)
         : static_cast<ReadBuffer *>(&path_a_stream);
     /// Only path "b" is paced, so the cancellation lands while "b" is mid-read.
-    SlowReadBuffer path_b_stream(path_b_prefix, 4096, std::chrono::milliseconds(2), cancel, cancel_after_bytes);
+    SlowReadBuffer path_b_slow_stream(path_b_prefix, 4096, std::chrono::milliseconds(2), cancel, cancel_after_bytes);
+    FailingReadBuffer path_b_failing_stream(path_b_prefix, 8, path_b_failure_code);
+    ReadBuffer * path_b_buffer = path_b_failure_code
+        ? static_cast<ReadBuffer *>(&path_b_failing_stream)
+        : static_cast<ReadBuffer *>(&path_b_slow_stream);
 
     /// One thread per path, so both tasks really run concurrently.
     ThreadPool pool(
@@ -1736,7 +1744,7 @@ ObjectPrefixFanOutResult readObjectPrefixWithTwoPathStreams(
                 {
                     if (element.object_path_name == "a")
                         return path_a_buffer;
-                    return &path_b_stream;
+                    return path_b_buffer;
                 }
             }
         }
@@ -1761,10 +1769,9 @@ ObjectPrefixFanOutResult readObjectPrefixWithTwoPathStreams(
 }
 
 /// A cancellation is observed by every prefix task still reading once the query is cancelled, so when
-/// several tasks fail it must not be the one that surfaces: the readers key their `reportBroken`
-/// suppression on that type, so a cancellation from one task would hide another task's genuine read
-/// failure and leave a corrupt part unchecked. A cancellation is surfaced only when EVERY failing task
-/// produced one.
+/// several tasks fail it must not be the one that surfaces: the readers skip `reportBroken` for a
+/// cancellation, so a cancellation from one task would hide another task's genuine read failure and
+/// leave a corrupt part unchecked. A cancellation is surfaced only when EVERY failing task produced one.
 TEST(ObjectSerialization, PrefixFanOutPrefersReadFailureOverCancellation)
 {
     /// A `Dynamic` structure prefix with an invalid serialization version, rejected up front by
@@ -1860,5 +1867,38 @@ TEST(ObjectSerialization, PrefixFanOutPrefersReadFailureOverCancellation)
                "readers would skip reporting a genuinely corrupt part; the surfaced code was "
             << result.code;
         ASSERT_FALSE(result.is_cancellation) << "a retryable read failure was reported as a cancellation";
+    });
+
+    /// A cancellation observed by lower-level I/O instead of the checker arrives as a PLAIN
+    /// query-cancellation exception, and the readers skip `reportBroken` for it too
+    /// (`isQueryCancellation`), so it must not displace the earlier task's corruption either.
+    runInFreshThread([&]
+    {
+        ThreadStatus thread_status;
+        CancellableQueryFixture query;
+
+        const auto result = readObjectPrefixWithTwoPathStreams(
+            corrupt_prefix, slow_prefix, {}, 0, /*path_a_fails_retryable=*/false,
+            /*path_b_failure_code=*/ErrorCodes::QUERY_WAS_CANCELLED);
+
+        ASSERT_TRUE(result.threw) << "a corrupt dynamic-path prefix was read successfully";
+        ASSERT_EQ(result.code, ErrorCodes::INCORRECT_DATA)
+            << "a later task's plain query cancellation hid an earlier task's read failure, so the "
+               "readers would skip reporting a genuinely corrupt part; the surfaced code was " << result.code;
+    });
+
+    /// Its control: alone, the plain cancellation is what surfaces, so the cell above cannot pass
+    /// because the failing stream never threw.
+    runInFreshThread([&]
+    {
+        ThreadStatus thread_status;
+        CancellableQueryFixture query;
+
+        const auto result = readObjectPrefixWithTwoPathStreams(
+            healthy_prefix, slow_prefix, {}, 0, /*path_a_fails_retryable=*/false,
+            /*path_b_failure_code=*/ErrorCodes::QUERY_WAS_CANCELLED);
+
+        ASSERT_TRUE(result.threw) << "the stream that fails with a plain query cancellation was read successfully";
+        ASSERT_EQ(result.code, ErrorCodes::QUERY_WAS_CANCELLED) << "unexpected failure code " << result.code;
     });
 }

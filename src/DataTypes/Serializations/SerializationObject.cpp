@@ -698,7 +698,7 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
             if (!e)
                 continue;
 
-            const bool e_is_cancellation = isPrefixReadCancelled(e);
+            const bool e_is_cancellation = isPrefixReadCancelled(e) || isQueryCancellation(e);
             if (exception && !exception_is_cancellation && e_is_cancellation)
                 continue;
 
