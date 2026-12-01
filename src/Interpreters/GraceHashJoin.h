@@ -11,6 +11,8 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
+#include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
 #include <mutex>
@@ -132,13 +134,24 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context);
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
+    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
+    struct RightPart
+    {
+        size_t position = 0;
+        size_t end = 0;
+        size_t num_blocks = 0;
+    };
+
+    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
+    size_t loadBucketInParallel(const VectorWithMemoryTracking<RightPart> & parts, size_t threads);
+
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
     void finalizeBucketForProbe();
@@ -201,6 +214,11 @@ private:
     InMemoryJoinPtr hash_join;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
+    /// Taken shared by the inserts of a bucket loaded on several threads, and
+    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
+    SharedMutex load_mutex;
+    std::unique_ptr<ThreadPool> load_pool;
+
     bool initial_build_finished = false;
 
     /// A sealed bucket can add optional probe metadata. Only its original build bytes survive in the hard cap.

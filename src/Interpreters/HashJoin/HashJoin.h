@@ -55,6 +55,11 @@ namespace JoinStuff
 class JoinUsedFlags;
 }
 
+namespace JoinProbe
+{
+struct LeftBlockState;
+}
+
 namespace JoinCommon
 {
 class JoinMask;
@@ -923,8 +928,7 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
-
-    JoinResultPtr runJoinDispatch(ScatteredBlock block);
+    JoinResultPtr runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state);
 
     bool preferUseMapsAll() const;
 

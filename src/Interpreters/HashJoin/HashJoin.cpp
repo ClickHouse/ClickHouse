@@ -58,6 +58,7 @@
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
+#include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 
 #include <numeric>
@@ -1530,13 +1531,14 @@ void HashJoin::checkTypesOfKeys(const Block & block) const
 
 /// Keeps selector-backed probe continuations inside HashJoin so an unprocessed left suffix
 /// is not materialized and resubmitted while preserving the joined-block size limit.
+/// It owns the `LeftBlockState` that all the probe calls of its left block share.
 class HashJoin::ContinuationResult final : public IJoinResult
 {
 public:
-    ContinuationResult(HashJoin & join_, JoinResultPtr current_result_)
+    ContinuationResult(HashJoin & join_, ScatteredBlock block)
         : join(join_)
-        , current_result(std::move(current_result_))
     {
+        current_result = join.runJoinDispatch(std::move(block), left_block_state);
     }
 
     JoinResultBlock next() override
@@ -1548,7 +1550,7 @@ public:
             addMatchedRightRows(matched_right_rows, current_result->getMatchedRightRows());
 
             if (result.next_block)
-                current_result = join.runJoinDispatch(std::move(*result.next_block));
+                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state);
             else
                 current_result.reset();
         }
@@ -1563,6 +1565,7 @@ public:
 
 private:
     HashJoin & join;
+    JoinProbe::LeftBlockState left_block_state;
     JoinResultPtr current_result;
     std::optional<size_t> matched_right_rows = 0;
 };
@@ -1581,8 +1584,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 
     materializeColumnsFromLeftBlock(block);
 
-    auto result = runJoinDispatch(ScatteredBlock(std::move(block)));
-    return std::make_unique<ContinuationResult>(*this, std::move(result));
+    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
 }
 
 namespace
@@ -2013,7 +2015,7 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
         disableFingerprintBucket(0);
 }
 
-JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block)
+JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state)
 {
     auto dispatch = [&]() -> JoinResultPtr
     {
@@ -2023,7 +2025,10 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block)
             strictness,
             getMapsKind(),
             [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-            { res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(*this, std::move(block), sample_block_with_columns_to_add); });
+            {
+                res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(
+                    *this, std::move(block), sample_block_with_columns_to_add, left_block_state);
+            });
 
         if (!joined)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", strictness, kind);
@@ -2508,29 +2513,11 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
     };
 
     data->spliceBuildStreamLists();
-    StoredBlocksList right_columns = std::move(data->build_streams.front().columns);
-    if (!restructure)
-    {
-        auto sample_block = std::move(data->sample_block);
-        data.reset();
-        /// `extract_source_blocks` allocates, so it can throw here with `data` already gone.
-        fiu_do_on(FailPoints::hash_join_throw_after_data_release,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
-        });
-        return extract_source_blocks(std::move(right_columns), sample_block);
-    }
-
-    for (auto & table : data->tables)
-        table->releaseMaps();
-    data->build_streams.front().nullmaps.clear();
-
-    BlocksList restored_blocks;
 
     /// names to positions optimization
     std::vector<size_t> positions;
     std::vector<bool> is_nullable;
-    if (!right_columns.empty())
+    if (restructure && !data->build_streams.front().columns.empty())
     {
         positions.reserve(right_sample_block.columns());
         for (const auto & sample_column : right_sample_block)
@@ -2540,21 +2527,32 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
         }
     }
 
+    StoredBlocksList right_columns = std::move(data->build_streams.front().columns);
+    auto sample_block = std::move(data->sample_block);
+    data.reset();
+    /// Materializing the blocks below allocates, so it can throw here with `data` already gone.
+    fiu_do_on(FailPoints::hash_join_throw_after_data_release,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
+    });
+
+    if (!restructure)
+        return extract_source_blocks(std::move(right_columns), sample_block);
+
+    BlocksList restored_blocks;
     for (auto & saved_columns : right_columns)
     {
         Columns all_columns = materializeStoredBlock(saved_columns, column_access_indexes);
         Block restored_block;
         for (size_t i = 0; i < positions.size(); ++i)
         {
-            auto column = data->sample_block.getByPosition(positions[i]);
+            auto column = sample_block.getByPosition(positions[i]);
             column.column = all_columns[positions[i]];
             correctNullabilityInplace(column, is_nullable[i]);
             restored_block.insert(column);
         }
         restored_blocks.emplace_back(std::move(restored_block));
     }
-
-    data.reset();
     return restored_blocks;
 }
 
@@ -2631,7 +2629,7 @@ void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additiona
     }
 
     /// `arrayJoin` changes the number of rows, but `buildAdditionalFilter` evaluates this expression
-    /// per probe batch and `joinRightColumnsWithAdditionalFilter` indexes the result by row position,
+    /// per probe batch and `JoinProbe::addMatchesWithAdditionalFilter` indexes the result by row position,
     /// so the expression must preserve the number of rows.
     if (additional_filter_expression->hasArrayJoin())
     {

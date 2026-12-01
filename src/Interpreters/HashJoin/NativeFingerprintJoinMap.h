@@ -79,6 +79,12 @@ public:
         this->bucket_cells_prefix.swap(source.bucket_cells_prefix);
     }
 
+    /// Disabling the sidecar is terminal. Readers can use the original cells and their original offsets.
+    [[nodiscard]] const Table & serialCells() const requires (bucket_bits == 0)
+    {
+        return this->impls[0];
+    }
+
     [[nodiscard]] bool fingerprintsEnabled(size_t bucket = 0) const
     {
         return this->impls[bucket].fingerprintsEnabled();
