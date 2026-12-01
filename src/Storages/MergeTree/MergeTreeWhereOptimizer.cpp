@@ -82,7 +82,9 @@ double approximateBytesPerValueForType(const IDataType & type)
 
 /// Adds the bytes per row produced by the functions in `node` that depend on a column, each node once.
 /// A function that the default `LowCardinality` implementation runs on the dictionary of its only non-constant argument
-/// produces only an index per row.
+/// produces only an index per row. This is right for the usual small dictionary. The function runs on the block's dictionary,
+/// not on the rows that reach the step, so a high-cardinality column after a selective step costs more than one byte
+/// (https://github.com/ClickHouse/ClickHouse/pull/134030 then runs it on the used keys: 808 -> 59-77 ms CPU at 30M rows, 1M distinct values).
 bool addBytesPerRowOfFunctions(
     const ActionsDAG::Node & node, UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> & visited, double & bytes)
 {
