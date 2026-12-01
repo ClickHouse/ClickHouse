@@ -188,10 +188,12 @@ INSERT INTO tab VALUES (['Hello', '']), (['x']), (['y']), (['z']);
 SELECT count() FROM tab WHERE hasAnyTokens(arrayFilter(x -> if(1, x != '', 0), arr), ['hello']) SETTINGS optimize_empty_string_comparisons = 1;
 SELECT count() FROM tab WHERE hasAnyTokens(arrayFilter(x -> if(1, x != '', 0), arr), ['hello']) SETTINGS optimize_empty_string_comparisons = 0;
 
+-- With direct read off, plan-based parallel replicas ship the filter rewritten with the preprocessor, which does not match the index:
+-- https://github.com/ClickHouse/ClickHouse/issues/132520
 SELECT trimLeft(explain) FROM (
     EXPLAIN indexes = 1
     SELECT count() FROM tab WHERE hasAnyTokens(arrayFilter(x -> if(1, x != '', 0), arr), ['hello'])
-    SETTINGS optimize_empty_string_comparisons = 1
+    SETTINGS optimize_empty_string_comparisons = 1, parallel_replicas_plan_based = 0
 ) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 
 DROP TABLE tab;
