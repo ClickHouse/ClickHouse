@@ -5,6 +5,7 @@ SET output_format_pretty_max_column_name_width_cut_to = 0;
 
 DROP TABLE IF EXISTS t_wide_mt;
 DROP TABLE IF EXISTS t_wide_mt_partitioned;
+DROP TABLE IF EXISTS t_wide_mt_decimal_key;
 DROP DICTIONARY IF EXISTS d_wide;
 DROP TABLE IF EXISTS t_wide_dict_source;
 
@@ -85,6 +86,17 @@ ALTER TABLE t_wide_mt_partitioned DROP PARTITION '-25822498780869085896559191720
 SELECT count() FROM t_wide_mt_partitioned;
 SELECT d, count() FROM t_wide_mt_partitioned GROUP BY d ORDER BY d LIMIT 3;
 
+SELECT '-- a key of UInt512 compared with a decimal';
+CREATE TABLE t_wide_mt_decimal_key (k UInt512) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_wide_mt_decimal_key SELECT arrayJoin([toUInt512(5), toUInt512(11), bitShiftLeft(toUInt512(1), 511) + 1, bitNot(toUInt512(0))]);
+SELECT count() FROM t_wide_mt_decimal_key WHERE k > toDecimal64('10.5', 2);
+SELECT count() FROM t_wide_mt_decimal_key WHERE k < toDecimal64('10.5', 2);
+SELECT count() FROM t_wide_mt_decimal_key WHERE k >= toDecimal512('11', 100);
+SELECT count() FROM t_wide_mt_decimal_key WHERE k = toDecimal32('11', 0);
+SELECT count() FROM t_wide_mt_decimal_key WHERE toDecimal256('5.5', 30) < k;
+SELECT count() FROM t_wide_mt_decimal_key WHERE k <= toDecimal512('5', 150);
+SELECT count() FROM t_wide_mt_decimal_key WHERE k NOT IN (5, 11) AND k > toDecimal128('1e30', 0);
+
 SELECT '-- dictionaries';
 CREATE TABLE t_wide_dict_source (id UInt64, i Int512, u UInt512, d Decimal(153, 100)) ENGINE = Memory;
 INSERT INTO t_wide_dict_source SELECT number, -bitShiftLeft(toInt512(1), 400) - number, bitShiftLeft(toUInt512(1), 500) + number, CAST(concat(toString(number), '.', repeat('0', 99), '1') AS Decimal(153, 100)) FROM numbers(10);
@@ -98,3 +110,4 @@ DROP DICTIONARY d_wide;
 DROP TABLE t_wide_dict_source;
 DROP TABLE t_wide_mt;
 DROP TABLE t_wide_mt_partitioned;
+DROP TABLE t_wide_mt_decimal_key;

@@ -22,6 +22,18 @@ DESCRIBE file(currentDatabase() || '_wide.parquet', Parquet) SETTINGS schema_inf
 SELECT (SELECT groupArray(d) FROM (SELECT d FROM file(currentDatabase() || '_wide.parquet', Parquet) ORDER BY d)) = (SELECT groupArray(d) FROM (SELECT d FROM t_wide_binary ORDER BY d));
 SELECT count() FROM file(currentDatabase() || '_wide.parquet', Parquet, 'i Int512, u UInt512, d Decimal(153, 100)') WHERE d > 0 AND u > bitShiftLeft(toUInt512(1), 511) + 4;
 
+-- A decimal without a fractional part is read as a 512-bit integer directly, if the structure asks for it.
+INSERT INTO FUNCTION file(currentDatabase() || '_wide_whole.parquet', Parquet, 'd Decimal(153, 0)')
+SELECT CAST(concat(if(number % 2 = 0, '', '-'), repeat('9', 150), toString(number)) AS Decimal(153, 0)) FROM numbers(10);
+SELECT toTypeName(d), count(), countIf(d > 0), min(d) = toInt512(concat('-', repeat('9', 150), '9')), max(d) = toInt512(concat(repeat('9', 150), '8'))
+FROM file(currentDatabase() || '_wide_whole.parquet', Parquet, 'd Int512') GROUP BY toTypeName(d);
+SELECT count() FROM file(currentDatabase() || '_wide_whole.parquet', Parquet, 'd Int512') WHERE d > 0;
+SELECT max(d) FROM file(currentDatabase() || '_wide_whole.parquet', Parquet, 'd UInt512'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO FUNCTION file(currentDatabase() || '_wide_positive.parquet', Parquet, 'd Decimal(153, 0)')
+SELECT CAST(concat(repeat('9', 150), toString(number)) AS Decimal(153, 0)) FROM numbers(10);
+SELECT toTypeName(d), count(), max(d) = toUInt512(concat(repeat('9', 150), '9'))
+FROM file(currentDatabase() || '_wide_positive.parquet', Parquet, 'd UInt512') GROUP BY toTypeName(d);
+
 SELECT '-- ORC';
 INSERT INTO FUNCTION file(currentDatabase() || '_wide.orc', ORC, 'i Int512, u UInt512, d Decimal(153, 100)') SELECT i, u, d FROM t_wide_binary;
 SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM file(currentDatabase() || '_wide.orc', ORC, 'i Int512, u UInt512, d Decimal(153, 100)') ORDER BY u)) = (SELECT groupArray((i, u, d)) FROM (SELECT * FROM t_wide_binary ORDER BY u));

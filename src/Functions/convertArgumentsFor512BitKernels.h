@@ -1,6 +1,11 @@
 #pragma once
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
+#include <Common/assert_cast.h>
+#include <Common/intExp.h>
+#include <Common/typeid_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -42,6 +47,41 @@ inline ColumnWithTypeAndName widenArgumentForDecimal512(const ColumnWithTypeAndN
     }
 
     return widenDecimalTo512(argument);
+}
+
+/// Converts a 512-bit integer that is compared with a decimal of the scale `scale` to `Int512`, limiting it to
+/// the range from -10^(153 - scale) to 10^(153 - scale). Every decimal of this scale is strictly inside the range,
+/// so an integer outside of it compares with a decimal as the bound does. The comparison brings the integer
+/// to the scale of the decimal, multiplying it by 10^scale, and the bound multiplied by it still fits into `Int512`.
+/// So the comparison is exact for every value: it cannot overflow, and it does not matter that half of the values
+/// of `UInt512` are above the maximum of `Int512`.
+inline ColumnWithTypeAndName limit512BitIntegerForComparisonWithDecimal(const ColumnWithTypeAndName & argument, UInt32 scale)
+{
+    const Int512 bound = common::exp10_i512(static_cast<int>(DecimalUtils::max_precision<Decimal512> - scale));
+
+    const bool is_const = isColumnConst(*argument.column);
+    const IColumn & source = is_const ? assert_cast<const ColumnConst &>(*argument.column).getDataColumn() : *argument.column;
+
+    auto limited = ColumnVector<Int512>::create(source.size());
+    auto & to = limited->getData();
+    if (const auto * unsigned_column = typeid_cast<const ColumnVector<UInt512> *>(&source))
+    {
+        const UInt512 unsigned_bound = static_cast<UInt512>(bound);
+        const auto & from = unsigned_column->getData();
+        for (size_t i = 0; i < from.size(); ++i)
+            to[i] = from[i] > unsigned_bound ? bound : static_cast<Int512>(from[i]);
+    }
+    else
+    {
+        const auto & from = assert_cast<const ColumnVector<Int512> &>(source).getData();
+        for (size_t i = 0; i < from.size(); ++i)
+            to[i] = from[i] > bound ? bound : (from[i] < -bound ? -bound : from[i]);
+    }
+
+    ColumnPtr column = std::move(limited);
+    if (is_const)
+        column = ColumnConst::create(column, argument.column->size());
+    return {column, std::make_shared<DataTypeInt512>(), argument.name};
 }
 
 /// Converts a 512-bit integer to the 256-bit integer of the same signedness. Any other argument is returned as is.

@@ -4,6 +4,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/CompareHelper.h>
+#include <Common/intExp.h>
 #include <base/demangle.h>
 #include <Common/FieldVisitors.h>
 #include <IO/ReadBufferFromString.h>
@@ -24,10 +25,30 @@ static Float64 decimalFieldToFloat64(const DecimalField<T> & decimal)
     return DecimalUtils::convertTo<Float64>(decimal.getValue(), decimal.getScale());
 }
 
-/// The decimal type an integer is converted to when it is compared with a decimal.
-/// Only the 512-bit integers need the 512-bit decimal, which is slower to compare.
-template <typename T>
-using DecimalForInteger = std::conditional_t<(sizeof(T) > sizeof(Int256)), Decimal512, Decimal256>;
+/// The decimal that an integer is compared with the decimal `other` as.
+/// Only the 512-bit integers need the 512-bit decimal, which is slower to compare. Such an integer is limited
+/// to the range from -10^(153 - scale) to 10^(153 - scale), where the scale is that of `other`. Every decimal
+/// of this scale is strictly inside the range, so an integer outside of it compares as the bound does, and
+/// the bound brought to the scale of `other` still fits into 512 bits: the comparison is exact for every value,
+/// including the values of `UInt512` that are above the maximum of `Int512`.
+template <typename Integer, typename Decimal>
+static auto integerAsDecimalField(const Integer & value, const DecimalField<Decimal> & other)
+{
+    if constexpr (sizeof(Integer) > sizeof(Int256))
+    {
+        const Int512 bound = common::exp10_i512(static_cast<int>(DecimalUtils::max_precision<Decimal512> - other.getScale()));
+        Int512 limited;
+        if constexpr (is_unsigned_v<Integer>)
+            limited = value > static_cast<UInt512>(bound) ? bound : static_cast<Int512>(value);
+        else
+            limited = value > bound ? bound : (value < -bound ? -bound : value);
+        return DecimalField<Decimal512>(Decimal512(limited), 0);
+    }
+    else
+    {
+        return DecimalField<Decimal256>(Decimal256(value), 0);
+    }
+}
 
 /** Same-scale decimals compare as raw native integers, skipping the out-of-line
   * `decimalLess`/`decimalEqual`/`decimalLessOrEqual` -> `DecimalComparison` machinery
@@ -124,10 +145,10 @@ public:
 
             /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l == DecimalField<DecimalForInteger<U>>(DecimalForInteger<U>(r), 0);
+                return l == integerAsDecimalField(r, l);
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return DecimalField<DecimalForInteger<T>>(DecimalForInteger<T>(l), 0) == r;
+                return integerAsDecimalField(l, r) == r;
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {
@@ -221,10 +242,10 @@ public:
 
             /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l < DecimalField<DecimalForInteger<U>>(DecimalForInteger<U>(r), 0);
+                return l < integerAsDecimalField(r, l);
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return DecimalField<DecimalForInteger<T>>(DecimalForInteger<T>(l), 0) < r;
+                return integerAsDecimalField(l, r) < r;
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {

@@ -2270,7 +2270,8 @@ void SchemaConverter::processPrimitiveColumn(
             const TypeIndex requested_type = type_hint->getTypeId();
             const bool requested_wide_integer =
                 requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128
-                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256;
+                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256
+                || requested_type == TypeIndex::Int512 || requested_type == TypeIndex::UInt512;
             if (requested_wide_integer)
             {
                 if (scale != 0)
@@ -2280,9 +2281,29 @@ void SchemaConverter::processPrimitiveColumn(
                         scale,
                         type_hint->getName());
 
-                const bool requested_128 = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128;
-                const bool requested_signed = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::Int256;
-                const UInt32 max_precision = requested_128 ? 39 : (requested_signed ? 77 : 78);
+                /// The number of decimal digits of the largest value of the requested type.
+                UInt32 max_precision = 0;
+                switch (requested_type)
+                {
+                    case TypeIndex::Int128:
+                    case TypeIndex::UInt128:
+                        max_precision = 39;
+                        break;
+                    case TypeIndex::Int256:
+                        max_precision = 77;
+                        break;
+                    case TypeIndex::UInt256:
+                        max_precision = 78;
+                        break;
+                    case TypeIndex::Int512:
+                        max_precision = 154;
+                        break;
+                    case TypeIndex::UInt512:
+                        max_precision = 155;
+                        break;
+                    default:
+                        UNREACHABLE();
+                }
 
                 if (precision == 0 || precision > max_precision)
                     throw Exception(
@@ -2298,12 +2319,15 @@ void SchemaConverter::processPrimitiveColumn(
                     input_size = size_t(element.type_length);
 
                     /// Maximum precision for an n-byte signed fixed array is
-                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 33 bytes can represent every
+                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 65 bytes can represent every
                     /// precision accepted by a ClickHouse wide integer.
-                    static constexpr std::array<UInt8, 33> max_decimal_precision_by_width{
+                    static constexpr std::array<UInt8, 65> max_decimal_precision_by_width{
                         2, 4, 6, 9, 11, 14, 16, 18, 21, 23, 26,
                         28, 31, 33, 35, 38, 40, 43, 45, 47, 50, 52,
-                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79};
+                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79,
+                        81, 83, 86, 88, 91, 93, 96, 98, 100, 103, 105,
+                        108, 110, 112, 115, 117, 120, 122, 124, 127, 129, 132,
+                        134, 136, 139, 141, 144, 146, 149, 151, 153, 156};
                     if (input_size <= max_decimal_precision_by_width.size()
                         && precision > max_decimal_precision_by_width[input_size - 1])
                         throw Exception(
@@ -2340,6 +2364,18 @@ void SchemaConverter::processPrimitiveColumn(
                             out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<UInt256>>(input_size);
                         else
                             out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt256>>();
+                        break;
+                    case TypeIndex::Int512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<Int512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<Int512>>();
+                        break;
+                    case TypeIndex::UInt512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<UInt512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt512>>();
                         break;
                     default:
                         UNREACHABLE();

@@ -425,7 +425,7 @@ extern template struct BigEndianDecimalFixedSizeConverter<Int256>;
 extern template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 /// Input physical type: a `DECIMAL`-annotated `FIXED_LEN_BYTE_ARRAY`.
-/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, or `UInt256`.
+/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, or `UInt512`.
 /// Values are range-checked instead of truncating leading sign-extension bytes.
 template <typename T>
 struct BigEndianDecimalWideIntegerConverter : public FixedSizeConverter
@@ -444,9 +444,11 @@ extern template struct BigEndianDecimalWideIntegerConverter<Int128>;
 extern template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 extern template struct BigEndianDecimalWideIntegerConverter<Int256>;
 extern template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+extern template struct BigEndianDecimalWideIntegerConverter<Int512>;
+extern template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 /// Input physical type: a `DECIMAL`-annotated `BYTE_ARRAY`.
-/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, or `UInt256`.
+/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, or `UInt512`.
 /// Values are range-checked instead of truncating leading sign-extension bytes.
 template <typename T>
 struct BigEndianDecimalWideIntegerStringConverter : public StringConverter
@@ -459,6 +461,8 @@ extern template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+extern template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+extern template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 /// Input physical type: BYTE_ARRAY.
 /// Output column type: Decimal<T>, where T = Int{32,64,128,256,512}.

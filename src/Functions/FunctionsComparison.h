@@ -208,8 +208,9 @@ static inline bool callOnAtLeastOneDecimalType(TypeIndex type_num1, TypeIndex ty
   * numeric type would take a lot of code for the types that are rarely used. The other argument is converted
   * in advance (see `convertArgumentsFor512BitKernels.h`). The conversions keep the value of every row and the scale of a decimal,
   * and a comparison depends on nothing else, so the result is identical.
-  * A narrower decimal that is compared with a 512-bit integer is converted to `Decimal512` as well, so the comparison
-  * is done in 512 bits and the integer does not have to fit into the type of the decimal.
+  * A decimal that is compared with a 512-bit integer is converted to `Decimal512` as well, and the integer
+  * to `Int512` limited to the range of the decimals (`limit512BitIntegerForComparisonWithDecimal`),
+  * so this comparison is exact for every value and has kernels for `Int512` only.
   */
 template <typename T>
 constexpr bool is_512_bit_integer = std::is_same_v<T, Int512> || std::is_same_v<T, UInt512>;
@@ -233,7 +234,8 @@ constexpr bool has_decimal_comparison_kernel
     = !(std::is_same_v<T0, Decimal512> && is_widened_for_comparison_with_decimal_512<T1>)
     && !(std::is_same_v<T1, Decimal512> && is_widened_for_comparison_with_decimal_512<T0>)
     && !(is_512_bit_integer<T0> && is_decimal_narrower_than_512<T1>)
-    && !(is_512_bit_integer<T1> && is_decimal_narrower_than_512<T0>);
+    && !(is_512_bit_integer<T1> && is_decimal_narrower_than_512<T0>)
+    && !std::is_same_v<T0, UInt512> && !std::is_same_v<T1, UInt512>;
 
 template <template <typename, typename> class Operation, typename Name>
 ColumnPtr executeDecimal(
@@ -244,15 +246,21 @@ ColumnPtr executeDecimal(
     const WhichDataType which_right(col_right_original.type);
     ColumnWithTypeAndName col_left = col_left_original;
     ColumnWithTypeAndName col_right = col_right_original;
-    if (which_left.isDecimal512() != which_right.isDecimal512())
+    if (which_left.isInt512() || which_left.isUInt512())
+    {
+        col_left = limit512BitIntegerForComparisonWithDecimal(col_left_original, getDecimalScale(*col_right_original.type));
+        col_right = widenDecimalTo512(col_right_original);
+    }
+    else if (which_right.isInt512() || which_right.isUInt512())
+    {
+        col_left = widenDecimalTo512(col_left_original);
+        col_right = limit512BitIntegerForComparisonWithDecimal(col_right_original, getDecimalScale(*col_left_original.type));
+    }
+    else if (which_left.isDecimal512() != which_right.isDecimal512())
     {
         col_left = widenArgumentForDecimal512(col_left_original);
         col_right = widenArgumentForDecimal512(col_right_original);
     }
-    else if (which_left.isInt512() || which_left.isUInt512())
-        col_right = widenDecimalTo512(col_right_original);
-    else if (which_right.isInt512() || which_right.isUInt512())
-        col_left = widenDecimalTo512(col_left_original);
 
     TypeIndex left_number = col_left.type->getTypeId();
     TypeIndex right_number = col_right.type->getTypeId();

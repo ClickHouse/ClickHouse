@@ -2659,7 +2659,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
+    using Unsigned = make_unsigned_t<T>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2744,6 +2744,8 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerConverter<Int512>;
+template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2775,6 +2777,8 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const

@@ -71,6 +71,34 @@ SELECT toDecimal512('1', 0) / toDecimal512('0', 0); -- { serverError ILLEGAL_DIV
 -- The result of a narrower decimal with a 512-bit integer is of the type of the decimal, as with the other integers.
 SELECT toDecimal64('1.5', 2) * toInt512(2) AS a, toTypeName(a), toUInt512(3) + toDecimal256('0.5', 10) AS b, toTypeName(b), materialize(toDecimal32('7.5', 1)) / materialize(toInt512(-3)) AS c, toTypeName(c);
 SELECT toDecimal32('1', 0) + bitShiftLeft(toInt512(1), 300); -- { serverError CANNOT_CONVERT_TYPE }
+-- A 512-bit integer is compared with a decimal exactly, whatever the values are: an integer above the maximum of `Int512`,
+-- an integer that does not fit into the decimal, a decimal of a large scale. It does not depend on the check of overflows.
+SELECT
+    bitShiftLeft(toUInt512(1), 511) > toDecimal32('0', 0),
+    bitNot(toUInt512(0)) > toDecimal512('1.5', 100),
+    toDecimal64('1.5', 10) < bitNot(toUInt512(0)),
+    bitNot(toUInt512(0)) = toDecimal256('1', 70),
+    -bitShiftLeft(toInt512(1), 510) < toDecimal512('-1.5', 150),
+    bitShiftLeft(toInt512(1), 510) >= toDecimal128('1', 30),
+    materialize(bitShiftLeft(toUInt512(1), 511)) != materialize(toDecimal32('0', 0)),
+    toInt512(999) = toDecimal512('999', 150),
+    toInt512(1000) > toDecimal512('999.5', 150),
+    toUInt512(2) > toDecimal512('1.5', 150),
+    materialize(toInt512(-1000)) < materialize(toDecimal512('-999.5', 150))
+SETTINGS decimal_check_overflow = 1;
+SELECT
+    bitShiftLeft(toUInt512(1), 511) > toDecimal32('0', 0),
+    bitNot(toUInt512(0)) > toDecimal512('1.5', 100),
+    toDecimal64('1.5', 10) < bitNot(toUInt512(0)),
+    bitNot(toUInt512(0)) = toDecimal256('1', 70),
+    -bitShiftLeft(toInt512(1), 510) < toDecimal512('-1.5', 150),
+    bitShiftLeft(toInt512(1), 510) >= toDecimal128('1', 30),
+    materialize(bitShiftLeft(toUInt512(1), 511)) != materialize(toDecimal32('0', 0)),
+    toInt512(999) = toDecimal512('999', 150),
+    toInt512(1000) > toDecimal512('999.5', 150),
+    toUInt512(2) > toDecimal512('1.5', 150),
+    materialize(toInt512(-1000)) < materialize(toDecimal512('-999.5', 150))
+SETTINGS decimal_check_overflow = 0;
 -- A narrower decimal is compared with a 512-bit integer in 512 bits, so the integer does not have to fit into the type of the decimal.
 SELECT toDecimal256('1.5', 10) < toInt512(2), toUInt512(2) > toDecimal32('1.5', 2), toDecimal64('2', 3) = toUInt512(2), materialize(toInt512(-2)) < materialize(toDecimal128('-1.5', 20)),
     toDecimal32('1.5', 2) < bitShiftLeft(toInt512(1), 400), -bitShiftLeft(toInt512(1), 400) < toDecimal256('-1.5', 70), bitShiftLeft(toUInt512(1), 300) > materialize(toDecimal64('1.5', 2));

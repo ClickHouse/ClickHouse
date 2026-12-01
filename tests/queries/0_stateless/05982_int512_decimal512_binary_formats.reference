@@ -5,6 +5,9 @@ u	FixedString(64)
 d	Decimal(153, 100)					
 1
 2
+Int512	10	5	1	1
+5
+UInt512	10	1
 -- ORC
 1
 -- Arrow
