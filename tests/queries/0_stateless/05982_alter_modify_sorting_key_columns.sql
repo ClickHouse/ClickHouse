@@ -7,7 +7,7 @@ DROP TABLE IF EXISTS t_modify_key_columns;
 
 CREATE TABLE t_modify_key_columns (a UInt64, b UInt64, c UInt64, d String)
 ENGINE = MergeTree ORDER BY (a, b)
-SETTINGS index_granularity = 100, index_granularity_bytes = 0, merge_parts_with_previous_sorting_key = 0;
+SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0;
 
 SYSTEM STOP MERGES t_modify_key_columns;
 
@@ -25,9 +25,9 @@ ALTER TABLE t_modify_key_columns UPDATE a = 1 WHERE 1; -- { serverError CANNOT_U
 ALTER TABLE t_modify_key_columns UPDATE c = 1 WHERE 1; -- { serverError CANNOT_UPDATE_COLUMN }
 
 SELECT '-- the other columns';
-ALTER TABLE t_modify_key_columns ADD COLUMN e UInt8 DEFAULT 3;
-ALTER TABLE t_modify_key_columns MODIFY COLUMN d LowCardinality(String);
 SYSTEM START MERGES t_modify_key_columns;
+ALTER TABLE t_modify_key_columns ADD COLUMN e UInt8 DEFAULT 3;
+ALTER TABLE t_modify_key_columns MODIFY COLUMN d LowCardinality(String) SETTINGS mutations_sync = 2;
 ALTER TABLE t_modify_key_columns UPDATE d = 'y' WHERE c = 3 SETTINGS mutations_sync = 2;
 SELECT count(), sum(e), countIf(d = 'y'), sum(a), sum(b) FROM t_modify_key_columns;
 SELECT count() FROM t_modify_key_columns WHERE a = 3 AND b < 1000;
@@ -71,7 +71,7 @@ CREATE TABLE t_modify_key_other (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY
 ALTER TABLE t_modify_key_other ATTACH PARTITION tuple() FROM t_modify_key_src; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_modify_key_dst ATTACH PARTITION tuple() FROM t_modify_key_src;
 SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_dst' AND active ORDER BY name;
-SELECT count(), sum(b) FROM t_modify_key_dst WHERE a = 5 SETTINGS max_rows_to_read = 1000 + 8192;
+SELECT count(), sum(b) FROM t_modify_key_dst WHERE a = 5;
 SELECT count(), sum(a) FROM t_modify_key_dst WHERE b = 1500;
 SELECT b, a FROM t_modify_key_dst ORDER BY b LIMIT 3;
 

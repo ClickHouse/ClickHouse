@@ -1,0 +1,29 @@
+-- the columns of the previous sorting key that the first part has
+-- the other columns
+2000	6000	286	9000	1999000
+100
+-- after the merge the previous sorting key is not needed
+2000	1
+100	5	5
+CREATE TABLE default.t_modify_key_columns\n(\n    `b` UInt64,\n    `c` UInt64,\n    `d` LowCardinality(String),\n    `e` UInt8 DEFAULT 3\n)\nENGINE = MergeTree\nORDER BY c\nPREVIOUS ORDER BY tuple()\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+2000	6000	286	1999000
+286	286000
+-- the columns of the current sorting key
+-- the table is loaded with an empty previous key
+286	286000
+-- a table can be created with previous keys, and partitions are moved only between tables with the same ones
+CREATE TABLE default.t_modify_key_dst\n(\n    `a` UInt64,\n    `b` UInt64\n)\nENGINE = MergeTree\nORDER BY b\nPREVIOUS ORDER BY a\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+1000	0
+1000	1
+1	995
+1	1500
+1	999
+2	998
+3	997
+-- a detached part keeps its version
+1000	0
+1000	1
+1	995
+1	999
+2	998
+3	997

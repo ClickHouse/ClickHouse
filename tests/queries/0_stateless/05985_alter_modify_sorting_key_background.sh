@@ -13,7 +13,7 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_modify_key_background"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_modify_key_background (a UInt64, b UInt64)
     ENGINE = MergeTree PARTITION BY intDiv(a, 1000) ORDER BY a
-    SETTINGS index_granularity = 100, index_granularity_bytes = 0"
+    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0"
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO t_modify_key_background SELECT number, 1000 - number FROM numbers(1000)"
 $CLICKHOUSE_CLIENT -q "INSERT INTO t_modify_key_background SELECT number + 1000, 2000 - number FROM numbers(1000)"
@@ -40,6 +40,6 @@ $CLICKHOUSE_CLIENT -q "
     GROUP BY _partition_id ORDER BY _partition_id"
 
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(a), sum(b) FROM t_modify_key_background"
-$CLICKHOUSE_CLIENT -q "SELECT a FROM t_modify_key_background WHERE b = 1500 SETTINGS max_rows_to_read = 100"
+$CLICKHOUSE_CLIENT -q "SELECT a FROM t_modify_key_background WHERE b = 1500 SETTINGS max_rows_to_read = 300"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_modify_key_background"

@@ -1338,7 +1338,10 @@ Pipe ReadFromMergeTree::readInOrder(
             index_build_context,
             lazy_materializing_rows);
 
-        processor->addPartLevelToChunk(isQueryWithFinal());
+        /// The merge of FINAL takes a non-zero level as a promise that the part has no rows with the same value
+        /// of the sorting key. A part with a previous sorting key was merged by that key, so it promises nothing.
+        processor->addPartLevelToChunk(
+            isQueryWithFinal() && part_with_ranges.data_part->getSortingKeyVersion() == storage_snapshot->metadata->getSortingKeyVersion());
 
         if (use_virtual_row_per_block)
             processor->setVirtualRowConversions(virtual_row_conversion, pk_header, read_type == ReadType::InReverseOrder);

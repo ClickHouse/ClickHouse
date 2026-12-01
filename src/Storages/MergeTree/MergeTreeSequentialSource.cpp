@@ -341,7 +341,14 @@ try
     bool add_part_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
 
     if (add_part_level)
-        result.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(read_task_info->data_part_info->getPartInfo().level));
+    {
+        /// A merging algorithm takes a non-zero level as a promise that the part has no rows with the same value
+        /// of the sorting key: they were merged. A part that was written with another version of the sorting key
+        /// (see `StorageInMemoryMetadata::previous_sorting_keys`) was merged by that key, so it promises nothing.
+        const auto & part_info = *read_task_info->data_part_info;
+        const bool has_sorting_key_of_snapshot = part_info.getSortingKeyVersion() == storage_snapshot->metadata->getSortingKeyVersion();
+        result.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(has_sorting_key_of_snapshot ? part_info.getPartInfo().level : 0));
+    }
 
     return result;
 }

@@ -620,16 +620,36 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
 
             /// Without an explicitly defined primary key, the sorting key is stored as the primary key,
             /// see `ReplicatedMergeTreeTableMetadata::setKeys`.
-            const bool primary_key_is_defined = !new_sorting_key.empty();
+            ReplicatedMergeTreeTableMetadata old_keys;
+            old_keys.setKeys(old_metadata);
+            const bool primary_key_was_defined = !old_keys.sorting_key.empty();
+            const String & old_order_by = primary_key_was_defined ? old_keys.sorting_key : old_keys.primary_key;
 
-            auto order_by_ast = parse_key_definition(primary_key_is_defined ? new_sorting_key : new_primary_key);
-            new_metadata.sorting_key.recalculateWithNewAST(order_by_ast, new_metadata.columns, virtuals, context);
+            const bool primary_key_is_defined = !new_sorting_key.empty();
+            const String & new_order_by = primary_key_is_defined ? new_sorting_key : new_primary_key;
+
+            /// The definition of a key that is not changed stays as it is written.
+            if (new_order_by != old_order_by)
+                new_metadata.sorting_key.recalculateWithNewAST(parse_key_definition(new_order_by), new_metadata.columns, virtuals, context);
+            else
+                new_metadata.sorting_key.recalculateWithNewColumns(new_metadata.columns, virtuals, context);
 
             /// The primary key is built from its definition below, after the sorting key is known.
-            if (primary_key_is_defined)
-                new_metadata.primary_key.definition_ast = parse_key_definition(new_primary_key);
-            else
+            if (!primary_key_is_defined)
+            {
                 new_metadata.primary_key.definition_ast = nullptr;
+            }
+            else if (new_primary_key == old_keys.primary_key)
+            {
+                /// If the primary key was not defined explicitly, it was the sorting key, and its definition is the one
+                /// that the sorting key had: the primary and the sorting key have become independent.
+                if (!primary_key_was_defined)
+                    new_metadata.primary_key.definition_ast = old_metadata.sorting_key.definition_ast->clone();
+            }
+            else
+            {
+                new_metadata.primary_key.definition_ast = parse_key_definition(new_primary_key);
+            }
         }
 
         if (previous_sorting_keys_changed)

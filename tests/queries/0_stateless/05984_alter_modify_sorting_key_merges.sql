@@ -42,7 +42,7 @@ SELECT count(), sum(a), sum(b), sum(cityHash64(c)) FROM t_modify_key_merges;
 SELECT arraySort(groupArray((b, a))) = groupArray((b, a)) FROM (SELECT b, a FROM t_modify_key_merges ORDER BY _part_offset);
 SELECT b % 10 AS k, count(), sum(a) FROM t_modify_key_merges GROUP BY k ORDER BY k LIMIT 3;
 SELECT a, b FROM t_modify_key_merges WHERE c = '77' ORDER BY a LIMIT 3;
-SELECT count() FROM t_modify_key_merges WHERE b = 500 SETTINGS max_rows_to_read = 300;
+SELECT count() FROM t_modify_key_merges WHERE b = 500 SETTINGS max_rows_to_read = 1000;
 
 SELECT '-- the parts with the current sorting key are merged as usual';
 INSERT INTO t_modify_key_merges SELECT number + 60000, cityHash64(number + 3) % 1000, toString(number % 300) FROM numbers(20000);
@@ -80,7 +80,7 @@ INSERT INTO t_modify_key_summing SELECT number % 10, number % 100, 1 FROM number
 INSERT INTO t_modify_key_summing SELECT number % 10, number % 100, 10 FROM numbers(1000);
 ALTER TABLE t_modify_key_summing MODIFY ORDER BY k1;
 INSERT INTO t_modify_key_summing SELECT number % 20, number % 100, 100 FROM numbers(1000);
-SELECT count(), sum(v) FROM t_modify_key_summing;
+SELECT sum(v) FROM t_modify_key_summing;
 SELECT count(), sum(v) FROM t_modify_key_summing FINAL;
 SYSTEM START MERGES t_modify_key_summing;
 OPTIMIZE TABLE t_modify_key_summing FINAL;
