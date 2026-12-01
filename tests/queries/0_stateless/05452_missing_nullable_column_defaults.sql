@@ -43,10 +43,14 @@ ALTER TABLE missing_typed_defaults
     ADD COLUMN e Enum8('a' = 1, 'b' = 2),
     ADD COLUMN e_str String DEFAULT toString(e),
     ADD COLUMN m Map(String, UInt8),
-    ADD COLUMN m_type String DEFAULT toTypeName(m);
+    ADD COLUMN m_type String DEFAULT toTypeName(m),
+    ADD COLUMN q QBit(Int8, 8),
+    ADD COLUMN q_type String DEFAULT toTypeName(q),
+    ADD COLUMN tq Tuple(QBit(Int8, 8)),
+    ADD COLUMN tq_type String DEFAULT toTypeName(tq);
 
 INSERT INTO missing_typed_defaults (id) VALUES (2);
 
-SELECT id, fs_len, arr_type, d_str, dt_str, e_str, m_type FROM missing_typed_defaults ORDER BY id;
+SELECT id, fs_len, arr_type, d_str, dt_str, e_str, m_type, q_type, tq_type FROM missing_typed_defaults ORDER BY id;
 
 DROP TABLE missing_typed_defaults;
