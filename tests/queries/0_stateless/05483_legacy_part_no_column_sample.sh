@@ -49,15 +49,24 @@ done
 # through the assignment below, and the readings printed before it would still subtract into a
 # plausible-looking count. The status and the shape of the output are both checked here, and the
 # diagnostic is kept rather than discarded so a failure says what went wrong.
+#
+# A failing status is not enough for `CHECK TABLE`, which reports a rejected part as a row with
+# `result = 0` and leaves the process at status 0 (`StorageMergeTree::checkDataNext` catches the
+# exception). Fewer files are opened when a check gives up early, so a run that rejected the legacy
+# part would satisfy the bound below and certify the opposite of what it measured. Both tables are
+# therefore checked again after the last counter is read - after it, so the verification cannot
+# move the readings - and both must pass.
 phase() {
-    local dir=$1 warmup=$2 query_map=$3 query_str=$4 out r0 r1 r2
+    local dir=$1 warmup=$2 query_map=$3 query_str=$4 out r0 r1 r2 ok_map ok_str
     if ! out=$(${CLICKHOUSE_LOCAL} --path "${dir}/db" --config-file "${dir}/config.xml" --multiquery --query "
         ${warmup} FORMAT Null;
         SELECT value FROM system.events WHERE event = 'FileOpen';
         ${query_map} FORMAT Null;
         SELECT value FROM system.events WHERE event = 'FileOpen';
         ${query_str} FORMAT Null;
-        SELECT value FROM system.events WHERE event = 'FileOpen';" 2>"${root}/stderr")
+        SELECT value FROM system.events WHERE event = 'FileOpen';
+        CHECK TABLE t_map SETTINGS check_query_single_value_result = 1;
+        CHECK TABLE t_str SETTINGS check_query_single_value_result = 1;" 2>"${root}/stderr")
     then
         echo "measured queries failed: ${query_map} / ${query_str}" >&2
         cat "${root}/stderr" >&2
@@ -66,9 +75,17 @@ phase() {
     r0=$(echo "${out}" | sed -n 1p)
     r1=$(echo "${out}" | sed -n 2p)
     r2=$(echo "${out}" | sed -n 3p)
+    ok_map=$(echo "${out}" | sed -n 4p)
+    ok_str=$(echo "${out}" | sed -n 5p)
     if ! [[ "${r0}" =~ ^[0-9]+$ && "${r1}" =~ ^[0-9]+$ && "${r2}" =~ ^[0-9]+$ ]]; then
         echo "no FileOpen counter at all three points of: ${query_map} / ${query_str}" >&2
         echo "${out}" >&2
+        return 1
+    fi
+    if [[ "${ok_map}" != "1" || "${ok_str}" != "1" ]]; then
+        echo "a part was rejected after: ${query_map} / ${query_str} (t_map ${ok_map}, t_str ${ok_str})" >&2
+        echo "${out}" >&2
+        cat "${root}/stderr" >&2
         return 1
     fi
     echo "$(( r1 - r0 )) $(( r2 - r1 ))"
