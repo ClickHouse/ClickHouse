@@ -206,10 +206,13 @@ show_log replica_set '"find"'
 echo '--- A replica set: a direct connection to the secondary'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db', 'numbers', 'x Int32')"
 show_log replica_set '"find"'
+echo '--- A replica set: the client does not check the bound on the staleness for a server that is addressed directly'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&directConnection=true&readPreference=secondary&maxStalenessSeconds=90&heartbeatFrequencyMS=85000', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
 echo '--- A replica set: no suitable server'
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=other', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&readPreferenceTags=role:primary', 'numbers', 'x Int32')"
-error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&directConnection=true&readPreference=secondary&maxStalenessSeconds=10', 'numbers', 'x Int32')"
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&maxStalenessSeconds=10', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&maxStalenessSeconds=90&heartbeatFrequencyMS=85000', 'numbers', 'x Int32')"
 
 
@@ -249,6 +252,9 @@ PORT=${PORTS[0]}
 
 echo '--- A sharded cluster: the router gets the read preference'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:1,127.0.0.1:${PORT}/db?readPreference=secondaryPreferred&maxStalenessSeconds=120', 'numbers', 'x Int32')"
+show_log sharded '"find"'
+echo '--- A sharded cluster: the router checks the bound on the staleness itself'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?readPreference=secondaryPreferred&maxStalenessSeconds=90&heartbeatFrequencyMS=85000', 'numbers', 'x Int32')"
 show_log sharded '"find"'
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs', 'numbers', 'x Int32')"
 

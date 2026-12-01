@@ -209,6 +209,28 @@ BSON::Document makeSessionId()
         .build();
 }
 
+/// The bound on the staleness of a secondary makes sense for a replica set only: a router gets it with
+/// the read preference and checks it itself, and a server that is addressed directly is read as it is.
+/// So the bound is checked when the servers turn out to be a replica set, as in the official driver.
+void checkMaxStaleness(const URI & uri)
+{
+    if (uri.max_staleness_seconds == -1)
+        return;
+
+    if (uri.max_staleness_seconds < smallest_max_staleness_seconds)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least {} seconds",
+            uri.max_staleness_seconds, smallest_max_staleness_seconds);
+
+    if (static_cast<Int64>(uri.max_staleness_seconds) * 1000 < static_cast<Int64>(uri.heartbeat_frequency_ms) + idle_write_period_ms)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least "
+            "heartbeatFrequencyMS ({}) plus the idle write period of a server ({} ms)",
+            uri.max_staleness_seconds, uri.heartbeat_frequency_ms, idle_write_period_ms);
+}
+
 template <typename... Args>
 [[noreturn]] void throwInvalidReply(fmt::format_string<std::type_identity_t<Args>...> format, Args &&... args)
 {
@@ -279,22 +301,6 @@ void Client::connect()
                 ErrorCodes::BAD_ARGUMENTS,
                 "A host name in the MongoDB connection string contains '@': the user name or the password "
                 "has unescaped characters, percent-encode them according to RFC 3986");
-
-    if (uri->max_staleness_seconds != -1)
-    {
-        if (uri->max_staleness_seconds < smallest_max_staleness_seconds)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least {} seconds",
-                uri->max_staleness_seconds, smallest_max_staleness_seconds);
-
-        if (static_cast<Int64>(uri->max_staleness_seconds) * 1000 < static_cast<Int64>(uri->heartbeat_frequency_ms) + idle_write_period_ms)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least "
-                "heartbeatFrequencyMS ({}) plus the idle write period of a server ({} ms)",
-                uri->max_staleness_seconds, uri->heartbeat_frequency_ms, idle_write_period_ms);
-    }
 
     Stopwatch watch;
     String errors;
@@ -509,6 +515,10 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
             add_error(host, fmt::format("the server is a {}", toString(description.type)));
         }
     }
+
+    /// The servers are members of a replica set.
+    if (!primaries.empty() || !secondaries.empty())
+        checkMaxStaleness(*uri);
 
     std::unique_ptr<Connection> primary;
     if (const auto current = findCurrentPrimary(primaries))

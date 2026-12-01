@@ -183,6 +183,9 @@ NOT_IMPLEMENTED
 --- A replica set: a direct connection to the secondary
 10
 {"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "primaryPreferred"}, "$db": "db"}}
+--- A replica set: the client does not check the bound on the staleness for a server that is addressed directly
+10
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondary", "maxStalenessSeconds": {"$numberLong": "90"}}, "$db": "db"}}
 --- A replica set: no suitable server
 ALL_CONNECTION_TRIES_FAILED
 ALL_CONNECTION_TRIES_FAILED
@@ -196,6 +199,9 @@ ALL_CONNECTION_TRIES_FAILED
 --- A sharded cluster: the router gets the read preference
 10
 {"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+--- A sharded cluster: the router checks the bound on the staleness itself
+10
+{"server": "mongos", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "90"}}, "$db": "db"}}
 ALL_CONNECTION_TRIES_FAILED
 --- What this client does not support
 NOT_IMPLEMENTED

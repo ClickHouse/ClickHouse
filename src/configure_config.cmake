@@ -229,7 +229,14 @@ if (TARGET clickhouse_antlr4_grammars)
     set(USE_ANTLR4_GRAMMARS 1)
 endif()
 # The MongoDB client is implemented in `src/Core/MongoDB` and does not need third-party libraries.
-option(ENABLE_MONGODB "Enable the MongoDB table engine, table function and dictionary source" ${ENABLE_LIBRARIES})
+# The option was named `USE_MONGODB` when the client was a third-party library. If it is given with the old name
+# (`-DUSE_MONGODB=0`), it is the default for the new one, so that such a build stays without MongoDB.
+set(ENABLE_MONGODB_DEFAULT ${ENABLE_LIBRARIES})
+if (DEFINED CACHE{USE_MONGODB})
+    set(ENABLE_MONGODB_DEFAULT $CACHE{USE_MONGODB})
+endif()
+option(ENABLE_MONGODB "Enable the MongoDB table engine, table function and dictionary source" ${ENABLE_MONGODB_DEFAULT})
+set(USE_MONGODB 0)
 if (ENABLE_MONGODB)
     set(USE_MONGODB 1)
 endif()
