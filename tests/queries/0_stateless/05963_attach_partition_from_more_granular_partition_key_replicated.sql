@@ -43,6 +43,9 @@ SELECT 'ATTACH PARTITION FROM: the other replica clones the parts of the source 
 -- The parts of the replicas are compared below, so they must not be merged yet.
 SYSTEM STOP MERGES t_monthly_r1;
 SYSTEM STOP MERGES t_monthly_r2;
+-- A repeated `ATTACH` is deduplicated by the parts of the source table, so they must not be merged as well.
+SYSTEM STOP MERGES t_daily_r1;
+SYSTEM STOP MERGES t_daily_r2;
 
 ALTER TABLE t_monthly_r1 ATTACH PARTITION '2026-01-30' FROM t_daily_r1;
 ALTER TABLE t_monthly_r1 ATTACH PARTITION '2026-02-01' FROM t_daily_r1;
@@ -72,6 +75,9 @@ ALTER TABLE t_monthly_r1 ATTACH PARTITION '2026-01-30' FROM t_daily_r1;
 SYSTEM SYNC REPLICA t_monthly_r2;
 SELECT count() FROM t_monthly_r1;
 SELECT count() FROM t_monthly_r2;
+
+SYSTEM START MERGES t_daily_r1;
+SYSTEM START MERGES t_daily_r2;
 
 SELECT 'ATTACH PARTITION FROM: the other replica fetches the parts if it has no source table';
 

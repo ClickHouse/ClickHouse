@@ -10110,15 +10110,32 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
         return;
 
     /// With a different partition key, the partition of this table may be not found for a partition of the source table.
-    /// The partitions are attached one by one, so check all of them before anything is attached.
-    if (different_partition_key && partitions.size() > 1)
+    /// The partitions are attached one by one, so the parts of all partitions are taken and checked here, before anything
+    /// is attached, and exactly these parts are attached: an `INSERT` into the source table after that changes nothing.
+    std::unordered_map<String, AdoptedSourcePartition> adopted_source_partitions;
+    if (different_partition_key)
     {
         for (const auto & partition_id : partitions)
         {
-            auto src_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id);
+            DataPartsVector src_parts;
+            DataPartsVector src_patch_parts;
+            {
+                auto parts_lock = src_data.readLockParts();
+                src_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id, parts_lock);
+                src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
+            }
+
+            auto command_name = fmt::format("ATTACH PARTITION {} FROM", partition_id);
+            assertNoPatchesForParts(src_parts, src_patch_parts, command_name);
+            src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, source_metadata_snapshot, command_name);
+
+            /// An empty part has no rows to attach, and no min-max index to find the partition with.
             std::erase_if(src_parts, [](const DataPartPtr & part) { return part->isEmpty(); });
-            if (!src_parts.empty())
-                (void)getPartitionOfAdoptedParts(src_parts, src_data, source_metadata_snapshot, *this, metadata_snapshot, query_context);
+            if (src_parts.empty())
+                continue;
+
+            auto adopted_partition = getPartitionOfAdoptedParts(src_parts, src_data, source_metadata_snapshot, *this, metadata_snapshot, query_context);
+            adopted_source_partitions.emplace(partition_id, AdoptedSourcePartition{std::move(src_parts), std::move(adopted_partition)});
         }
     }
 
@@ -10134,12 +10151,26 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     size_t idx = 0;
     for (const auto & partition_id : partitions)
     {
+        const AdoptedSourcePartition * adopted_source_partition = nullptr;
+        if (different_partition_key)
+        {
+            auto it = adopted_source_partitions.find(partition_id);
+            /// The partition has no rows.
+            if (it == adopted_source_partitions.end())
+            {
+                ++idx;
+                continue;
+            }
+            adopted_source_partition = &it->second;
+        }
+
         entries[idx] = replacePartitionFromImpl(watch,
                 profile_events_scope,
                 metadata_snapshot,
                 source_metadata_snapshot,
                 src_data,
                 partition_id,
+                adopted_source_partition,
                 zookeeper,
                 replace,
                 zero_copy_enabled,
@@ -10164,6 +10195,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     const StorageMetadataPtr & source_metadata_snapshot,
     const MergeTreeData & src_data,
     const String & src_partition_id,
+    const AdoptedSourcePartition * adopted_source_partition,
     const ZooKeeperPtr & zookeeper,
     bool replace,
     const bool & zero_copy_enabled,
@@ -10171,34 +10203,33 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     const ContextPtr & query_context)
 {
     DataPartsVector src_all_parts;
-    DataPartsVector src_patch_parts;
-
-    {
-        /// NOTE: Some covered parts may be missing in src_all_parts if corresponding log entries are not executed yet.
-        auto parts_lock = src_data.readLockParts();
-        src_all_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, src_partition_id, parts_lock);
-        src_patch_parts = src_data.getPatchPartsVectorForPartition(src_partition_id, parts_lock);
-    }
-
-    auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
-    assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
-    src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
 
     /// The partition ID of this table. With a different partition key, the partition of the source table
     /// goes to one partition of this table, which is not the partition with the same ID.
     String partition_id = src_partition_id;
-    std::optional<MergeTreePartition> adopted_partition;
-    if (!hasSamePartitionKey(*source_metadata_snapshot, *metadata_snapshot))
+    const MergeTreePartition * adopted_partition = nullptr;
+
+    if (adopted_source_partition)
     {
+        /// The caller has taken and checked the parts.
         chassert(!replace);
-
-        /// An empty part has no rows to attach, and no min-max index to find the partition with.
-        std::erase_if(src_all_parts, [](const DataPartPtr & part) { return part->isEmpty(); });
-        if (src_all_parts.empty())
-            return nullptr;
-
-        adopted_partition = getPartitionOfAdoptedParts(src_all_parts, src_data, source_metadata_snapshot, *this, metadata_snapshot, query_context);
+        src_all_parts = adopted_source_partition->parts;
+        adopted_partition = &adopted_source_partition->partition;
         partition_id = adopted_partition->getID(metadata_snapshot->getPartitionKey().sample_block);
+    }
+    else
+    {
+        DataPartsVector src_patch_parts;
+        {
+            /// NOTE: Some covered parts may be missing in src_all_parts if corresponding log entries are not executed yet.
+            auto parts_lock = src_data.readLockParts();
+            src_all_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, src_partition_id, parts_lock);
+            src_patch_parts = src_data.getPatchPartsVectorForPartition(src_partition_id, parts_lock);
+        }
+
+        auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
+        assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
+        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
     }
 
     LOG_DEBUG(log, "Cloning {} parts", src_all_parts.size());
@@ -10347,7 +10378,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
                     query_context->getReadSettings(),
                     query_context->getWriteSettings(),
                     false/*must_on_same_disk*/,
-                    adopted_partition ? &*adopted_partition : nullptr);
+                    adopted_partition);
                 dst_parts.emplace_back(std::move(dst_part));
                 dst_parts_locks.emplace_back(std::move(part_lock));
             }
