@@ -719,6 +719,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// it apart from user input.
     const bool is_stored_definition = args.getLocalContext()->isRecoveryFromStoredMetadata();
     const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax) && !is_stored_definition;
+    /// The storage runs the sanity checks of a fresh definition (`allow_nullable_key`, the projections in `checkProperties`)
+    /// for a mode up to `CREATE`. A stored definition is created at `SECONDARY_CREATE` instead, like a replay: it skips
+    /// those checks and otherwise creates the table as a `CREATE` does.
+    const LoadingStrictnessLevel storage_mode = is_stored_definition ? std::max(args.mode, LoadingStrictnessLevel::SECONDARY_CREATE) : args.mode;
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Columns inferred from ZooKeeper describe an already existing table,
@@ -1298,7 +1302,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         return std::make_shared<StorageReplicatedMergeTree>(
             zookeeper_info,
-            args.mode,
+            storage_mode,
             args.table_id,
             args.relative_data_path,
             metadata,
@@ -1314,7 +1318,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         args.table_id,
         args.relative_data_path,
         metadata,
-        args.mode,
+        storage_mode,
         context,
         date_column_name,
         merging_params,

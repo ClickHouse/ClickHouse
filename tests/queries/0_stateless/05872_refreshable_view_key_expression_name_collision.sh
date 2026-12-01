@@ -94,6 +94,26 @@ for name in float proj codec stat; do
 done
 $CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_float', 'rmv_proj', 'rmv_codec', 'rmv_stat') ORDER BY view"
 
+# Checks that run after the factory: the types of the columns (`allow_suspicious_low_cardinality_types` in the view's
+# query) and the sanity checks of the storage itself, a nullable sorting key without `allow_nullable_key` and a
+# `_part_offset` projection without `allow_part_offset_column_in_projections`.
+for name in lc nk po; do
+    declare "uuid_$name=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")"
+done
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_lc UUID '$uuid_lc' (v LowCardinality(UInt64)) ENGINE = MergeTree ORDER BY tuple()"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_nk UUID '$uuid_nk' (v Nullable(UInt64)) ENGINE = MergeTree ORDER BY v"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_po UUID '$uuid_po' (v UInt64, PROJECTION p (SELECT _part_offset, v ORDER BY v)) ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_part_offset_column_in_projections = 0"
+$CLICKHOUSE_CLIENT -q "
+    CREATE MATERIALIZED VIEW rmv_lc REFRESH EVERY 1 YEAR TO tgt_lc EMPTY AS SELECT v FROM src_fv SETTINGS allow_suspicious_low_cardinality_types = 0;
+    CREATE MATERIALIZED VIEW rmv_nk REFRESH EVERY 1 YEAR TO tgt_nk EMPTY AS SELECT toNullable(v) AS v FROM src_fv;
+    CREATE MATERIALIZED VIEW rmv_po REFRESH EVERY 1 YEAR TO tgt_po EMPTY AS SELECT v FROM src_fv;
+"
+for name in lc nk po; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_$name; SYSTEM WAIT VIEW rmv_$name;"
+    $CLICKHOUSE_CLIENT -q "SELECT '$name', count() FROM tgt_$name"
+done
+$CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_lc', 'rmv_nk', 'rmv_po') ORDER BY view"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -111,6 +131,12 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_codec;
     DROP TABLE rmv_stat;
     DROP TABLE tgt_stat;
+    DROP TABLE rmv_lc;
+    DROP TABLE tgt_lc;
+    DROP TABLE rmv_nk;
+    DROP TABLE tgt_nk;
+    DROP TABLE rmv_po;
+    DROP TABLE tgt_po;
     DROP TABLE src_fv;
     DROP TABLE src;
     DROP TABLE src_kv;

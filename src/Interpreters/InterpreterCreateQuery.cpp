@@ -1636,7 +1636,9 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
 
     /// A view stores no data of its own, so the gates on types chosen for storage do not apply to it;
     /// a materialized view's inner table is created by its own statement and validated there.
-    if (!create.attach && !create.isView())
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) keeps the types it was
+    /// created with, as on `ATTACH`.
+    if (!create.attach && !create.isView() && !getContext()->isRecoveryFromStoredMetadata())
     {
         DataTypeValidationSettings validation_settings(settings);
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
