@@ -12,6 +12,7 @@
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
@@ -24,7 +25,6 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/UncompressedCache.h>
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -491,7 +491,7 @@ size_t heapBytes(const String & str)
 std::shared_ptr<AIFunctionResult> setInResultCache(
     AIFunctionResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
 {
-    auto result = std::allocate_shared<AIFunctionResult>(ServerOwnedCacheEntryAllocator<AIFunctionResult>());
+    auto result = makeServerOwned<AIFunctionResult>();
     result->text = std::move(text);
     result->embedding = std::move(embedding);
 
@@ -654,7 +654,7 @@ void FunctionBaseAI::embedTexts(
             continue;
         }
 
-        HashMap<UInt128, size_t, UInt128TrivialHash>::LookupResult it;
+        HashMap<UInt128, size_t, UInt128TrivialHash>::LookupResult it = nullptr;
         bool inserted = false;
         miss_by_key.emplace(key, it, inserted);
         if (inserted)
