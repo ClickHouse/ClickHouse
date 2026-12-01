@@ -1,4 +1,5 @@
 import re
+import socket
 import struct
 import threading
 import time
@@ -499,3 +500,123 @@ def test_no_logical_error_on_shutdown_with_late_commit(started_cluster):
             pass
         finally:
             destroy_zk_client(cleanup_zk)
+
+
+def keeper_string(value):
+    return write_buffer(value.encode())
+
+
+def keeper_request(xid, op_num, payload=b""):
+    body = int_int_struct.pack(xid, op_num) + payload
+    return int_struct.pack(len(body)) + body
+
+
+def recv_exactly(client, size):
+    data = b""
+    while len(data) < size:
+        chunk = client.recv(size - len(data))
+        if not chunk:
+            assert not data, f"connection closed inside a reply: {data.hex()}"
+            return None
+        data += chunk
+    return data
+
+
+def open_raw_session(node_name, session_timeout=10000):
+    # Same handshake as `handshake`, but the socket stays open for requests.
+    client = get_keeper_socket(node_name)
+    req = (
+        int_long_int_long_struct.pack(0, 0, session_timeout, 0)
+        + write_buffer(b"\x00" * 16)
+        + bytes([0])
+    )
+    client.sendall(int_struct.pack(len(req)) + req)
+    (length,) = int_struct.unpack(recv_exactly(client, int_struct.size))
+    _, _, session_id = int_int_long_struct.unpack_from(recv_exactly(client, length))
+    return client, session_id
+
+
+def read_reply_headers(client):
+    """Reads replies until the server closes the connection, returns their (xid, error) pairs."""
+    replies = []
+    while (header := recv_exactly(client, int_struct.size)) is not None:
+        (length,) = int_struct.unpack(header)
+        xid, _, err = reply_header_struct.unpack_from(recv_exactly(client, length))
+        replies.append((xid, err))
+    return replies
+
+
+def test_reads_sent_before_close_are_answered_before_it(started_cluster):
+    wait_nodes()
+    # Only the leader re-closes a session that a late read brought back, so a follower keeps its watch.
+    node = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    one_batch_attempts = 0
+    paths = []
+    try:
+        for _ in range(100):
+            path = f"/test_read_before_close_{uuid.uuid4().hex}"
+            paths.append(path)
+            client, session_id = open_raw_session(node.name)
+            try:
+                client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                # Let the dispatch thread back off to its long idle sleep, so it pops the burst below at once.
+                time.sleep(0.2)
+                before = keeper_utils.get_profile_events(cluster, node)
+                # A persistent node, so that Close itself does not fire the watch.
+                create = keeper_request(
+                    1,
+                    1,
+                    keeper_string(path)
+                    + write_buffer(b"")
+                    + int_struct.pack(1)
+                    + int_struct.pack(31)
+                    + keeper_string("world")
+                    + keeper_string("anyone")
+                    + int_struct.pack(0),
+                )
+                get_with_watch = keeper_request(
+                    2, 4, keeper_string(path) + bool_struct.pack(1)
+                )
+                close = keeper_request(3, -11)
+                # The handler reads one buffered request per response, so the requests must arrive as separate
+                # segments to reach the dispatch thread together.
+                for request in (create, get_with_watch, close):
+                    client.sendall(request)
+                    time.sleep(0.001)
+                replies = read_reply_headers(client)
+            finally:
+                client.close()
+            after = keeper_utils.get_profile_events(cluster, node)
+            # The create and Close in one write batch means the read between them was popped with them.
+            if (
+                after["KeeperWriteBatchCount"] - before["KeeperWriteBatchCount"] == 1
+                and after["KeeperWriteBatchTotalRequests"]
+                - before["KeeperWriteBatchTotalRequests"]
+                == 2
+            ):
+                one_batch_attempts += 1
+
+            # Keeper does not send a reply to Close.
+            time.sleep(1)
+            watches = keeper_utils.send_4lw_cmd(cluster, node, "wchp")
+            assert replies == [(1, 0), (2, 0)] and path not in watches, (
+                f"replies {replies}, watch of closed session {session_id:#x} still registered "
+                f"on {node.name}: {path in watches}"
+            )
+            if one_batch_attempts:
+                break
+
+        assert (
+            one_batch_attempts > 0
+        ), "no attempt put the create, the read and Close into one batch"
+    finally:
+        zk = None
+        try:
+            zk = get_fake_zk(node1.name)
+            for path in paths:
+                try:
+                    zk.delete(path)
+                except NoNodeError:
+                    pass
+        finally:
+            destroy_zk_client(zk)

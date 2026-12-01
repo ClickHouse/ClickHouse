@@ -1184,55 +1184,8 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         if env.PR_NUMBER:
             commit_authors = set()
             try:
-                # Find the first merge commit (going backwards from SHA) that has no parent from BASE_BRANCH
-                # This indicates a merge from outside the base branch, where we should stop (support complex git scenarious with forks syncronization)
-                stop_commit = ""
-                merge_commits = Shell.get_output(
-                    f"git rev-list --merges origin/{env.BASE_BRANCH}..{env.SHA}",
-                    verbose=True,
-                ).strip()
-
-                if merge_commits:
-                    for merge_commit in reversed(merge_commits.split("\n")):
-                        if not merge_commit:
-                            continue
-                        # Get parents of this merge commit
-                        parents = Shell.get_output(
-                            f"git rev-parse {merge_commit}^@", verbose=False
-                        ).strip()
-
-                        # Check if any parent is reachable from BASE_BRANCH
-                        has_base_parent = False
-                        for parent in parents.split("\n"):
-                            if not parent:
-                                continue
-                            # Check if parent is ancestor of BASE_BRANCH or BASE_BRANCH is ancestor of parent
-                            try:
-                                Shell.check(
-                                    f"git merge-base --is-ancestor {parent} origin/{env.BASE_BRANCH}",
-                                    verbose=False,
-                                )
-                                has_base_parent = True
-                                break
-                            except Exception:
-                                pass
-
-                        if not has_base_parent:
-                            # Found a merge with no parent from BASE_BRANCH - stop here
-                            stop_commit = merge_commit
-                            print(
-                                f"Found merge commit without BASE_BRANCH parent: {merge_commit[:8]}"
-                            )
-                            break
-
-                # Get commit author emails, excluding merge commits, up to stop point
-                if stop_commit:
-                    end_ref = f"{stop_commit}^"
-                else:
-                    end_ref = env.SHA
-
                 commits_emails = Shell.get_output(
-                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{end_ref}",
+                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{env.SHA}",
                     verbose=True,
                 ).strip()
 
