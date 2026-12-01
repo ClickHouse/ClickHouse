@@ -350,7 +350,7 @@ Si la requête contient déjà une clause `FROM`, le composant de Chemin sert un
 
 ### Téléverser des données vers une table de chemin {#path-table-inserts}
 
-Une requête HTTP `PUT` vers `/database/table.format` insère le corps de la requête dans une table existante. Par défaut, c’est l’extension du Chemin qui fournit le format d’entrée. Comme pour un `INSERT` classique, le paramètre `input_format` a préséance sur le format du Chemin, suivi du paramètre bidirectionnel `format`. La requête doit contenir au moins un octet décodé et ne doit pas inclure de paramètre `query`. Cette méthode est utile lorsqu’un nom de fichier contient déjà à la fois la table cible et le format d’entrée :
+Une requête HTTP `PUT` vers `/database/table.format` insère le corps de la requête dans une table. Par défaut, c’est l’extension du Chemin qui fournit le format d’entrée. Comme pour un `INSERT` classique, le paramètre `input_format` a préséance sur le format du Chemin, suivi du paramètre bidirectionnel `format`. La requête doit contenir au moins un octet décodé et ne doit pas inclure de paramètre `query`. Cette méthode est utile lorsqu’un nom de fichier contient déjà à la fois la table cible et le format d’entrée :
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -362,13 +362,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-La table doit déjà exister. Pour un téléversement préfixé par la base de données, `http_allow_database_as_path` active le
+Par défaut, la table doit déjà exister ; consultez la section [ci-dessous](#path-table-inserts-create-table) pour savoir comment permettre au téléversement
+de la créer. Pour un téléversement préfixé par la base de données, `http_allow_database_as_path` active le
 Chemin `/database/table.format`. Un téléversement non qualifié vers `/table.format` nécessite toujours
 `http_allow_table_as_file`. Le corps de la requête peut utiliser un suffixe de compression tel que `.CSV.gz` ; le serveur
 le décompresse avant d&#39;insérer les lignes. Les téléversements `PUT` vers une table de chemin suivent la sémantique `INSERT` ordinaire : répéter
-la même requête peut donc insérer les lignes une seconde fois. La création automatique, l&#39;inférence de schéma et les téléversements en plusieurs parties ne sont pas
-pris en charge. Utilisez la forme standard [`INSERT` via HTTP](#insert-queries) lorsque le comportement de la requête ou du téléversement doit
-être personnalisé.
+la même requête peut donc insérer les lignes une seconde fois. Les téléversements en plusieurs parties ne sont pas pris en charge. Utilisez la forme standard
+[`INSERT` via HTTP](#insert-queries) lorsque le comportement de la requête ou du téléversement doit être personnalisé.
 
 Le dernier composant de Chemin est décodé (encodage pourcentage) après la division du Chemin ; un point de format encodé tel que
 `hits%2ECSV` est donc également accepté.
@@ -379,6 +379,54 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### Créer la table lors du téléversement {#path-table-inserts-create-table}
+
+Lorsque le paramètre `http_put_create_table_with_inferred_schema_if_not_exists` est activé, un téléversement `PUT` vers une table qui
+n’existe pas commence par créer cette table. Ce paramètre peut être transmis comme paramètre d’URL ou défini dans un profil utilisateur :
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+La structure de la table est déterminée par [inférence de schéma](/fr/concepts/features/operations/insert/schema-inference)
+à partir des données téléversées, de la même manière que pour les fonctions de table `file`, `url` et `s3`. Le format doit donc prendre en charge
+l’inférence de schéma, et les paramètres d’inférence de schéma s’appliquent. Les formats qui incluent les noms de colonnes, tels que
+`CSVWithNames`, `JSONEachRow`, `Parquet` ou `Native`, donnent à la table des noms de colonnes significatifs.
+
+La table est créée comme le ferait une requête `CREATE TABLE` sans les clauses `ENGINE` et `ORDER BY` : avec le moteur défini par le
+paramètre [`default_table_engine`](/fr/reference/settings/session-settings/default#default_table_engine) et, pour la
+famille `MergeTree`, avec une clé primaire vide. Cette approche convient au chargement et à l’exploration des données. Pour une table fréquemment
+interrogée, créez-la explicitement avec une clé `ORDER BY` et des types de colonnes adaptés.
+
+Points à prendre en compte :
+
+* La création de la table requiert les mêmes privilèges qu’une telle requête `CREATE TABLE`, en plus du privilège `INSERT` :
+  le privilège `CREATE TABLE` et, si le serveur exige des privilèges accordés pour les moteurs de table, le privilège `TABLE ENGINE`
+  pour le moteur par défaut.
+* Si la table existe déjà, le paramètre est sans effet : les lignes sont insérées dans la table existante,
+  quelle que soit sa structure.
+* Seule la table est créée. La base de données doit déjà exister.
+* Si l’insertion échoue après la création de la table, par exemple à cause d’une ligne mal formée au milieu
+  des données, la table est conservée.
+* La table est créée par le téléversement lui-même : aucune requête `CREATE TABLE` distincte n’apparaît dans `system.query_log`.
+  Le serveur journalise la définition de la table créée au niveau `debug`.
 
 ## Requêtes d’insertion via HTTP/HTTPS {#insert-queries}
 

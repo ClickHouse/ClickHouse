@@ -350,7 +350,7 @@ Si la consulta ya contiene una cláusula `FROM`, el componente de ruta solo dete
 
 ### Cargar datos en una table de la ruta {#path-table-inserts}
 
-Una solicitud HTTP `PUT` a `/database/table.format` inserta el cuerpo de la solicitud en una table existente. De forma predeterminada, el formato de entrada se toma de la extensión de la ruta. Al igual que con un `INSERT` normal, el parámetro de configuración `input_format` tiene precedencia sobre el formato de la ruta, seguido del parámetro de configuración bidireccional `format`. La solicitud debe contener al menos un byte decodificado y no debe incluir el parámetro `query`. Esto resulta útil cuando un nombre de archivo ya indica tanto la table de destino como el formato de entrada:
+Una solicitud HTTP `PUT` a `/database/table.format` inserta el cuerpo de la solicitud en una table. De forma predeterminada, el formato de entrada se toma de la extensión de la ruta. Al igual que con un `INSERT` normal, el parámetro de configuración `input_format` tiene precedencia sobre el formato de la ruta, seguido del parámetro de configuración bidireccional `format`. La solicitud debe contener al menos un byte decodificado y no debe incluir el parámetro `query`. Esto resulta útil cuando un nombre de archivo ya indica tanto la table de destino como el formato de entrada:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -362,12 +362,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-La table ya debe existir. Para una carga con prefijo de base de datos, `http_allow_database_as_path` habilita la
+De forma predeterminada, la table ya debe existir; consulte [más abajo](#path-table-inserts-create-table) cómo permitir que la carga
+la cree. Para una carga con prefijo de base de datos, `http_allow_database_as_path` habilita la
 ruta `/database/table.format`. Una carga `/table.format` sin calificar sigue requiriendo
 `http_allow_table_as_file`. El cuerpo de la solicitud puede usar un sufijo de compresión como `.CSV.gz`; el servidor
 lo descomprime antes de insertar las filas. Las cargas `PUT` a tables mediante ruta usan la semántica normal de `INSERT`, por lo que repetir
-la misma solicitud puede volver a insertar las filas. No se admiten la creación automática, la inferencia del esquema ni las cargas multiparte. Use la forma habitual de [`INSERT` sobre HTTP](#insert-queries) cuando necesite
-personalizar el comportamiento de la consulta o de la carga.
+la misma solicitud puede volver a insertar las filas. No se admiten las cargas multiparte. Use la forma habitual de
+[`INSERT` sobre HTTP](#insert-queries) cuando necesite personalizar el comportamiento de la consulta o de la carga.
 
 El último componente de ruta se decodifica (codificación porcentual) después de dividir la ruta, por lo que también se acepta un punto de formato codificado, como
 `hits%2ECSV`.
@@ -378,6 +379,54 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### Crear la table durante la carga {#path-table-inserts-create-table}
+
+Con el parámetro de configuración `http_put_create_table_with_inferred_schema_if_not_exists` habilitado, una carga mediante `PUT` a una table que
+no existe crea primero la table. Este parámetro de configuración puede pasarse como parámetro de URL o definirse en un perfil de usuario:
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+La estructura de la table se determina mediante [inferencia del esquema](/es/concepts/features/operations/insert/schema-inference)
+a partir de los datos cargados, del mismo modo que con las funciones de table `file`, `url` y `s3`. Por lo tanto, el formato debe admitir
+la inferencia del esquema, y se aplican los ajustes de inferencia del esquema. Los formatos que incluyen los nombres de las columnas, como
+`CSVWithNames`, `JSONEachRow`, `Parquet` o `Native`, proporcionan a la table nombres de columnas significativos.
+
+La table se crea igual que con una consulta `CREATE TABLE` sin las cláusulas `ENGINE` y `ORDER BY`: con el motor definido en el
+parámetro de configuración [`default_table_engine`](/es/reference/settings/session-settings/default#default_table_engine) y, para la
+familia `MergeTree`, con una clave primaria vacía. Resulta adecuada para cargar y explorar los datos. Si la table se va a consultar
+con frecuencia, créela explícitamente con una clave `ORDER BY` y unos tipos de columnas adecuados.
+
+Aspectos a tener en cuenta:
+
+* Para crear la table se necesitan los privilegios de dicha consulta `CREATE TABLE`, además del privilegio `INSERT`:
+  el privilegio `CREATE TABLE` y, si el servidor exige permisos para los motores de tables, el privilegio `TABLE ENGINE`
+  sobre el motor predeterminado.
+* Si la table ya existe, el parámetro de configuración no tiene efecto: las filas se insertan en la table existente,
+  sea cual sea su estructura.
+* Solo se crea la table. La base de datos debe existir previamente.
+* Si la inserción falla después de crearse la table, por ejemplo por una fila mal formada en mitad de
+  los datos, la table se conserva.
+* La table la crea la propia carga: no hay una consulta `CREATE TABLE` independiente en `system.query_log`.
+  El servidor registra la definición de la table creada en el nivel `debug`.
 
 ## Consultas de inserción mediante HTTP/HTTPS {#insert-queries}
 

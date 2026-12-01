@@ -350,7 +350,7 @@ curl 'http://localhost:8123/my_db/hits.CSV?query=SELECT+a,+b'
 
 ### 向路径指定的表上传数据 {#path-table-inserts}
 
-向 `/database/table.format` 发送 HTTP `PUT` 请求，可将请求体插入到已有的表中。默认情况下，输入格式由路径中的扩展名决定。与常规 `INSERT` 一样，`input_format` 设置的优先级高于路径中的格式，其次才是双向的 `format` 设置。请求必须包含至少一个已解码字节，且不得包含 `query` 参数。如果文件名中已同时包含目标表和输入格式，这种方式会非常方便：
+向 `/database/table.format` 发送 HTTP `PUT` 请求，可将请求体插入到表中。默认情况下，输入格式由路径中的扩展名决定。与常规 `INSERT` 一样，`input_format` 设置的优先级高于路径中的格式，其次才是双向的 `format` 设置。请求必须包含至少一个已解码字节，且不得包含 `query` 参数。如果文件名中已同时包含目标表和输入格式，这种方式会非常方便：
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -362,11 +362,11 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-目标表必须已存在。对于带数据库前缀的上传，`http_allow_database_as_path` 会启用
+默认情况下，目标表必须已存在；如需让上传操作自动创建该表，请参见[下文](#path-table-inserts-create-table)。对于带数据库前缀的上传，`http_allow_database_as_path` 会启用
 `/database/table.format` 路径。不带数据库限定的 `/table.format` 上传仍然需要
 `http_allow_table_as_file`。请求体可以使用压缩后缀，例如 `.CSV.gz`；服务器会
 先将其解压缩，再插入这些行。路径指定的表 `PUT` 上传采用普通的 `INSERT` 语义，因此重复发送
-同一请求可能会导致这些行被再次插入。不支持自动建表、schema 推断和分段上传。如需自定义查询或上传行为，
+同一请求可能会导致这些行被再次插入。不支持分段上传。如需自定义查询或上传行为，
 请使用常规的[通过 HTTP 执行 `INSERT`](#insert-queries) 方式。
 
 最后一个路径组件会在路径拆分之后进行百分号解码，因此像
@@ -378,6 +378,50 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### 上传时创建表 {#path-table-inserts-create-table}
+
+启用 `http_put_create_table_with_inferred_schema_if_not_exists` 设置后，对不存在的表执行 `PUT` 上传时，会先自动创建该表。该设置既可以作为 URL 参数传递，也可以在用户配置文件中设置：
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+表的结构通过对上传数据进行 [schema 推断](/zh/concepts/features/operations/insert/schema-inference) 来确定，方式与 `file`、`url` 和 `s3` 表函数相同。因此，所用格式必须支持
+schema 推断，且 schema 推断相关设置同样适用。带有列名的格式 (例如
+`CSVWithNames`、`JSONEachRow`、`Parquet` 或 `Native`) 能为表生成有意义的列名。
+
+该表的创建方式等同于执行一条不带 `ENGINE` 和 `ORDER BY` 子句的 `CREATE TABLE` 查询：引擎取自
+[`default_table_engine`](/zh/reference/settings/session-settings/default#default_table_engine) 设置；对于
+`MergeTree` 系列，则使用空主键。这种方式适合加载和探索数据。对于需要频繁查询的表，
+请显式创建，并指定合适的 `ORDER BY` 键和列类型。
+
+注意事项：
+
+* 除 `INSERT` 特权外，创建表还需要具备执行上述 `CREATE TABLE` 查询所需的特权：
+  即 `CREATE TABLE` 特权；如果服务器要求对表引擎进行授权，还需要默认引擎的 `TABLE ENGINE` 特权。
+* 如果表已存在，该设置不起作用：无论现有表的结构如何，行都会插入到现有表中。
+* 只会创建表，数据库必须已存在。
+* 如果表创建后插入失败 (例如数据中间存在格式错误的行) ，
+  该表仍会保留。
+* 表由上传操作本身创建：`system.query_log` 中不会出现单独的 `CREATE TABLE` 查询。
+  服务器会以 `debug` 级别在日志中记录所创建表的定义。
 
 ## 通过 HTTP/HTTPS 执行插入查询 {#insert-queries}
 

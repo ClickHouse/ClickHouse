@@ -350,7 +350,7 @@ curl 'http://localhost:8123/my_db/hits.CSV?query=SELECT+a,+b'
 
 ### 경로 테이블(path table)에 데이터 업로드 {#path-table-inserts}
 
-`/database/table.format`으로 HTTP `PUT` 요청을 보내면 요청 body가 기존 테이블에 삽입됩니다. 기본적으로 입력 형식은 경로의 확장자로 지정됩니다. 일반 `INSERT`와 마찬가지로 `input_format` 설정이 경로에 지정된 포맷보다 우선하며, 그다음으로 양방향 `format` 설정이 적용됩니다. 요청에는 디코딩된 바이트가 1개 이상 포함되어야 하며, `query` 매개변수는 포함할 수 없습니다. 이 방식은 파일 이름에 대상 테이블과 입력 형식이 모두 포함되어 있을 때 유용합니다:
+`/database/table.format`으로 HTTP `PUT` 요청을 보내면 요청 body가 테이블에 삽입됩니다. 기본적으로 입력 형식은 경로의 확장자로 지정됩니다. 일반 `INSERT`와 마찬가지로 `input_format` 설정이 경로에 지정된 포맷보다 우선하며, 그다음으로 양방향 `format` 설정이 적용됩니다. 요청에는 디코딩된 바이트가 1개 이상 포함되어야 하며, `query` 매개변수는 포함할 수 없습니다. 이 방식은 파일 이름에 대상 테이블과 입력 형식이 모두 포함되어 있을 때 유용합니다:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -362,13 +362,12 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-테이블은 미리 존재해야 합니다. 데이터베이스 접두사가 붙은 업로드의 경우 `http_allow_database_as_path`를 설정하면
+기본적으로 테이블은 미리 존재해야 합니다. 업로드 시 테이블을 생성하도록 하는 방법은 [아래](#path-table-inserts-create-table)를 참조하십시오. 데이터베이스 접두사가 붙은 업로드의 경우 `http_allow_database_as_path`를 설정하면
 `/database/table.format` 경로를 사용할 수 있습니다. 데이터베이스를 지정하지 않은 `/table.format` 업로드에는 여전히
 `http_allow_table_as_file`이 필요합니다. 요청 body에는 `.CSV.gz`와 같은 압축 접미사를 사용할 수 있으며, 서버는
 행(rows)을 삽입하기 전에 이를 압축 해제합니다. 경로 테이블 `PUT` 업로드는 일반 `INSERT` 의미 체계를 따르므로, 동일한 요청을 반복하면
-행이 다시 삽입될 수 있습니다. 테이블 자동 생성, 스키마 추론, 멀티파트 업로드는
-지원되지 않습니다. 쿼리 또는 업로드 동작을 사용자 정의해야 한다면 일반적인 [HTTP를 통한 `INSERT`](#insert-queries) 형식을
-사용하십시오.
+행이 다시 삽입될 수 있습니다. 멀티파트 업로드는 지원되지 않습니다. 쿼리 또는 업로드 동작을 사용자 정의해야 한다면 일반적인
+[HTTP를 통한 `INSERT`](#insert-queries) 형식을 사용하십시오.
 
 마지막 경로 구성 요소는 경로 분할 후에 퍼센트 디코딩되므로, `hits%2ECSV`처럼 포맷 앞의 점을 인코딩한 형태도
 허용됩니다.
@@ -379,6 +378,52 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### 업로드 시 테이블 생성 {#path-table-inserts-create-table}
+
+`http_put_create_table_with_inferred_schema_if_not_exists` 설정이 활성화되어 있으면, 존재하지 않는 테이블로 `PUT` 업로드를 수행할 때
+테이블이 먼저 생성됩니다. 이 설정은 URL 매개변수로 전달하거나 사용자 프로필에서 지정할 수 있습니다.
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+테이블의 structure는 `file`, `url`, `s3` 테이블 함수와 마찬가지로 업로드된 데이터에 대한 [스키마 추론](/ko/concepts/features/operations/insert/schema-inference)을 통해 결정됩니다. 따라서 포맷이
+스키마 추론을 지원해야 하며, 스키마 추론 설정이 적용됩니다. `CSVWithNames`, `JSONEachRow`, `Parquet`, `Native`처럼
+컬럼 이름을 포함하는 포맷을 사용하면 테이블에 의미 있는 컬럼 이름이 지정됩니다.
+
+테이블은 `ENGINE` 및 `ORDER BY` 절 없이 `CREATE TABLE` 쿼리를 실행한 것과 같은 방식으로 생성됩니다. 즉,
+[`default_table_engine`](/ko/reference/settings/session-settings/default#default_table_engine) 설정에 지정된 엔진이 사용되며,
+`MergeTree` 계열 엔진에서는 프라이머리 키가 비어 있습니다. 이 방식은 데이터를 로딩하고 탐색하는 데 적합합니다. 쿼리가 자주
+실행되는 테이블은 적절한 `ORDER BY` 키와 컬럼 타입을 지정하여 명시적으로 생성하십시오.
+
+유의 사항:
+
+* 테이블을 생성하려면 `INSERT` 권한 외에 해당 `CREATE TABLE` 쿼리를 실행하는 데 필요한 권한도 있어야 합니다.
+  즉, `CREATE TABLE` 권한이 필요하며, 서버에서 테이블 엔진에 대한 권한 부여를 요구하는 경우 기본 엔진에 대한 `TABLE ENGINE` 권한도 필요합니다.
+* 테이블이 이미 존재하면 이 설정은 적용되지 않습니다. 기존 테이블의 structure와 관계없이
+  행은 기존 테이블에 삽입됩니다.
+* 테이블만 생성되므로 데이터베이스는 미리 존재해야 합니다.
+* 테이블이 생성된 후 삽입이 실패하더라도(예: 데이터 중간에 형식이 잘못된 행이 있는 경우)
+  테이블은 삭제되지 않고 남아 있습니다.
+* 테이블은 업로드 과정에서 직접 생성되므로 `system.query_log`에 별도의 `CREATE TABLE` 쿼리가 기록되지 않습니다.
+  대신 서버는 생성된 테이블의 정의를 `debug` 수준으로 로그에 기록합니다.
 
 ## HTTP/HTTPS를 통한 삽입 쿼리 {#insert-queries}
 

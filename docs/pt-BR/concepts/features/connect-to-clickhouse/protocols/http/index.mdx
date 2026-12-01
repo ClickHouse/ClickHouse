@@ -350,7 +350,7 @@ Se a consulta já contiver uma cláusula `FROM`, o componente de caminho fornece
 
 ### Enviar dados para uma tabela no caminho {#path-table-inserts}
 
-Uma requisição HTTP `PUT` para `/database/table.format` insere o corpo da requisição em uma tabela existente. Por padrão, o formato de entrada é definido pela extensão do caminho. Assim como em um `INSERT` comum, a configuração `input_format` tem precedência sobre o formato do caminho e, em seguida, vem a configuração bidirecional `format`. A requisição deve conter pelo menos um byte decodificado e não pode incluir o parâmetro `query`. Isso é útil quando o nome do arquivo já contém tanto a tabela de destino quanto o formato de entrada:
+Uma requisição HTTP `PUT` para `/database/table.format` insere o corpo da requisição em uma tabela. Por padrão, o formato de entrada é definido pela extensão do caminho. Assim como em um `INSERT` comum, a configuração `input_format` tem precedência sobre o formato do caminho e, em seguida, vem a configuração bidirecional `format`. A requisição deve conter pelo menos um byte decodificado e não pode incluir o parâmetro `query`. Isso é útil quando o nome do arquivo já contém tanto a tabela de destino quanto o formato de entrada:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -362,13 +362,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-A tabela já deve existir. Para um envio com prefixo de banco de dados, `http_allow_database_as_path` habilita o
+Por padrão, a tabela já deve existir; veja [abaixo](#path-table-inserts-create-table) como permitir que o envio
+a crie. Para um envio com prefixo de banco de dados, `http_allow_database_as_path` habilita o
 caminho `/database/table.format`. Um envio não qualificado para `/table.format` continua exigindo
 `http_allow_table_as_file`. O corpo da requisição pode usar um sufixo de compressão, como `.CSV.gz`; o servidor
 o descomprime antes de inserir as linhas. Envios `PUT` para tabelas no caminho usam a semântica normal de `INSERT`; portanto, repetir
-a mesma requisição pode inserir as linhas novamente. Criação automática, inferência de esquema e upload em múltiplas partes não são
-compatíveis. Use a forma padrão de [`INSERT` via HTTP](#insert-queries) quando for necessário personalizar o comportamento da consulta ou do
-envio.
+a mesma requisição pode inserir as linhas novamente. Uploads em múltiplas partes não são compatíveis. Use a forma padrão de
+[`INSERT` via HTTP](#insert-queries) quando for necessário personalizar o comportamento da consulta ou do envio.
 
 O último componente de caminho é decodificado com percent-encoding após a divisão do caminho; portanto, um ponto de formato codificado, como
 `hits%2ECSV`, também é aceito.
@@ -379,6 +379,54 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### Criar a tabela durante o envio {#path-table-inserts-create-table}
+
+Com a configuração `http_put_create_table_with_inferred_schema_if_not_exists` habilitada, um envio via `PUT` para uma tabela que
+não existe cria a tabela antes. A configuração pode ser passada como parâmetro de URL ou definida em um perfil de usuário:
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+A estrutura da tabela é determinada pela [inferência de esquema](/pt-BR/concepts/features/operations/insert/schema-inference)
+a partir dos dados enviados, da mesma forma que nas funções de tabela `file`, `url` e `s3`. Portanto, o formato precisa oferecer suporte
+à inferência de esquema, e as configurações de inferência de esquema se aplicam. Formatos que incluem os nomes das colunas, como
+`CSVWithNames`, `JSONEachRow`, `Parquet` ou `Native`, dão à tabela nomes de colunas significativos.
+
+A tabela é criada como se fosse por uma consulta `CREATE TABLE` sem as cláusulas `ENGINE` e `ORDER BY`: com o motor definido pela
+configuração [`default_table_engine`](/pt-BR/reference/settings/session-settings/default#default_table_engine) e, no caso da
+família `MergeTree`, com uma chave primária vazia. Isso é adequado para carregar e explorar os dados. Para uma tabela consultada
+com frequência, crie-a explicitamente com uma chave `ORDER BY` e tipos de coluna adequados.
+
+Pontos de atenção:
+
+* Criar a tabela exige os mesmos privilégios dessa consulta `CREATE TABLE`, além do privilégio `INSERT`:
+  o privilégio `CREATE TABLE` e, se o servidor exigir concessões para motores de tabela, o privilégio `TABLE ENGINE`
+  para o motor padrão.
+* Se a tabela já existir, a configuração não tem efeito: as linhas são inseridas na tabela existente,
+  independentemente da sua estrutura.
+* Apenas a tabela é criada. O banco de dados precisa já existir.
+* Se a inserção falhar depois que a tabela tiver sido criada, por exemplo, devido a uma linha malformada no meio
+  dos dados, a tabela não é removida.
+* A tabela é criada pelo próprio envio: não há uma consulta `CREATE TABLE` separada em `system.query_log`.
+  O servidor registra a definição da tabela criada no nível `debug`.
 
 ## Consultas de insert via HTTP/HTTPS {#insert-queries}
 
