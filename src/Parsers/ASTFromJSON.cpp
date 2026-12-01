@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <variant>
 
 /// Include ALL AST types for the factory.
 #include <Parsers/ASTAsterisk.h>
@@ -316,53 +317,98 @@ size_t computeJSONNestingDepth(const String & json)
     return max_depth;
 }
 
+/// A JSON container queued by `dismantleJSON`. It holds a `Ptr` rather than a `Poco::Dynamic::Var`,
+/// because copying a `Ptr` only bumps a refcount, while copying a `Var` clones its holder.
+using JSONContainer = std::variant<Poco::JSON::Object::Ptr, Poco::JSON::Array::Ptr>;
+using JSONDismantleWorklist = VectorWithMemoryTracking<JSONContainer>;
+
 /// `Poco::JSON::Parser` descends recursively over the whole document before any AST node is built.
 class StackCheckingParseHandler : public Poco::JSON::ParseHandler
 {
 public:
+    explicit StackCheckingParseHandler(JSONDismantleWorklist & dismantle_worklist_)
+        : dismantle_worklist(dismantle_worklist_)
+    {
+    }
+
     void startObject() override
     {
         checkStackSize();
+        reserveDismantleSlot();
         Poco::JSON::ParseHandler::startObject();
     }
 
     void startArray() override
     {
         checkStackSize();
+        reserveDismantleSlot();
         Poco::JSON::ParseHandler::startArray();
     }
+
+private:
+    /// `dismantleJSON` runs on the exception path, so it must not allocate: reserve a slot of its
+    /// worklist for each container before the container is created, so that the worklist always has
+    /// room for every container of the document built so far.
+    void reserveDismantleSlot()
+    {
+        ++num_containers;
+        if (dismantle_worklist.capacity() < num_containers)
+            dismantle_worklist.reserve(std::max(num_containers, 2 * dismantle_worklist.capacity()));
+    }
+
+    JSONDismantleWorklist & dismantle_worklist;
+    size_t num_containers = 0;
 };
 
 /// Poco destroys a JSON document recursively, and destroying a nesting level can take more stack than
 /// parsing it, so a document that `StackCheckingParseHandler` let through within half of the stack can
 /// still overflow the rest of it on destruction (seen on aarch64). Empty every container iteratively
 /// instead, so that each of them is destroyed with no children left.
-void dismantleJSON(const Poco::Dynamic::Var & root)
+/// `pending` is the worklist that `StackCheckingParseHandler` reserved while parsing `root`: it has a slot
+/// for every container and only containers are queued, so this function does not allocate and does not
+/// throw, which matters because it also runs while an exception is propagating.
+void dismantleJSON(const Poco::Dynamic::Var & root, JSONDismantleWorklist & pending) noexcept
 {
-    VectorWithMemoryTracking<Poco::Dynamic::Var> pending{root};
-    while (!pending.empty())
+    pending.clear();
+    auto push_container = [&](const Poco::Dynamic::Var & value)
     {
-        /// `Poco::Dynamic::Var` has no move constructor; the copy only bumps the refcount of the holder.
-        Poco::Dynamic::Var value = pending.back();
-        pending.pop_back();
-
-        /// The children stay referenced from `pending`, so clearing a container never releases one
-        /// of them recursively.
         if (value.type() == typeid(Poco::JSON::Object::Ptr))
         {
-            Poco::JSON::Object::Ptr object = value.extract<Poco::JSON::Object::Ptr>();
-            if (!object)
-                continue;
-            for (const auto & [_, child] : *object)
-                pending.push_back(child);
-            object->clear();
+            if (const auto & object = value.extract<Poco::JSON::Object::Ptr>())
+            {
+                chassert(pending.size() < pending.capacity());
+                pending.emplace_back(object);
+            }
         }
         else if (value.type() == typeid(Poco::JSON::Array::Ptr))
         {
-            Poco::JSON::Array::Ptr array = value.extract<Poco::JSON::Array::Ptr>();
-            if (!array)
-                continue;
-            pending.insert(pending.end(), array->begin(), array->end());
+            if (const auto & array = value.extract<Poco::JSON::Array::Ptr>())
+            {
+                chassert(pending.size() < pending.capacity());
+                pending.emplace_back(array);
+            }
+        }
+    };
+
+    push_container(root);
+    while (!pending.empty())
+    {
+        JSONContainer container = std::move(pending.back());
+        pending.pop_back();
+
+        /// The child containers stay referenced from `pending`, so clearing a container never releases
+        /// one of them recursively.
+        if (auto * object = std::get_if<Poco::JSON::Object::Ptr>(&container))
+        {
+            for (const auto & [_, child] : **object)
+                push_container(child);
+            (*object)->clear();
+        }
+        else
+        {
+            auto & array = std::get<Poco::JSON::Array::Ptr>(container);
+            for (const auto & child : *array)
+                push_container(child);
             array->clear();
         }
     }
@@ -382,8 +428,10 @@ ASTPtr IAST::createFromJSON(const String & json)
         throw Exception(ErrorCodes::TOO_DEEP_AST,
             "JSON nesting depth exceeds the limit derived from max_ast_depth ({}) during JSON AST deserialization", json_nesting_budget);
 
+    /// Declared before `parser`, whose handler refers to it.
+    JSONDismantleWorklist dismantle_worklist;
     Poco::JSON::Parser parser;
-    parser.setHandler(new StackCheckingParseHandler);
+    parser.setHandler(new StackCheckingParseHandler(dismantle_worklist));
     /// Poco's own default bound is 1000 levels (JSON_DEFAULT_DEPTH).
     parser.setDepth(json_nesting_budget);
     /// Every exit must go through `dismantleJSON`, including the failed ones: the parse handler keeps
@@ -425,10 +473,10 @@ ASTPtr IAST::createFromJSON(const String & json)
     }
     catch (...)
     {
-        dismantleJSON(parser.result());
+        dismantleJSON(parser.result(), dismantle_worklist);
         throw;
     }
-    dismantleJSON(parser.result());
+    dismantleJSON(parser.result(), dismantle_worklist);
     return ast;
 }
 
