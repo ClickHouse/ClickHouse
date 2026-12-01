@@ -586,15 +586,6 @@ void MergeTreeReaderParquet::readRowsFromRowGroup(size_t row_group, size_t start
         return;
     }
 
-    /// Unless a whole chunk would take a large part of the memory the query may use, while fewer rows are requested:
-    /// then only the requested rows are decoded, still never crossing a chunk, and the row group is not written to
-    /// the cache, which takes only whole chunks. The same as `Parquet::Reader::intersectColumnIndexResultsAndInitSubgroups`.
-    if (!state->partial_chunks && state->reader.columnsCacheChunkTooLarge(row_group_state, num_rows))
-    {
-        state->partial_chunks = true;
-        state->reader.withdrawColumnsCacheWrites(row_group_state);
-    }
-
     /// The columns cache holds a row group in chunks of `COLUMNS_CACHE_CHUNK_ROWS` rows: a column is formed from
     /// the cache only for rows within one chunk, and a chunk is written to the cache only when it is decoded in full.
     /// So the rows are decoded a whole chunk at a time, and the requested rows are taken from the decoded chunk.
@@ -606,6 +597,20 @@ void MergeTreeReaderParquet::readRowsFromRowGroup(size_t row_group, size_t start
         const size_t chunk_rows = std::min(chunk_rows_max, rows_in_row_group - chunk_start);
         const size_t rows = std::min(num_rows, chunk_start + chunk_rows - start_row);
         const bool chunk_decoded = !state->chunk_columns.empty() && state->chunk_start == chunk_start;
+
+        /// Unless a whole chunk would take a large part of the memory the query may use, while fewer rows of it are
+        /// requested: then only the requested rows are decoded, still never crossing a chunk, and the row group is not
+        /// written to the cache, which takes only whole chunks. The same as
+        /// `Parquet::Reader::intersectColumnIndexResultsAndInitSubgroups`. It is decided for every chunk that has to be
+        /// decoded, by the rows requested from it: a read of many rows takes a whole chunk and then, maybe, only
+        /// a few rows of the next one.
+        if (!state->partial_chunks && !chunk_decoded && rows < chunk_rows
+            && state->reader.columnsCacheChunkTooLarge(row_group_state, rows))
+        {
+            state->partial_chunks = true;
+            state->reader.withdrawColumnsCacheWrites(row_group_state);
+        }
+
         if (state->partial_chunks && !chunk_decoded)
         {
             /// A chunk decoded whole before the decision is still used for its remaining rows.
