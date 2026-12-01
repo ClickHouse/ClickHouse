@@ -25,15 +25,13 @@ $CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --max_execution_time 0 -q "
     FROM numbers(100000) FORMAT Null SETTINGS max_block_size = 200000, max_threads = 1
 " &>/dev/null &
 
-# Readiness waits for the query to have been running rather than merely being visible: `ProcessList`
-# makes it visible before the executor is attached, and `addPipelineExecutor` raises a pending
-# cancellation itself, so a kill winning that race would return promptly even unfixed. `max(elapsed)`
-# over an empty set is 0, so this is false both while the query is absent and while it is only
-# pending. Bounded by wall clock rather than an iteration count.
+# Readiness waits for the source to have read all rows, so only the `formatQuery` row loop is left: a
+# kill that lands earlier, while the query is planned or before its executor is attached, returns
+# promptly even unfixed. Bounded by wall clock rather than an iteration count.
 running=0
 deadline=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$deadline" ]; do
-    if [ "$($CLICKHOUSE_CLIENT -q "SELECT max(elapsed) > 1 FROM system.processes WHERE query_id = '$QUERY_ID'")" == "1" ]; then
+    if [ "$($CLICKHOUSE_CLIENT -q "SELECT max(read_rows) >= 100000 FROM system.processes WHERE query_id = '$QUERY_ID'")" == "1" ]; then
         running=1
         break
     fi
