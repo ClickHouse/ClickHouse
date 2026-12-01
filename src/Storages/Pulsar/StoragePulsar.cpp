@@ -490,9 +490,8 @@ void StoragePulsar::createConsumers()
                 return;
         }
         auto consumer = createConsumer();
-        /// The consumer is counted only together with reaching the pool, so `created_consumers` never
-        /// includes a consumer that does not exist: if this fails, the consumer is destroyed (which closes
-        /// it), the slot is still missing, and the next call creates it again.
+        /// The consumer is counted in the same critical section in which it reaches the pool, so
+        /// `created_consumers` never includes a consumer that is not there.
         pushConsumer(std::move(consumer), /* is_new */ true);
     }
 }
