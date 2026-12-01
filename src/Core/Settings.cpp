@@ -10144,7 +10144,7 @@ The compressed size of a column bounds its entropy, so `2` to the power of the c
 
 The first column of the primary key of a MergeTree table is estimated from the marks of the primary key index instead, when the index is in memory: from the fraction of granules in which its value changes, with at most a few thousand marks evenly spaced over the parts. There is no estimate when its value changes in every granule, as for a unique key.
 
-The estimate drives join reordering only and never changes query results. As it can be much below the actual number of distinct values, the selectivity of an equality between join keys also takes the row count of a key without a known number of distinct values.
+The estimate drives join reordering only and never changes query results. As it can be much below the actual number of distinct values, the selectivity of an equality between join keys also takes the row count of a key without a known number of distinct values. For MergeTree tables the estimate describes all rows of the parts, so it is limited by the estimated number of rows of the read, and a read whose number of rows is not estimated (with a filter that neither the index nor the column statistics estimate) gets no estimate.
 )", 0, \
         {"26.12", false, true, "New setting to estimate the number of distinct values of columns without `uniq` statistics from the metadata of the data (the compressed size of the column, the primary key index) for join reordering."}) \
     DECLARE(Bool, iceberg_tolerate_conflicting_manifest_schemas, true, R"(
