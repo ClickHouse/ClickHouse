@@ -666,6 +666,7 @@ std::vector<size_t> simulateWriterMarks(
         adaptive_marks = false;
 
     MergeTreeIndexGranularityAdaptive granularity;
+    ParquetRowGroupsFilling row_groups_filling;
     size_t written = 0;
     for (size_t row = 0; row < part.rows;)
     {
@@ -673,6 +674,17 @@ std::vector<size_t> simulateWriterMarks(
         const size_t block_rows = end - row;
         const size_t block_bytes = part.bytesBefore(end) - part.bytesBefore(row);
         row = end;
+
+        /// the parquet writer fills the row groups by the average size of the rows of the block
+        if (is_parquet)
+        {
+            fillIndexGranularityForParquetPart(
+                granularity, row_groups_filling, block_rows,
+                adaptive_marks ? static_cast<double>(block_bytes) / static_cast<double>(block_rows) : 0,
+                fixed_granularity_rows, adaptive_marks ? granularity_bytes : 0);
+            written += block_rows;
+            continue;
+        }
 
         const size_t granule_rows = computeIndexGranularity(
             block_rows, block_bytes, granularity_bytes, fixed_granularity_rows, /* blocks_are_granules */ false, adaptive_marks);
@@ -686,7 +698,7 @@ std::vector<size_t> simulateWriterMarks(
             open_rows_missing = granularity.getTotalRows() - written;
         }
 
-        if (part_type == MergeTreeDataPartType::Compact || part_type == MergeTreeDataPartType::Parquet)
+        if (part_type == MergeTreeDataPartType::Compact)
             fillIndexGranularityForCompactPart(granularity, open_rows_missing, granule_rows, block_rows);
         else
             fillIndexGranularityForWidePart(granularity, open_rows_missing, granule_rows, block_rows);
