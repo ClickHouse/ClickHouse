@@ -109,7 +109,6 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     if (is_grouping_sets || aggregator_params.overflow_row)
     {
         aggregation_stats.addTransformation(Unmodeled);
-        /// The added rows are not bounded by the primary index's count of the input.
         if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
             aggregation_stats.source = RowEstimateSource::NoStatistics;
     }
@@ -162,7 +161,6 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
     {
         stats.estimated_rows = limit;
-        /// The ties can exceed `limit`, so the count is no longer the primary index's bound.
         if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
             stats.source = RowEstimateSource::NoStatistics;
     }
@@ -305,7 +303,6 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
-            /// The array sizes are a guess, so the count is no longer the primary index's bound.
             if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
                 input_stats.source = RowEstimateSource::NoStatistics;
 
@@ -730,7 +727,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         const auto & snapshot_data = assert_cast<const StorageMemory::SnapshotData &>(*reading->getStorageSnapshot()->data);
         UInt64 estimated_rows = snapshot_data.rows;
         String table_display_name = reading->getStorage()->getName();
-        /// The read returns every row of its snapshot unless it filters in the source or the table is filled during the query.
         const bool rows_exact = !filter && !reading->getFilterActionsDAG() && !reading->getPrewhereInfo() && !reading->getRowLevelFilter()
             && !mayStopReadingEarly(reading->getQueryInfo())
             && reading->getStorage()->supportsTrivialCountOptimization(reading->getStorageSnapshot(), reading->getContext());

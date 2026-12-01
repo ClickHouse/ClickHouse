@@ -812,7 +812,6 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     }
     else
     {
-        /// Same restrictions as the parallel branch, and only a single stream: a probe with several keeps the width its source chose.
         if (join->resizeProbeSideToMaxStreams() && !right->hasTotals() && !keep_left_pipeline_layout && num_streams == 1 && max_streams > 1)
         {
             left->resize(max_streams);

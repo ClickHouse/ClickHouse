@@ -83,7 +83,6 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
-    /// The pipeline widens a single-stream probe side to `max_streams`.
     bool widen_probe = false;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
