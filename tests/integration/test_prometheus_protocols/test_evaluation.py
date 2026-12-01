@@ -4210,8 +4210,9 @@ def test_comparison_operators_with_bool_modifier():
     )
 
     # group_right(__name__) with bool: since Prometheus 3.11 (prometheus/prometheus#17159), `bool` drops `__name__` before
-    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`. ClickHouse still drops it:
-    # the first check pins that, and the second adds the label back to compare the rest with Prometheus.
+    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`. ClickHouse still drops it
+    # (https://github.com/ClickHouse/ClickHouse/issues/135819): the first check pins that, and the second adds the label
+    # back to compare the rest with Prometheus.
     # When ClickHouse keeps the label, the first check fails: remove it and `label_replace` from the second one.
     bool_group_right_name = "(foo >= bool on(size) group_right(__name__) bar)[50:10]"
     actual = execute_query_in_clickhouse_sql(bool_group_right_name, 150)
