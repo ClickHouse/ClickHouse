@@ -2785,6 +2785,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         const String as_table_name = as_table_saved.empty() ? create.as_table : as_table_saved;
         if (as_table_name.empty())
             return;
+        /// `new_storage` is the storage `StorageFactory` has just built for this statement and is not published
+        /// yet, so it never comes from `DatabaseCatalog` and no `StorageTableProxy` can be in the way.
+        /// NOLINT(storage-cast): a freshly built storage, not a catalog pointer.
         if (const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(new_storage.get()))
         {
             if (auto source_table = DatabaseCatalog::instance().tryGetTable({as_database_name, as_table_name}, getContext()))
@@ -2792,6 +2795,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 /// The clone fill of a non-replicated target is `StorageMergeTree::replacePartitionFrom`,
                 /// which rejects a `UNIQUE KEY` source before the structure check. Mirror that veto with the
                 /// same helper. A replicated target fill does not veto `UNIQUE KEY` sources, so it stays legal.
+                /// NOLINT(storage-cast): `new_storage` is the storage this statement has just built, never a proxy.
                 if (dynamic_cast<const StorageMergeTree *>(new_storage.get()) != nullptr)
                     StorageMergeTree::throwIfSourceHasUniqueKey(source_table, getContext());
 
