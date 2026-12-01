@@ -47,6 +47,20 @@ node_plain_rewritable_default = cluster.add_instance(
     ],
 )
 
+# The default profile limits reads, and the dense-index rebuild must not inherit that.
+node_read_limits = cluster.add_instance(
+    "node_read_limits",
+    user_configs=["configs/users.d/read_limits.xml"],
+    with_zookeeper=True,
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+    ],
+    with_remote_database_disk=False,
+)
+
 UK_SETTINGS = {"enable_unique_key": "1"}
 
 EXPECTED_ROWS = "10\ta\n20\tb\n30\tc\n"
@@ -556,3 +570,41 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     assert node.query("SELECT id, v FROM uk_encrypted ORDER BY id") == EXPECTED_ROWS
 
     node.query("DROP TABLE uk_encrypted SYNC")
+
+
+def test_unique_key_rebuild_ignores_profile_read_limits(started_cluster):
+    # The default profile of this node sets `max_rows_to_read`, `force_primary_key` and
+    # `force_index_by_date`. The rebuild of a missing SST on ATTACH reads the whole part,
+    # and must not fail on those settings and detach the healthy part as broken.
+    no_limits = {"max_rows_to_read": 0, "force_primary_key": 0, "force_index_by_date": 0}
+    node_read_limits.query("DROP TABLE IF EXISTS uk_read_limits SYNC")
+    node_read_limits.query(
+        """
+        CREATE TABLE uk_read_limits (id UInt64, v String)
+        ENGINE = MergeTree
+        PARTITION BY id % 2
+        ORDER BY (id)
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
+        """
+    )
+    node_read_limits.query(
+        "INSERT INTO uk_read_limits SELECT number, toString(number) FROM numbers(4096)",
+        settings=no_limits,
+    )
+
+    metadata_sql = "/var/lib/clickhouse/" + node_read_limits.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'uk_read_limits'"
+    ).strip()
+    node_read_limits.query("DETACH TABLE uk_read_limits")
+    bash(node_read_limits, f"sed -i 's/^ORDER BY/UNIQUE KEY (id)\\nORDER BY/' {shlex.quote(metadata_sql)}")
+    node_read_limits.query("ATTACH TABLE uk_read_limits", settings=UK_SETTINGS)
+
+    assert node_read_limits.query(
+        "SELECT count() FROM system.detached_parts WHERE database = 'default' AND table = 'uk_read_limits'"
+    ) == "0\n"
+    assert node_read_limits.query(
+        "SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_read_limits' AND active"
+    ) == "2\n"
+    assert node_read_limits.query("SELECT count(), sum(id) FROM uk_read_limits", settings=no_limits) == "4096\t8386560\n"
+
+    node_read_limits.query("DROP TABLE uk_read_limits SYNC")

@@ -1,0 +1,9 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <max_rows_to_read>100</max_rows_to_read>
+            <force_primary_key>1</force_primary_key>
+            <force_index_by_date>1</force_index_by_date>
+        </default>
+    </profiles>
+</clickhouse>
