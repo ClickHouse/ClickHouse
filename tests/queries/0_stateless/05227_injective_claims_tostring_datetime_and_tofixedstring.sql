@@ -31,6 +31,8 @@ SELECT count() FROM (SELECT toString(dt) AS s FROM t_tz_fold GROUP BY s) SETTING
 SELECT count() FROM (SELECT 1 FROM (SELECT arrayJoin(['a', 'a\0']) AS x) GROUP BY toFixedString(x, 2));
 SELECT count() FROM (SELECT 1 FROM (SELECT arrayJoin(['a', 'a\0']) AS x) GROUP BY toFixedString(x, 2)) SETTINGS optimize_injective_functions_in_group_by = 0;
 
+-- CI may inject `optimize_injective_functions_in_limit_by = 0`, which would turn the pass off in both arms.
+SET optimize_injective_functions_in_limit_by = 1;
 SELECT 'limit by';
 SELECT count() FROM (SELECT toString(dt) AS s, v FROM t_tz_fold ORDER BY v LIMIT 1 BY s);
 SELECT count() FROM (SELECT toString(dt) AS s, v FROM t_tz_fold ORDER BY v LIMIT 1 BY s) SETTINGS optimize_injective_functions_in_limit_by = 0;
