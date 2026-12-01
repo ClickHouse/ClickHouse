@@ -79,7 +79,7 @@ public:
     /// Returns false for a query with no task on this worker when `max_queries` queries have tasks here.
     bool startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors);
     TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
-    /// Waits up to `wait_milliseconds` until one of the tasks is unknown, ends or starts failing, then returns the status of
+    /// Waits up to `wait_milliseconds` until one of the tasks is unknown or ends, then returns the status of
     /// each, in order.
     std::vector<TaskStatus> getStatuses(const Strings & task_ids, UInt64 wait_milliseconds);
     /// Remembers an unknown id, so its start, still on the wire, is ignored when it arrives.
@@ -161,7 +161,7 @@ private:
     /// The status of a task now; `completion_future` is the caller's copy, since one future object is not shared by threads.
     static TaskStatus currentStatus(const TaskState & task_state, const std::shared_future<std::optional<TaskFailure>> & completion_future);
 
-    /// Wakes `getStatuses` when a task reports its failure or ends. Shared with the tasks, which can end after `shutdown`.
+    /// Wakes `getStatuses` when a task ends. Shared with the tasks, which can end after `shutdown`.
     struct StatusChanges
     {
         std::mutex mutex;

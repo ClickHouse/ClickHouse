@@ -301,7 +301,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
     };
 
     /// The coordinator learns the cause without waiting until the task frees its resources.
-    auto report_failure = [failure_slot = task_state->failure, changes = status_changes]
+    auto report_failure = [failure_slot = task_state->failure]
     {
         auto failure = currentTaskFailure();
         fiu_do_on(FailPoints::distributed_plan_delay_root_cause_report,
@@ -310,7 +310,6 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                 sleepForMilliseconds(1000);
         });
         failure_slot->set(std::move(failure));
-        changes->notify();
     };
 
     auto task_function = [this, unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
@@ -466,8 +465,6 @@ std::vector<StatelessTaskExecutor::TaskStatus> StatelessTaskExecutor::getStatuse
     {
         TaskStatePtr state;
         std::shared_future<std::optional<TaskFailure>> completion_future;
-        /// Failing when the request came, so its failure does not end the wait.
-        bool failing_before = false;
     };
     std::vector<Polled> polled(task_ids.size());
     {
@@ -481,17 +478,13 @@ std::vector<StatelessTaskExecutor::TaskStatus> StatelessTaskExecutor::getStatuse
             }
         }
     }
-    for (auto & task : polled)
-        task.failing_before = task.state && task.state->failure->get().has_value();
-
+    /// As `getStatus`, a task that ends or is unknown ends the wait; a failing task is reported when the wait ends.
     auto changed = [&polled]
     {
         for (const auto & task : polled)
         {
             if (!task.state || !task.completion_future.valid()
                 || task.completion_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-                return true;
-            if (!task.failing_before && task.state->failure->get())
                 return true;
         }
         return false;

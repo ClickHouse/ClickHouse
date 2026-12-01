@@ -17,7 +17,7 @@ String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const Co
 String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const DistributedQueryTaskBatch & batch,
     const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
 
-/// Returns the statuses of `task_ids`, in order, once one of them ends or fails or after `wait_for_ms`. `for_cleanup`: short
+/// Returns the statuses of `task_ids`, in order, once one of them ends or after `wait_for_ms`. `for_cleanup`: short
 /// timeouts and no retries.
 std::vector<DistributedQueryTaskStatusEntry> getTaskStatuses(const String & endpoint_uri, const Strings & task_ids, UInt32 wait_for_ms,
     const ContextPtr & context, bool for_cleanup = false);
