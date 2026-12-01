@@ -5762,7 +5762,9 @@ bool MutateTask::prepare()
     /// the part constructor: the mark type encodes the part type in the marks file extension, and
     /// a `Wide` part written with the source's `Compact` extension (e.g. per-column `.cmrk4`
     /// files) is detected as `Compact` on the next load from disk and breaks.
-    if (ctx->new_data_part->getType() == ctx->source_part->getType())
+    /// The row groups of a part in `Parquet` format are sized anew by the mutation (see `MutateAllPartColumnsTask`),
+    /// so it takes the limits for them from the current settings as well, and not from the source part.
+    if (ctx->new_data_part->getType() == ctx->source_part->getType() && ctx->new_data_part->getType() != MergeTreeDataPartType::Parquet)
         ctx->new_data_part->index_granularity_info = ctx->source_part->index_granularity_info;
 
     /// Decided once here and reused for the task selection below, so that the column list of the new
