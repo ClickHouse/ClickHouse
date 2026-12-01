@@ -2856,7 +2856,8 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
 {
     /// For Replicated* storages mutations cannot employ non-deterministic functions
     /// because that produces inconsistencies between replicas.
-    if (!startsWith(storage->getName(), "Replicated") || context->getSettingsRef()[Setting::allow_nondeterministic_mutations])
+    const bool is_replicated = startsWith(storage->getName(), "Replicated") || startsWith(storage->getName(), "SimpleReplicated");
+    if (!is_replicated || context->getSettingsRef()[Setting::allow_nondeterministic_mutations])
         return;
 
     for (const auto & command : commands)

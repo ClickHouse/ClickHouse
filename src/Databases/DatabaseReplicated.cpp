@@ -1407,7 +1407,8 @@ void DatabaseReplicated::tryCompareLocalAndZooKeeperTablesAndDumpDiffForDebugOnl
 void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStorage & storage, ContextPtr query_context) const
 {
     bool replicated_table = storage.engine &&
-        (startsWith(storage.engine->name, "Replicated") || startsWith(storage.engine->name, "Shared"));
+        (startsWith(storage.engine->name, "Replicated") || startsWith(storage.engine->name, "Shared")
+            || startsWith(storage.engine->name, "SimpleReplicated"));
     if (!replicated_table || !storage.engine->arguments)
         return;
 
@@ -1730,7 +1731,8 @@ static UUID getTableUUIDIfReplicated(const String & metadata, ContextPtr context
     if (!create.storage || !create.storage->engine)
         return UUIDHelpers::Nil;
     const String & engine_name = create.storage->engine->name;
-    bool is_replicated_merge_tree = (startsWith(engine_name, "Replicated") || startsWith(engine_name, "Shared"))
+    bool is_replicated_merge_tree = (startsWith(engine_name, "Replicated") || startsWith(engine_name, "Shared")
+            || startsWith(engine_name, "SimpleReplicated"))
         && endsWith(engine_name, "MergeTree");
     if (!is_replicated_merge_tree && engine_name != "KeeperMap")
         return UUIDHelpers::Nil;

@@ -7,6 +7,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Storages/TableZnodeInfo.h>
 
 #include <Compression/CompressionFactory.h>
@@ -54,6 +55,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
+    extern const SettingsBool enable_simple_replicated_merge_tree;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -225,11 +227,19 @@ static bool isReplicated(const String & engine_name)
     return engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree");
 }
 
-/// Returns the part of the name of a table engine between "Replicated" (if any) and "MergeTree".
+/// Returns whether this is a SimpleReplicated table engine: it has the same arguments as a Replicated one.
+static bool isSimpleReplicated(const String & engine_name)
+{
+    return engine_name.starts_with("SimpleReplicated") && engine_name.ends_with("MergeTree");
+}
+
+/// Returns the part of the name of a table engine between "Replicated" or "SimpleReplicated" (if any) and "MergeTree".
 static std::string_view getNamePart(const String & engine_name)
 {
     std::string_view name_part = engine_name;
-    if (name_part.starts_with("Replicated"))
+    if (name_part.starts_with("SimpleReplicated"))
+        name_part.remove_prefix(strlen("SimpleReplicated"));
+    else if (name_part.starts_with("Replicated"))
         name_part.remove_prefix(strlen("Replicated"));
 
     if (name_part.ends_with("MergeTree"))
@@ -253,7 +263,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
     bool validate_substitutions,
     bool validate_injected_defaults)
 {
-    chassert(isReplicated(engine_name));
+    chassert(isReplicated(engine_name) || isSimpleReplicated(engine_name));
 
     bool is_extended_storage_def = engine_args.empty() || isExtendedStorageDef(query);
 
@@ -455,8 +465,13 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     const Settings & local_settings = args.getLocalContext()->getSettingsRef();
 
-    bool replicated = isReplicated(args.engine_name);
+    const bool simple_replicated = isSimpleReplicated(args.engine_name);
+    const bool replicated = isReplicated(args.engine_name) || simple_replicated;
     std::string_view name_part = getNamePart(args.engine_name);
+
+    if (simple_replicated && args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::enable_simple_replicated_merge_tree])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The table engine {} is experimental. Set `enable_simple_replicated_merge_tree` setting to enable it", args.engine_name);
 
     MergeTreeData::MergingParams merging_params;
     merging_params.mode = MergeTreeData::MergingParams::Ordinary;
@@ -1282,6 +1297,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (is_fresh_definition && !is_ddl_replay && !is_stored_definition
             && (*storage_settings)[MergeTreeSetting::table_readonly])
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for ReplicatedMergeTree");
+
+        if (simple_replicated)
+        {
+            return std::make_shared<StorageSimpleReplicatedMergeTree>(
+                zookeeper_info,
+                args.mode,
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                context,
+                date_column_name,
+                merging_params,
+                std::move(storage_settings));
+        }
 
         bool need_check_table_structure = true;
         if (auto txn = args.getLocalContext()->getZooKeeperMetadataTransaction())
@@ -4839,6 +4868,120 @@ If the data in ClickHouse Keeper was lost or damaged, you can save data by movin
         .description = "Replicated version of the VersionedCollapsingMergeTree engine.",
         .syntax = "ENGINE = ReplicatedVersionedCollapsingMergeTree('zoo_path', 'replica_name', sign, version) ORDER BY expr",
         .related = {"VersionedCollapsingMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = R"DOCS_MD(
+# SimpleReplicatedMergeTree table engine
+
+<Note>
+This engine is experimental. Set `enable_simple_replicated_merge_tree = 1` to create tables with it.
+</Note>
+
+A replicated table engine of the `MergeTree` family with a simplified coordination between replicas.
+The arguments are the same as for [ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication): the path of the table in ClickHouse Keeper and the name of the replica.
+
+```sql
+CREATE TABLE t (key UInt64, value String)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{shard}/t', '{replica}')
+ORDER BY key
+```
+
+## How it differs from ReplicatedMergeTree
+
+A `ReplicatedMergeTree` table keeps in ClickHouse Keeper a replication log, a queue of every replica and a set of data parts of every replica.
+A `SimpleReplicatedMergeTree` table keeps none of them. There is one set of data parts that is common for all replicas of the table,
+and every replica converges to this set:
+
+- it fetches the parts of the common set that it does not have, or produces them by a merge or a mutation of the parts that it has;
+- it removes the local parts that are covered by the parts of the common set.
+
+Every modification of the table is one atomic transaction in ClickHouse Keeper that modifies the common set of parts:
+
+- An `INSERT` adds the nodes of the new parts. An insert of a block into multiple partitions is atomic.
+- A merge replaces the nodes of the source parts with the node of the result part. The node tells how to produce the part,
+  so every replica that has the source parts merges them, and the other replicas fetch the result.
+  The first replica that has finished the merge writes the checksums of the result, and the other replicas compare their results with it.
+- A mutation of a part works in the same way as a merge with a single source part.
+- `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, and `TRUNCATE` replace the nodes of the removed parts with a marker of the removed range of blocks.
+  Every replica removes the local parts inside the range. The marker is removed when all replicas have done it.
+
+Block numbers are common for all partitions of a table, as in a non-replicated `MergeTree` table.
+A block number is allocated in the same transaction that adds the data it is allocated for, by a compare-and-swap of a single node.
+There are no nodes for block numbers that are allocated but not committed.
+
+A table uses one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
+
+## Structure in ClickHouse Keeper
+
+| Node | Description |
+|------|-------------|
+| `metadata`, `columns` | The structure of the table. The version of the `metadata` node is the version of the metadata. |
+| `block_number` | The last allocated block number. |
+| `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
+| `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
+| `mutations/{version}` | The mutations. |
+| `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied. |
+
+## Supported features
+
+- `INSERT` with deduplication of blocks (see the `replicated_deduplication_window` and `replicated_deduplication_window_seconds` settings) and with `insert_quorum`.
+- Background merges, `OPTIMIZE`, TTL.
+- Mutations: `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, lightweight `DELETE`, `KILL MUTATION`.
+- `ALTER` of the structure of the table. The settings and the comment of a table are not replicated.
+- `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, `DETACH PART`, `ATTACH PARTITION`, `ATTACH PART`, `TRUNCATE`.
+- `SYSTEM SYNC REPLICA`, `SYSTEM STOP MERGES`, `SYSTEM STOP FETCHES`, `SYSTEM STOP REPLICATED SENDS`, `SYSTEM STOP REPLICATION QUEUES`.
+- All merging modes of the `MergeTree` family: `SimpleReplicatedReplacingMergeTree`, `SimpleReplicatedSummingMergeTree`, etc.
+
+## Limitations
+
+The following is not supported yet:
+
+- `REPLACE PARTITION`, `ATTACH PARTITION FROM`, `MOVE PARTITION TO TABLE`, `FETCH PARTITION`.
+- Lightweight updates (patch parts), transactions, zero-copy replication.
+- `select_sequential_consistency`.
+- The `system.replicas` and `system.replication_queue` tables do not show tables with this engine.
+- Coordinated backups of replicas: every replica is backed up as an independent table.
+
+If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA 'replica' FROM ZKPATH '/path/to/table'`,
+otherwise the markers of the removed ranges will wait for it.
+)DOCS_MD",
+        .syntax = "ENGINE = SimpleReplicatedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
+        .related = {"MergeTree", "ReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedCollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the CollapsingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedCollapsingMergeTree('zoo_path', 'replica_name', sign) ORDER BY expr",
+        .related = {"CollapsingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedReplacingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the ReplacingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedReplacingMergeTree('zoo_path', 'replica_name'[, ver [, is_deleted]]) ORDER BY expr",
+        .related = {"ReplacingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedAggregatingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the AggregatingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedAggregatingMergeTree('zoo_path', 'replica_name') ORDER BY expr",
+        .related = {"AggregatingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedSummingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the SummingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedSummingMergeTree('zoo_path', 'replica_name'[, columns]) ORDER BY expr",
+        .related = {"SummingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedCoalescingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the CoalescingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedCoalescingMergeTree('zoo_path', 'replica_name'[, columns]) ORDER BY expr",
+        .related = {"CoalescingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedGraphiteMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the GraphiteMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedGraphiteMergeTree('zoo_path', 'replica_name', config_section) ORDER BY expr",
+        .related = {"GraphiteMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("SimpleReplicatedVersionedCollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the VersionedCollapsingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
+        .syntax = "ENGINE = SimpleReplicatedVersionedCollapsingMergeTree('zoo_path', 'replica_name', sign, version) ORDER BY expr",
+        .related = {"VersionedCollapsingMergeTree", "SimpleReplicatedMergeTree"}});
 }
 
 }
