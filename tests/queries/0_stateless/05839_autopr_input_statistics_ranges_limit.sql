@@ -32,7 +32,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment,
        ProfileEvents['AutoParallelReplicasNoStatistics'] AS collected,
        ProfileEvents['AutoParallelReplicasCostModelEvaluated'] AS evaluated,
-       ProfileEvents['RuntimeDataflowStatisticsCountedRangesFreed'] > 0 AS freed
+       ProfileEvents['RuntimeDataflowStatisticsCountedRangesLimitReached'] > 0 AS limit_reached
 FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
     AND (current_database = currentDatabase())
