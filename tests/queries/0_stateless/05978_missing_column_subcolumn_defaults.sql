@@ -40,3 +40,20 @@ ALTER TABLE missing_subcolumn_values
 SELECT id, note_is_null, keys_count, n_null, a_value FROM missing_subcolumn_values;
 
 DROP TABLE missing_subcolumn_values;
+
+-- A subcolumn of a lambda parameter is not a subcolumn of the table column with the same name: selecting `d` must not
+-- evaluate the `DEFAULT` of the table column `p`, which fails on the stored value.
+DROP TABLE IF EXISTS missing_subcolumn_lambda;
+CREATE TABLE missing_subcolumn_lambda (id UInt32, raw String, num UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO missing_subcolumn_lambda VALUES (1, 'bad', 42);
+
+ALTER TABLE missing_subcolumn_lambda
+    ADD COLUMN p Tuple(x UInt32) DEFAULT tuple(toUInt32(raw)),
+    ADD COLUMN d Array(UInt32) DEFAULT arrayMap(p -> p.x, [CAST((7,), 'Tuple(x UInt32)')]),
+    ADD COLUMN q Tuple(x UInt32) DEFAULT tuple(num),
+    ADD COLUMN qx UInt32 DEFAULT q.x;
+
+-- `qx` reads a subcolumn of a missing column whose own `DEFAULT` reads the stored `num`.
+SELECT id, d, qx FROM missing_subcolumn_lambda;
+
+DROP TABLE missing_subcolumn_lambda;

@@ -71,6 +71,22 @@ namespace ErrorCodes
 
 namespace
 {
+struct SubcolumnOfColumn
+{
+    String column_name;
+    DataTypePtr column_type;
+    String subcolumn_name;
+};
+
+/// The physical column that `name` is a subcolumn of. Not of an `ALIAS` or `EPHEMERAL` column: the part reader does not read the
+/// columns that its expression needs when only a subcolumn of it is required, so its default would be computed from wrong values.
+std::optional<SubcolumnOfColumn> tryGetSubcolumnOfColumn(const ColumnsDescription & columns, const String & name)
+{
+    if (auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); subcolumn && subcolumn->isSubcolumn())
+        return SubcolumnOfColumn{subcolumn->getNameInStorage(), subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName()};
+    return {};
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -158,19 +174,17 @@ void addDefaultRequiredExpressionsRecursively(
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
-    else if (auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required_column_name);
-             subcolumn && subcolumn->isSubcolumn())
+    else if (auto subcolumn = tryGetSubcolumnOfColumn(columns, required_column_name))
     {
         /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
         /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
-        const String storage_column_name = subcolumn->getNameInStorage();
         addDefaultRequiredExpressionsRecursively(block,
-            storage_column_name, subcolumn->getTypeInStorage(),
+            subcolumn->column_name, subcolumn->column_type,
             columns, default_expr_list_accum, added_columns,
             /* null_as_default */ false);
 
         ASTPtr expr = makeASTFunction("getSubcolumn",
-            make_intrusive<ASTIdentifier>(storage_column_name), make_intrusive<ASTLiteral>(subcolumn->getSubcolumnName()));
+            make_intrusive<ASTIdentifier>(subcolumn->column_name), make_intrusive<ASTLiteral>(subcolumn->subcolumn_name));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
