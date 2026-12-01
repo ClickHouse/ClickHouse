@@ -7493,19 +7493,19 @@ ReadFromMergeTree::ColumnSizesForPrewhere ReadFromMergeTree::getColumnSizesForPr
     /// storage caches are of its current active parts, which a merge or an insert can change after the query took
     /// its snapshot (or between two separate reads of the cache and of the active parts), and dividing them by the
     /// rows of other parts changes the column term but not the function term.
-    auto measure = [&](const MergeTreeData::DataPartsVector & data_parts)
+    auto measure = [&](const Names & names, const MergeTreeData::DataPartsVector & data_parts)
     {
         ColumnSizesForPrewhere result;
         if (calculate_subcolumn_sizes)
         {
             MergeTreeData::addColumnSizesOfParts(
-                data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result.sizes);
+                data_parts, names, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result.sizes);
         }
         else
         {
             for (const auto & part : data_parts)
             {
-                for (const auto & column_name : columns)
+                for (const auto & column_name : names)
                 {
                     if (const auto column = part->tryGetColumn(column_name))
                         result.sizes[column_name].add(part->getColumnSize(column->getNameInStorage()));
@@ -7521,67 +7521,81 @@ ReadFromMergeTree::ColumnSizesForPrewhere ReadFromMergeTree::getColumnSizesForPr
         /// A column that no part stores (e.g. the virtual column of a text index) gets a zero size, which counts as unknown,
         /// so that the sizes are empty only when there are no parts, as those the storage caches.
         if (!std::empty(data_parts))
-            for (const auto & column_name : columns)
+            for (const auto & column_name : names)
                 result.sizes.try_emplace(column_name);
         return result;
     };
 
-    /// Filtering and index analysis only ever remove whole parts from the snapshot, so an equal count means the same
-    /// part set. Nothing was pruned: take the sizes the storage caches for its active parts together with their rows,
-    /// read under one lock, instead of measuring every part and column again during planning.
-    const size_t parts_before_pruning = analyzed_result_ptr ? analyzed_result_ptr->total_parts : prepared_parts->size();
-    if (!parts.empty() && parts.size() == parts_before_pruning)
+    /// The sizes the storage caches for its active parts together with their rows, read under one lock. Exact subcolumn
+    /// sizes are known only to the parts: they are measured on `data_parts` and scaled to the cached rows.
+    auto from_cache = [&](const MergeTreeData::DataPartsVector & data_parts)
     {
         auto [cached_sizes, cached_rows] = data.getColumnSizesAndRowsOfSizedParts();
         const auto & storage_columns = getStorageMetadata()->getColumns();
 
-        ColumnSizesForPrewhere cached;
-        cached.rows = cached_rows;
-        bool needs_subcolumn_sizes = false;
+        ColumnSizesForPrewhere result;
+        result.rows = cached_rows;
+        Names subcolumns;
         for (const auto & column_name : columns)
         {
             if (auto it = cached_sizes.find(column_name); it != cached_sizes.end())
             {
-                cached.sizes[column_name] = it->second;
+                result.sizes[column_name] = it->second;
                 continue;
             }
 
             const auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
             if (column && column->isSubcolumn())
             {
-                /// Exact subcolumn sizes are known only to the parts.
                 if (calculate_subcolumn_sizes)
                 {
-                    needs_subcolumn_sizes = true;
-                    break;
+                    subcolumns.push_back(column_name);
+                    continue;
                 }
                 if (auto it = cached_sizes.find(column->getNameInStorage()); it != cached_sizes.end())
                 {
-                    cached.sizes[column_name] = it->second;
+                    result.sizes[column_name] = it->second;
                     continue;
                 }
             }
 
             /// A column that no part stores (e.g. the virtual column of a text index) counts as unknown, as in `measure`.
-            cached.sizes.try_emplace(column_name);
+            result.sizes.try_emplace(column_name);
         }
 
-        if (!needs_subcolumn_sizes)
-            return cached;
-    }
+        if (subcolumns.empty())
+            return result;
+
+        auto measured = measure(subcolumns, data_parts);
+        const double scale = measured.rows ? static_cast<double>(cached_rows) / static_cast<double>(measured.rows) : 1.0;
+        for (auto & [column_name, size] : measured.sizes)
+        {
+            size.data_compressed = static_cast<UInt64>(static_cast<double>(size.data_compressed) * scale);
+            size.data_uncompressed = static_cast<UInt64>(static_cast<double>(size.data_uncompressed) * scale);
+            result.sizes[column_name] = size;
+        }
+        return result;
+    };
 
     MergeTreeData::DataPartsVector data_parts;
     data_parts.reserve(parts.size());
     for (const auto & part : parts)
         data_parts.push_back(part.data_part);
-    auto result = measure(data_parts);
+
+    /// Filtering and index analysis only ever remove whole parts from the snapshot, so an equal count means the same
+    /// part set. Nothing was pruned: take the cached sizes instead of measuring every part and column again during planning.
+    const size_t parts_before_pruning = analyzed_result_ptr ? analyzed_result_ptr->total_parts : prepared_parts->size();
+    if (!parts.empty() && parts.size() == parts_before_pruning)
+        return from_cache(data_parts);
+
+    auto result = measure(columns, data_parts);
 
     /// `Compact` parts do not publish per-column sizes, so a selection made only of them measures nothing,
     /// while the wide parts that were pruned away would still describe the relative column sizes.
-    /// Measure all active parts in that case, taken in one snapshot.
+    /// Take the cached sizes of all active parts in that case.
     const bool nothing_measured = std::ranges::all_of(result.sizes, [](const auto & entry) { return entry.second.data_compressed == 0; });
     if (!parts.empty() && nothing_measured)
-        return measure(data.getDataPartsVectorForInternalUsage());
+        return from_cache(data.getDataPartsVectorForInternalUsage());
 
     return result;
 }
