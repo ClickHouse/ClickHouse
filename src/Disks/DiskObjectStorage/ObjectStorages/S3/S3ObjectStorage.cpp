@@ -506,7 +506,13 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
 
     auto outcome = client.get()->ListObjectsV2(request);
-    throwIfError(outcome, "while listing objects in bucket '{}' with prefix '{}' on disk '{}'", uri.bucket, path_prefix, disk_name);
+    /// The message of the serial listing (`S3IteratorAsync`): a failure to list a globbed path reads the
+    /// same whichever way the path is listed.
+    if (!outcome.IsSuccess())
+        throw S3Exception(outcome.GetError().GetErrorType(),
+                          "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
+                          quoteString(uri.bucket), quoteString(path_prefix),
+                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
 
     const auto & result = outcome.GetResult();
 

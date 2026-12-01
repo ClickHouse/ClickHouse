@@ -7,6 +7,7 @@ several pages, serial
 3	111
 several pages, parallel
 S3_ERROR
+Could not list objects in bucket
 Access Denied
 with the delimiter '/', while the serial listing requests only the prefix
 the serial listing requests only the prefix 'projects/year=' without a delimiter
@@ -20,6 +21,7 @@ several pages, serial
 3	111
 several pages, parallel
 S3_ERROR
+Could not list objects in bucket
 Access Denied
 the parallel listing requests the prefix 'flat/' with the delimiter '/'
 with the delimiter '/', while the serial listing requests only the prefix

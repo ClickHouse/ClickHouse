@@ -168,6 +168,7 @@ function list()
     # message that do not depend on it are shown.
     for pattern in \
         'S3_ERROR' \
+        'Could not list objects in bucket' \
         'Access Denied' \
         "the parallel listing requests the prefix 'flat/' with the delimiter '/'" \
         "with the delimiter '/', while the serial listing requests only the prefix" \
