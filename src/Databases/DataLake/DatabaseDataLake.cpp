@@ -2177,6 +2177,16 @@ void DatabaseDataLake::shutdownStatefulTables()
     stateful_tables_shut_down.wait(lock, [this]() TSA_REQUIRES(stateful_tables_mutex) { return stateful_tables_shutting_down == 0; });
 }
 
+/// Out of line to work around https://github.com/llvm/llvm-project/issues/224802: inlined into `registerDatabaseDataLake`,
+/// clang 23 sank a copy into the landing pad of `loadFromQuery`, corrupting the exception in flight. Remove with clang 24.
+static NO_INLINE DatabaseDataLakeSettings loadDatabaseDataLakeSettings(const ASTStorage & storage_def, bool is_existing_definition)
+{
+    DatabaseDataLakeSettings settings;
+    if (storage_def.settings)
+        settings.loadFromQuery(storage_def, is_existing_definition);
+    return settings;
+}
+
 void registerDatabaseDataLake(DatabaseFactory & factory);
 void registerDatabaseDataLake(DatabaseFactory & factory)
 {
@@ -2193,11 +2203,10 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         const bool is_recovery_from_stored_metadata = args.context->isRecoveryFromStoredMetadata();
         const bool is_stored_definition = !isFreshDefinition(args.mode) || is_recovery_from_stored_metadata;
 
-        DatabaseDataLakeSettings database_settings;
         /// `RESTORE DATABASE` replays the definition from a backup as a `CREATE` query. Its settings were accepted when the
         /// database was created, maybe by an older version that accepted more of them, so they are not checked again.
-        if (database_engine_define->settings)
-            database_settings.loadFromQuery(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
+        const DatabaseDataLakeSettings database_settings
+            = loadDatabaseDataLakeSettings(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
 
         std::string_view auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
         /// Validate `auth_header` on a fresh CREATE only (matches the `allow_experimental_database_*`
