@@ -1,7 +1,6 @@
 """Throwaway macOS VMs (Tart, on Apple's `Virtualization.framework`) for the macOS runner hosts.
 
     python3 -m ci.jobs.scripts.macos_vm golden   build the provisioned image unless it exists
-    python3 -m ci.jobs.scripts.macos_vm serve    keep SLOTS VMs, each registered for exactly one job
 
 The host needs `/usr/bin/expect`; `tart` is installed on first use from its release. Jobs inside a VM
 reach instance metadata through NAT, which needs `--http-put-response-hop-limit 2` on the instance.
@@ -15,17 +14,13 @@ import shlex
 import socket
 import subprocess
 import sys
-import threading
 import time
-import urllib.request
 from pathlib import Path
 
 BASE_IMAGE = os.environ.get("MACOS_VM_BASE_IMAGE", "ghcr.io/cirruslabs/macos-tahoe-base:latest")
-SLOTS = int(os.environ.get("MACOS_VM_SLOTS", "2"))
 VM_CPU = int(os.environ.get("MACOS_VM_CPU", os.cpu_count()))
 VM_MEMORY_MIB = int(os.environ.get("MACOS_VM_MEMORY_MIB", os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**20 - 2048))
 GUEST_USER = "admin"
-RUNNER_URL = "https://github.com/ClickHouse"
 
 # Same tool set as `configure_darwin` in runner-init.py.
 PROVISION = r"""
@@ -218,49 +213,8 @@ def ensure_golden():
     return name
 
 
-def imds(path):
-    req = urllib.request.Request("http://169.254.169.254/latest/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"})
-    token = urllib.request.urlopen(req, timeout=2).read().decode()
-    req = urllib.request.Request(f"http://169.254.169.254/latest/meta-data/{path}", headers={"X-aws-ec2-metadata-token": token})
-    return urllib.request.urlopen(req, timeout=2).read().decode()
-
-
-def serve_slot(golden, slot, labels, instance):
-    import boto3
-
-    ssm = boto3.client("ssm", region_name="us-east-1")
-    while True:
-        token = ssm.get_parameter(Name="github_runner_registration_token", WithDecryption=True)["Parameter"]["Value"]
-        with VM.clone(golden, f"job-{slot}-{int(time.time())}") as vm:
-            vm.start()
-            rc = vm.ssh(
-                "cd ~/actions-runner && ./config.sh --unattended --ephemeral --replace "
-                f"--url {RUNNER_URL} --token {shlex.quote(token)} --runnergroup Default "
-                f"--labels {labels} --work _work --name {instance}-{slot} && ./run.sh",
-                check=False,
-            )
-            log(f"slot {slot}: {vm.name} exited with {rc}")
-
-
-def serve():
-    import boto3
-
-    golden = ensure_golden()
-    for stale in (n for n in vm_names() if n.startswith("job-")):
-        tart("delete", stale)
-    instance = imds("instance-id")
-    ec2 = boto3.client("ec2", region_name=imds("placement/region"))
-    tags = ec2.describe_tags(Filters=[{"Name": "resource-id", "Values": [instance]}, {"Name": "key", "Values": ["github:runner-type"]}])
-    labels = f"self-hosted,darwin,{tags['Tags'][0]['Value']}"
-    threads = [threading.Thread(target=serve_slot, args=(golden, s, labels, instance)) for s in range(1, SLOTS + 1)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-
 if __name__ == "__main__":
-    commands = {"golden": ensure_golden, "serve": serve}
+    commands = {"golden": ensure_golden}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         print(__doc__)
         sys.exit(2)
