@@ -474,6 +474,20 @@ size_t FileFooter::numColumnChunks(size_t row_group_idx) const
     return countColumnChunks(column_chunk_offsets.at(row_group_idx));
 }
 
+void FileFooter::calculateRowGroupStartRows()
+{
+    row_group_start_rows.clear();
+    row_group_start_rows.reserve(metadata.row_groups.size() + 1);
+    UInt64 rows = 0;
+    for (const auto & row_group : metadata.row_groups)
+    {
+        row_group_start_rows.push_back(rows);
+        if (row_group.num_rows > 0)
+            rows += static_cast<UInt64>(row_group.num_rows);
+    }
+    row_group_start_rows.push_back(rows);
+}
+
 void deserializeFileMetaDataWithoutColumnChunks(
     parq::FileMetaData & out, const char * buf, size_t limit, ColumnChunkOffsets & column_chunk_offsets)
 {

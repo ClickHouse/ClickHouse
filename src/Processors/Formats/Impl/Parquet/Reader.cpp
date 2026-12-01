@@ -442,6 +442,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
     checkSchemaTree(footer->metadata);
+    footer->calculateRowGroupStartRows();
     return footer;
 }
 
@@ -1514,7 +1515,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     };
     VectorWithMemoryTracking<RowGroupCandidate> candidates;
     bool some_top_k_range_to_read = false;
-    size_t total_rows = 0;
     key_condition_column_ranges.clear();
     key_condition_column_ranges_complete = false;
     const bool record_key_condition_ranges = !collect_key_condition_column_ranges.empty()
@@ -1525,8 +1525,33 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             if (idx < extended_sample_block.columns())
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
-    for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
+
+    const size_t num_row_groups = file_metadata().row_groups.size();
+    const auto & row_group_start_rows = file_footer->row_group_start_rows;
+    if (row_group_start_rows.size() != num_row_groups + 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The footer of a Parquet file with {} row groups has {} start rows of row groups", num_row_groups, row_group_start_rows.size());
+
+    /// A row group of another bucket is read by another reader. Don't look at it at all, and don't make it go
+    /// through the stages of reading (e.g. reading the dictionary page for filtering), only to skip it at the end:
+    /// when a file is split between many readers (e.g. a reader of a data part of `MergeTree` in the `Parquet`
+    /// format is created for every task), a pass over all the row groups of the file in every reader would cost
+    /// more than the reading itself. When the ranges are recorded, it is skipped after recording them (see below).
+    const bool only_row_groups_to_read = row_groups_to_read.has_value() && !record_key_condition_ranges;
+    VectorWithMemoryTracking<size_t> sorted_row_groups_to_read;
+    if (only_row_groups_to_read)
     {
+        sorted_row_groups_to_read.reserve(row_groups_to_read->size());
+        for (UInt64 row_group_idx : *row_groups_to_read)
+            if (row_group_idx < num_row_groups)
+                sorted_row_groups_to_read.push_back(row_group_idx);
+        std::sort(sorted_row_groups_to_read.begin(), sorted_row_groups_to_read.end());
+    }
+
+    const size_t num_row_groups_to_consider = only_row_groups_to_read ? sorted_row_groups_to_read.size() : num_row_groups;
+    for (size_t i = 0; i < num_row_groups_to_consider; ++i)
+    {
+        const size_t row_group_idx = only_row_groups_to_read ? sorted_row_groups_to_read[i] : i;
         const auto * meta = &file_metadata().row_groups[row_group_idx];
         if (meta->num_rows < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has negative row count: {}", row_group_idx, meta->num_rows);
@@ -1535,23 +1560,18 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (numColumnChunks(row_group_idx) != total_primitive_columns_in_file)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has unexpected number of columns: {} != {}", row_group_idx, numColumnChunks(row_group_idx), total_primitive_columns_in_file);
 
-        total_rows += size_t(meta->num_rows); // before potentially skipping the row group
+        /// The rows of the row group in the file.
+        const size_t group_start_row = row_group_start_rows[row_group_idx];
+        const size_t group_end_row = row_group_start_rows[row_group_idx + 1];
 
-        /// A row group of another bucket is read by another reader. Don't make it go through the stages
-        /// of reading (e.g. reading the dictionary page for filtering), only to skip it at the end:
-        /// when a file is split between many readers, that would cost more than the reading itself.
-        /// When the ranges are recorded, it is skipped after recording them (see below).
         const bool is_read_by_other_reader = row_groups_to_read.has_value() && !row_groups_to_read->contains(row_group_idx);
-        if (is_read_by_other_reader && !record_key_condition_ranges)
-            continue;
 
         /// Lazy materialization: skip row groups that contain none of the requested rows.
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
         if (rows_to_read)
         {
-            size_t group_start_row = total_rows - size_t(meta->num_rows);
             const auto * begin_it = std::lower_bound(rows_to_read->begin(), rows_to_read->end(), group_start_row);
-            const auto * end_it = std::lower_bound(begin_it, rows_to_read->end(), total_rows);
+            const auto * end_it = std::lower_bound(begin_it, rows_to_read->end(), group_end_row);
             if (begin_it == end_it)
                 continue;
             requested_rows_slice = {size_t(begin_it - rows_to_read->begin()), size_t(end_it - rows_to_read->begin())};
@@ -1635,7 +1655,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         candidates.push_back(RowGroupCandidate{
             .meta = meta,
             .row_group_idx = row_group_idx,
-            .start_global_row_idx = total_rows - size_t(meta->num_rows),
+            .start_global_row_idx = group_start_row,
             .requested_rows_slice = requested_rows_slice,
             .hyperrectangle = std::move(hyperrectangle),
             .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx)});
@@ -1721,6 +1741,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
     }
 
+    const size_t total_rows = row_group_start_rows.back();
     if (rows_to_read && !rows_to_read->empty() && rows_to_read->back() >= total_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);

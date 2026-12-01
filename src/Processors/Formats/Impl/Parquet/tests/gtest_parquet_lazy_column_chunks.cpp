@@ -202,6 +202,7 @@ std::shared_ptr<FileFooter> makeFooter(const parq::FileMetaData & metadata)
     footer->serialized = serialize(metadata);
     deserializeFileMetaDataWithoutColumnChunks(
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
+    footer->calculateRowGroupStartRows();
     return footer;
 }
 
