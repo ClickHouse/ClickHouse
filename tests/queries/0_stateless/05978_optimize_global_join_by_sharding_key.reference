@@ -7,6 +7,15 @@ hash_sharding_key_localized
 string_hash_sharding_key_localized
 160	18960
 negative_guards_keep_global_materialization
+serialize_query_plan_preserves_context_cast
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
 local_shard_prefer_localhost_preserves_context_cast
 0	0.0.0.0
 1	1.2.3.4

@@ -280,6 +280,18 @@ SETTINGS optimize_global_join_by_sharding_key = 0, cast_ipv4_ipv6_default_on_con
 SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, cast_ipv4_ipv6_default_on_conversion_error = 1; -- { serverError CANNOT_PARSE_IPV4 }
 
+-- serialize_query_plan = 1 also routes remote shards through createLocalPlan (query-context cast);
+-- localization must skip it so optimize=0 and optimize=1 agree.
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, serialize_query_plan = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT 'serialize_query_plan_preserves_context_cast';
+SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0, serialize_query_plan = 1, cast_ipv4_ipv6_default_on_conversion_error = 1;
+
+SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, serialize_query_plan = 1, cast_ipv4_ipv6_default_on_conversion_error = 1;
+
 -- Local shard with prefer_localhost_replica = 1: must keep GLOBAL JOIN (enforcing max_rows_to_transfer
 -- and preserving query-context cast semantics on the local shard).
 SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk

@@ -199,6 +199,7 @@ namespace Setting
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -2352,11 +2353,12 @@ bool StorageDistributed::hasSameShardingKeyForJoin(
     if (!other_cluster || cluster != other_cluster)
         return false;
 
-    /// When `prefer_localhost_replica = 1` and the cluster has a local shard, the original `GLOBAL JOIN`
-    /// reads that shard through `createLocalPlan` -> `addConvertingActions`, whose conversions use the query
-    /// context (unlike remote reads' context-independent `castColumn`), and resolves an empty remote database
-    /// in the query's current database. Skip localization in this case to keep identical semantics.
-    if (query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+    /// When `prefer_localhost_replica = 1` with a local shard, or `serialize_query_plan = 1` (without
+    /// `distributed_group_by_no_merge`), the original `GLOBAL JOIN` builds shard plans through
+    /// `createLocalPlan` -> `addConvertingActions`, whose conversions use the query context (unlike
+    /// remote reads' context-independent `castColumn`). Skip localization to keep identical semantics.
+    if ((query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+        || (query_settings[Setting::serialize_query_plan] && !query_settings[Setting::distributed_group_by_no_merge]))
         return false;
 
     /// Replica freshness checks only inspect the left `main_table`:
