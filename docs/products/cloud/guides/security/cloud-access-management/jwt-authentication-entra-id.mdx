@@ -46,7 +46,7 @@ You'll need:
 - A ClickHouse Cloud role with the `control-plane:service:manage` permission on the service (for example, **Admin** or **Service admin**) to add the JWT provider.
 - Access to the **Microsoft Entra admin center** with at least the **Cloud Application Administrator** role.
 - Microsoft Entra ID P1 or P2 if you want to assign groups, rather than individual users, to app roles.
-- The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) and [`clickhouse-client`](/concepts/features/interfaces/client) to test the setup.
+- The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) and [`clickhouse-client`](/concepts/features/interfaces/client) to test the setup. This guide assumes `clickhouse-client` version 26.10 or later.
 - A list of the ClickHouse roles you want to grant through Entra ID. Each one becomes an Entra ID app role with the same name. This guide uses two:
 
   | App role value | ClickHouse privileges |
