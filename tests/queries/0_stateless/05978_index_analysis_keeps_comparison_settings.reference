@@ -1,0 +1,15 @@
+equals	1
+constant first	1
+notEquals	1
+less	1
+not equals	1
+coalesce	1
+not coalesce	1
+subquery	1
+variant equals	1
+variant not equals	1
+dynamic equals	1
+dynamic not equals	1
+isNotDistinctFrom	1
+Name: s
+Granules: 1/2

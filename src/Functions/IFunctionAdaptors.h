@@ -128,6 +128,11 @@ public:
         return function->getComparisonOrderDomain(arguments);
     }
 
+    FunctionOverloadResolverPtr getComparisonWithSameSettings(const String & name) const override
+    {
+        return function->getComparisonWithSameSettings(name);
+    }
+
     bool isDeterministic() const override { return function->isDeterministic(); }
 
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
