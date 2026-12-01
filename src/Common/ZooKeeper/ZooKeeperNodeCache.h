@@ -5,7 +5,6 @@
 #include <mutex>
 #include <memory>
 #include <base/defines.h>
-#include <Common/SecretString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/Common.h>
 
@@ -15,7 +14,6 @@ namespace zkutil
 /// This class allows querying the contents of ZooKeeper nodes and caching the results.
 /// Watches are set for cached nodes and for nodes that were nonexistent at the time of query.
 /// After a watch fires, the callback or event that was passed by the user is notified.
-/// A get() without an event reads the node directly: nothing is cached and no watch is set.
 ///
 /// NOTE: methods of this class are not thread-safe.
 ///
@@ -33,7 +31,7 @@ public:
     struct ZNode
     {
         bool exists = false;
-        DB::SecretString contents;
+        std::string contents;
         Coordination::Stat stat{};
     };
 
@@ -52,10 +50,6 @@ private:
     };
 
     std::shared_ptr<Context> context;
-
-    /// Shared by all watches of this cache, so the client registers each path once.
-    Coordination::WatchCallbackPtr watch_callback;
-    Coordination::EventPtr watch_callback_event;
 
     std::unordered_map<std::string, ZNode> path_to_cached_znode;
 };

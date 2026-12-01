@@ -1,9 +1,0 @@
-(MATERIALIZE PROJECTION p_mutate)	['0_1_1_0']	{'1_2_2_0':'Part is being merged','1_3_3_0':'Part is being merged'}	
-(UPDATE v = 1 WHERE 1)	[]	{'0_1_1_0':'Part is being mutated by an earlier mutation','1_2_2_0':'Part is being merged','1_3_3_0':'Part is being merged'}	
-(MATERIALIZE PROJECTION p_mutate)	{}
-(UPDATE v = 1 WHERE 1)	{}
-(MATERIALIZE PROJECTION p_mutate)	1	{}
-(UPDATE v = 1 WHERE 1)	1	{}
-0	0	1
-1	1	1
-1	2	1

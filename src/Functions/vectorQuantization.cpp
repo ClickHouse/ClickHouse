@@ -48,7 +48,7 @@ void readVectorRow(const ColumnArray & col_arr, size_t row, VectorWithMemoryTrac
 {
     const IColumn & array_data = col_arr.getData();
     const auto & array_offsets = col_arr.getOffsets();
-    const size_t begin = row == 0 ? 0 : array_offsets[static_cast<ssize_t>(row) - 1];
+    const size_t begin = row == 0 ? 0 : array_offsets[row - 1];
     const size_t size = array_offsets[row] - begin;
     result.resize(size);
 
@@ -94,13 +94,13 @@ class FunctionQuantizeDistance : public IFunction
 public:
     static constexpr auto name = "__quantizeDistance";
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 6; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3, 4, 5}; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 6; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3, 4, 5}; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (!checkAndGetDataType<DataTypeFixedString>(arguments[0].type.get()))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -116,7 +116,7 @@ public:
         return std::make_shared<DataTypeFloat32>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (input_rows_count == 0)
             return ColumnFloat32::create();
@@ -152,7 +152,8 @@ public:
 
         auto col_res = ColumnFloat32::create(input_rows_count);
         auto & res_data = col_res->getData();
-        VectorQuantizer::distances(*query, reinterpret_cast<const char *>(code_char.data()), n, input_rows_count, res_data.data());
+        for (size_t row = 0; row < input_rows_count; ++row)
+            res_data[row] = VectorQuantizer::distance(*query, reinterpret_cast<const char *>(&code_char[row * n]));
 
         return col_res;
     }

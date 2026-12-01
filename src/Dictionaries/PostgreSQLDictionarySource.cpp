@@ -4,7 +4,6 @@
 #include <Core/QualifiedTableName.h>
 #include <Core/Settings.h>
 #include <Dictionaries/DictionarySourceFactory.h>
-#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Dictionaries/registerDictionaries.h>
 
@@ -12,9 +11,6 @@
 #include <Columns/ColumnString.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/quoteString.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
 #include <DataTypes/DataTypeString.h>
 #include <Processors/Sources/PostgreSQLSource.h>
 #include <Dictionaries/readInvalidateQuery.h>
@@ -42,7 +38,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-[[clang::no_destroy]] static const ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> dictionary_allowed_keys = {
+static const ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> dictionary_allowed_keys = {
     "host", "port", "user", "password", "db", "database", "table", "schema", "background_reconnect",
     "update_field", "update_lag", "invalidate_query", "query", "where", "name", "priority",
     "sslmode", "sslrootcert", "sslcert", "sslkey", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"};
@@ -84,7 +80,7 @@ namespace
             qualified_name = QualifiedTableName::parseFromString(qualified_name.table);
 
         /// Do not need db because it is already in a connection string.
-        return {dict_struct, "", qualified_name.database, qualified_name.table, query, where, IdentifierQuotingStyle::DoubleQuotesPostgreSQL};
+        return {dict_struct, "", qualified_name.database, qualified_name.table, query, where, IdentifierQuotingStyle::DoubleQuotes};
     }
 }
 
@@ -102,11 +98,6 @@ PostgreSQLDictionarySource::PostgreSQLDictionarySource(
     , query_builder(makeExternalQueryBuilder(dict_struct, configuration.schema, configuration.table, configuration.query, configuration.where))
     , load_all_query(query_builder.composeLoadAllQuery())
 {
-    if (configuration.check_queries_are_select)
-    {
-        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "PostgreSQL");
-        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "PostgreSQL");
-    }
 }
 
 
@@ -137,8 +128,6 @@ BlockIO PostgreSQLDictionarySource::loadAll()
 BlockIO PostgreSQLDictionarySource::loadUpdatedAll()
 {
     auto load_update_query = getUpdateFieldAndDate();
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(load_update_query, "Update query for PostgreSQL dictionary", "Only SELECT query can be used as a dictionary source");
     LOG_TRACE(log, fmt::runtime(load_update_query));
     BlockIO io;
     io.pipeline = loadBase(load_update_query);
@@ -163,29 +152,9 @@ BlockIO PostgreSQLDictionarySource::loadKeys(const Columns & key_columns, const 
 }
 
 
-String PostgreSQLDictionarySource::getCustomQueryStructureHint() const
-{
-    if (configuration.query.empty())
-        return {};
-
-    /// The columns of a custom query are taken by position, so name the order that is expected.
-    WriteBufferFromOwnString out;
-    out << "the columns of a dictionary QUERY are taken by position, so it must return them in this order:";
-
-    for (size_t i = 0; i < sample_block->columns(); ++i)
-        out << (i ? ", " : " ") << backQuote(sample_block->getByPosition(i).name);
-
-    if (dict_struct.range_min && dict_struct.range_max)
-        out << " (the key column(s) first, then the RANGE MIN and RANGE MAX columns, then the remaining attributes)";
-
-    return out.str();
-}
-
-
 QueryPipeline PostgreSQLDictionarySource::loadBase(const String & query)
 {
-    return QueryPipeline(
-        std::make_shared<PostgreSQLSource<>>(pool->get(), query, sample_block, max_block_size, getCustomQueryStructureHint()));
+    return QueryPipeline(std::make_shared<PostgreSQLSource<>>(pool->get(), query, sample_block, max_block_size));
 }
 
 
@@ -202,9 +171,6 @@ bool PostgreSQLDictionarySource::isModified() const
 
 std::string PostgreSQLDictionarySource::doInvalidateQuery(const std::string & request) const
 {
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for PostgreSQL dictionary", "Only SELECT query can be used as a dictionary invalidate query");
-
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
@@ -318,7 +284,6 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .invalidate_query = named_collection->getOrDefault<String>("invalidate_query", ""),
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
-                .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
             });
 
             bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false);
@@ -354,8 +319,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .where = config.getString(fmt::format("{}.where", settings_config_prefix), ""),
                 .invalidate_query = config.getString(fmt::format("{}.invalidate_query", settings_config_prefix), ""),
                 .update_field = config.getString(fmt::format("{}.update_field", settings_config_prefix), ""),
-                .update_lag = config.getUInt64(fmt::format("{}.update_lag", settings_config_prefix), 1),
-                .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
+                .update_lag = config.getUInt64(fmt::format("{}.update_lag", settings_config_prefix), 1)
             });
 
             bg_reconnect = config.getBool(fmt::format("{}.background_reconnect", settings_config_prefix), false);
@@ -425,7 +389,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}}, Documentation{
+    factory.registerSource("postgresql", create_table_source, Documentation{
         .description = R"DOCS_MD(
 # PostgreSQL dictionary source
 
@@ -456,7 +420,7 @@ SOURCE(POSTGRESQL(
 ```xml
 <source>
   <postgresql>
-      <host>postgresql-hostname</host>
+      <host>postgresql-hostname</hoat>
       <port>5432</port>
       <user>clickhouse</user>
       <password>qwerty</password>
@@ -490,12 +454,12 @@ Setting fields:
 | `where` | The selection criteria. The syntax for conditions is the same as for `WHERE` clause in PostgreSQL. For example, `id > 10 AND id < 20`. Optional. |
 | `invalidate_query` | Query for checking the dictionary status. Optional. Read more in the section [Refreshing dictionary data using LIFETIME](/reference/statements/create/dictionary/lifetime). |
 | `background_reconnect` | Reconnect to replica in background if connection fails. Optional. |
-| `query` | The custom query. Optional. Its columns are taken by position, so it must return them in the [order the dictionary expects](/reference/statements/create/dictionary/sources/overview#custom-query-column-order). |
+| `query` | The custom query. Optional. |
 | `sslmode` | TLS/SSL mode passed to `libpq`: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`. When unset, the `libpq` default of `prefer` applies. Optional. |
 | `sslrootcert_pem` | Contents of the CA certificate that the PostgreSQL server certificate is verified against. Optional. |
 | `sslcert_pem` | Contents of the client certificate, for certificate-based authentication. Optional. |
 | `sslkey_pem` | Contents of the private key belonging to `sslcert_pem`. Optional. |
-| `sslrootcert`, `sslcert`, `sslkey` | The same credentials as paths to files on the server. Only allowed for a dictionary defined in a server configuration file, or through a named collection defined there, see below. Optional. Unless both a client certificate and a client key are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not use the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`). |
+| `sslrootcert`, `sslcert`, `sslkey` | The same credentials as paths to files on the server. Only allowed for a dictionary defined in a server configuration file, or through a named collection defined there, see below. Optional. |
 
 <Note>
 The `table` or `where` fields cannot be used together with the `query` field. And either one of the `table` or `query` fields must be declared.

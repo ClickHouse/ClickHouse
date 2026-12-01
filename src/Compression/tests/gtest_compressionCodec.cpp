@@ -1,18 +1,10 @@
 #include "config.h"
 
-#include <base/arithmeticOverflow.h>
-#include <base/defines.h>
-
-#include <Common/Hex.h>
-#include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/FFOR.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/IParser.h>
 #include <Parsers/TokenIterator.h>
@@ -22,20 +14,17 @@
 #include <Compression/ICompressionCodec.h>
 #include <Compression/LZ4_decompress_faster.h>
 #include <Compression/getCompressionCodecForFile.h>
-#include <Compression/CompressionCodecT64Transpose.h>
 #include <IO/BufferWithOwnMemory.h>
 
-#include <bit>
+#include <random>
 #include <bitset>
 #include <cmath>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
-#include <map>
 #include <memory>
 #include <numbers>
-#include <random>
 #include <typeinfo>
 #include <vector>
 
@@ -171,7 +160,7 @@ public:
         return current_value;
     }
 
-    [[nodiscard]] size_t itemsLeft() const
+    size_t itemsLeft() const
     {
         return reinterpret_cast<const char *>(data_end) - reinterpret_cast<const char *>(data);
     }
@@ -454,7 +443,7 @@ struct StopwatchTimer
         stopwatch.stop();
     }
 
-    [[nodiscard]] const std::vector<std::tuple<const char*, UInt64>> & getResults() const
+    const std::vector<std::tuple<const char*, UInt64>> & getResults() const
     {
         return results;
     }
@@ -467,7 +456,7 @@ private:
 CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr data_type)
 {
     const std::string codec_statement = "(" + codec_string + ")";
-    Tokens tokens(codec_statement.data(), codec_statement.data() + codec_statement.size());
+    Tokens tokens(codec_statement.begin().base(), codec_statement.end().base());
     IParser::Pos token_iterator(tokens, 0, 0);
 
     Expected expected;
@@ -547,10 +536,9 @@ public:
 
 TEST_P(CodecTest, TranscodingWithDataType)
 {
-    /// Gorilla, ALP and Wallaby can only be applied to floating point columns
+    /// Gorilla and ALP can only be applied to floating point columns
     const auto & codec_statement = std::get<0>(GetParam()).codec_statement;
-    const bool codec_is_float_point
-        = codec_statement.contains("Gorilla") || codec_statement.contains("ALP") || codec_statement.contains("Wallaby");
+    const bool codec_is_float_point = codec_statement.contains("Gorilla") || codec_statement.contains("ALP");
     const WhichDataType which(std::get<1>(GetParam()).data_type.get());
     const bool data_is_float = which.isFloat();
     if (codec_is_float_point && !data_is_float)
@@ -690,21 +678,12 @@ auto SameValueGenerator = [](auto value)
     };
 };
 
-/// A negative stride is the documented way of asking for `0xFF, 0xFE, 0xFD, ...` from an unsigned
-/// type, so the product is expected to wrap. The attribute cannot be put on the lambda below - it
-/// does not reach a lambda body - hence a named helper.
-template <typename ValueType, typename StrideType>
-NO_SANITIZE_UNSIGNED_OVERFLOW ValueType wrappedStride(StrideType stride, ValueType i)
-{
-    return static_cast<ValueType>(static_cast<ValueType>(stride) * i);
-}
-
 auto SequentialGenerator = [](auto stride = 1)
 {
     return [=](auto i)
     {
         using ValueType = decltype(i);
-        return wrappedStride<ValueType>(stride, i);
+        return static_cast<ValueType>(static_cast<ValueType>(stride) * i);
     };
 };
 
@@ -860,10 +839,7 @@ const auto DefaultCodecsToTest = ::testing::Values(
     Codec("ALP(STD), ZSTD"),
     Codec("ALP(RD)"),
     Codec("ALP(RD), LZ4"),
-    Codec("ALP(RD), ZSTD"),
-    Codec("Wallaby"),
-    Codec("Wallaby, LZ4"),
-    Codec("Wallaby, ZSTD")
+    Codec("ALP(RD), ZSTD")
 );
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -967,10 +943,7 @@ INSTANTIATE_TEST_SUITE_P(SameValueFloat,
             Codec("ALP(STD), ZSTD"),
             Codec("ALP(RD)"),
             Codec("ALP(RD), LZ4"),
-            Codec("ALP(RD), ZSTD"),
-            Codec("Wallaby"),
-            Codec("Wallaby, LZ4"),
-            Codec("Wallaby, ZSTD")
+            Codec("ALP(RD), ZSTD")
         ),
         ::testing::Values(
             generateSeq<Float32>(G(SameValueGenerator(std::numbers::e_v<Float32>))),
@@ -994,10 +967,7 @@ INSTANTIATE_TEST_SUITE_P(SameNegativeValueFloat,
             Codec("ALP(STD), ZSTD"),
             Codec("ALP(RD)"),
             Codec("ALP(RD), LZ4"),
-            Codec("ALP(RD), ZSTD"),
-            Codec("Wallaby"),
-            Codec("Wallaby, LZ4"),
-            Codec("Wallaby, ZSTD")
+            Codec("ALP(RD), ZSTD")
         ),
         ::testing::Values(
             generateSeq<Float32>(G(SameValueGenerator(-std::numbers::e_v<Float32>))),
@@ -1057,10 +1027,7 @@ INSTANTIATE_TEST_SUITE_P(SequentialFloat,
             Codec("ALP(STD), ZSTD"),
             Codec("ALP(RD)"),
             Codec("ALP(RD), LZ4"),
-            Codec("ALP(RD), ZSTD"),
-            Codec("Wallaby"),
-            Codec("Wallaby, LZ4"),
-            Codec("Wallaby, ZSTD")
+            Codec("ALP(RD), ZSTD")
         ),
         ::testing::Values(
             generateSeq<Float32>(G(SequentialGenerator(std::numbers::e_v<Float32>))),
@@ -1084,10 +1051,7 @@ INSTANTIATE_TEST_SUITE_P(SequentialReverseFloat,
             Codec("ALP(STD), ZSTD"),
             Codec("ALP(RD)"),
             Codec("ALP(RD), LZ4"),
-            Codec("ALP(RD), ZSTD"),
-            Codec("Wallaby"),
-            Codec("Wallaby, LZ4"),
-            Codec("Wallaby, ZSTD")
+            Codec("ALP(RD), ZSTD")
         ),
         ::testing::Values(
             generateSeq<Float32>(G(SequentialGenerator(-std::numbers::e_v<Float32>))),
@@ -1260,26 +1224,16 @@ INSTANTIATE_TEST_SUITE_P(DoubleDeltaUnalignedTranscode,
 );
 
 
-/// The corner points fed to the generator below are negative, so over an unsigned `ValueType` every
-/// addition of this recurrence wraps around - which is the sequence the test is built to exercise.
-/// All three additions live in one annotated function, both because `no_sanitize` does not reach a
-/// lambda body and because a helper per addition would still leave the accumulators unsigned.
-template <typename DeltaType>
-NO_SANITIZE_UNSIGNED_OVERFLOW auto wrappedDoubleDeltaStep(DeltaType dd, Int64 & prev, Int64 & prev_delta)
-{
-    const auto curr = dd + prev + prev_delta;
-    prev = curr;
-    prev_delta = dd + prev_delta;
-    return curr;
-}
-
 template <typename ValueType>
 auto DDCompatibilityTestSequence()
 {
     // Generates sequences with double delta in given range.
     auto dd_generator = [prev_delta = static_cast<Int64>(0), prev = static_cast<Int64>(0)](auto dd) mutable
     {
-        return wrappedDoubleDeltaStep(dd, prev, prev_delta);
+        const auto curr = dd + prev + prev_delta;
+        prev = curr;
+        prev_delta = dd + prev_delta;
+        return curr;
     };
 
     auto ret = generateSeq<ValueType>(G(SameValueGenerator(42)), 0, 3);
@@ -1539,200 +1493,6 @@ TEST(T64Test, TranscodeRawInput)
     }
 }
 
-TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
-{
-    /// The payloads below are little-endian, and so are the transposes they pin.
-    if constexpr (std::endian::native == std::endian::big)
-        return;
-
-    /// These payloads are the `T64` on-disk format, produced by the scalar transposes. Every
-    /// implementation of either transpose has to keep reproducing them byte for byte, including
-    /// one that changes encode and decode together.
-    constexpr unsigned char bit_u64_nb16[] = {
-        0x93, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x84, 0x07, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE2, 0x96, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x99, 0x99,
-        0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B,
-        0x4B, 0x4B, 0x92, 0x6D, 0x92, 0x6D, 0x92, 0x6D, 0x92, 0x6D, 0x1C, 0x8E,
-        0xE3, 0x71, 0x1C, 0x8E, 0xE3, 0x71, 0x4A, 0xA5, 0x56, 0x2B, 0xB5, 0x5A,
-        0xA9, 0xD4, 0xC6, 0x9C, 0x31, 0xE7, 0x8C, 0x39, 0x67, 0xCC, 0x94, 0xD6,
-        0x5A, 0x4A, 0x29, 0xAD, 0xB5, 0x96, 0x18, 0xE7, 0x9C, 0x73, 0xCE, 0x31,
-        0xC6, 0x18, 0x4A, 0xAD, 0xB5, 0xD6, 0x5A, 0x6B, 0xAD, 0xB5, 0x6C, 0x36,
-        0xD9, 0x64, 0x93, 0x4D, 0x36, 0xD9, 0x70, 0x38, 0x1E, 0x87, 0xE3, 0x71,
-        0x38, 0x1E, 0x80, 0x3F, 0xE0, 0x07, 0xFC, 0x81, 0x3F, 0xE0, 0x00, 0xC0,
-        0xFF, 0x07, 0x00, 0xFE, 0x3F, 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF,
-        0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0xFF,
-    };
-
-    constexpr unsigned char bit_u64_nb20[] = {
-        0x93, 0xBA, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x84, 0x05, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x85, 0x61, 0x0F, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xAA,
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
-        0xCC, 0xCC, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0xC6, 0x39,
-        0xC6, 0x39, 0xC6, 0x39, 0xC6, 0x39, 0x3E, 0xF8, 0xC1, 0x07, 0x3E, 0xF8,
-        0xC1, 0x07, 0xFE, 0x07, 0xC0, 0xFF, 0x01, 0xF8, 0x3F, 0x00, 0xFE, 0xFF,
-        0x3F, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0x54, 0x55, 0x55, 0x55, 0x55, 0xAD,
-        0xAA, 0xAA, 0x98, 0x99, 0x99, 0x99, 0x99, 0x31, 0x33, 0x33, 0xE0, 0xE1,
-        0xE1, 0xE1, 0xE1, 0xC1, 0xC3, 0xC3, 0x00, 0xFE, 0x01, 0xFE, 0x01, 0xFE,
-        0x03, 0xFC, 0x00, 0x00, 0xFE, 0xFF, 0x01, 0x00, 0xFC, 0xFF, 0x00, 0x00,
-        0x00, 0x00, 0xFE, 0xFF, 0xFF, 0xFF,
-    };
-
-    constexpr unsigned char bit_u64_nb64[] = {
-        0x93, 0x12, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x84, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xD1, 0xAD, 0x47, 0xE1, 0x7A, 0x14,
-        0xAE, 0x47, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0x66, 0x66,
-        0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E,
-        0x1E, 0x1E, 0xFE, 0x01, 0xFE, 0x01, 0xFE, 0x01, 0xFE, 0x01, 0x54, 0x55,
-        0xAB, 0xAA, 0x54, 0x55, 0xAB, 0xAA, 0x32, 0x33, 0x99, 0x99, 0xCD, 0xCC,
-        0x66, 0x66, 0x0E, 0x0F, 0x87, 0x87, 0xC3, 0xC3, 0xE1, 0xE1, 0xFE, 0x00,
-        0x7F, 0x80, 0x3F, 0xC0, 0x1F, 0xE0, 0xFE, 0xFF, 0x00, 0x80, 0xFF, 0x3F,
-        0x00, 0xE0, 0x54, 0x55, 0x55, 0xD5, 0xAA, 0xAA, 0xAA, 0x4A, 0x32, 0x33,
-        0x33, 0xB3, 0x99, 0x99, 0x99, 0xD9, 0x0E, 0x0F, 0x0F, 0x8F, 0x87, 0x87,
-        0x87, 0xC7, 0x54, 0xAA, 0x55, 0x2A, 0xD5, 0x2A, 0xD5, 0x6A, 0x98, 0x33,
-        0x66, 0xCC, 0x19, 0x33, 0xE6, 0x8C, 0x4A, 0x69, 0x2D, 0xA5, 0xB4, 0x96,
-        0x52, 0x5A, 0xC6, 0x18, 0xE3, 0x9C, 0x73, 0x8E, 0x31, 0xC6, 0x3E, 0xF8,
-        0xE0, 0x83, 0x0F, 0x7E, 0xF0, 0xC1, 0xFE, 0x07, 0xE0, 0x7F, 0x00, 0xFE,
-        0x0F, 0xC0, 0x54, 0x55, 0xB5, 0xAA, 0xAA, 0x54, 0x55, 0x95, 0x32, 0x33,
-        0x93, 0x99, 0x99, 0xCD, 0xCC, 0x4C, 0xA4, 0xA5, 0x25, 0x2D, 0x2D, 0x69,
-        0x69, 0x69, 0x92, 0x6C, 0x93, 0x64, 0x9B, 0x24, 0xDB, 0x24, 0x24, 0x49,
-        0xDA, 0xB6, 0x2D, 0x49, 0x92, 0xB6, 0x92, 0x24, 0x49, 0x92, 0x64, 0xDB,
-        0xB6, 0x6D, 0x8E, 0xE3, 0x38, 0x8E, 0xE3, 0x38, 0x8E, 0xE3, 0xD4, 0x4A,
-        0xAD, 0xD4, 0x4A, 0xAD, 0xD4, 0x4A, 0x18, 0x73, 0xCE, 0x18, 0x73, 0xCE,
-        0x18, 0x73, 0x4A, 0x29, 0xA5, 0xB5, 0xD6, 0x5A, 0x4A, 0x29, 0x6C, 0xB2,
-        0xC9, 0x26, 0x9B, 0x6C, 0x93, 0x4D, 0x70, 0x3C, 0x0E, 0xC7, 0xE3, 0x70,
-        0x1C, 0x8E, 0x80, 0x3F, 0xF0, 0x07, 0xFC, 0x80, 0x1F, 0xF0, 0xAA, 0x6A,
-        0x55, 0xAD, 0xAA, 0x55, 0xB5, 0xAA, 0x66, 0xE6, 0xCC, 0x9C, 0x99, 0x33,
-        0x73, 0x66, 0x1E, 0x1E, 0x3C, 0x7C, 0x78, 0xF0, 0xF0, 0xE1, 0xFE, 0x01,
-        0xFC, 0x03, 0xF8, 0x0F, 0xF0, 0x1F, 0x54, 0x55, 0xA9, 0xAA, 0x52, 0x55,
-        0xA5, 0xAA, 0x98, 0x99, 0x31, 0x33, 0x63, 0x66, 0xC6, 0xCC, 0x4A, 0x4B,
-        0x6B, 0x69, 0x29, 0x2D, 0xAD, 0xA5, 0xC6, 0x38, 0xE7, 0x18, 0xE7, 0x1C,
-        0x63, 0x9C, 0x94, 0x52, 0x4A, 0xAD, 0xB5, 0x56, 0x4A, 0x29, 0xB2, 0xC9,
-        0x26, 0x9B, 0x6C, 0x32, 0xD9, 0x64, 0x24, 0x6D, 0x4B, 0xD2, 0xB6, 0xA4,
-        0x6D, 0x49, 0x92, 0x24, 0xD9, 0xB6, 0x6D, 0x92, 0x24, 0xDB, 0x24, 0x49,
-        0x92, 0x24, 0x49, 0xDB, 0xB6, 0x6D, 0x38, 0x8E, 0xE3, 0x38, 0x8E, 0xE3,
-        0x38, 0x8E, 0xC0, 0x0F, 0xFC, 0xC0, 0x0F, 0xFC, 0xC0, 0x0F, 0xAA, 0x5A,
-        0x55, 0xAA, 0x5A, 0x55, 0xAA, 0x5A, 0xCC, 0x6C, 0x66, 0x33, 0x93, 0x99,
-        0xCC, 0x6C, 0x5A, 0xDA, 0xD2, 0x96, 0xB6, 0xB4, 0xA5, 0x25, 0xC6, 0x39,
-        0xCE, 0x71, 0x8E, 0x73, 0x9C, 0xE3, 0x94, 0x52, 0x6B, 0xA5, 0xD4, 0x5A,
-        0x29, 0xB5, 0x18, 0x63, 0x8C, 0x39, 0xE7, 0x9C, 0x31, 0xC6, 0xE0, 0x83,
-        0x0F, 0x3E, 0xF8, 0xE0, 0xC1, 0x07, 0xAA, 0x56, 0xA5, 0x6A, 0x55, 0xAA,
-        0x54, 0xAD, 0xCC, 0x64, 0x36, 0xB3, 0x99, 0xCC, 0x66, 0x36, 0xF0, 0x78,
-        0x38, 0x3C, 0x1E, 0x0F, 0x87, 0xC7, 0xAA, 0xD5, 0x6A, 0x95, 0x4A, 0xA5,
-        0x52, 0xAD, 0xCC, 0x66, 0xB3, 0xD9, 0x6C, 0x36, 0x9B, 0xC9, 0xF0, 0x78,
-        0x3C, 0x1E, 0x8F, 0xC7, 0xE3, 0xF1, 0x00, 0x7F, 0xC0, 0x1F, 0xF0, 0x07,
-        0xFC, 0x01, 0x00, 0x80, 0xFF, 0x1F, 0x00, 0xF8, 0xFF, 0x01, 0x00, 0x00,
-        0x00, 0xE0, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0xFE,
-    };
-
-    constexpr unsigned char byte_u64_nb16[] = {
-        0x93, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x04, 0x07, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE2, 0x96, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x07, 0x6C, 0xD1, 0x36, 0x9B, 0x00, 0x65, 0xCA, 0x2F, 0x94,
-        0xF9, 0x5E, 0xC3, 0x28, 0x8D, 0xF2, 0x57, 0xBC, 0x21, 0x86, 0xEB, 0x50,
-        0xB5, 0x1A, 0x7F, 0xE4, 0x49, 0xAE, 0x13, 0x78, 0xDD, 0x42, 0xA7, 0x0C,
-        0x71, 0xD6, 0x3B, 0xA0, 0x05, 0x6A, 0xCF, 0x34, 0x99, 0xFE, 0x63, 0xC8,
-        0x2D, 0x92, 0xF7, 0x5C, 0xC1, 0x26, 0x8B, 0xF0, 0x55, 0xBA, 0x1F, 0x84,
-        0xE9, 0x4E, 0xB3, 0x18, 0x7D, 0xE2, 0x00, 0x02, 0x04, 0x07, 0x09, 0x0C,
-        0x0E, 0x10, 0x13, 0x15, 0x17, 0x1A, 0x1C, 0x1F, 0x21, 0x23, 0x26, 0x28,
-        0x2B, 0x2D, 0x2F, 0x32, 0x34, 0x37, 0x39, 0x3B, 0x3E, 0x40, 0x43, 0x45,
-        0x47, 0x4A, 0x4C, 0x4F, 0x51, 0x53, 0x56, 0x58, 0x5B, 0x5D, 0x5F, 0x62,
-        0x64, 0x66, 0x69, 0x6B, 0x6E, 0x70, 0x72, 0x75, 0x77, 0x7A, 0x7C, 0x7E,
-        0x81, 0x83, 0x86, 0x88, 0x8A, 0x8D, 0x8F, 0x92, 0x94, 0x96,
-    };
-
-    constexpr unsigned char bit_i64_sign[] = {
-        0x93, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x89, 0xC8, 0xB5,
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xA3, 0x4C, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xCC, 0xCC,
-        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
-        0x5A, 0x5A, 0x93, 0x6C, 0x93, 0x6C, 0x93, 0x6C, 0x93, 0x6C, 0x1C, 0x8F,
-        0xE3, 0x70, 0x1C, 0x8F, 0xE3, 0x70, 0x4A, 0xA5, 0x56, 0x2A, 0xB5, 0x5A,
-        0xA9, 0xD5, 0x39, 0x63, 0xCE, 0x19, 0x73, 0xC6, 0x98, 0x33, 0xAD, 0xB5,
-        0x94, 0x52, 0x5A, 0x6B, 0x2D, 0xA5, 0x31, 0xC6, 0x18, 0x63, 0x9C, 0x73,
-        0xCE, 0x39, 0x94, 0x52, 0x4A, 0x29, 0xB5, 0xD6, 0x5A, 0x6B, 0xD9, 0x64,
-        0x93, 0x4D, 0x26, 0x9B, 0x6C, 0xB2, 0x1E, 0x87, 0xE3, 0x71, 0x38, 0x1C,
-        0x8F, 0xC3, 0x1F, 0xF8, 0x03, 0x7E, 0xC0, 0x1F, 0xF0, 0x03, 0x1F, 0x00,
-        0xFC, 0x7F, 0x00, 0xE0, 0xFF, 0x03, 0xE0, 0xFF, 0xFF, 0x7F, 0x00, 0x00,
-        0x00, 0xFC, 0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00,
-    };
-
-    constexpr unsigned char bit_u32_nb16[] = {
-        0x93, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x83, 0x07, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE2, 0x96, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x99, 0x99,
-        0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B,
-        0x4B, 0x4B, 0x92, 0x6D, 0x92, 0x6D, 0x92, 0x6D, 0x92, 0x6D, 0x1C, 0x8E,
-        0xE3, 0x71, 0x1C, 0x8E, 0xE3, 0x71, 0x4A, 0xA5, 0x56, 0x2B, 0xB5, 0x5A,
-        0xA9, 0xD4, 0xC6, 0x9C, 0x31, 0xE7, 0x8C, 0x39, 0x67, 0xCC, 0x94, 0xD6,
-        0x5A, 0x4A, 0x29, 0xAD, 0xB5, 0x96, 0x18, 0xE7, 0x9C, 0x73, 0xCE, 0x31,
-        0xC6, 0x18, 0x4A, 0xAD, 0xB5, 0xD6, 0x5A, 0x6B, 0xAD, 0xB5, 0x6C, 0x36,
-        0xD9, 0x64, 0x93, 0x4D, 0x36, 0xD9, 0x70, 0x38, 0x1E, 0x87, 0xE3, 0x71,
-        0x38, 0x1E, 0x80, 0x3F, 0xE0, 0x07, 0xFC, 0x81, 0x3F, 0xE0, 0x00, 0xC0,
-        0xFF, 0x07, 0x00, 0xFE, 0x3F, 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF,
-        0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0xFF,
-    };
-
-    const auto check = [](const char * label, const std::string & codec_spec, const DataTypePtr & type,
-                          const char * values, size_t values_size, const unsigned char * expected, size_t expected_size)
-    {
-        auto codec = makeCodec(codec_spec, type);
-        PODArray<char> encoded(codec->getCompressedReserveSize(static_cast<UInt32>(values_size)));
-        const UInt32 encoded_size = codec->compress(values, static_cast<UInt32>(values_size), encoded.data());
-
-        ASSERT_EQ(encoded_size, expected_size) << label;
-        for (UInt32 i = 0; i < encoded_size; ++i)
-            ASSERT_EQ(static_cast<unsigned char>(encoded[i]), expected[i]) << label << " at byte " << i;
-
-        /// The pinned payload must also still decode to the input on this binary.
-        PODArray<char> decoded(values_size);
-        ASSERT_EQ(codec->decompress(reinterpret_cast<const char *>(expected), static_cast<UInt32>(expected_size),
-                                    decoded.data()), values_size) << label;
-        ASSERT_EQ(memcmp(decoded.data(), values, values_size), 0) << label;
-    };
-
-    std::vector<UInt64> u64_nb16;
-    std::vector<UInt64> u64_nb20;
-    std::vector<UInt64> u64_nb64;
-    std::vector<Int64> i64_sign;
-    std::vector<UInt32> u32_nb16;
-    for (size_t i = 0; i < 64; ++i)
-    {
-        u64_nb16.push_back(i * 613 + 7);
-        u64_nb20.push_back(i * 16000 + 5);
-        u64_nb64.push_back(i * 0x0123456789ABCDEFULL);
-        i64_sign.push_back(static_cast<Int64>(i) * 613 - 19000);
-        u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
-    }
-
-    const auto u64 = std::make_shared<DataTypeUInt64>();
-
-    /// `num_bits` = 16: two whole-byte bit-transpose passes, no partial byte.
-    check("bit_u64_nb16", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb16.data()),
-          u64_nb16.size() * sizeof(UInt64), bit_u64_nb16, std::size(bit_u64_nb16));
-    /// `num_bits` = 20: whole bytes plus a partial trailing byte.
-    check("bit_u64_nb20", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb20.data()),
-          u64_nb20.size() * sizeof(UInt64), bit_u64_nb20, std::size(bit_u64_nb20));
-    /// `num_bits` = 64: every whole-byte pass.
-    check("bit_u64_nb64", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb64.data()),
-          u64_nb64.size() * sizeof(UInt64), bit_u64_nb64, std::size(bit_u64_nb64));
-    /// The byte variant transposes bits only for the partial trailing byte.
-    check("byte_u64_nb16", "T64", u64, reinterpret_cast<const char *>(u64_nb16.data()),
-          u64_nb16.size() * sizeof(UInt64), byte_u64_nb16, std::size(byte_u64_nb16));
-    /// Signed values crossing zero take the `sign_bit` path.
-    check("bit_i64_sign", "T64('bit')", std::make_shared<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
-          i64_sign.size() * sizeof(Int64), bit_i64_sign, std::size(bit_i64_sign));
-    /// A width narrower than 64 bits keeps the scalar matrix helpers.
-    check("bit_u32_nb16", "T64('bit')", std::make_shared<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
-          u32_nb16.size() * sizeof(UInt32), bit_u32_nb16, std::size(bit_u32_nb16));
-}
-
 TEST(T64Test, DecompressMalformedInputBytesToSkip)
 {
     /// Reproducer for heap-buffer-overflow when `bytes_to_skip > bytes_size`
@@ -1775,107 +1535,6 @@ TEST(T64Test, DecompressMalformedInputShortHeader)
 
     auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
-}
-
-#if T64_CODEC_SIMD_TRANSPOSE
-TEST(T64Test, SimdTransposeMatchesScalar)
-{
-    namespace tt = DB::T64Transpose;
-
-    std::mt19937_64 rng(0xC0FFEEULL); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    constexpr size_t iterations = 2048;
-
-    for (size_t it = 0; it < iterations; ++it)
-    {
-        UInt64 line[8];
-        for (auto & v : line)
-            v = rng();
-
-        auto run64x8 = [&](auto kernel, UInt64 (&buf)[8]) { memcpy(buf, line, sizeof(buf)); kernel(buf); };
-
-        UInt64 fwd_scalar[8];
-        UInt64 fwd_simd[8];
-        run64x8(tt::scalar::transpose64x8, fwd_scalar);
-        run64x8(tt::simd::transpose64x8, fwd_simd);
-        ASSERT_EQ(memcmp(fwd_scalar, fwd_simd, sizeof(fwd_scalar)), 0) << "transpose64x8 mismatch at iteration " << it;
-
-        UInt64 rev_scalar[8];
-        UInt64 rev_simd[8];
-        run64x8(tt::scalar::reverseTranspose64x8, rev_scalar);
-        run64x8(tt::simd::reverseTranspose64x8, rev_simd);
-        ASSERT_EQ(memcmp(rev_scalar, rev_simd, sizeof(rev_scalar)), 0) << "reverseTranspose64x8 mismatch at iteration " << it;
-
-        /// Only the 8-byte, full-64 case takes the SIMD group shuffle, other widths and tails delegate to the scalar loop in both.
-        UInt64 src[64];
-        for (auto & v : src)
-            v = rng();
-
-        UInt64 mat_scalar[64] = {};
-        UInt64 mat_simd[64] = {};
-        tt::scalar::transposeMatrixBytes<UInt64>(src, mat_scalar, 64);
-        tt::simd::transposeMatrixBytes<UInt64>(src, mat_simd, 64);
-        ASSERT_EQ(memcmp(mat_scalar, mat_simd, sizeof(mat_scalar)), 0) << "transposeMatrixBytes mismatch at iteration " << it;
-
-        const UInt64 common_negative = rng();
-        const UInt64 common_positive = rng();
-        const UInt64 sign_bit = UInt64(1) << (rng() % 64);
-        char dst_scalar[64 * sizeof(UInt64)];
-        char dst_simd[64 * sizeof(UInt64)];
-        tt::scalar::reverseTransposeMatrixBytes<UInt64>(mat_scalar, dst_scalar, 64, common_negative, common_positive, sign_bit);
-        tt::simd::reverseTransposeMatrixBytes<UInt64>(mat_simd, dst_simd, 64, common_negative, common_positive, sign_bit);
-        ASSERT_EQ(memcmp(dst_scalar, dst_simd, sizeof(dst_scalar)), 0) << "reverseTransposeMatrixBytes mismatch at iteration " << it;
-    }
-}
-#endif
-
-TEST(CompressionCodecMultipleTest, UnconfiguredNestedCodec)
-{
-    /// A `LOGICAL_ERROR` aborts in debug and sanitizer builds.
-#ifndef DEBUG_OR_SANITIZER_BUILD
-    auto decoder = std::make_shared<CompressionCodecMultiple>();
-    EXPECT_THROW((void)decoder->getCodecDescription(), Exception);
-    EXPECT_THROW((void)decoder->getFullCodecDescription(), Exception);
-    /// Reject an unconfigured nested `Multiple` during construction, before requesting its description.
-    EXPECT_THROW(CompressionCodecMultiple{Codecs{decoder}}, Exception);
-#endif
-
-    /// An explicitly configured empty chain has a description and can be nested.
-    auto empty = std::make_shared<CompressionCodecMultiple>(Codecs{});
-    EXPECT_EQ(empty->getFullCodecDescription()->formatForErrorMessage(), "CODEC()");
-    EXPECT_NO_THROW(CompressionCodecMultiple{Codecs{empty}});
-}
-
-TEST(CompressionCodecMultipleTest, NestedCodecDescription)
-{
-    auto inner = CompressionCodecFactory::instance().get("LZ4, ZSTD(3)");
-    CompressionCodecPtr outer = std::make_shared<CompressionCodecMultiple>(Codecs{inner});
-
-    /// The inner chain is one argument of `CODEC`, even though its description is a list.
-    const auto full_description = outer->getFullCodecDescription();
-    const auto * function = full_description->as<ASTFunction>();
-    ASSERT_NE(function, nullptr);
-    EXPECT_EQ(function->name, "CODEC");
-    ASSERT_EQ(function->arguments->children.size(), 1);
-
-    const auto & inner_description = function->arguments->children.front();
-    ASSERT_NE(inner_description->as<ASTExpressionList>(), nullptr);
-    ASSERT_EQ(inner_description->children.size(), 2);
-    EXPECT_EQ(inner_description->formatForErrorMessage(), "LZ4, ZSTD(3)");
-}
-
-TEST(CompressionCodecMultipleTest, DescriptionsHaveCodecKind)
-{
-    /// `findSecretArguments` skips `Kind::CODEC`, so programs without a secret arguments finder can format these.
-    const auto kind = [](const ASTPtr & description) { return description->as<const ASTFunction &>().getKind(); };
-
-    const auto single = CompressionCodecFactory::instance().get("ZSTD(3)");
-    const auto chain = CompressionCodecFactory::instance().get("LZ4, ZSTD(3)");
-    const CompressionCodecPtr nested = std::make_shared<CompressionCodecMultiple>(Codecs{chain});
-
-    EXPECT_EQ(kind(single->getCodecDescription()), ASTFunction::Kind::CODEC);
-    EXPECT_EQ(kind(single->getFullCodecDescription()), ASTFunction::Kind::CODEC);
-    EXPECT_EQ(kind(chain->getFullCodecDescription()), ASTFunction::Kind::CODEC);
-    EXPECT_EQ(kind(nested->getFullCodecDescription()), ASTFunction::Kind::CODEC);
 }
 
 TEST(CompressionCodecMultipleTest, DecompressMalformedInputReversedRange)
@@ -2280,7 +1939,7 @@ TEST(GetCompressionCodecForFileTest, ThrowsOnCorruptSizeEvenWithoutSkip)
 
 TEST(GetCompressionCodecForFileTest, ThrowsOnCompressedSizeAboveLimit)
 {
-    /// size_compressed (2 GiB) is above DBMS_MAX_COMPRESSED_SIZE (512 MiB): must throw TOO_LARGE_SIZE_COMPRESSED.
+    /// size_compressed (2 GiB) is above DBMS_MAX_COMPRESSED_SIZE (1 GiB): must throw TOO_LARGE_SIZE_COMPRESSED.
     constexpr unsigned char block[] = {
         0,    0,    0,    0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /// 16-byte checksum (ignored)
         0x82, /// LZ4 method byte
@@ -3111,458 +2770,6 @@ TEST_F(ALPTest, DecompressMalformedInputRDWithTrailingBytesAfterValidPayload)
     source.insert(source.end(), trailing_bytes.begin(), trailing_bytes.end());
 
     verifyDecompressExpectedException(source, "Cannot decompress ALP(RD)-encoded data, stream size mismatch");
-}
-
-class WallabyTest : public ::testing::Test
-{
-protected:
-    static CompressionCodecPtr codecFor(size_t float_width)
-    {
-        if (float_width == sizeof(Float32))
-            return makeCodec("Wallaby", std::make_shared<DataTypeFloat32>());
-        return makeCodec("Wallaby", std::make_shared<DataTypeFloat64>());
-    }
-
-    /// Compresses the values (plus optional trailing bytes that do not form a whole value) with the codec,
-    /// checks the bit-exact round trip and returns the compressed block including the generic header.
-    template <typename FloatType>
-    static std::vector<char> compressAndCheck(const std::vector<FloatType> & values, size_t trailing_bytes = 0)
-    {
-        auto codec = codecFor(sizeof(FloatType));
-        std::vector<char> source(values.size() * sizeof(FloatType) + trailing_bytes);
-        /// The codec works on the serialized little-endian stream on every host.
-        for (size_t i = 0; i < values.size(); ++i)
-            unalignedStoreLittleEndian<FloatType>(source.data() + i * sizeof(FloatType), values[i]);
-        for (size_t i = 0; i < trailing_bytes; ++i)
-            source[values.size() * sizeof(FloatType) + i] = static_cast<char>(0xA0 + i);
-        const UInt32 source_size = static_cast<UInt32>(source.size());
-
-        std::vector<char> compressed(codec->getCompressedReserveSize(source_size));
-        const UInt32 compressed_size = codec->compress(source.data(), source_size, compressed.data());
-        EXPECT_LE(compressed_size, compressed.size());
-        compressed.resize(compressed_size);
-
-        /// Exactly sized buffers: an access outside of them is visible to the sanitizers.
-        std::vector<char> decompressed(source.size());
-        const UInt32 decompressed_size = codec->decompress(compressed.data(), compressed_size, decompressed.data());
-        EXPECT_EQ(decompressed_size, source_size);
-        EXPECT_TRUE(source == decompressed) << "The round trip is not bit-exact for " << values.size() << " values";
-        return compressed;
-    }
-
-    /// Decompresses a possibly malformed block. Returns true if it throws; any outcome but a crash or
-    /// an out-of-bounds access is acceptable for a block that is not truncated.
-    static bool decompressThrows(const std::vector<char> & compressed, UInt32 uncompressed_size)
-    {
-        auto codec = codecFor(sizeof(Float64));
-        std::vector<char> decompressed(uncompressed_size);
-        try
-        {
-            codec->decompress(compressed.data(), static_cast<UInt32>(compressed.size()), decompressed.data());
-        }
-        catch (const Exception &)
-        {
-            return true;
-        }
-        return false;
-    }
-
-    static UInt32 uncompressedSizeOf(const std::vector<char> & compressed)
-    {
-        return unalignedLoadLittleEndian<UInt32>(compressed.data() + 5);
-    }
-
-    /// The bytes of a series of values made by the generator, plus optional trailing bytes.
-    template <typename FloatType, typename Generator>
-    static std::vector<char> seriesBytes(size_t count, Generator && generator, size_t trailing_bytes = 0)
-    {
-        std::vector<char> bytes(count * sizeof(FloatType) + trailing_bytes);
-        for (size_t i = 0; i < count; ++i)
-        {
-            const FloatType value = static_cast<FloatType>(generator(i));
-            unalignedStoreLittleEndian<FloatType>(bytes.data() + i * sizeof(FloatType), value);
-        }
-        for (size_t i = 0; i < trailing_bytes; ++i)
-            bytes[count * sizeof(FloatType) + i] = static_cast<char>(0xA0 + i);
-        return bytes;
-    }
-
-    template <typename FloatType>
-    static FloatType fromBits(UInt64 bits)
-    {
-        if constexpr (sizeof(FloatType) == 4)
-            return std::bit_cast<FloatType>(static_cast<UInt32>(bits));
-        else
-            return std::bit_cast<FloatType>(bits);
-    }
-
-    /// Series of different nature: every front-end, predictor and kind of token gets exercised.
-    template <typename FloatType>
-    static std::vector<std::vector<FloatType>> series(size_t size)
-    {
-        std::vector<std::vector<FloatType>> res;
-        std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-        auto add = [&](auto && generator)
-        {
-            std::vector<FloatType> values(size);
-            for (size_t i = 0; i < size; ++i)
-                values[i] = static_cast<FloatType>(generator(i));
-            res.push_back(std::move(values));
-        };
-        add([](size_t) { return 42.5; });                                                            /// constant
-        add([&](size_t) { return static_cast<Float64>(rng() % 100000) / 100; });                     /// decimals
-        add([&](size_t i) { return std::round(5000 + 1000 * std::sin(static_cast<Float64>(i) / 50) + static_cast<Float64>(rng() % 100)) / 100; }); /// smooth decimals
-        add([&](size_t) { return static_cast<Float64>(rng() % 60000) / 6000; });                     /// averages: a rational grid
-        add([&](size_t) { return static_cast<Float64>(rng() % 100000) * 0.1; });                     /// decimals made by a multiplication
-        add([&](size_t i) { return static_cast<Float64>(1700000000000 + i * 1000); });              /// integers with a common factor
-        add([&](size_t i) { return std::sin(static_cast<Float64>(i) / 300); });                      /// smooth, full precision
-        add([&](size_t) { return std::bit_cast<Float64>(rng()); });                                  /// random bits
-        add([&](size_t i) { return static_cast<Float64>((i / 700) % 5); });                          /// long runs
-        add([&](size_t) { return rng() % 50 == 0 ? static_cast<Float64>(rng() % 1000) / 10 : 0.0; }); /// sparse
-        add([&](size_t) { return static_cast<Float64>(rng() % 300) / 8; });                          /// few distinct binary fractions
-        add([&](size_t) { return static_cast<Float64>(static_cast<Int64>(rng() % 2000001) - 1000000) / 1000; }); /// both signs
-        return res;
-    }
-};
-
-TEST_F(WallabyTest, RoundTripOfSeries)
-{
-    for (size_t size : {1, 2, 3, 100, 1000, 8192, 16384})
-    {
-        for (const auto & values : series<Float64>(size))
-            compressAndCheck(values);
-        for (const auto & values : series<Float32>(size))
-            compressAndCheck(values);
-    }
-}
-
-TEST_F(WallabyTest, RoundTripOfSizesAndTails)
-{
-    /// Around the chunk size, with the trailing bytes of an incomplete value.
-    for (size_t size : {0, 1, 5, 16383, 16384, 16385, 32768, 40000})
-    {
-        for (size_t tail : {0, 1, 3, 7})
-        {
-            /// An empty block is never written, and the generic part of a codec refuses to decompress it.
-            if (size == 0 && tail == 0)
-                continue;
-            std::vector<Float64> values64(size);
-            std::vector<Float32> values32(size);
-            for (size_t i = 0; i < size; ++i)
-            {
-                values64[i] = static_cast<Float64>(i % 1000) / 100;
-                values32[i] = static_cast<Float32>(i % 1000) / 100;
-            }
-            compressAndCheck(values64, tail);
-            compressAndCheck(values32, tail % sizeof(Float32));
-        }
-    }
-}
-
-TEST_F(WallabyTest, RoundTripOfSpecialValues)
-{
-    auto check = [&]<typename FloatType>(FloatType)
-    {
-        using Limits = std::numeric_limits<FloatType>;
-        const std::vector<FloatType> special = {
-            FloatType(0), -FloatType(0), Limits::infinity(), -Limits::infinity(), Limits::quiet_NaN(), -Limits::quiet_NaN(),
-            Limits::signaling_NaN(), Limits::min(), -Limits::min(), Limits::max(), Limits::lowest(), Limits::denorm_min(),
-            -Limits::denorm_min(), Limits::epsilon(), FloatType(1) / FloatType(3), FloatType(1e15), FloatType(-1e15),
-            fromBits<FloatType>(0x7FF0000000000001ULL), fromBits<FloatType>(0xFFF8000000001234ULL), fromBits<FloatType>(0x7FC12345ULL),
-        };
-
-        /// Only the special values.
-        compressAndCheck(special);
-
-        /// Sprinkled over decimals, rare and frequent, at the start and at the end.
-        std::mt19937_64 rng(1); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-        for (size_t period : {2, 7, 100, 3000})
-        {
-            std::vector<FloatType> values(10000);
-            for (size_t i = 0; i < values.size(); ++i)
-                values[i] = i % period == 0 || i + 3 >= values.size()
-                    ? special[rng() % special.size()]
-                    : static_cast<FloatType>(static_cast<Float64>(rng() % 10000) / 100);
-            compressAndCheck(values);
-        }
-
-        /// A value that is not reproduced by the decimal grid of its neighbors, at every distance from it.
-        for (int distance : {1, 2, 3, 100, 100000})
-        {
-            std::vector<FloatType> values(5000);
-            for (size_t i = 0; i < values.size(); ++i)
-            {
-                values[i] = static_cast<FloatType>(static_cast<Float64>(i % 977) / 100);
-                if (i % 5 == 0)
-                    for (int step = 0; step < distance && step < 200; ++step)
-                        values[i] = std::nextafter(values[i], Limits::infinity());
-            }
-            compressAndCheck(values);
-        }
-    };
-    check(Float64{});
-    check(Float32{});
-}
-
-TEST_F(WallabyTest, CompressesWhatItIsMadeFor)
-{
-    std::mt19937_64 rng(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    const size_t size = 8192;
-    auto bytesOf = [&](auto && generator)
-    {
-        std::vector<Float64> values(size);
-        for (size_t i = 0; i < size; ++i)
-            values[i] = generator(i);
-        return compressAndCheck(values).size();
-    };
-
-    /// A constant block is a few bytes; incompressible data takes its own size plus the headers.
-    EXPECT_LT(bytesOf([](size_t) { return 3.14; }), 32u);
-    EXPECT_LE(bytesOf([&](size_t) { return std::bit_cast<Float64>(rng()); }), size * sizeof(Float64) + 10);
-
-    /// Uniform decimals with two digits in [0, 1000): log2(100000) = 16.6 bits per value.
-    EXPECT_LT(bytesOf([&](size_t) { return static_cast<Float64>(rng() % 100000) / 100; }), size * 17 / 8);
-    /// Decimals produced by a multiplication are not correctly rounded decimals, yet they cost the same.
-    EXPECT_LT(bytesOf([&](size_t) { return static_cast<Float64>(rng() % 100000) * 0.01; }), size * 17 / 8);
-    /// Averages over 60 samples of decimals with two digits: a grid of 1/6000. log2(60000) = 15.9 bits.
-    EXPECT_LT(bytesOf([&](size_t) { return static_cast<Float64>(rng() % 60000) / 6000; }), size * 17 / 8);
-    /// A few distinct values, whatever they are: a dictionary. 16 values: 4 bits.
-    EXPECT_LT(bytesOf([&](size_t) { return std::sqrt(static_cast<Float64>(rng() % 16 + 2)); }), size * 5 / 8);
-    /// Long runs take almost nothing.
-    EXPECT_LT(bytesOf([](size_t i)
-    {
-        const size_t step = i / 1000;
-        return static_cast<Float64>(step) * 1.5;
-    }), 150u);
-    /// A linear trend with a small noise: the differences are coded, not the values.
-    EXPECT_LT(bytesOf([&](size_t i) { return static_cast<Float64>(i * 1000 + rng() % 8); }), size * 4 / 8);
-    /// Rare values among zeros.
-    EXPECT_LT(bytesOf([&](size_t) { return rng() % 100 == 0 ? static_cast<Float64>(rng() % 1000) : 0.0; }), size / 8);
-}
-
-TEST_F(WallabyTest, TruncatedDataIsRejected)
-{
-    for (const auto & values : series<Float64>(3000))
-    {
-        const auto compressed = compressAndCheck(values, 3);
-        const UInt32 uncompressed_size = uncompressedSizeOf(compressed);
-        const size_t header_size = 9;
-        /// Every prefix of a short block, and a sample of the prefixes of a long one.
-        const size_t step = compressed.size() > 600 ? compressed.size() / 300 : 1;
-        for (size_t size = header_size; size < compressed.size(); size += step)
-        {
-            std::vector<char> truncated(compressed.begin(), compressed.begin() + size);
-            EXPECT_TRUE(decompressThrows(truncated, uncompressed_size)) << "A block truncated to " << size << " bytes of " << compressed.size();
-        }
-        /// Trailing garbage is not accepted either.
-        std::vector<char> extended = compressed;
-        extended.push_back('\0');
-        EXPECT_TRUE(decompressThrows(extended, uncompressed_size));
-    }
-}
-
-TEST_F(WallabyTest, CorruptedDataDoesNotCrash)
-{
-    /// The decoder must survive any input: it either throws or produces some values.
-    std::mt19937_64 rng(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    size_t thrown = 0;
-    size_t total = 0;
-    for (const auto & values : series<Float64>(2500))
-    {
-        const auto compressed = compressAndCheck(values);
-        const UInt32 uncompressed_size = uncompressedSizeOf(compressed);
-        const size_t header_size = 9;
-        if (compressed.size() <= header_size)
-            continue;
-        for (size_t attempt = 0; attempt < 300; ++attempt)
-        {
-            std::vector<char> corrupted = compressed;
-            const size_t flips = 1 + rng() % 3;
-            for (size_t i = 0; i < flips; ++i)
-            {
-                /// Mostly the beginning, where the headers are.
-                const size_t range = attempt % 2 ? corrupted.size() - header_size : std::min<size_t>(corrupted.size() - header_size, 64);
-                corrupted[header_size + rng() % range] ^= static_cast<char>(1 << (rng() % 8));
-            }
-            thrown += decompressThrows(corrupted, uncompressed_size);
-            ++total;
-        }
-    }
-    /// Many of the flipped bits are detected: the headers are dense and the final state of the entropy decoder is checked.
-    EXPECT_GT(thrown, 0u);
-    EXPECT_GT(total, 0u);
-}
-
-TEST_F(WallabyTest, MalformedHeaders)
-{
-    const std::vector<Float64> values(100, 1.5);
-    const auto compressed = compressAndCheck(values);
-    const UInt32 uncompressed_size = uncompressedSizeOf(compressed);
-    const size_t header_size = 9;
-
-    auto with = [&](UInt8 first_byte)
-    {
-        std::vector<char> changed = compressed;
-        changed[header_size] = static_cast<char>(first_byte);
-        return changed;
-    };
-    const UInt8 head = static_cast<UInt8>(compressed[header_size]);
-    EXPECT_EQ(head, 0x12);                                           /// version 2, Float64
-    EXPECT_TRUE(decompressThrows(with(0x11), uncompressed_size));    /// an unknown version
-    EXPECT_TRUE(decompressThrows(with(0x52), uncompressed_size));    /// a reserved bit
-    EXPECT_TRUE(decompressThrows(with(0x02), uncompressed_size));    /// Float32 chunks do not match the sizes
-    EXPECT_TRUE(decompressThrows(with(0x32), uncompressed_size));    /// a verbatim block of a wrong size
-
-    /// The block without its payload.
-    EXPECT_TRUE(decompressThrows(std::vector<char>(compressed.begin(), compressed.begin() + header_size), uncompressed_size));
-
-    /// The float width is stored in the block: an instance for the other width decompresses it.
-    std::vector<char> decompressed(uncompressed_size);
-    auto codec32 = codecFor(sizeof(Float32));
-    EXPECT_EQ(codec32->decompress(compressed.data(), static_cast<UInt32>(compressed.size()), decompressed.data()), uncompressed_size);
-    /// The output is the serialized little-endian stream, not native `Float64` objects.
-    EXPECT_EQ(decompressed, seriesBytes<Float64>(values.size(), [&](size_t i) { return values[i]; }));
-}
-
-/// Blocks that the encoder made when the format (version 2) was fixed. They pin the format independently of the
-/// encoder, whose choices are free to change: the decoder has to read these bytes the same way, or the version in
-/// the first byte of the block has to change. Every block is also checked to be rejected without its last byte.
-TEST_F(WallabyTest, FixedPayloads)
-{
-    auto check = [](const char * name, std::string_view payload_hex, const std::vector<char> & expected)
-    {
-        SCOPED_TRACE(name);
-        auto codec = codecFor(sizeof(Float64));
-        const size_t header_size = ICompressionCodec::getHeaderSize();
-        ASSERT_EQ(payload_hex.size() % 2, 0u);
-        std::vector<char> block(header_size + payload_hex.size() / 2);
-        block[0] = static_cast<char>(codec->getMethodByte());
-        unalignedStoreLittleEndian<UInt32>(&block[1], static_cast<UInt32>(block.size()));
-        unalignedStoreLittleEndian<UInt32>(&block[5], static_cast<UInt32>(expected.size()));
-        for (size_t i = 0; i < payload_hex.size() / 2; ++i)
-            block[header_size + i] = static_cast<char>(unhex2(payload_hex.data() + 2 * i));
-
-        std::vector<char> decompressed(expected.size());
-        ASSERT_EQ(codec->decompress(block.data(), static_cast<UInt32>(block.size()), decompressed.data()), expected.size());
-        EXPECT_TRUE(decompressed == expected);
-
-        std::vector<char> truncated(block.begin(), block.end() - 1);
-        unalignedStoreLittleEndian<UInt32>(&truncated[1], static_cast<UInt32>(truncated.size()));
-        EXPECT_TRUE(decompressThrows(truncated, static_cast<UInt32>(expected.size())));
-    };
-
-    /// One value repeated: a chunk of the constant mode.
-    check("constant",
-        "12011f85eb51b81e0940",
-        seriesBytes<Float64>(16, [](size_t) { return 3.14; }));
-
-    /// Decimals with two digits: the division front-end.
-    check("decimals",
-        "12262161770ccac4dd0828a20f00040004103d22f5010a00000000b27c4ad800",
-        seriesBytes<Float64>(64, [](size_t i) { return static_cast<Float64>((i * 37) % 1000) / 100; }));
-
-    /// Products with 0.01, which are not correctly rounded decimals: the multiplication front-end.
-    check("multiplied",
-        "122a2161770ccac4dd0828a20f00040004103d22f5010a00000000b27c4ad800",
-        seriesBytes<Float64>(64, [](size_t i) { return static_cast<Float64>((i * 37) % 1000) * 0.01; }));
-
-    /// `Float32` decimals, reconstructed in single precision.
-    check("decimals32",
-        "02b62061770ccac4dd0828a20f00040004103d22f5010a00000000b27c4ad800",
-        seriesBytes<Float32>(64, [](size_t i) { return static_cast<Float32>((i * 37) % 1000) / 10.0f; }));
-
-    /// Irrational numbers: bit patterns.
-    check("roots",
-        "12a6a7067aefd9ffb0431e409b7e9edcfb74d13106a6184012215de7bf53efbeda163717964530b8ba33dca1a5ff95b12586"
-        "bc48aad29564aa969b5d05373605000d804208a3a4a8b051c537e81eb0e688e0feb6b56d8b02380054022001000400aa90e1"
-        "ca7f011200000000d5efa3929b0d8b7e9e300c011e001617b124fb360e633fb2e57e3107484b4c7ca922c634dab45a8c03c4"
-        "4f70d2a02b0c974ea68e5378660018bffb4fa26a71647a63ee276d8b96760e28d2ea934e00cd06031822574682a3b8379e11"
-        "610585fb8578f51f0dbc0d4be145c6201cba4103310f5330114908f48dd380970f15f0a1160226a934604622057c287e80c4"
-        "d40b30ee110126541740e9c50188fb19000000000091d9cc3d55743cb73e",
-        seriesBytes<Float64>(48, [](size_t i) { return std::sqrt(static_cast<Float64>(i + 2)); }));
-
-    /// `Float32` bit patterns of both signs: their differences are taken modulo 2^32.
-    check("signs32",
-        "020200b1f7be030662981f2b9a008000c0403f524247f9022c00400200d5c154720975f89d511e0035476d000000294c226b"
-        "30139a103f26a04b3547ed294c62ebae6c9308ce000080830d89d7d4b21f2b9a294ca2ad5b9edf0faa43c8ad6b30939ff0b4"
-        "0c64b8b4d4889a10bf294cc2fd207f0a93c826a0cbe3f8759891d14977d435476d9e1fda51e3dca1fb64294ce227f2e44709"
-        "5d2f23eaebaeecc3655563aef1b222f493084ec4f5f80255fba2ea46000000294c02",
-        seriesBytes<Float32>(48, [](size_t i)
-        {
-            const Float32 root = static_cast<Float32>(std::sqrt(static_cast<Float64>(i + 2)));
-            return i % 3 == 0 ? -root : root;
-        }));
-
-    /// Decimals with a NaN, an infinity and a negative zero among them: exceptions.
-    check("specials",
-        "122621e1720ccac4cb33000414d1070009000354d2e55b3125d1c95b5d22b2b5b85d8b023000000000000002001ab17b0a50"
-        "00000000050007001500170025002700000000000000f87f000000000000f07f000000000000f87f000000000000f07f0000"
-        "00000000f87f000000000000f07f36d72c3daf0c49a135aebd074a5f6c442b",
-        seriesBytes<Float64>(48, [](size_t i)
-        {
-            if (i % 16 == 5)
-                return std::bit_cast<Float64>(0x7ff8000000000000ULL);
-            if (i % 16 == 7)
-                return std::bit_cast<Float64>(0x7ff0000000000000ULL);
-            if (i % 16 == 9)
-                return std::bit_cast<Float64>(0x8000000000000000ULL);
-            return static_cast<Float64>((i * 37) % 1000) / 100;
-        }));
-
-    /// Plateaus: differences with zero runs.
-    check("runs",
-        "12a690e00b7c008202000004001474f95e80010000001008e4fa0730",
-        seriesBytes<Float64>(96, [](size_t i)
-        {
-            const size_t step = i / 24;
-            return static_cast<Float64>(step) * 1.5;
-        }));
-
-    /// A trend of `Float32` integers: differences of a higher order.
-    check("trend32",
-        "0236608189011c92710000800000111f6000000300000000f4207a103d881e440fa207d183e841f4207a103d881e440f",
-        seriesBytes<Float32>(64, [](size_t i) { return static_cast<Float32>(1000 + 3 * i + (i * i) % 5); }));
-
-    /// 16 distinct irrational values: dictionary symbols.
-    check("dictionary",
-        "1202f0050000000000c0ff8169ed0c316066d8577c0071ed0c316066d8573437447620774557cd9e5e1426794a7fb979377e"
-        "214b1c9e45edbbd7c995f1918b0bb1f27ad855e1c71675eeaae01323591a3cd7756b5121b88cd490c0051b7255b941b3afc5"
-        "900fe79ff40c97c4c23a85106cd0fe6af6e007000c00289b510e6b6840031ad0804692240f00cb1f9802d30f4ce13f1005a2"
-        "40149802c98f0120000000867ad1235d5ba556ed1a618f265e7b499d55246c818b9be6348c0d114bdcde225c7b506878ef71"
-        "9c470d3afdbc614bd247b6def65baa191ea9cd9b97ade79229a1798c93d05830702e9b6334234bfd257cf2ae0d1cb99b6f6c"
-        "5743bb8724dc212f50a6bffa5409733231dacbeea47a994b5cd7264fad5dc1de57c1ce509b1200",
-        seriesBytes<Float64>(400, [](size_t i) { return std::sqrt(static_cast<Float64>((i * 7) % 16 + 2)); }));
-
-    /// A walk with small steps on a grid of tenths: many tokens, with contexts.
-    {
-        std::vector<Float32> walk(512);
-        UInt32 state = 12345;
-        Int32 position = 1000;
-        for (Float32 & value : walk)
-        {
-            state = common::addIgnoreOverflow(common::mulIgnoreOverflow(state, 1103515245U), 12345U);
-            position += static_cast<Int32>((state >> 16) % 7) - 3;
-            value = static_cast<Float32>(position) / 10.0f;
-        }
-        check("walk32",
-            "02b64001f6000c6a00004001803a78898fad22f8079400240000b22bf9fc05b99f53669e5036a622364bb5d69e71af5e98ee"
-            "a797d86a5725e457e9cbca440620ac79267f0addd2af895d02ef8e53f7d97fb09a2b3e8db3f96b794a2fb5d4acc46a24d5ab"
-            "a18d81ea41a2e2d95a3ae659680038c5913f4b8fa1dadfc2399190e317ac84d8b6471e54d2116cd0d2e1e26599fb58009648"
-            "6741e82192a57a6169037367e44db9cd3264493067c32a0018e4bd3a8875efe60c6493f662dbd119368998a22401882caf73"
-            "e3e3efeae1feea6d9b10",
-            seriesBytes<Float32>(walk.size(), [&](size_t i) { return walk[i]; }));
-    }
-
-    /// Random bit patterns: the block is stored verbatim.
-    check("noise",
-        "32157c4a7fb979379e2af894fe72f36e3c3f74df7d2c6da6da54f029fde5e6dd78696c747c9f6015177ee8befb58da4cb593"
-        "64097b12548453a8e053facbcdbbf1",
-        seriesBytes<Float64>(8, [](size_t i) { return std::bit_cast<Float64>(common::mulIgnoreOverflow(static_cast<UInt64>(0x9E3779B97F4A7C15ULL), static_cast<UInt64>(i + 1))); }));
-
-    /// Three bytes that do not make a whole value after the values.
-    check("tail",
-        "1226b1201bc8c041500010002040000c000800000000008846a0a1a2",
-        seriesBytes<Float64>(5, [](size_t i) { return static_cast<Float64>(i) / 4; }, 3));
 }
 
 }
