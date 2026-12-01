@@ -32,6 +32,7 @@ CREATE TABLE tgt (id UInt64) ENGINE = Memory;
 CREATE MATERIALIZED VIEW aag_eval TO tgt AS SELECT id FROM base WHERE id IN (SELECT id FROM eval('SELECT id FROM zzz_view'));
 CREATE MATERIALIZED VIEW zzz_mv ENGINE = Memory AS SELECT id FROM base;
 CREATE MATERIALIZED VIEW aah_inner ENGINE = Memory AS SELECT s.id AS id FROM base AS s INNER JOIN merge('${D}_s', '^[.]inner_id[.]') AS t ON s.id = t.id;
+CREATE DICTIONARY aai_condition (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM merge(''${D}_s'', ''^zzz_src\$'') WHERE {condition}')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
 "
 
 echo '--- order'

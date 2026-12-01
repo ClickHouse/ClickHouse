@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Databases/TablesDependencyGraph.h>
+#include <Databases/removeWhereConditionPlaceholder.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ClientInfo.h>
@@ -783,7 +784,7 @@ NamedObjects namedObjects(
             else if (pair->first == "where")
                 add_text(ParserExpression(), *text);
             else if (pair->first == "query")
-                add_text(ParserSelectWithUnionQuery(), *text);
+                add_text(ParserSelectWithUnionQuery(), removeWhereConditionPlaceholder(*text));
         }
         if (create.dictionary_attributes_list)
             for (const auto & child : create.dictionary_attributes_list->children)

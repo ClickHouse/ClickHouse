@@ -10,6 +10,7 @@ CREATE TABLE d_s.zzz_src
 CREATE DICTIONARY d_s.aab_query_merge
 CREATE DICTIONARY d_s.aad_filter
 CREATE DICTIONARY d_s.aae_query_filter
+CREATE DICTIONARY d_s.aai_condition
 CREATE DICTIONARY d_s.zzz_model
 CREATE MATERIALIZED VIEW d_s.zzz_mv
 CREATE VIEW d_s.zzz_view
