@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include <Columns/replaceNegativeZeros.h>
 #include <Interpreters/Squashing.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
@@ -74,6 +75,10 @@ void deduplicateChunkForQueryResultPreview(Chunk & chunk, const ColumnNumbers & 
     column_ptrs.reserve(key_columns_pos.size());
     for (auto pos : key_columns_pos)
         column_ptrs.emplace_back(columns[pos].get());
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`, as in `DistinctSetFilter::getHashedKeyColumns`.
+    Columns normalized_key_columns;
+    replaceNegativeZeros(column_ptrs, normalized_key_columns);
 
     Sizes key_sizes;
     SetVariants set;
