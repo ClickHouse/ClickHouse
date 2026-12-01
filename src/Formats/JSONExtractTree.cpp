@@ -325,33 +325,33 @@ String jsonElementToString(const typename JSONParser::Element & element, const F
 /// A message quotes untrusted input, so producing one must not recurse deeply or grow huge.
 constexpr size_t MAX_DEPTH_IN_ERROR_MESSAGE = 64;
 
-/// Whether rows [begin, end) of the column hold a non-finite value in a Float32 or BFloat16 column, also nested in Array, Tuple, Map or Nullable.
-bool hasNonFiniteNarrowFloat(const IColumn & column, size_t begin, size_t end)
+/// Whether rows [begin, end) of the column hold an infinite value in a Float32 or BFloat16 column, also nested in Array, Tuple, Map or Nullable.
+bool hasInfiniteNarrowFloat(const IColumn & column, size_t begin, size_t end)
 {
     if (typeid_cast<const ColumnFloat32 *>(&column) || typeid_cast<const ColumnBFloat16 *>(&column))
     {
         for (size_t i = begin; i < end; ++i)
-            if (!isFinite(column.getFloat64(i)))
+            if (std::isinf(column.getFloat64(i)))
                 return true;
         return false;
     }
 
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return hasNonFiniteNarrowFloat(nullable->getNestedColumn(), begin, end);
+        return hasInfiniteNarrowFloat(nullable->getNestedColumn(), begin, end);
 
     if (const auto * map = typeid_cast<const ColumnMap *>(&column))
-        return hasNonFiniteNarrowFloat(map->getNestedColumn(), begin, end);
+        return hasInfiniteNarrowFloat(map->getNestedColumn(), begin, end);
 
     if (const auto * array = typeid_cast<const ColumnArray *>(&column))
     {
         const auto & offsets = array->getOffsets();
-        return begin < end && hasNonFiniteNarrowFloat(array->getData(), offsets[static_cast<ssize_t>(begin) - 1], offsets[end - 1]);
+        return begin < end && hasInfiniteNarrowFloat(array->getData(), offsets[static_cast<ssize_t>(begin) - 1], offsets[end - 1]);
     }
 
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
     {
         for (size_t i = 0; i < tuple->tupleSize(); ++i)
-            if (hasNonFiniteNarrowFloat(tuple->getColumn(i), begin, end))
+            if (hasInfiniteNarrowFloat(tuple->getColumn(i), begin, end))
                 return true;
     }
 
@@ -1992,7 +1992,7 @@ public:
         /// A finite JSON number like 1e100 becomes infinity in Float32 or BFloat16, so skip that variant and try the next one.
         auto is_float_overflow = [&](const IColumn & variant, const typename JSONParser::Element & json_element, const JSONExtractInsertSettings & settings)
         {
-            if (!hasNonFiniteNarrowFloat(variant, variant.size() - 1, variant.size()))
+            if (!hasInfiniteNarrowFloat(variant, variant.size() - 1, variant.size()))
                 return false;
 
             if (!typeid_cast<const ColumnFloat32 *>(&variant) && !typeid_cast<const ColumnBFloat16 *>(&variant))

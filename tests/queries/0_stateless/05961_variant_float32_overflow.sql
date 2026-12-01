@@ -31,3 +31,5 @@ SELECT JSONExtract('{"v":1e30}', 'v', 'Variant(Float32, Float64)') AS v, variant
 SELECT j.v, variantType(j.v) FROM format(JSONEachRow, 'j JSON(v Variant(Array(Float32), Array(Float64)))', '{"j":{"v":[1e100]}}');
 SELECT JSONExtract('{"v":[1e100]}', 'v', 'Variant(Tuple(Float32), Tuple(Float64))') AS v, variantType(v);
 SELECT JSONExtract('{"v":[1e100,"info"]}', 'v', 'Variant(Tuple(Float32,String),Tuple(Float64,String))') AS v, variantType(v);
+SELECT '(nan,1)'::Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8)) AS v, variantType(v), toString(v);
+SELECT JSONExtract('{"v":["nan",1]}', 'v', 'Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8))') AS v, variantType(v), toString(v);

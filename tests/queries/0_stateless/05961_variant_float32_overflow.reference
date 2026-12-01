@@ -29,3 +29,5 @@ inf	Float32
 [1e100]	Array(Float64)
 (1e100)	Tuple(Float64)
 (1e100,'info')	Tuple(Float64, String)
+(nan,1)	Tuple(Float32, UInt8)	(nan,1)
+(nan,1)	Tuple(Float32, UInt8)	(nan,1)

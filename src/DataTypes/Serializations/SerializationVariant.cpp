@@ -1148,7 +1148,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
             switch (value.getType())
             {
                 case Field::Types::Float64:
-                    return !isFinite(value.safeGet<Float64>());
+                    return std::isinf(value.safeGet<Float64>());
                 case Field::Types::Array:
                     return std::ranges::any_of(value.safeGet<Array>(), has_infinity);
                 case Field::Types::Tuple:
