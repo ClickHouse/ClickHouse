@@ -143,6 +143,7 @@ GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr>
     check.string_ends.resize(num_strings * sizeof(UInt64));
     auto * const ends = reinterpret_cast<uint64_t *>(check.string_ends.data());
 
+    std::optional<GPUUpload> upload;
     waitOnFailure(own, [&]
     {
         DecompressionBatch decompression(own);
@@ -164,8 +165,11 @@ GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr>
             ++string;
         }
         batch.num_rows = host.rows;
+
+        /// Recording the events may throw too, while the check owns memory the copies fill.
+        upload.emplace(GPUUpload{.batch = std::move(promise).fulfill(), .check = std::move(checked).fulfill()});
     });
-    return {.batch = std::move(promise).fulfill(), .check = std::move(checked).fulfill()};
+    return std::move(*upload);
 }
 
 void GPUUploadCheck::check() const

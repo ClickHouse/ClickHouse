@@ -167,6 +167,17 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     for (size_t i = 0; i < columns.size(); ++i)
     {
         const NameAndTypePair & column = columns[i];
+        /// Its `.bin` file holds every value of the part only under the default serialization: a sparse one leaves the
+        /// default values out, and keeps their positions in a stream of its own.
+        const auto kinds = part.getSerialization(column.name)->getKindStack();
+        if (kinds != ISerialization::KindStack{ISerialization::Kind::DEFAULT})
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Column {} of part {} is read as compressed blocks, but its serialization is {}, not the default",
+                column.name,
+                part.name,
+                ISerialization::kindStackToString(kinds));
+
         if (!isString(*column.type))
         {
             streams.push_back(std::make_unique<ColumnStream>(part, column, i, Stream::Values, settings, ranges, column.type->getSizeOfValueInMemory()));

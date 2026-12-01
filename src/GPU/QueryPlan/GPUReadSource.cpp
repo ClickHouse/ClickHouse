@@ -89,6 +89,8 @@ public:
         GPU::GPUFuture<GPU::GPUDeviceBatch> batch;
         /// The bytes its blocks keep, as they expand.
         size_t bytes = 0;
+        /// Shared with the chunk of the batch, which may leave the device before the batch is filled again.
+        std::shared_ptr<const GPU::GPUUploadCheck> check;
     };
 
     /// Sends the batch being filled, of `rows` rows, to the device, and goes on to fill the other.
@@ -97,9 +99,11 @@ public:
         Batch & batch = filling();
         batch.host.rows = rows;
         GPU::GPUUpload upload = GPU::copyHostToDevice(batch.host, stream);
-        batch.check.emplace(std::move(upload.check));
+        const cuda::stream_ref own{stream->get()};
+        batch.check = std::make_shared<const GPU::GPUUploadCheck>(std::move(upload.check).waitOn(own));
+        batch.done.emplace(GPU::GPUPromise<void>(own).fulfill());
         current = (current + 1) % batches.size();
-        return {.batch = std::move(upload.batch), .bytes = batch.bytes};
+        return {.batch = std::move(upload.batch), .bytes = batch.bytes, .check = batch.check};
     }
 
     /// Once the device is done with every batch sent, checks them.
@@ -114,8 +118,9 @@ private:
     {
         GPU::GPUHostBatch host;
         size_t bytes = 0;
-        /// While the device reads it.
-        std::optional<GPU::GPUFuture<GPU::GPUUploadCheck>> check;
+        /// While the device reads it: that it is done, and the check of what it found.
+        std::optional<GPU::GPUFuture<void>> done;
+        std::shared_ptr<const GPU::GPUUploadCheck> check;
     };
 
     Batch & filling()
@@ -127,11 +132,12 @@ private:
 
     static void checkAndClear(Batch & batch)
     {
-        if (!batch.check)
+        if (!batch.done)
             return;
-        const GPU::GPUUploadCheck check = std::move(*batch.check).get();
-        batch.check.reset();
-        check.check();
+        std::move(*batch.done).get();
+        batch.done.reset();
+        const auto check = std::move(batch.check);
+        check->check();
         batch.host.clear();
         batch.bytes = 0;
     }
@@ -238,6 +244,7 @@ private:
         auto chunk = std::make_shared<GPUChunk>(stream, batch->rows());
         for (const auto & column : batch->columns())
             chunk->addColumn(column.view());
+        chunk->addUploadCheck(std::move(sent.check));
         chunk->holdMemory(std::move(batch));
         return toChunk(std::move(chunk));
     }
