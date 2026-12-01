@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "ClickPipes times out over AWS PrivateLink although the NLB targets are healthy",
+      "description": "A security group on the Network Load Balancer behind a VPC endpoint service can drop ClickPipes traffic while every AWS health check stays green. How to confirm and fix it.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "Common RBAC queries",
       "description": "Queries to help grant specific permissions to users.",
@@ -526,6 +538,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "How to add or remove IP access list entries of a ClickHouse Cloud service with the API",
+      "description": "Use the ClickHouse Cloud API to add addresses to and remove addresses from the IP access list of a service with one PATCH request, and to check the resulting list.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "setup-installation/llvm-clang-up-to-date",
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
@@ -543,6 +567,18 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "How to check the CPU and memory allocated to and used by a ClickHouse Cloud service with SQL",
+      "description": "SQL queries on system tables that show the CPU and memory allocated to each replica of a ClickHouse Cloud service and how much of them the service uses over time.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -640,6 +676,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "How to create a user and role with full access to a single database in ClickHouse Cloud",
+      "description": "Create a role that holds every privilege you can grant on one database with GRANT CURRENT GRANTS, assign it to a user, and check what the user can and cannot do.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "How to enable SSL with Let's Encrypt on a single ClickHouse server",
       "description": "Learn how to set up SSL for a single ClickHouse server using Let's Encrypt, including certificate issuance, configuration, and validation.",
@@ -678,6 +725,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "How to get the history of the size of a ClickHouse Cloud service from system tables",
+      "description": "Query system.asynchronous_metric_log to see the number of replicas, the total CPU and the total memory of a ClickHouse Cloud service over time, and when they changed.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1061,6 +1120,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Resolving \"Previous mutation queries are not finished yet\" on ALTER",
+      "description": "An ALTER is rejected or fails because earlier mutations of the table are not finished. Find the mutation that is stuck in system.mutations and remove it with KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Resolving SSL certificate verify error in ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1165,6 +1236,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud cannot connect to ClickHouse Cloud: add the Tableau Cloud IP addresses to the IP access list",
+      "description": "A data source published to Tableau Cloud connects from the servers of Tableau Cloud, not from your computer. Add their IP addresses to the IP access list of your ClickHouse Cloud service.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1182,6 +1265,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Troubleshooting \"Lost connection to MySQL server\" with the ClickHouse Cloud MySQL interface",
+      "description": "Four things to check when a MySQL client fails with ERROR 2013 \"Lost connection to MySQL server\" against ClickHouse Cloud: the interface switch, the user name, the IP access list and the password type.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

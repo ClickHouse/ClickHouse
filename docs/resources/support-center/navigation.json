@@ -36,7 +36,11 @@
             "resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
+            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+            "resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+            "resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
           ]
         },
         {
@@ -79,7 +83,8 @@
             "resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "resources/support-center/knowledge-base/integrations/python-http-requests",
-            "resources/support-center/knowledge-base/integrations/terraform-example"
+            "resources/support-center/knowledge-base/integrations/terraform-example",
+            "resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
           ]
         },
         {
@@ -95,7 +100,9 @@
             "resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
+            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+            "resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
           ]
         },
         {
@@ -158,7 +165,8 @@
             "resources/support-center/knowledge-base/security/remove-default-user",
             "resources/support-center/knowledge-base/security/row-column-policy",
             "resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
+            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
+            "resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
           ]
         },
         {
