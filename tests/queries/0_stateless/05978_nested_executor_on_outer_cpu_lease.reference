@@ -2,13 +2,13 @@ A lease that can be parked
 materialized CTE
 10000000	9999999
 materialized CTE built for the primary key analysis
-999990
+99990
 dictGet on a direct dictionary
 10
 A lease that cannot be parked
 materialized CTE
 10000000	9999999
 materialized CTE built for the primary key analysis
-999990
+99990
 dictGet on a direct dictionary
 10

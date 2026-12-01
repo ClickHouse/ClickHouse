@@ -27,7 +27,7 @@ trap cleanup EXIT
 # The aggregation in the view makes one lookup of the dictionary take several CPU quanta.
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
-    INSERT INTO t SELECT number FROM numbers(1000000);
+    INSERT INTO t SELECT number FROM numbers(100000);
     CREATE VIEW v AS SELECT number % 10 AS k, sum(cityHash64(number)) AS v FROM numbers(10000000) GROUP BY k;
     CREATE DICTIONARY d (k UInt64, v UInt64) PRIMARY KEY k
         SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT());
@@ -41,7 +41,7 @@ run()
 {
     timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_nested_$1" -q "$2
         SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1" \
-        || echo "The query has not finished"
+        || echo "The query has failed or has not finished"
 }
 
 queries()
@@ -55,8 +55,8 @@ queries()
     echo "materialized CTE built for the primary key analysis"
     # The sets for the primary key are built at planning time, by a pipeline that materializes the CTE.
     run "cte_planning_$1" "
-        WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(10000000))
-        SELECT count() FROM t WHERE k IN (SELECT k FROM c) AND k NOT IN (SELECT k FROM c WHERE k < 10)" 8
+        WITH c AS MATERIALIZED (SELECT number AS k, repeat(toString(number), 20) AS w FROM numbers(2000000))
+        SELECT count() FROM t WHERE k IN (SELECT k FROM c WHERE length(w) > 0) AND k NOT IN (SELECT k FROM c WHERE k < 10)" 8
 
     echo "dictGet on a direct dictionary"
     run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
