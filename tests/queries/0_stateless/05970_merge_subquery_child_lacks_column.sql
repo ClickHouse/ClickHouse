@@ -31,6 +31,7 @@ SELECT * FROM v_window ORDER BY id;
 SELECT * FROM (SELECT k AS id, 0 AS b, 0 AS c FROM t_x WHERE 0 UNION ALL SELECT id, b, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT * FROM (SELECT id, b, count() OVER () AS c FROM t_m)) ORDER BY id;
 SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY id) AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table1.y` -> `__table1.y` + id, [1])) AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b + 1 AS y, sum(id) OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, b FROM t_m ORDER BY id) ORDER BY id;
 SELECT * FROM (SELECT id, b FROM t_m ORDER BY id LIMIT 1 BY id) ORDER BY id;
@@ -41,7 +42,7 @@ SELECT * FROM (SELECT id AS `__table1.x`, b, count() OVER () AS c FROM t_m) ORDE
 SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
 
--- Right before the fix too.
+-- Already right before the fix.
 SELECT id, b, count() OVER () AS c FROM t_m ORDER BY id;
 SELECT * FROM (SELECT id, n, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, sum(b) AS s FROM t_m GROUP BY id) ORDER BY id;

@@ -3069,6 +3069,12 @@ void ReadFromMerge::convertAndFilterSourceStream(
         auto child_header = child.plan.getCurrentHeader();
         ActionsDAG requalify_dag(child_header->getColumnsWithTypeAndName());
         NameSet names = child_header->getNameSet();
+
+        /// `__tableN.` is the child's qualifier only when its tail is a column the child reads, else user text (a lambda argument).
+        std::unordered_set<String> genuine_tails;
+        for (const auto & column_name : column_names_read)
+            genuine_tails.insert(backQuoteIfNeed(column_name));
+
         bool requalified = false;
         for (auto & output : requalify_dag.getOutputs())
         {
@@ -3076,7 +3082,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (header.has(output->result_name))
                 continue;
 
-            auto requalified_name = normalizeGeneratedTableQualifiers(output->result_name, nullptr, qualifier);
+            auto requalified_name = normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails, qualifier);
             if (!names.insert(requalified_name).second) /// Unchanged, or it would collide with another column.
                 continue;
 

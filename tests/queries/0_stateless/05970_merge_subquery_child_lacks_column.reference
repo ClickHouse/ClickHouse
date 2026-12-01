@@ -28,6 +28,10 @@ SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY id) AS c FROM t_m) ORDE
 1	5	1
 10	0	2
 11	0	3
+SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY arrayMap(`__table1.y` -> `__table1.y` + id, [1])) AS c FROM t_m) ORDER BY id;
+1	5	1
+10	0	2
+11	0	3
 SELECT * FROM (SELECT id, b + 1 AS y, sum(id) OVER () AS c FROM t_m) ORDER BY id;
 1	6	22
 10	1	22
@@ -63,7 +67,7 @@ SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase
 1	7	3
 10	0	3
 11	0	3
--- Right before the fix too.
+-- Already right before the fix.
 SELECT id, b, count() OVER () AS c FROM t_m ORDER BY id;
 1	5	3
 10	0	3
