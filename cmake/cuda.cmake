@@ -37,6 +37,12 @@ if (ENABLE_GPU)
         set (CMAKE_CUDA_COMPILER "${GPU_NVCC}" CACHE FILEPATH "nvcc to compile .cu with")
     endif ()
 
+    # `-real` emits machine code for that architecture alone, with no PTX for the driver to
+    # compile for another one, and machine code only runs on the GPUs of the same major
+    # architecture. So the default serves Turing (a Tesla T4) and nothing newer: on an Ampere,
+    # Ada or Blackwell GPU every kernel launch fails with "no kernel image is available for
+    # execution on the device". Build for such a GPU with its own architecture, for example
+    # -DCMAKE_CUDA_ARCHITECTURES=120-real for Blackwell, or with a list of them.
     if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
         set (CMAKE_CUDA_ARCHITECTURES "75-real" CACHE STRING "CUDA architectures to generate code for")
     endif ()
@@ -57,7 +63,10 @@ if (ENABLE_GPU)
         message (FATAL_ERROR "The GPU engine expects nvcc, got ${CMAKE_CUDA_COMPILER_ID}.")
     endif ()
 
-    set (GPU_CUDA_MINIMUM_VERSION 13.0)
+    # 13.0 does not work: its `nv/target` lacks `NV_HAS_FEATURE_SM_100f`, which the bundled CCCL
+    # uses, so cuDF does not compile, and its runtime lacks `cudaStreamGetDevResource`, which
+    # the nvcomp that cuDF pins calls, so the binary does not link.
+    set (GPU_CUDA_MINIMUM_VERSION 13.1)
     if (CMAKE_CUDA_COMPILER_VERSION VERSION_LESS ${GPU_CUDA_MINIMUM_VERSION})
         message (FATAL_ERROR
             "CUDA ${CMAKE_CUDA_COMPILER_VERSION} is unsupported, the minimum required version is "
