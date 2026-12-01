@@ -2452,8 +2452,18 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     /// for two streams. Then there is nothing to concatenate, and reading every part with a single
     /// source would serialize the reading of a large part that the distribute-by-streams loop
     /// divides among the streams. So per-part splitting is used only when it splits at least one part.
+    ///
+    /// Per-part splitting must also not take read-side parallelism away from any part. Every part
+    /// reserves a stream, so with skewed part sizes (one large part next to several tiny ones) the
+    /// reservation for the tiny parts can leave the large part with far fewer streams than its share
+    /// of the marks, while the distribute-by-streams loop divides it among almost all streams. Work
+    /// inside the reader (`PREWHERE`, decompression) then runs on fewer threads. So every part must
+    /// get at least its proportional share of the streams (rounded down, and limited by
+    /// `min_marks_for_concurrent_read` like in the distribute-by-streams loop); otherwise the
+    /// distribute-by-streams loop is used.
     VectorWithMemoryTracking<size_t> streams_per_part;
     bool any_part_is_split = false;
+    bool any_part_is_starved = false;
     if (can_use_per_part_prefetching && parts_with_ranges.size() <= num_streams)
     {
         streams_per_part.reserve(parts_with_ranges.size());
@@ -2491,12 +2501,18 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
             marks_remaining_total -= std::min(marks_in_part, marks_remaining_total);
             --parts_left;
 
+            /// The streams this part would get if every part got its share of the marks.
+            const size_t fair_streams = std::max<size_t>(1, std::min(
+                info.sum_marks ? marks_in_part * num_streams / info.sum_marks : 0,
+                marks_in_part / std::max<size_t>(1, info.min_marks_for_concurrent_read)));
+
             any_part_is_split |= part_streams > 1;
+            any_part_is_starved |= part_streams < fair_streams;
             streams_per_part.push_back(part_streams);
         }
     }
 
-    const bool can_split_parts = any_part_is_split;
+    const bool can_split_parts = any_part_is_split && !any_part_is_starved;
 
     /// Read-ahead budget for a stream inside the `PrefetchingConcat` prefetch window: the
     /// budget `SortingStep` gives to a single merge input through `BufferChunksTransform`,
