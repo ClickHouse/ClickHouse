@@ -48,7 +48,8 @@ inline int closeKernelFileDescriptor(int kernel_fd)
 #if defined(USE_MUSL)
     return __musl_close_kernel_fd(kernel_fd);
 #else
-    return ::close(kernel_fd);
+    int res = ::close(kernel_fd);
+    return res;
 #endif
 }
 
