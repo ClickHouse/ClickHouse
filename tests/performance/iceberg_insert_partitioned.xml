@@ -12,14 +12,14 @@
 
     <create_query>DROP TABLE IF EXISTS iceberg_insert_partitioned</create_query>
     <create_query>
-        CREATE TABLE iceberg_insert_partitioned (id UInt64, region String)
+        CREATE TABLE iceberg_insert_partitioned (id Int64, region String)
         ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_insert_partitioned_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
         PARTITION BY (region)
     </create_query>
 
     <query>
         INSERT INTO iceberg_insert_partitioned
-        SELECT number, concat('region-with-a-long-name-', toString(number % 8)) FROM numbers(2000000)
+        SELECT toInt64(number), concat('region-with-a-long-name-', toString(number % 8)) FROM numbers(2000000)
         SETTINGS max_threads = 1, max_insert_threads = 1
     </query>
 
