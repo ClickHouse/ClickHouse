@@ -7,6 +7,7 @@ The host needs `/usr/bin/expect`; `tart` is installed on first use from its rele
 reach instance metadata through NAT, which needs `--http-put-response-hop-limit 2` on the instance.
 """
 
+import getpass
 import hashlib
 import json
 import os
@@ -117,9 +118,9 @@ class VM:
         return cls(name)
 
     def start(self, dirs=()):
-        # Virtualization.framework needs the user's launchd session to read its host key
+        # Virtualization.framework needs the user's launchd session to read its host key; `asuser` needs root
         logf = open(self.home / f"{self.name}.log", "w")
-        self.proc = subprocess.Popen(["launchctl", "asuser", str(os.getuid()), tart_bin(), "run", "--no-graphics", *[a for d in dirs for a in ("--dir", d)], self.name], stdout=logf, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen(["sudo", "launchctl", "asuser", str(os.getuid()), "sudo", "-u", getpass.getuser(), "env", f"TART_HOME={self.home}", tart_bin(), "run", "--no-graphics", *[a for d in dirs for a in ("--dir", d)], self.name], stdout=logf, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             assert self.proc.poll() is None, f"`tart run {self.name}` exited with {self.proc.returncode}:\n{self.run_log()}"
