@@ -116,7 +116,7 @@ d
 id
 1
 1
--- case 18: a name related to another result column name as a subcolumn keeps its qualifier
+-- case 18: a name sharing its first part with a column of another table or an expression keeps its qualifier
 b.tup.x	tup
 6	(5)
 5
@@ -126,5 +126,11 @@ a.tup.x	b.tup.x
 n.x	n.y	b.n
 [5]	[6]	[(7,8)]
 [(5,6)]
-tup.x	tup.y
+a.tup.x	b.tup.y
 5	8
+b.n.x	n.y
+[7]	[2]
+[(2)]
+b.id	UInt8					
+b.id	UInt8					
+6

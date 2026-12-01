@@ -5478,66 +5478,51 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
         resolveWindow(node, scope);
 }
 
-/// Column references whose bare column name no other result column has, reads or would get (`SELECT a.id, a.id` is one
-/// claimant), also as a subcolumn prefix: an outer `s.tup.x` reads a column `tup.x` before a subcolumn of `tup`.
+/// Column references whose bare column name can replace the qualified one. An outer `s.x.y` resolves through any result column whose
+/// name starts with `x` (`tup.x` before a subcolumn of `tup`, `n.x` and `n.y` as `n`), so these must all be columns of the same table.
 VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names)
 {
     chassert(projection_nodes.size() == bare_column_names.size() && projection_columns.size() == bare_column_names.size());
 
-    struct Claim
-    {
-        std::string_view claimant;
-        bool contested = false;
-    };
-    UnorderedMapWithMemoryTracking<std::string_view, Claim> names;
-    UnorderedMapWithMemoryTracking<std::string_view, Claim> name_prefixes;
-    auto claim = [](auto & claims, std::string_view name, std::string_view claimant)
-    {
-        auto [it, inserted] = claims.emplace(name, Claim{claimant});
-        if (!inserted && it->second.claimant != claimant)
-            it->second.contested = true;
-    };
-    auto is_claimed_by_other = [](const auto & claims, std::string_view name, std::string_view claimant)
-    {
-        auto it = claims.find(name);
-        return it != claims.end() && (it->second.contested || it->second.claimant != claimant);
-    };
+    auto first_part = [](std::string_view name) { return name.substr(0, name.find('.')); };
 
+    /// The table read by every result column with a name of this first part, nullptr if several or one is not a column under its name.
+    UnorderedMapWithMemoryTracking<std::string_view, const IQueryTreeNode *> first_part_sources;
+    VectorWithMemoryTracking<const IQueryTreeNode *> sources(projection_nodes.size());
     VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
     for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
-        std::string_view claimant = projection_columns[i].name;
-        std::string_view read_column_name = bare_column_names[i];
-        auto & column_name = read_column_names[i];
-        if (read_column_name.empty() && getReadColumn(projection_nodes[i], column_name)
-            && (claimant == column_name || claimant.ends_with("." + column_name)))
-            read_column_name = column_name;
+        std::string_view name = projection_columns[i].name;
+        auto & read_column_name = read_column_names[i];
+        const auto * column_node = getReadColumn(projection_nodes[i], read_column_name);
+        if (column_node && (name == read_column_name || name.ends_with("." + read_column_name)))
+            sources[i] = column_node->getColumnSourceOrNull().get();
+        else
+            read_column_name.clear();
 
-        for (std::string_view name : {claimant, read_column_name})
+        for (std::string_view claimed_name : {name, std::string_view(read_column_name)})
         {
-            if (name.empty())
+            if (claimed_name.empty())
                 continue;
 
-            claim(names, name, claimant);
-            for (size_t pos = name.find('.'); pos != std::string_view::npos; pos = name.find('.', pos + 1))
-                claim(name_prefixes, name.substr(0, pos), claimant);
+            auto [it, inserted] = first_part_sources.emplace(first_part(claimed_name), sources[i]);
+            if (!inserted && it->second != sources[i])
+                it->second = nullptr;
         }
     }
+
+    auto is_own_first_part = [&](std::string_view name, const IQueryTreeNode * source)
+    {
+        auto it = first_part_sources.find(first_part(name));
+        return it != first_part_sources.end() && it->second == source;
+    };
 
     VectorWithMemoryTracking<size_t> result;
     for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
-        std::string_view bare_column_name = bare_column_names[i];
-        if (bare_column_name.empty())
-            continue;
-
-        std::string_view claimant = projection_columns[i].name;
-        bool contested = is_claimed_by_other(names, bare_column_name, claimant) || is_claimed_by_other(name_prefixes, bare_column_name, claimant);
-        for (size_t pos = bare_column_name.find('.'); !contested && pos != std::string_view::npos; pos = bare_column_name.find('.', pos + 1))
-            contested = is_claimed_by_other(names, bare_column_name.substr(0, pos), claimant);
-
-        if (!contested)
+        if (!bare_column_names[i].empty() && sources[i] && is_own_first_part(projection_columns[i].name, sources[i])
+            && is_own_first_part(bare_column_names[i], sources[i]))
             result.push_back(i);
     }
 

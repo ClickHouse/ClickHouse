@@ -10565,11 +10565,13 @@ SELECT ll.Date FROM (SELECT * FROM t AS ll LEFT JOIN t1 ON ll.k = t1.k LEFT JOIN
 )", 0, \
         {"26.8", false, false, "New compatibility setting. When enabled, the analyzer mimics the old analyzer's qualified result column names for queries whose FROM clause has two or more JOINs."}) \
     DECLARE(Bool, analyzer_compatibility_qualify_ambiguous_column_names, false, R"(
-When enabled, a column selected by a qualified reference (`SELECT a.id`) or by a matcher (`a.*`, `*`, `COLUMNS(...)`) keeps its table qualifier in the result column name whenever another table of the `FROM` clause has a column with the same name (except for the left table of a single `JOIN`), as in versions before 26.12. For example, `SELECT a.id FROM a JOIN b ON a.id = b.id JOIN c ON a.id = c.id` returns a column named `a.id`. By default the qualifier is kept only if another result column of the same `SELECT` has, reads or would get the bare column name, or a name it is a subcolumn of (`tup` for `tup.x`) or that is its subcolumn, so this query returns a column named `id`. A `SELECT` with `INTERPOLATE` keeps the qualifiers, because `INTERPOLATE` refers to its result columns by name.
+When enabled, a column selected by a qualified reference (`SELECT a.id`) or by a matcher (`a.*`, `*`, `COLUMNS(...)`) keeps its table qualifier in the result column name whenever another table of the `FROM` clause has a column with the same name (except for the left table of a single `JOIN`), as in versions before 26.12. For example, `SELECT a.id FROM a JOIN b ON a.id = b.id JOIN c ON a.id = c.id` returns a column named `a.id`.
+
+By default this query returns a column named `id`. The qualifier is kept only if another result column of the same `SELECT` has a name with the same first part (`id`, or `tup` for `tup.x`) as the qualified or the bare name and is not a column of the same table under its own name. A `SELECT` with `INTERPOLATE` keeps the qualifiers, because `INTERPOLATE` refers to its result columns by name.
 
 Possible values:
 
-- 0 - A column reference is named by its bare column name unless another result column of the same `SELECT` has, reads or would get that name, or a name it is a subcolumn of or that is its subcolumn.
+- 0 - A column reference is named by its bare column name if every other result column with a name of the same first part is a column of the same table under its own name.
 - 1 - A column reference keeps its table qualifier when another table of the `FROM` clause has a column with the same name.
 )", 0, \
         {"26.12", true, false, "Columns selected by a qualified reference or a matcher are named by their bare column name when it is unique in the SELECT list. previous_value=true so `compatibility` with versions before 26.12 restores the old names."}) \

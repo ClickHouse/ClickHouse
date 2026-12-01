@@ -1,4 +1,5 @@
--- A column reference in the SELECT list is named by its bare column name unless another result column has, or would get, that name.
+-- A column reference in the SELECT list is named by its bare column name unless a result column of another table, or an expression,
+-- has a name with the same first part as the qualified or the bare name.
 -- https://github.com/ClickHouse/ClickHouse/issues/129643
 
 SELECT '-- case 1: the issue, two and three tables';
@@ -112,7 +113,7 @@ SELECT '-- case 17: a COLUMNS item with the table name of an aliased table';
 SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id FORMAT TSVWithNames;
 SELECT s.id FROM (SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id) AS s;
 
-SELECT '-- case 18: a name related to another result column name as a subcolumn keeps its qualifier';
+SELECT '-- case 18: a name sharing its first part with a column of another table or an expression keeps its qualifier';
 SELECT b.tup.x, a.tup FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b FORMAT TSVWithNames;
 SELECT s.tup.x FROM (SELECT b.tup.x, a.tup FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b) AS s;
 SELECT a.tup.*, b.tup.x FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a CROSS JOIN (SELECT CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b FORMAT TSVWithNames;
@@ -122,6 +123,10 @@ INSERT INTO t_n2 VALUES (1, [7], [8]);
 SELECT a.n.x, a.n.y, b.n FROM t_n AS a JOIN t_n2 AS b ON a.id = b.id FORMAT TSVWithNames;
 SELECT s.n FROM (SELECT a.n.x, a.n.y, b.n FROM t_n AS a JOIN t_n2 AS b ON a.id = b.id) AS s;
 SELECT a.tup.x, b.tup.y FROM (SELECT CAST((5, 6), 'Tuple(x Int32, y Int32)') AS tup) AS a CROSS JOIN (SELECT CAST((7, 8), 'Tuple(x Int32, y Int32)') AS tup) AS b CROSS JOIN (SELECT 1 AS tup) AS c FORMAT TSVWithNames;
+SELECT b.`n.x`, [2] AS `n.y` FROM (SELECT [1] AS `n.x`) AS a CROSS JOIN (SELECT [7] AS `n.x`) AS b FORMAT TSVWithNames;
+SELECT s.n FROM (SELECT b.`n.x`, [2] AS `n.y` FROM (SELECT [1] AS `n.x`) AS a CROSS JOIN (SELECT [7] AS `n.x`) AS b) AS s;
+DESCRIBE (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b);
+SELECT s.`b.id` FROM (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b) AS s;
 
 DROP TABLE rmv;
 DROP TABLE mv;
