@@ -1270,13 +1270,7 @@ Example configuration:
 
 See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
-    DECLARE(Bool, validate_tcp_client_information, false, R"(Determines whether validation of client information is enabled when a query packet is received.
-
-By default, it is `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```)", 0) \
+    DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
 Default value for the per-disk `wait_for_blob_removal` setting.
@@ -2536,7 +2530,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "functions",
         "driver",
         "lemmatizers",
-        "synonyms_extensions",
         "path_to_regions_hierarchy_file",
         "path_to_regions_names_files",
 
@@ -2755,6 +2748,8 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "format_alter_operations_with_parentheses",
         /// The CatBoost integration is removed, but a leftover `catboost_lib_path` must not prevent the server from starting.
         "catboost_lib_path",
+        /// The `synonyms` function is removed, but a leftover `synonyms_extensions` section must not prevent the server from starting.
+        "synonyms_extensions",
 
         /// Background pool settings (legacy, moved to merge_tree section)
         "background_processing_pool_thread_sleep_seconds",
