@@ -9,8 +9,8 @@ several pages, parallel
 S3_ERROR
 Could not list objects in bucket
 Access Denied
-with the delimiter '/', while the serial listing requests only the prefix
-the serial listing requests only the prefix 'projects/year=' without a delimiter
+with the delimiter '/', 2 keys per page, while the serial listing requests only the prefix
+the serial listing requests only the prefix 'projects/year=' without a delimiter, 2 keys per page
 to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
 nodelimiter/flat/*.csv
 one page, serial
@@ -23,7 +23,17 @@ several pages, parallel
 S3_ERROR
 Could not list objects in bucket
 Access Denied
-the parallel listing requests the prefix 'flat/' with the delimiter '/'
-with the delimiter '/', while the serial listing requests only the prefix
-the serial listing requests only the prefix 'flat/' without a delimiter
+with the delimiter '/', 2 keys per page, while the serial listing requests only the prefix
+the parallel listing requests the prefix 'flat/' with the delimiter '/', 2 keys per page
+the serial listing requests only the prefix 'flat/' without a delimiter, 2 keys per page
+to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
+maxkeys/flat/*.csv
+several pages, serial
+5	11111
+several pages, parallel
+S3_ERROR
+Could not list objects in bucket
+Access Denied
+the parallel listing requests the prefix 'flat/' with the delimiter '/', 1 keys per page
+the serial listing requests only the prefix 'flat/' without a delimiter, 2 keys per page
 to use the serial listing, set s3_list_object_parallelism = 1 instead of 16

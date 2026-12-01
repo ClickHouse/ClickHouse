@@ -603,6 +603,33 @@ bool ObjectStorageParallelListingIterator::splitWouldHelp(
     return false;
 }
 
+bool ObjectStorageParallelListingIterator::recursivePageIsSparse(const ListRange & range, const RelativePathsWithMetadata & objects) const
+{
+    /// The criterion of `probeRecursiveListing`, with the sub-"directories" taken from the recursive page
+    /// itself, since there is no delimited page to take them from: the page spans many of them, so the
+    /// walk would pay at least that many requests for the keys of one, and none of them is pruned, so the
+    /// recursive listing does not scan what the walk would skip.
+    size_t directories = 0;
+    std::string last_directory;
+    for (const auto & object : objects)
+    {
+        /// `getPath` returns by value: keep the key (and the directory taken from it) owned.
+        const std::string key = object->getPath();
+        const size_t slash = key.find('/', range.prefix.size());
+        if (slash == std::string::npos)
+            continue; /// A loose object of the range itself, listed by the delimited walk too.
+        const std::string_view directory(key.data(), slash + 1);
+        if (directory != last_directory)
+        {
+            last_directory.assign(directory);
+            if (!should_descend(last_directory))
+                return false;
+            ++directories;
+        }
+    }
+    return directories >= MIN_DIRECTORIES_PER_RECURSIVE_PAGE;
+}
+
 std::vector<ObjectStorageParallelListingIterator::ListRange> ObjectStorageParallelListingIterator::rangesAfterKey(
     const ListRange & range, const std::string & last_key) const
 {
@@ -667,6 +694,10 @@ std::optional<ObjectStorageListResult> ObjectStorageParallelListingIterator::pro
     {
         if (range.isPastEnd(common_prefix))
             break;
+        /// The common prefix that a resume range goes on after, returned again by a storage that takes
+        /// `StartAfter` for a plain key filter: not a child of this range (see `listRange`).
+        if (range.skip_prefixes_not_after && common_prefix <= range.start_after)
+            continue;
         if (!should_descend(common_prefix))
             return {};
         ++children;
@@ -674,8 +705,25 @@ std::optional<ObjectStorageListResult> ObjectStorageParallelListingIterator::pro
     if (children < MIN_CHILDREN_FOR_RECURSIVE_PROBE)
         return {};
 
+    std::string start_after = range.start_after;
+    RelativePathWithMetadataPtr successor;
+    if (range.skip_prefixes_not_after)
+    {
+        /// `start_after` is a common prefix whose subtree is not a part of this range, while a recursive
+        /// listing after it would begin with the keys of that subtree. The keys after the subtree are
+        /// the ones not less than the common prefix with its last byte, the delimiter, replaced by the
+        /// next byte. `StartAfter` is exclusive, so the key equal to that bound is taken from the delimited
+        /// page: it is the first object of this level after the subtree, if there is such a key at all.
+        chassert(start_after.ends_with('/'));
+        start_after.back() = static_cast<char>('/' + 1);
+        if (!delimited_page.objects.empty() && delimited_page.objects.front()->getPath() == start_after)
+            successor = delimited_page.objects.front();
+    }
+
     /// Measure the density with one recursive page over the same interval as the delimited page.
-    auto page = list_level(range.prefix, /* delimiter */ "", range.start_after, /* continuation_token */ {});
+    auto page = list_level(range.prefix, /* delimiter */ "", start_after, /* continuation_token */ {});
+    if (successor)
+        page.objects.insert(page.objects.begin(), std::move(successor));
     /// The whole range fits in one recursive page: nothing can be cheaper.
     if (!page.is_truncated)
         return page;
@@ -723,12 +771,13 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
     bool may_split = range.split_budget > 0;
     /// Whether the first page may switch this range to recursive listing (see `probeRecursiveListing`).
     /// Only a fresh range qualifies, so that the recursive listing covers exactly the interval of the
-    /// delimited page it replaces: `start_after` of such a range is empty or a plain key boundary of a
-    /// keyspace split. A budget-trim resume range, whose `start_after` is a common prefix whose subtree is
-    /// covered by another range, does not, and neither does a marker-only range (which lists one page
-    /// only). The recursive listing relies on the order of the keys to stop at `range.end`.
+    /// delimited page it replaces: `start_after` of such a range is empty, a plain key boundary of a
+    /// keyspace split, or, for a resume range, a common prefix whose subtree is covered by another range
+    /// (the recursive listing then starts after that subtree). A range that resumes by re-listing does not
+    /// qualify (its storage has no `StartAfter`), and neither does a marker-only range (which lists one
+    /// page only). The recursive listing relies on the order of the keys to stop at `range.end`.
     bool may_list_recursively = allow_recursive_listing && listing_is_ordered && range.use_delimiter && first && !range.marker_only
-        && !range.skip_prefixes_not_after && !range.resume_by_relisting;
+        && !range.resume_by_relisting;
     /// Whether the first request of this range is one recursive page of the whole prefix; see
     /// `try_single_recursive_page` in the constructor comment. Only the fresh root range qualifies: its
     /// continuation carries a token, and the ranges derived from it do not carry the flag.
@@ -859,9 +908,24 @@ bool ObjectStorageParallelListingIterator::listRange(const ListRange & range, st
             if (is_single_recursive_page)
             {
                 /// A page that is not truncated is the whole listing. A truncated one is its beginning, in
-                /// the order of the serial listing, and the walk lists only what follows the last key.
-                if (result.is_truncated)
+                /// the order of the serial listing.
+                /// The objects of the page are in `batch` by now: all of them, since the root range has
+                /// neither an end nor a lower bound.
+                if (result.is_truncated && recursivePageIsSparse(range, batch))
+                {
+                    /// The page spans many sub-"directories", none of them pruned: the walk would pay a
+                    /// request for each of them, so the listing goes on as the serial one does, with the
+                    /// next recursive page. A keyspace split is considered only if that page is truncated
+                    /// as well, so a listing of two pages takes two requests.
+                    delimiter.clear();
+                    continuation_token = result.next_continuation_token;
+                    keep_paginating = true;
+                }
+                else if (result.is_truncated)
+                {
+                    /// The walk lists only what follows the last key of the page.
                     follow_up = rangesAfterKey(range, last_key);
+                }
             }
             else if (!reached_end && result.is_truncated && range.marker_only)
             {

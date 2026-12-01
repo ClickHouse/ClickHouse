@@ -7,8 +7,13 @@ several pages
 two flat pages
 3	6
 3	6
+two sparse pages
+12	186
+12	186
 list requests
 05978_one_page_parallel	1
 05978_one_page_serial	1
 05978_two_flat_pages_parallel	2
 05978_two_flat_pages_serial	2
+05978_two_sparse_pages_parallel	2
+05978_two_sparse_pages_serial	2

@@ -3,15 +3,16 @@
 # Tag no-fasttest: needs S3 support
 
 # A bucket policy can restrict `s3:ListBucket` by the parameters of the request: allow it only for one exact
-# prefix, or only without a delimiter. The serial listing of a globbed S3 path requests only the fixed prefix of
-# the glob, without a delimiter, so it works with such a policy. The parallel listing
-# (`s3_list_object_parallelism` > 1) lists every "directory" with a request of its own, with a delimiter, which
-# such a policy refuses. It starts with the first request of the serial listing, though: a listing that fits in
-# one page (`s3_list_object_keys_size`) is done with that request alone, and then the policy does not matter.
+# prefix, only without a delimiter, or only with a certain number of keys per page. The serial listing of a
+# globbed S3 path requests only the fixed prefix of the glob, without a delimiter, `s3_list_object_keys_size`
+# keys per page, so it works with such a policy. The parallel listing (`s3_list_object_parallelism` > 1) lists
+# every "directory" with a request of its own, with a delimiter, and probes a keyspace split with a request for
+# one key, which such a policy refuses. It starts with the first request of the serial listing, though: a
+# listing that fits in one page is done with that request alone, and then the policy does not matter.
 # A listing of several pages fails, and the error says which setting helps.
 #
-# The server below mimics two S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=`
-# only, and `nodelimiter` lists any prefix, but only without a delimiter.
+# The server below mimics three S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=`
+# only, `nodelimiter` lists any prefix, but only without a delimiter, and `maxkeys` lists only two keys per page.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -42,12 +43,21 @@ BUCKETS = {
         'flat/a1.csv': b'10\n',
         'flat/a2.csv': b'100\n',
     },
+    'maxkeys': {
+        'flat/a0.csv': b'1\n',
+        'flat/a1.csv': b'10\n',
+        'flat/a2.csv': b'100\n',
+        'flat/a3.csv': b'1000\n',
+        'flat/a4.csv': b'10000\n',
+    },
 }
 
 def allowed(bucket, query):
     if bucket == 'exactprefix':
         return query.get('prefix', [''])[0] == 'projects/year='
-    return 'delimiter' not in query
+    if bucket == 'nodelimiter':
+        return 'delimiter' not in query
+    return query.get('max-keys', [''])[0] == '2'
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -142,7 +152,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+class Server(ThreadingHTTPServer):
+    # A query that fails on listing drops the connections that are reading the files listed so far.
+    def handle_error(self, request, client_address):
+        pass
+
+Server(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 " "${HTTP_PORT}" &
 HTTP_PID=$!
 trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
@@ -170,10 +185,11 @@ function list()
         'S3_ERROR' \
         'Could not list objects in bucket' \
         'Access Denied' \
-        "the parallel listing requests the prefix 'flat/' with the delimiter '/'" \
-        "with the delimiter '/', while the serial listing requests only the prefix" \
-        "the serial listing requests only the prefix 'projects/year=' without a delimiter" \
-        "the serial listing requests only the prefix 'flat/' without a delimiter" \
+        "with the delimiter '/', 2 keys per page, while the serial listing requests only the prefix" \
+        "the parallel listing requests the prefix 'flat/' with the delimiter '/', 2 keys per page" \
+        "the parallel listing requests the prefix 'flat/' with the delimiter '/', 1 keys per page" \
+        "the serial listing requests only the prefix 'projects/year=' without a delimiter, 2 keys per page" \
+        "the serial listing requests only the prefix 'flat/' without a delimiter, 2 keys per page" \
         'to use the serial listing, set s3_list_object_parallelism = 1 instead of 16'
     do
         echo "$out" | grep -o -F "$pattern" | head -n 1
@@ -191,3 +207,10 @@ for bucket_and_glob in 'exactprefix/projects/year=*/data.csv' 'nodelimiter/flat/
     echo "several pages, parallel"
     list "${bucket_and_glob}" "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"
 done
+
+# This bucket lists only two keys per page, so every listing is one of several pages.
+echo "maxkeys/flat/*.csv"
+echo "several pages, serial"
+list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
+echo "several pages, parallel"
+list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"

@@ -3337,8 +3337,29 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 if (auto bound = leastKeyAfterPrefixRegion(key_prefix))
                     root_range_end = std::move(*bound);
 
+            /// The serial listing requests only the fixed prefix of the glob, without a delimiter and with
+            /// `page_size` keys per page. So a failure of any other request (e.g. under a bucket policy that
+            /// allows listing only that exact prefix, only without a delimiter, or only with a certain
+            /// `max-keys`) is specific to the parallel listing. The error is not worked around, but it says so.
+            auto add_note_about_serial_listing = [fixed_prefix = key_prefix, page_size, parallelism]
+                (Exception & e, const std::string & prefix, const std::string & delimiter, size_t max_keys)
+            {
+                if (prefix == fixed_prefix && delimiter.empty() && max_keys == page_size)
+                    return;
+                e.addMessage(
+                    "(the parallel listing requests the prefix '{}' {}, {} keys per page, "
+                    "while the serial listing requests only the prefix '{}' without a delimiter, {} keys per page: "
+                    "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
+                    prefix,
+                    delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
+                    max_keys,
+                    fixed_prefix,
+                    page_size,
+                    parallelism);
+            };
+
             /// Capture the object storage by shared_ptr so it outlives the iterator's worker threads.
-            auto list_level = [storage = object_storage, page_size, with_tags, fixed_prefix = key_prefix, parallelism]
+            auto list_level = [storage = object_storage, page_size, with_tags, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
                 try
@@ -3347,19 +3368,7 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 }
                 catch (Exception & e)
                 {
-                    /// The serial listing requests only the fixed prefix of the glob, and without a delimiter.
-                    /// So a failure of any other request (e.g. under a bucket policy that allows listing only
-                    /// that exact prefix, or only without a delimiter) is specific to the walk. The error is
-                    /// not worked around, but it says so.
-                    if (prefix != fixed_prefix || !delimiter.empty())
-                        e.addMessage(
-                            "(the parallel listing requests the prefix '{}' {}, "
-                            "while the serial listing requests only the prefix '{}' without a delimiter: "
-                            "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
-                            prefix,
-                            delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
-                            fixed_prefix,
-                            parallelism);
+                    add_note_about_serial_listing(e, prefix, delimiter, page_size);
                     throw;
                 }
             };
@@ -3367,10 +3376,18 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
             /// The flat keyspace-split probe only checks whether any key exists past a boundary, so it lists a
             /// single key and never fetches tags: without this, enabling `s3_list_object_parallelism` on a
             /// `_tags` scan would eagerly `GetObjectTagging` for every object of a probe page it then discards.
-            auto probe_level = [storage = object_storage]
+            auto probe_level = [storage = object_storage, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                try
+                {
+                    return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    add_note_about_serial_listing(e, prefix, delimiter, /* max_keys */ 1);
+                    throw;
+                }
             };
 
             /// Make the parallel listing observe query cancellation: it waits on its own condition

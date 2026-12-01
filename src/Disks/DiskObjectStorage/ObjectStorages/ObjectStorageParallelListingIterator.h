@@ -195,12 +195,14 @@ public:
     /// the order the storage returned it. A page that is not truncated is the whole listing, and the walk
     /// never starts: a listing that fits in one page costs one request, as the serial listing does, instead
     /// of one request per "directory" level, and it needs no permission beyond the one to list
-    /// `root_prefix` without a delimiter. A truncated page is the beginning of the listing, and the walk
-    /// lists only the keys after its last key: the rest of every "directory" on the path of that key (see
-    /// `rangesAfterKey`). So the page is never requested twice, and a flat listing of two pages takes two
-    /// requests. The page is not listed without `allow_recursive_listing`, on an unordered storage or one
-    /// without `allow_start_after` (the walk could not go on from a key), or with a `root_range_end` (the
-    /// keys of interest are then only a part of the ones under `root_prefix`).
+    /// `root_prefix` without a delimiter. A truncated page is the beginning of the listing. If it spans
+    /// many sub-"directories", none of them pruned, the listing goes on recursively, as the serial one
+    /// (the criterion of `probeRecursiveListing`; see `recursivePageIsSparse`). Otherwise the walk lists
+    /// only the keys after the last key of the page: the rest of every "directory" on the path of that key
+    /// (see `rangesAfterKey`). So the page is never requested twice, and a listing of two pages that is
+    /// flat or sparse takes two requests. The page is not listed without `allow_recursive_listing`, on an
+    /// unordered storage or one without `allow_start_after` (the walk could not go on from a key), or with
+    /// a `root_range_end` (the keys of interest are then only a part of the ones under `root_prefix`).
     ObjectStorageParallelListingIterator(
         std::string root_prefix_,
         size_t num_threads_,
@@ -343,6 +345,10 @@ private:
     /// listing the range recursively takes fewer requests than one (or more) per sub-"directory". The caller
     /// then lists the rest of the range recursively. Returns empty to keep the delimited walk.
     std::optional<ObjectStorageListResult> probeRecursiveListing(const ListRange & range, const ObjectStorageListResult & delimited_page) const;
+    /// Whether the objects of a recursive page of `range` show its sub-"directories" to be sparse and not
+    /// pruned, so that listing the range recursively takes fewer requests than the walk: the criterion of
+    /// `probeRecursiveListing` for a range that starts with a recursive page (`try_single_recursive_page`).
+    bool recursivePageIsSparse(const ListRange & range, const RelativePathsWithMetadata & objects) const;
     /// The ranges that cover exactly the keys of `range` after `last_key`, for a `range` whose keys up to
     /// `last_key` were listed recursively (the truncated page of `try_single_recursive_page`): one range
     /// per "directory" on the path of `last_key`, down to the first one that the walk does not go into.

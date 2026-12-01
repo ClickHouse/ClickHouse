@@ -6,7 +6,8 @@
 -- page, nothing else is requested. Otherwise a layout with a single populated branch would take one request per
 -- level of "directories", one after another, where the serial listing takes one request.
 -- If the page is truncated, it is the beginning of the listing, and only the keys after it are listed in parallel:
--- a flat listing of two pages takes two requests, as the serial one does.
+-- a flat listing of two pages takes two requests, as the serial one does. So does a listing of two pages with one
+-- file per "directory": the first page shows that walking the "directories" would take a request for each of them.
 
 -- The requests of the replicas are not the ones of the initial query.
 SET parallel_replicas_for_cluster_engines = 0;
@@ -50,6 +51,18 @@ SETTINGS use_hive_partitioning = 0, s3_list_object_keys_size = 2, s3_list_object
 SELECT count(), sum(x) FROM s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05978/flat/*.csv', format = CSV, structure = 'x UInt64')
 SETTINGS use_hive_partitioning = 0, s3_list_object_keys_size = 2, s3_list_object_parallelism = 1, log_comment = '05978_two_flat_pages_serial';
 
+-- One file per "directory", two pages.
+INSERT INTO FUNCTION s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05978/sparse/p={_partition_id}/data.csv', format = CSV, structure = 'x UInt64')
+PARTITION BY x SELECT number + 10 AS x FROM numbers(12);
+
+SELECT 'two sparse pages';
+
+SELECT count(), sum(x) FROM s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05978/sparse/p=*/data.csv', format = CSV, structure = 'x UInt64')
+SETTINGS use_hive_partitioning = 0, s3_list_object_keys_size = 9, s3_list_object_parallelism = 16, log_comment = '05978_two_sparse_pages_parallel';
+
+SELECT count(), sum(x) FROM s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05978/sparse/p=*/data.csv', format = CSV, structure = 'x UInt64')
+SETTINGS use_hive_partitioning = 0, s3_list_object_keys_size = 9, s3_list_object_parallelism = 1, log_comment = '05978_two_sparse_pages_serial';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'list requests';
@@ -57,5 +70,5 @@ SELECT 'list requests';
 SELECT log_comment, ProfileEvents['S3ListObjects']
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
-    AND type = 'QueryFinish' AND (log_comment LIKE '05978_one_page_%' OR log_comment LIKE '05978_two_flat_pages_%')
+    AND type = 'QueryFinish' AND (log_comment LIKE '05978_one_page_%' OR log_comment LIKE '05978_two_%_pages_%')
 ORDER BY log_comment;

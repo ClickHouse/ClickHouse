@@ -2323,12 +2323,93 @@ TEST(ObjectStorageParallelListing, TruncatedFirstRecursivePageIsTheBeginningOfTh
     }
 }
 
+TEST(ObjectStorageParallelListing, SparseDirectoriesAfterFirstRecursivePageAreListedRecursively)
+{
+    /// One file per "directory", none of them pruned: the serial listing takes one request per page, while
+    /// a walk that goes on after the first page would take one request per remaining "directory" (500 here).
+    /// The first page shows that the "directories" are sparse, so the listing goes on recursively, and a
+    /// listing of two pages takes two requests.
+    constexpr size_t num_directories = 1500;
+    FakeS3 s3;
+    s3.page_size = 1000;
+    std::vector<std::string> expected;
+    for (size_t d = 0; d < num_directories; ++d)
+        expected.push_back(fmt::format("root/p=a{:04}/data.csv", d));
+    s3.keys = expected;
+    s3.finalize();
+
+    for (size_t threads : {1, 4, 16})
+    {
+        auto listed = SingleRecursivePageListing{.threads = threads, .should_descend = makeShouldDescendPredicate("root/p=*/data.csv")}.list(s3);
+        /// Not sorted: the listing is the serial one.
+        EXPECT_EQ(listed, expected) << "threads=" << threads;
+        EXPECT_EQ(s3.requests.load(), 2u) << "threads=" << threads;
+    }
+
+    /// The same when the glob prunes some of the "directories" of the first page: the walk must skip them,
+    /// so it does not go on recursively, and the keys that the glob matches are still listed exactly once.
+    const std::string selective_glob = "root/p=a?{0..4}?{0..4}/data.csv";
+    const re2::RE2 matcher(makeRegexpPatternFromGlobs(selective_glob));
+    ASSERT_TRUE(matcher.ok());
+    std::vector<std::string> expected_matched;
+    for (const auto & key : expected)
+        if (re2::RE2::FullMatch(key, matcher))
+            expected_matched.push_back(key);
+    ASSERT_FALSE(expected_matched.empty());
+    ASSERT_LT(expected_matched.size(), expected.size());
+    for (size_t threads : {1, 4, 16})
+    {
+        std::vector<std::string> matched;
+        for (const auto & key : SingleRecursivePageListing{.threads = threads, .should_descend = makeShouldDescendPredicate(selective_glob)}.list(s3))
+            if (re2::RE2::FullMatch(key, matcher))
+                matched.push_back(key);
+        std::sort(matched.begin(), matched.end());
+        EXPECT_EQ(matched, expected_matched) << "threads=" << threads;
+    }
+}
+
+TEST(ObjectStorageParallelListing, SparseDirectoriesAfterDenseOneAreListedRecursively)
+{
+    /// The first page lies inside one big "directory", so it does not show that the ones after it are
+    /// sparse. The range that resumes the root after that "directory" probes the recursive listing as a
+    /// fresh range does, instead of listing every remaining "directory" with a request of its own (1500
+    /// here). The recursive listing starts after the subtree of the big "directory", whose common prefix
+    /// the range resumes after, and the object named as the successor of that prefix (`root/p=a00000`)
+    /// is not lost.
+    for (const bool start_after_excludes_common_prefixes : {true, false})
+    {
+        FakeS3 s3;
+        s3.start_after_excludes_common_prefixes = start_after_excludes_common_prefixes;
+        s3.page_size = 1000;
+        for (size_t f = 0; f < 1500; ++f)
+            s3.add(fmt::format("root/p=a0000/{:04}.csv", f));
+        s3.add("root/p=a00000");
+        for (size_t d = 1; d <= 1500; ++d)
+            s3.add(fmt::format("root/p=a{:04}/data.csv", d));
+        s3.finalize();
+        const auto expected = expectedUnder(s3, "root/");
+        ASSERT_EQ(expected.size(), 3001u);
+
+        for (size_t threads : {1, 4, 16})
+        {
+            auto listed = SingleRecursivePageListing{.threads = threads}.list(s3);
+            /// Sorting keeps duplicates, so this also checks that every key is listed exactly once.
+            std::sort(listed.begin(), listed.end());
+            EXPECT_EQ(listed, expected) << "threads=" << threads << " strict=" << start_after_excludes_common_prefixes;
+            /// The first page, the rest of the big "directory", the delimited page and the recursive pages
+            /// of the root after it, and the probes of the keyspace splits.
+            EXPECT_LE(s3.requests.load(), 10u) << "threads=" << threads << " strict=" << start_after_excludes_common_prefixes;
+        }
+    }
+}
+
 /// A tree with names that sort around '/' ('.' and '-' sort before it, '0' and letters after it), objects
-/// named as "directories" are, directory markers, and "directories" nested up to four levels.
+/// named as "directories" are, objects named as the successor of a "directory" prefix (`a0` next to `a/`),
+/// directory markers, and "directories" nested up to four levels.
 void fillTreeWithNamesAroundSlash(FakeS3 & s3)
 {
     static const std::vector<std::string> names{"a", "a-", "a.", "a0", "ab", "b", "year=2020", "year=2021", "z"};
-    static const std::vector<std::string> files{"a", "a.csv", "data.csv", "z.csv"};
+    static const std::vector<std::string> files{"a", "a.csv", "a0", "data.csv", "z.csv"};
     for (size_t i = 0; i < 900; ++i)
     {
         uint64_t h = splitMix64(i);
