@@ -170,6 +170,15 @@ SELECT count() > 0 FROM (
     SETTINGS optimize_move_to_prewhere = 0, query_plan_remove_unused_columns = 1
 ) WHERE explain ILIKE '%(k in 50-element set)%';
 
+-- A set of INTERPOLATE on the right side, in a plan received by a shard.
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_join_to_in_cte) AS a
+INNER JOIN (
+    SELECT q FROM (SELECT k AS p, k AS q FROM t_join_to_in_cte_3 WHERE k % 10 = 5 AND k < 100)
+    ORDER BY p WITH FILL
+    INTERPOLATE (q AS q + 1 + 1000 * (p IN (SELECT number FROM numbers(50))))
+) AS r ON a.k = r.q
+SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, optimize_move_to_prewhere = 0;
+
 DROP TABLE t_join_to_in_cte;
 DROP TABLE t_join_to_in_cte_bf;
 DROP TABLE t_join_to_in_cte_2;

@@ -12,12 +12,15 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
@@ -26,6 +29,7 @@
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
 
@@ -166,6 +170,72 @@ bool canHoistGatherThroughStep(const IQueryPlanStep & step)
     /// Per-block functions (rowNumberInAllBlocks, blockNumber, nowInBlock, ...) depend on the whole block
     /// stream; below a gather they would run per shard and produce different values.
     return !(dag && dagContainsNonDeterministicFunction(*dag));
+}
+
+bool checkStepActionDAGs(const IQueryPlanStep & step, const std::function<bool(const ActionsDAG &)> & predicate)
+{
+    if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+    {
+        if (predicate(filter->getExpression()))
+            return true;
+    }
+    else if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+    {
+        if (predicate(expression->getExpression()))
+            return true;
+    }
+    else if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+    {
+        /// `JoinStepLogical::serialize` writes this one DAG; `join_operator` (the `ON` conditions and the
+        /// residual filter) and `actions_after_join` are only node ids into it. An `ON` conjunct which reads
+        /// the preserved side of an outer join stays here instead of being pushed down to that side - see
+        /// `canPushDownFromOn` - so this is where such a set is found.
+        if (predicate(join->getActionsDAG()))
+            return true;
+    }
+    else if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(&step))
+    {
+        /// A fragment never holds the outer query's `HAVING` - it ends at the partial aggregation, and
+        /// `HAVING` runs above the merge on the initiator. A set's subquery plan is shipped whole, though,
+        /// so `IN (SELECT ... GROUP BY ... WITH TOTALS HAVING ...)` does put one in the walked plan.
+        if (const auto * actions = totals_having->getActions())
+            if (predicate(*actions))
+                return true;
+    }
+    else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
+    {
+        /// `ArrayJoinStep::serialize` writes the element filter fused into it from a `FilterStep` above.
+        if (const auto & element_filter = array_join->getElementFilter())
+            if (predicate(*element_filter))
+                return true;
+    }
+    else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(&step))
+    {
+        /// The conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL` are serialized with the step.
+        if (predicate(limit_range->getConditions()))
+            return true;
+    }
+    else if (const auto * filling = typeid_cast<const FillingStep *>(&step))
+    {
+        /// The `INTERPOLATE` expressions of `WITH FILL` are serialized with the step.
+        if (const auto & interpolate = filling->getInterpolateDescription())
+            if (predicate(interpolate->actions))
+                return true;
+    }
+    else if (const auto * source_with_filter = dynamic_cast<const SourceStepWithFilter *>(&step))
+    {
+        /// Both are serialized with the read (`ReadFromMergeTree::serialize` writes `row_level_filter` and
+        /// `prewhere_info`), and index analysis builds the sets of both in place, so either can carry a set
+        /// whose plan is gone. A row policy (`USING k IN (SELECT ...)`) reaches the read this way.
+        if (const auto row_level_filter = source_with_filter->getRowLevelFilter())
+            if (predicate(row_level_filter->actions))
+                return true;
+
+        if (const auto prewhere_info = source_with_filter->getPrewhereInfo())
+            if (predicate(prewhere_info->prewhere_actions))
+                return true;
+    }
+    return false;
 }
 
 bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)

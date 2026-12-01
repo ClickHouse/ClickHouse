@@ -97,6 +97,9 @@ enum class FilterResult
 /// by it still collapses. Shared with findGatherOverRead, which has to predict that rewrite.
 [[nodiscard]] bool canHoistGatherThroughStep(const IQueryPlanStep & step);
 
+/// True if `predicate` holds for an `ActionsDAG` that `step` itself evaluates and serializes; child plans and children are not visited.
+[[nodiscard]] bool checkStepActionDAGs(const IQueryPlanStep & step, const std::function<bool(const ActionsDAG &)> & predicate);
+
 /// Columns of each node's output that are a constant there, or below it where a filter pushed down from above can read them.
 using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, NameSet>;
 

@@ -14,22 +14,18 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/TableJoin.h>
-#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
-#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageMerge.h>
 
@@ -279,30 +275,9 @@ static std::optional<VectorWithMemoryTracking<FutureSetFromSubqueryPtr>> collect
                 candidates.insert(candidates.end(), inherited.begin(), inherited.end());
             }
         }
-        else if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
-            add_sets_of(expression->getExpression());
-        else if (const auto * filter = typeid_cast<const FilterStep *>(step))
-            add_sets_of(filter->getExpression());
-        else if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
-            add_sets_of(join->getActionsDAG());
-        else if (const auto * totals = typeid_cast<const TotalsHavingStep *>(step))
+        else
         {
-            if (const auto * actions = totals->getActions())
-                add_sets_of(*actions);
-        }
-        else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
-        {
-            if (const auto & element_filter = array_join->getElementFilter())
-                add_sets_of(*element_filter);
-        }
-        else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step))
-            add_sets_of(limit_range->getConditions());
-        else if (const auto * source = dynamic_cast<const SourceStepWithFilterBase *>(step))
-        {
-            if (auto prewhere = source->getPrewhereInfo())
-                add_sets_of(prewhere->prewhere_actions);
-            if (auto row_level = source->getRowLevelFilter())
-                add_sets_of(row_level->actions);
+            std::ignore = checkStepActionDAGs(*step, [&](const ActionsDAG & dag) { add_sets_of(dag); return false; });
             /// A filter pushed into a `Merge` read is applied in the child plans it creates later.
             if (const auto * merge = typeid_cast<const ReadFromMerge *>(step))
                 for (const auto & pushed : merge->getPushedDownFilters())
