@@ -197,7 +197,10 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
     commands->readText(*buf, false);
     *buf >> "\n";
 
-    if (checkString("tid: ", *buf))
+    /// A marker whose first character matched must be read in full: a truncated marker
+    /// (e.g. a file cut right after `tid:`) is rejected instead of being treated as absent,
+    /// because `checkString` would consume the matching prefix and silently return false.
+    if (checkStringByFirstCharacterAndAssertTheRest("tid: ", *buf))
     {
         tid = TransactionID::read(*buf);
         *buf >> "\n";
@@ -210,12 +213,12 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
 
     while (!buf->eof())
     {
-        if (checkString("author: ", *buf))
+        if (checkStringByFirstCharacterAndAssertTheRest("author: ", *buf))
         {
             readEscapedStringUntilEOL(author, *buf);
             *buf >> "\n";
         }
-        else if (checkString("csn: ", *buf))
+        else if (checkStringByFirstCharacterAndAssertTheRest("csn: ", *buf))
         {
             *buf >> csn >> "\n";
         }
