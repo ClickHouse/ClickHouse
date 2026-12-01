@@ -181,13 +181,13 @@ help maxx_threads
 
 クライアントは、`/` で始まるいくつかのコマンドをサーバーに送信せず、自身で実行します。
 
-| コマンド                                                  | 説明                                                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `/help <name>`, `/man <name>`                         | `<name>` のドキュメントを表示します。前述の `help` と同じです                                       |
-| `/clear`                                              | 端末をクリアします                                                                     |
-| `/dialect <name>`, `/lang <name>`, `/language <name>` | SQL方言を切り替えます。引数なしで入力すると、現在のSQL方言を表示します ([後述](#switching-the-sql-dialect)を参照)  |
+| コマンド                                                  | 説明                                                                           |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `/help <name>`, `/man <name>`                         | `<name>` のドキュメントを表示します。前述の `help` と同じです                                      |
+| `/clear`                                              | 端末をクリアします                                                                    |
+| `/dialect <name>`, `/lang <name>`, `/language <name>` | SQL方言を切り替えます。引数なしで入力すると、現在のSQL方言を表示します ([後述](#switching-the-sql-dialect)を参照) |
 
-入力の先頭で `/` を入力すると、コマンドが[ヒント](#command-line-options-formatting)として一覧表示され、名前を続けて入力すると候補が絞り込まれます。`Tab` を押すと入力中のコマンドが補完されます。ヒントが無効化されている場合も、この方法でコマンドを補完できます。`/` を単独で送信した場合はコマンドとして扱われず、Oracle SQL*Plus と同様に直前の入力を再実行します。コマンド名を誤入力した場合は、クエリとして実行されずにエラーとして報告され、入力しようとしたと思われるコマンドの候補が提示されます。
+入力の先頭で `/` を入力すると、コマンドが[ヒント](#command-line-options-formatting)として一覧表示され、名前を続けて入力すると候補が絞り込まれます。`Tab` を押すと入力中のコマンドが補完されます。ヒントが無効化されている場合も、この方法でコマンドを補完できます。これらのコマンドは[AIアシスタント](#ai-sql-generation)モードでも使用でき、アシスタントには送信されずにコマンドとして実行されます。また、コマンドを誤入力した場合も、質問としてアシスタントに送信されることはなく、後述のとおりエラーとして報告されます。`/` を単独で送信した場合はコマンドとして扱われず、Oracle SQL*Plus と同様に直前の入力を再実行します。コマンド名を誤入力した場合は、クエリとして実行されずにエラーとして報告され、入力しようとしたと思われるコマンドの候補が提示されます。
 
 ```text
 :) /hepl
@@ -409,70 +409,90 @@ $ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="numbe
     --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
 ```
 
-## AI を活用した SQL クエリ生成 {#ai-sql-generation}
+## AIアシスタント {#ai-sql-generation}
 
-ClickHouse クライアントには、自然言語による説明から SQL クエリを生成する AI アシスタンス機能が組み込まれています。この機能を使えば、SQL に関する深い知識がなくても複雑なクエリを作成できます。
-
-`OPENAI_API_KEY` または `ANTHROPIC_API_KEY` のいずれかの環境変数が設定されていれば、AI アシスタンスは追加の設定なしですぐに利用できます。より高度な設定については、[設定](#ai-sql-generation-configuration)セクションを参照してください。
-
-### 使用方法 {#ai-sql-generation-usage}
-
-AIによるSQL生成を使用するには、自然言語で記述したクエリの先頭に `??` を付けます。
+ClickHouse クライアントと `clickhouse-local` には組み込みのAIアシスタントが搭載されており、対話型プロンプトから直接、データの探索、SQL の作成と実行、エラーの調査を行えます。質問するには、先頭に `?` を付けて入力します。
 
 ```bash
-:) ?? show all users who made purchases in the last 30 days
+:) ? how many orders did we get per day last week?
 ```
 
-AI は次の処理を行います。
+このアシスタントはエージェント型です。質問に答えるために、スキーマの確認、組み込まれたドキュメントの参照、最近のクエリの確認、現在の接続上でのクエリの実行を行えます。安全な読み取り専用クエリは自律的に実行し、それ以外の操作を行う前には確認を求めます。アシスタントが実行するクエリは、ユーザー自身が入力した場合とまったく同じように端末に表示・実行されるため、すべての結果を確認でき、手元に残すこともできます。
 
-1. データベーススキーマを自動的に探索する
-2. 検出したテーブルとカラムに基づいて適切な SQL を生成する
-3. 生成したクエリをただちに実行する
+同じ session 内では質問間でコンテキストが保持されるため、質問を絞り込んだり、追加で質問したりできます。新しい会話を開始するには、`? clear` と入力します。
+
+会話は、サーバーへの 1 つの接続に紐づきます。クライアントが再接続すると (ネットワークエラーの発生後、サーバーがアイドル状態の接続を閉じた場合、または更新されたアクセストークンを使用する場合) 、session は新しいものになり、同じアドレスの背後にある別のサーバーに接続している可能性もあります。そのため、アシスタントが以前の session について把握した内容は、新しい session には適用されません。必要な再接続は、アシスタントが質問への回答を開始する前に行われます。回答中に再接続が発生した場合は回答が中止され、以降のクエリは実行されず、モデルも再度呼び出されません。また、アシスタントのクエリが新規接続上で送信されることもありません。次の質問からは新しい会話が開始されます。
+
+### アシスタントでできること {#ai-sql-generation-usage}
+
+質問に回答するために、アシスタントは次のツールを使用します。
+
+* **最近のクエリ** — このsessionで直近に実行したクエリが、先頭と末尾の行に切り詰めた結果およびエラーメッセージとともにアシスタントに渡されます。さらに過去のクエリは [`system.user_query_log`](/ja/reference/system-tables/user_query_log) テーブルから読み取ることができます。そのため、「私のクエリ」や「そのエラー」と言うだけで、何を指しているかをアシスタントは理解できます。
+* **スキーマの探索** — カラム名を推測するのではなく、データベースとテーブルを一覧表示し、`CREATE TABLE` ステートメントを読み取ります。外部エンジンのテーブルの認証情報は、アシスタントが参照する内容では常にマスクされます。アシスタントが実行するすべてのクエリ(確認の有無を問わず)では、sessionで有効化されている場合でも [`format_display_secrets_in_show_and_select = 0`](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select) が強制されます。この設定をクエリとともに渡せない場合(シークレットを表示する `readonly = 1` session、またはこの設定をサポートしていないサーバー)は、定義をマスクせずに表示するのではなく、ツールが実行を拒否します。`format_display_secrets_in_show_and_select` 自体を変更するアシスタントのクエリ(`SETTINGS` 句によるもの、または適用対象のステートメントと並べた `SET` によるもの)も、アシスタントに表示される結果のマスクが解除されてしまうため、同様に拒否されます。認証情報を確認するには、そのようなクエリをご自身で実行してください。確認なしで実行される操作のうち、このサーバーの外部に到達しうるのはこのステップだけであり、対象もメタデータに限られます。外部システム(`MySQL`、`PostgreSQL`、データレイクのカタログ)をバックエンドとするデータベースの `CREATE TABLE` ステートメントを読み取ると、通常のクエリと同様にテーブルが解決されるため、定義はそのシステムから取得されます。一方、一覧表示ではこのようなことは起きません。そのようなデータベースのテーブルは [`show_remote_databases_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_remote_databases_in_system_tables) および [`show_data_lake_catalogs_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) を指定して `system.tables` から読み取られるため、空として表示され、外部への接続も発生しません。ただし、これらの設定をクエリとともに渡せない場合(設定の変更を一切受け付けない `readonly = 1` session、またはこれらの設定をサポートしていないサーバー)は例外で、sessionの可視性設定がそのまま適用されます。両方のツールを無効にするには、`enable_schema_access` を `false` に設定してください。
+* **ドキュメント** — 組み込まれたドキュメント([`system.documentation`](/ja/operations/system-tables/documentation) テーブル)でエンティティを検索します。情報源は `help` コマンドと同じです。
+* **確認なしの読み取り専用クエリ** — `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN`、`EXISTS` ステートメントを、`readonly = 1`、30 秒の時間制限、10 GiB のメモリ制限が課されたサンドボックス内で実行します。修飾の有無にかかわらず、通常のテーブルは読み取り可能です。まずクエリ内で指定されたすべてのテーブルのエンジンが `system.tables` と照合され、いずれもこのサーバーのデータを保持するだけのテーブルである場合に限り、確認なしでクエリが実行されます。一方、それ以上の範囲に到達しうるものには確認が必要です。具体的には、保存された定義を実行するか別の場所へリダイレクトするエンジンのテーブル(`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`)や外部システム上のテーブル(`S3`、`URL`、`MySQL`、`Kafka` など)、外部カタログをバックエンドとするデータベース、`file`、`url`、`s3`、`remote`、`executable` などのテーブル関数、外部プロバイダーを呼び出す AI 関数、辞書ルックアップ、辞書に関するステートメント(`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`)、読み取りが Keeper またはオブジェクトストレージに及ぶ一部の `system` テーブル(`system.zookeeper`、`system.replicas`、`system.iceberg_history` など)、さらに式を伴うカラム(`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`)を宣言する構造を `values`、`generateRandom`、`format` に渡す場合が該当します。確認不要なクエリは、確認を求めずに表示され、ユーザーの接続上で実行されます。その結果は、出力フォーマットにかかわらず、すべての制御文字を可視化した状態(例: `ESC` を `␛` として表示)かつ色なしで出力されるため、データによって端末に制御シーケンスが送られることはありません。
+* **確認付きの任意のクエリ** — 書き込み、DDL、`SET`、または負荷の高い読み取りクエリは、実行前に確認を求めます。クエリはプロンプトに表示されるので、内容を確認したうえで判断できます。
+
+sessionでクライアントが `log_comment` を設定できる場合、アシスタントが自ら実行するクエリ (スキーマの探索、ドキュメントのルックアップ、読み取り専用クエリ) には、クエリログ上で `log_comment = 'clickhouse-ai-agent'` というタグが付与されます。これにより、ユーザー自身が入力したクエリと区別できます。また、アシスタントがクエリログを読み取る際にも、これらのクエリは除外されます。このマーカーを設定できないsessionでは、クエリログツールは使用不可になります。ユーザーが確認したクエリは、ユーザー自身が入力した場合とまったく同じく、タグなしで実行されます。
 
 ### 例 {#ai-sql-generation-example}
 
 ```bash
-:) ?? count orders by product category
+:) ? which product category made the most revenue last month?
 
-Starting AI SQL generation with schema discovery...
-──────────────────────────────────────────────────
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
 
-🔍 list_databases
-   ➜ system, default, sales_db
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
 
-🔍 list_tables_in_database
-   database: sales_db
-   ➜ orders, products, categories
+Run this query? [Y/n] y
 
-🔍 get_schema_for_table
-   database: sales_db
-   table: orders
-   ➜ CREATE TABLE orders (order_id UInt64, product_id UInt64, quantity UInt32, ...)
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
 
-✨ SQL query generated successfully!
-──────────────────────────────────────────────────
-
-SELECT
-    c.name AS category,
-    COUNT(DISTINCT o.order_id) AS order_count
-FROM sales_db.orders o
-JOIN sales_db.products p ON o.product_id = p.product_id
-JOIN sales_db.categories c ON p.category_id = c.category_id
-GROUP BY c.name
-ORDER BY order_count DESC
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
+
+### プロバイダー {#ai-sql-generation-providers}
+
+アシスタントの動作にはモデルのバックエンドが必要です。バックエンドは次の優先順位で選択されます。
+
+1. クライアントの設定ファイルで設定済みのAIプロバイダー (後述) 。
+2. `OPENAI_API_KEY` または `ANTHROPIC_API_KEY` 環境変数。
+3. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもアシスタントを利用できます。
+
+いずれも利用できない場合、アシスタントは無効になり、その旨が表示されます。
+
+APIキーを環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。
 
 ### 設定 {#ai-sql-generation-configuration}
 
-AIによるSQL生成を利用するには、ClickHouse クライアントの設定ファイルでAIプロバイダーを設定する必要があります。OpenAI、Anthropic のほか、任意のOpenAI-compatibleなAPIサービスを使用できます。
+プロバイダー、モデル、生成パラメータを制御するには、次のいずれかの場所にある ClickHouse クライアントの設定ファイルの `ai` セクションを設定します。
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.xml`)  (XML形式)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.yaml`)  (YAML 形式)
+* `~/.clickhouse-client/config.xml` (XML形式、レガシーな配置場所)
+* `~/.clickhouse-client/config.yaml` (YAML 形式、レガシーな配置場所)
+* または `--config-file` で任意の場所を指定
 
 #### 環境変数によるフォールバック {#ai-sql-generation-fallback}
 
-設定ファイルで AI の設定が指定されていない場合、ClickHouse クライアントは自動的に環境変数を使用しようとします。
+設定ファイルで AIプロバイダーが指定されていない場合、ClickHouse クライアントは自動的に環境変数を試します。
 
-1. まず `OPENAI_API_KEY` 環境変数を確認します
-2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します
-3. どちらも見つからない場合、AI 機能は無効になります
+1. まず `OPENAI_API_KEY` 環境変数を確認します。
+2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します。
+3. どちらも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
 
 これにより、設定ファイルを用意しなくてもすばやくセットアップできます。
 
@@ -488,87 +508,77 @@ clickhouse-client
 
 #### 設定ファイル {#ai-sql-generation-configuration-file}
 
-AI 設定をより細かく制御するには、次のいずれかの場所にある ClickHouse クライアントの設定ファイルで設定します。
-
-* `$XDG_CONFIG_HOME/clickhouse/config.xml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.xml`)  (XML形式)
-* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.yaml`)  (YAML 形式)
-* `~/.clickhouse-client/config.xml` (XML形式、レガシーな配置場所)
-* `~/.clickhouse-client/config.yaml` (YAML 形式、レガシーな配置場所)
-* または `--config-file` で任意の場所を指定
-
 <Tabs>
-  <Tab title="XML">
+  <TabItem value="xml" label="XML" default>
     ```xml
     <config>
         <ai>
-            {/* 必須: APIキー（環境変数でも設定可能） */}
+            <!-- APIキー(環境変数で設定することも可能) -->
             <api_key>your-api-key-here</api_key>
 
-            {/* 必須: プロバイダーの種類（openai, anthropic） */}
-            <provider>openai</provider>
+            <!-- プロバイダーの種類 (openai, anthropic) -->
+            <provider>anthropic</provider>
 
-            {/* 使用するモデル（デフォルトはプロバイダーによって異なります） */}
-            <model>gpt-4o</model>
+            <!-- 使用するモデル(デフォルトはプロバイダーによって異なります) -->
+            <model>claude-sonnet-4-5</model>
 
-            {/* 任意: OpenAI-compatible なサービス向けのカスタム API エンドポイント */}
-            {/* <base_url>https://openrouter.ai/api</base_url> */}
+            <!-- 任意: OpenAI-compatible サービス用のカスタム API エンドポイント -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
-            {/* スキーマ探索の設定 */}
+            <!-- アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可(デフォルト: true) -->
             <enable_schema_access>true</enable_schema_access>
 
-            {/* 生成パラメータ */}
-            {/* 任意: temperature はここで設定した場合にのみモデルへ送信されます。
-                 一部のモデルはこのパラメータを受け付けないため、デフォルトでは送信されません。 */}
-            {/* <temperature>0.0</temperature> */}
-            <max_tokens>1000</max_tokens>
-            <timeout_seconds>30</timeout_seconds>
-            <max_steps>10</max_steps>
+            <!-- 生成パラメータ -->
+            <!-- 任意: temperature はここで設定した場合にのみモデルに送信されます。
+                 一部のモデルはこのパラメータを受け付けないため、デフォルトでは送信されません。 -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
 
-            {/* 任意: カスタムのシステムプロンプト */}
-            {/* <system_prompt>You are an expert ClickHouse SQL assistant...</system_prompt> */}
+            <!-- 1 回の質問あたりの最大モデルステップ数(ツール呼び出しのラウンド数) -->
+            <max_steps>24</max_steps>
+
+            <!-- 任意: カスタムシステムプロンプト -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
         </ai>
     </config>
     ```
-  </Tab>
+  </TabItem>
 
-  <Tab title="YAML">
+  <TabItem value="yaml" label="YAML">
     ```yaml
     ai:
-      # 必須: APIキー（環境変数でも設定可能）
+      # APIキー(環境変数で設定することも可能)
       api_key: your-api-key-here
 
-      # 必須: プロバイダーの種類（openai, anthropic）
-      provider: openai
+      # プロバイダーの種類 (openai, anthropic)
+      provider: anthropic
 
       # 使用するモデル
-      model: gpt-4o
+      model: claude-sonnet-4-5
 
-      # 任意: OpenAI-compatible なサービス向けのカスタム API エンドポイント
-      # base_url: https://openrouter.ai/api
+      # 任意: OpenAI-compatible サービス用のカスタム API エンドポイント
+      # base_url: https://openrouter.ai/api/v1
 
-      # スキーマアクセスを有効化 - AI がデータベース/テーブル情報をクエリできるようにします
+      # アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可
       enable_schema_access: true
 
       # 生成パラメータ
-      # temperature はここで設定した場合にのみモデルへ送信されます。一部のモデルは
+      # temperature はここで設定した場合にのみモデルに送信されます。一部のモデルは
       # このパラメータを受け付けないため、デフォルトでは送信されません。
-      # temperature: 0.0    # ランダム性を制御します（0.0 = 決定的）
-      max_tokens: 1000      # 応答の最大長
-      timeout_seconds: 30   # リクエストタイムアウト
-      max_steps: 10         # スキーマ探索の最大ステップ数
+      # temperature: 0.0    # ランダム性を制御 (0.0 = 決定論的)
+      max_tokens: 4096      # モデル呼び出し 1 回あたりの最大応答長
+      max_steps: 24         # 1 回の質問あたりの最大モデルステップ数(ツール呼び出しのラウンド数)
 
-      # 任意: カスタムのシステムプロンプト
+      # 任意: カスタムシステムプロンプト
       # system_prompt: |
-      #   You are an expert ClickHouse SQL assistant. Convert natural language to SQL.
-      #   Focus on performance and use ClickHouse-specific optimizations.
-      #   Always return executable SQL without explanations.
+      #   You are an expert ClickHouse assistant.
     ```
-  </Tab>
+  </TabItem>
 </Tabs>
 
 <br />
 
-**OpenAI-compatible な API (例: OpenRouter) を使用する場合:**
+**OpenAI-compatible API(例: OpenRouter)を使用する場合:**
 
 ```yaml
 ai:
@@ -578,92 +588,58 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
-**最小限の設定例：**
+**最小構成の設定例：**
 
 ```yaml
-# Minimal config - uses environment variable for API key
+# Minimal config - uses an environment variable for the API key
 ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section - will try OPENAI_API_KEY then ANTHROPIC_API_KEY)
+# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
+#  then the server-side aiGenerate function)
 
-# Only override model - uses env var for API key
+# Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-3.5-turbo
+  model: gpt-4o
 ```
 
 ### パラメータ {#ai-sql-generation-parameters}
 
-<Accordion title="必須パラメータ">
-  * `api_key` - AIサービスのAPIキー。環境変数で設定している場合は省略できます:
-    * OpenAI: `OPENAI_API_KEY`
-    * Anthropic: `ANTHROPIC_API_KEY`
-    * 注記: 設定ファイル内のAPIキーは環境変数よりも優先されます
-  * `provider` - AIプロバイダー: `openai` または `anthropic`
-    * 省略した場合は、利用可能な環境変数に基づいて自動的にフォールバックします
+<Accordion title="プロバイダーとモデル">
+  * `provider` - AIプロバイダー: `openai` または `anthropic`。省略した場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にサーバー側の `aiGenerate` 関数を使用します。
+  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY` または `ANTHROPIC_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数より優先されます。
+  * `model` - 使用するモデル (デフォルト: プロバイダーにより異なる) 。
+    * OpenAI: `gpt-4o`、`gpt-4`、`gpt-3.5-turbo` など。
+    * Anthropic: `claude-sonnet-4-5`、`claude-opus-4-1` など。
+    * OpenRouter: `anthropic/claude-3.5-sonnet` のように、OpenRouter のモデル命名規則に従って指定します。
+  * `base_url` - OpenAI-compatible サービス向けのカスタム API エンドポイント (任意) 。
 </Accordion>
 
-<Accordion title="モデル設定">
-  * `model` - 使用するモデル (デフォルト: プロバイダーによって異なる)
-    * OpenAI: `gpt-4o`、`gpt-4`、`gpt-3.5-turbo` など
-    * Anthropic: `claude-3-5-sonnet-20241022`、`claude-3-opus-20240229` など
-    * OpenRouter: `anthropic/claude-3.5-sonnet` のように、OpenRouter のモデル命名規則に従って指定します
+<Accordion title="動作">
+  * `enable_schema_access` - アシスタントが確認なしでデータベーススキーマを探索できるようにします。無効にした場合、スキーマツールと、確認を伴わないスキーマメタデータクエリは使用できなくなります。使用できるのは `SELECT` と `EXPLAIN` のみで、すべての `SHOW` ステートメント (`SHOW PROCESSLIST`、`SHOW GRANTS`、`SHOW CREATE USER` を含む) 、`DESCRIBE`、`EXISTS` は拒否されます。サーバーが所有するデータベース、つまり `system` と、`system` 上のビューである `information_schema` (両方の表記) の読み取りも同様に拒否されます (デフォルト: `true`) 。
+  * `max_steps` - 1つの質問あたりのモデルステップ (ツール呼び出しラウンド) の最大数 (デフォルト: `24`) 。
+  * `temperature` - 出力のランダム性を制御します (0.0 = 決定論的、1.0 = 創造的) 。一部のモデルはこのパラメータを受け付けないため、デフォルトでは省略され、明示的に設定した場合にのみモデルに送信されます。
+  * `max_tokens` - モデル呼び出し1回あたりの最大応答長 (トークン数)  (デフォルト: `4096`) 。
+  * `system_prompt` - アシスタント向けのカスタム指示 (任意) 。
 </Accordion>
-
-<Accordion title="接続設定">
-  * `base_url` - OpenAI-compatible なサービス向けのカスタムAPI エンドポイント (任意)
-  * `timeout_seconds` - リクエストタイムアウト (秒) (デフォルト: `30`)
-</Accordion>
-
-<Accordion title="スキーマの探索">
-  * `enable_schema_access` - AIによるデータベーススキーマの探索を許可します (デフォルト: `true`)
-  * `max_steps` - スキーマ探索時のツール呼び出しステップの最大数 (デフォルト: `10`)
-</Accordion>
-
-<Accordion title="生成パラメータ">
-  * `temperature` - 出力のランダム性を制御します (0.0 = 決定的、1.0 = 創造的)。一部のモデルはこのパラメータを受け付けないため、デフォルトでは送信されず、明示的に設定した場合にのみモデルに送信されます。
-  * `max_tokens` - 応答の最大長 (トークン数) (デフォルト: `1000`)
-  * `system_prompt` - AI向けのカスタム指示 (任意)
-</Accordion>
-
-### 仕組み {#ai-sql-generation-how-it-works}
-
-AI SQL ジェネレーターは、次の複数ステップのプロセスで動作します。
-
-1. **スキーマ検出**
-
-AI は組み込みツールを使用してデータベースを探索します。
-
-* 利用可能なデータベースを一覧表示します
-* 関連するデータベース内のテーブルを検出します
-* `CREATE TABLE` ステートメントを通じてテーブル構造を確認します
-
-2. **クエリ生成**
-
-検出したスキーマに基づいて、AI は次のような SQL を生成します。
-
-* 自然言語で表現された意図に一致する
-* 正しいテーブル名とカラム名を使用する
-* 適切な結合と集計を適用する
-
-3. **実行**
-
-生成された SQL は自動的に実行され、結果が表示されます。
-
-### 制限事項 {#ai-sql-generation-limitations}
-
-* インターネット接続が必要です
-* API の利用には、AIプロバイダーのレート制限および料金が適用されます
-* 複雑なクエリでは、何度か修正を重ねる必要がある場合があります
-* AI がアクセスできるのはスキーマ情報 (読み取り専用) のみで、実際のデータにはアクセスできません
 
 ### セキュリティ {#ai-sql-generation-security}
 
-* APIキーがClickHouseサーバーに送信されることはありません
-* AIが参照するのはスキーマ情報 (テーブル名/カラム名と型) のみで、実際のデータは参照しません
-* 生成されるクエリはすべて、既存のデータベース権限に従います
+* API キーが ClickHouse サーバーに送信されることはありません。API キーは、クライアントが自身の設定または環境変数から読み取ります。
+* アシスタントはユーザー自身の接続上で動作するため、ユーザーとまったく同じ権限で動作し、ユーザー自身にできないことは一切実行できません。
+* 読み取り専用クエリは `readonly = 1` のもとで、30 秒および 10 GiB の上限付きで実行されます。また、外部のファイルやサーバーを読み取るテーブル関数 (`file`、`url`、`s3`、`remote`、`executable` など) や、外部プロバイダーを呼び出す AI 関数 (`aiGenerate` など) は使用できません。それ以外のクエリにはすべてユーザーの明示的な確認が必要で、判断の前にクエリが表示されます。session をこれらの制限内に制約できない場合 (たとえば `readonly` の設定プロファイルによってこれらの変更が禁止されている場合) や、未確認のクエリをサーバー内にとどめるための設定 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) を接続先サーバーがサポートしておらず、それらが無視されてしまう場合、未確認のクエリは分離なしで実行されることはなく、失敗します。
+* 未確認のクエリは、実行する処理のすべてをクエリ自体のテキストで示していなければなりません。クエリパラメータ (`{t:Identifier}`、`{x:UInt8}`) 、チェック後にサーバーがクエリの一部に変換する設定 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) 、および文字列で指定されたテーブルを解決する関数 (`hasColumnInTable`、`joinGet`) には、ユーザーの確認が必要です。同様に、クエリ内で呼び出しとして記述されていない関数を呼び出す `APPLY` カラム変換子 (`SELECT * APPLY(f)`) や、サーバーへの登録名と綴りが異なるテーブル関数 (`numbers` に対する `NUMBERS`) にも確認が必要です。サーバーはそのような名前を関数としてではなく、同名のパラメーター化ビューとして解決するためです。同じ理由から、未確認のクエリに含まれるテーブル関数はすべて、まず接続先サーバー上で存在が確認されます。古いサーバーなど、その関数を持たないサーバーでは同名のパラメーター化ビューが読み取られてしまうため、そうしたサーバーではクエリにユーザーの確認が必要になります。session 自体に `additional_table_filters` または `additional_result_filter` が設定されている間は、読み取り専用クエリにも同じ設定が適用されます。一方、session が保持しているこの種のその他の設定は、読み取り専用クエリおよびアシスタントの内部クエリではリセットされるため、ユーザーの知らないところで評価されることはありません。
+* 確認なしでのテーブルの読み取りは通常のテーブルに限って許可されており、クライアントはテーブル名を鵜呑みにせず、そのことを検証します。未確認のクエリを実行する前に、クライアントはクエリで指定されたすべてのテーブルのエンジンを `system.tables` に問い合わせ (修飾されていない名前、一時テーブル、カレントデータベースはサーバー上で解決されます) 、すべてのエンジンがこのサーバーだけのデータを保持するもの (MergeTree ファミリーおよび Log ファミリー、`Memory`、`Null`、`Set`、`Join`、`EmbeddedRocksDB`) である場合にのみ処理を続行します。サーバーが `system` に定義するテーブルについては、エンジンではなく名前によって許可されますが、上記のものは除外されます。さらに、次のものも除外されます: クエリやエラーのテキストを含むテーブル (`system.processes`、`*_log` テーブル) 、アクセスエンティティ (`system.users`、`system.grants`) 、エンジンのパラメータを含むデータベースの定義 (`system.databases`。名前は `SHOW DATABASES` で確認できます) 、サーバー全体で共有されるオブジェクトの保存済み定義 (`system.functions`、`system.named_collections`、`system.dashboards` のクエリ) 、サーバー設定のマクロ (`system.macros`、`getMacro`) 、およびコードのアドレスを表示するサーバープロセスのイントロスペクション (`system.stack_trace`、`system.symbols`、jemalloc のヒーププロファイル) 。サーバーのストレージに関する情報を示すテーブル (`system.parts`、`system.disks`、`system.storage_policies`) および `DESCRIBE CACHE` は引き続き読み取り可能です。アシスタントはこれらを使って、サイズ、パーツ、空き容量に関する質問に回答します。これらにはサーバーのディレクトリが表示されますが、認証情報は含まれていないため、シークレットとしては扱われません。一方、`information_schema` のビューは読み取り可能ではありません。ユーザーが `CREATE OR REPLACE VIEW` によって、定義済みの名前のままビューを置き換えられるため、他のビューと同様に拒否され、確認済みのクエリで読み取る必要があります。チェックはデータベースも対象とします。外部カタログをバックエンドとするデータベース (`S3`、`Iceberg`、`MySQL` など) は無条件に拒否されます。そのようなデータベースは、`system.tables` に一度も列挙されていない名前を解決できてしまうためです。
+* クエリが書き込まずにテーブルを読み取る際にサーバーが評価する内容も、同じチェックの対象となります。クエリが参照するすべてのテーブルについて、カラムのデフォルト式と行ポリシーのフィルター自体が、未確認クエリのルールを満たす必要があります。`FROM` のない `SELECT` はテーブルを参照しませんが、サーバーは `system.one` から読み取ります。また、`SHOW` ステートメントは `system` のテーブルから読み取られます (`SHOW ENGINES` は `system.table_engines` から、`SHOW SETTINGS` は `system.settings` から) 。そのため、こうしたクエリについても、これらのテーブルの行ポリシーがチェックされます。行ポリシーの参照には `SHOW ROW POLICIES` 権限が必要です。この権限がない場合はチェックが失敗し、クエリには確認が必要になります。キャッシュされた応答では、置き換え前のテーブルの状態が返されてしまうため、session でクエリ結果キャッシュが有効になっていても、これらの参照にキャッシュが使われることはありません。
+* スキーマの読み取りは、この境界に対する、ドキュメントに明記された例外です。2つのスキーマツールは確認の対象外であり、外部システム (`MySQL`、`PostgreSQL`、データレイクのカタログ) をバックエンドとするデータベースに対する `SHOW CREATE TABLE` は、そのシステムから定義を取得します。これは、テーブルが `system.tables` 経由ではなく、サーバーのカタログ内で解決されるためです。出力されるのはテーブル定義のみで、認証情報はマスクされます。データは読み取られません。また、同じ組のうち一覧表示側は、処理をこのサーバー上に留める設定をクエリとともに渡せない場合 (`readonly = 1` の session、またはその設定を持たないサーバー) を除き、このサーバー上で処理されます。`enable_schema_access` が `false` の場合、両方のツールとも利用できなくなります。
+* テーブルの定義はスキーマに含まれ、アシスタントは確認なしにこれを読み取ります。対象は、カラムとその型、デフォルト式・エイリアス式・マテリアライズされた式、コーデック、TTL、キー、制約、データスキップ索引、プロジェクションです。アシスタントはスキーマツールの `SHOW CREATE TABLE` からこれらを取得します。また、読み取り専用クエリでも、同じ式を `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices`、`system.projections` から読み取れます。サーバーは、暗号化関数の鍵など、これらの式のうちシークレットと判定したものをマスクします。テーブル定義に記述されたそれ以外のリテラルは、テーブルのデータが読み取り専用クエリに表示されるのと同様に、そのまま表示されます。一方、確認なしでは読み取られないのが、保存されたクエリのテキストです。具体的には、ビューやマテリアライズドビューのクエリ、ユーザー定義関数の本体、名前付きコレクションが該当します。
+* マスキングが保証されるのは、アシスタントが実行するクエリです。**ユーザー自身**が入力したクエリは、アシスタントに渡される session コンテキストの一部となります (直近のクエリと切り詰められた結果、および `read_query_log` ツールが利用可能な場合はクエリログ) 。そのため、シークレットを表示する session では、ユーザー自身が実行した `SHOW CREATE TABLE` の内容が、ユーザーに表示されたとおりの形でプロバイダーと共有されます。
+* パースに失敗したユーザーのクエリは、このコンテキストにおける特殊なケースです。サーバーはクエリ内のシークレット部分 (外部エンジンやユーザーの認証情報、署名付き URL) をパース済みの形式から検出しますが、この場合その形式が存在しません。そのため、クライアントは代わりにそのクエリのすべての文字列リテラルを隠します。また、何かを隠した場合は、構文エラーにクエリが引用されるため、エラーのテキストも渡しません。それ以外はすべて表示され、アシスタントがクエリの問題点を把握できるようになっています。なお、`MySQL` など一部のエンジンでは、認証情報を引用符付き文字列ではなく識別子として記述できますが、このように記述された認証情報は、ステートメントがパースできない場合には隠されません。
+* 残存リスクは、このチェックでは検出できない部分にあります。チェックはクライアント上で、しかもクエリの実行前に行われるため、サーバーがクエリ実行時に解決するメタデータとは結び付いていません。チェックから読み取りまでの間に別のセッションによって入れ替えられたテーブル (`EXCHANGE TABLES`、`CREATE OR REPLACE`) や、その間に変更された格納済みの expression や行ポリシーは検出されません。また、何にも解決されない名前は、サーバーが拒否するという前提で許可されます。さらに、チェックはサーバーのカタログが返す情報をそのまま信頼します。`system.tables`、`system.columns`、`system.databases`、`system.row_policies` 自体に設定された行ポリシーによって、オブジェクトがチェックから隠される可能性があります。そのフィルターは、ユーザー自身が入力する `SHOW TABLES` など、これらのテーブルを読み取る他のすべてのクエリと同様に、チェックのクエリに対しても評価されます。いずれのケースも、データベースのオブジェクトを変更できる、またはサーバー上のアクセスを管理できる第三者がすでに存在することが前提となります。DDL 文およびアクセス管理の文はユーザーの確認を経るため、アシスタントが単独でこうした状況を作り出すことはできません。とはいえ、確認によってもこれらのケースは防げません。確認で表示されるのはクエリのテキストであり、クエリ実行時に名前が何に解決されるかまでは示されないためです。`Alias` テーブルは 3 つ目のケースです。サーバーは、カタログテーブルが別名を記述するたびにその別名のターゲットを開きます。`system.tables` と `system.columns` はこれに該当し、チェック自体の参照でも同様です。別名が外部システムをバックエンドとするデータベースを指している場合、サーバーはそのシステムにテーブル定義を問い合わせます。また、`system.tables` がリモートデータベースを列挙しないようにする設定は、ローカルデータベース内にある別名には適用されません。この経路でデータが読み取られることはなく、上記のスキーマツールと同様に、返されるのはテーブル定義のみです。このチェックは、モデルが実行を決定する内容に対する防御策であり、サーバーの他のユーザーに対するセキュリティ境界ではありません。また、アシスタントはユーザー自身のアクセス許可で動作するため、ユーザーが読み取れないものは読み取れません。実行されるすべてのクエリはターミナルに表示されます。
+* サーバー側の `aiGenerate` 関数では、モデルはテキストしか返さないため、回答内にブロックを記述することでツールを呼び出します。このブロックのタグには会話ごとのランダムなトークンが含まれます。このトークンはモデルが指示とともに受け取るもので、他のテキストには含まれません。トークンのない `<tool_call>` ブロックはテキストとして表示されるだけで、実行されることはありません。構文の例や、モデルがユーザーのメッセージやクエリ結果から繰り返したブロックなどがこれに該当します。Markdown のコード (コードスパン、フェンスドブロック、インデントされた行) 内のブロックも呼び出しとはみなされません。モデルには、ツールを呼び出す場合にのみトークンを記述するよう指示されています。モデルが別の理由でトークン付きのブロックを記述した場合 (自身の以前の呼び出しをコード外で繰り返した場合など) 、それは呼び出しとして扱われます。この方法で実行できるのは、もともとアシスタントが単独で実行できる操作、つまりスキーマツールと、上記の制限下での読み取り専用クエリのみです。それ以外の操作はすべて、引き続きユーザーの確認が必要です。
+* 埋め込みクライアント (SSH および WebSocket プロトコル) では、クライアント側の AIプロバイダーは無効になっています。サーバープロセスの環境から APIキーを読み取ってしまうためです。この場合は、サーバー側の `aiGenerate` バックエンドのみが使用されます。
 
 ## 接続文字列 {#connection_string}
 

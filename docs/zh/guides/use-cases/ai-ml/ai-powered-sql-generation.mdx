@@ -2,38 +2,39 @@
 slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'AI 驱动的 SQL 生成'
 title: 'AI 驱动的 SQL 生成'
-description: '本指南介绍如何在 ClickHouse Client 或 clickhouse-local 中使用 AI 生成 SQL 查询。'
-keywords: ['AI', 'SQL generation']
+description: '本指南介绍如何使用 ClickHouse 客户端和 clickhouse-local 的 AI 助手探索数据，并根据自然语言生成和运行 SQL 查询。'
+keywords: ['AI', 'SQL 生成', 'AI 助手', 'agent']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-从 ClickHouse 25.7 开始，[ClickHouse Client](/zh/concepts/features/interfaces/client) 和 [clickhouse-local](/zh/concepts/features/tools-and-utilities/clickhouse-local) 提供了可将自然语言描述转换为 SQL 查询的 [AI 驱动功能](/zh/concepts/features/interfaces/client#ai-sql-generation)。借助此功能，你可以用自然语言描述数据需求，系统随后会将其转换为相应的 SQL 语句。
+[ClickHouse 客户端](/zh/concepts/features/interfaces/client)和 [clickhouse-local](/zh/concepts/features/tools-and-utilities/clickhouse-local) 内置了 [AI 助手](/zh/concepts/features/interfaces/client#ai-sql-generation)，可将自然语言问题转换为 SQL 查询，在当前连接上运行这些查询，并根据查询结果给出回答。在交互式提示符下，只需在问题前加上 `?` 前缀即可提问。
 
-如果你不熟悉复杂的 SQL 语法，或者需要为探索性数据分析快速生成查询，这项功能尤其有用。该功能适用于标准 ClickHouse 表，并支持常见的查询模式，包括过滤、聚合和 JOIN。
+该助手是一个 agent：它不会盲目地只生成一条查询，而是借助以下工具逐步得出答案：
 
-它借助以下内置工具/函数来实现：
+* `list_databases` - 列出服务器上的数据库
+* `list_tables` - 列出某个数据库中的表
+* `show_create_table` - 读取某个表的 `CREATE TABLE` 语句
+* `consult_documentation` - 在内嵌文档 (`system.documentation` 表) 中查找某个实体
+* `read_query_log` - 从 `system.user_query_log` 中读取你之前执行过的查询
+* `run_readonly_query` - 在沙箱中直接运行只读查询，无需确认 (`readonly = 1`，时间上限 30 秒，数据量上限 10 GiB)
+* `run_query` - 运行其他任意查询，需经你确认后执行
 
-* `list_databases` - 列出 ClickHouse 实例中所有可用的数据库
-* `list_tables_in_database` - 列出特定数据库中的所有表
-* `get_schema_for_table` - 获取特定表的 `CREATE TABLE` 语句 (schema)
+此外，它还能获取你在当前会话中最近运行的查询及其已截断的结果和错误消息，因此你可以直接询问“我上一条查询”或“那个错误”。它运行的查询会在你的终端中显示并执行，效果与你亲手输入完全相同。各工具具体允许执行哪些操作，请参阅[参考文档](/zh/concepts/features/interfaces/client#ai-sql-generation-usage)。
 
-<div id="prerequisites">
-  ## 前置条件
-</div>
+## 前置条件 {#prerequisites}
 
-我们需要将 Anthropic 或 OpenAI 的 API 密钥添加为环境变量：
+该助手需要配置模型提供商。最快捷的方式是通过环境变量设置 Anthropic 或 OpenAI 的 API 密钥：
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
+# or
 export OPENAI_API_KEY=your_api_key
 ```
 
-或者，你也可以[提供配置文件](/zh/concepts/features/interfaces/client#ai-sql-generation-configuration)。
+或者，您也可以[提供配置文件](/zh/concepts/features/interfaces/client#ai-sql-generation-configuration)。若两者均未设置，助手将使用您所连接的服务器上的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。这要求服务器满足两个条件：已为 AI 函数配置默认凭证 (即 `ai_function_text_default_credentials` 设置) ，且 AI 函数未被禁用 (即 `allow_ai_functions` 设置，默认启用) 。若未配置凭证，则无法使用助手，详见[提供商](/zh/concepts/features/interfaces/client#ai-sql-generation-providers)。
 
-<div id="connecting-to-the-clickhouse-sql-playground">
-  ## 连接到 ClickHouse SQL playground
-</div>
+## 连接到 ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 
 我们将使用 [ClickHouse SQL playground](https://sql.clickhouse.com/) 来体验此功能。
 
@@ -50,74 +51,37 @@ clickhouse client -mn \
   我们假设你已安装 ClickHouse；如尚未安装，请参阅[安装指南](/zh/get-started/setup/install)
 </Note>
 
-<div id="asking-clickhouse-questions-in-natural-language">
-  ## 用自然语言向 ClickHouse 提问
-</div>
+## 用自然语言向 ClickHouse 提问 {#asking-clickhouse-questions-in-natural-language}
 
 现在可以开始提问了！
 
-文本转 SQL 功能本质上是一个一次性查询生成工具。由于它不会保留会话历史，因此请在问题中尽可能提供更多有用的上下文。请明确说明：
+### 查找房价高昂的住房市场 {#finding-expensive-housing-markets}
 
-时间段或日期范围
-所需的分析类型 (平均值、总计、排名等)
-任何筛选条件
-
-<div id="finding-expensive-housing-markets">
-  ### 查找房价高昂的房地产市场
-</div>
-
-我们先从一个关于房价的问题开始。SQL playground 包含英国房价数据集，AI 会自动识别它：
+我们先来问一个关于房价的问题。SQL 试验场中包含一个英国房价数据集，AI 助手会自行发现该数据集：
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in 2021?;
+? Can you tell me the most expensive place to buy a house in 2021?
 ```
 
-按下回车后，我们就能看到 AI 在尝试回答问题时的思考过程。
+按下 Enter 键后，助手会在运行过程中输出其工具调用和思考过程。输出大致如下 (已精简) ：
 
 ```text
-• Starting AI SQL generation with schema discovery...
-─────────────────────────────────────────────────
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QpQd35ZD8HM9QSYFZuQ8Wh
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_016DxK8SMVKGrUPfFwi43AzE
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking.✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_015giF12wm619beNGC5aTrmw
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking..✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01HxT1HKbaTT3165Wx5bDtY9
-─────────────────────────────────────────────────
-• ✨ SQL query generated successfully!
-:) SELECT     town,     district,     county,     round(avg(price), 2) as avg_price,     count() as total_sales FROM uk.uk_price_paid WHERE date >= '2021-01-01' AND date <= '2021-12-31' GROUP BY     town,     district,     county HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10
-```
+⚙ list_databases
+  ✓ amazon, bluesky, country, covid, default, dns, ...
+⚙ list_tables (database: uk)
+  ✓ uk_codes, uk_postcode_to_iso, uk_price_paid, ...
+⚙ show_create_table (database: uk, table: uk_price_paid)
+  ✓ CREATE TABLE uk.uk_price_paid (`price` UInt32, `date` Date, `postcode1` LowCardinality(String), ...
+The uk_price_paid table has the prices and the locations. Let me average the prices per town for 2021.
 
-AI 会按以下步骤执行：
+:) SELECT town, district, county, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE date >= '2021-01-01' AND date <= '2021-12-31'
+   GROUP BY town, district, county
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-1. schema 发现 - 探索可用的 database 和表
-2. 表分析 - 检查相关表的结构
-3. 查询生成 - 根据你的问题和已发现的 schema 生成 SQL
-
-我们可以看到，它确实找到了 `uk_price_paid` 表，并为我们生成了一条可执行的查询。
-如果我们运行该查询，就会看到以下输出：
-
-```text
 ┌─town───────────┬─district───────────────┬─county──────────┬──avg_price─┬─total_sales─┐
 │ ILKLEY         │ HARROGATE              │ NORTH YORKSHIRE │    4310200 │          10 │
 │ LONDON         │ CITY OF LONDON         │ GREATER LONDON  │ 4008117.32 │         311 │
@@ -130,61 +94,37 @@ AI 会按以下步骤执行：
 │ BROADWAY       │ TEWKESBURY             │ GLOUCESTERSHIRE │ 1633421.05 │          19 │
 │ OXFORD         │ SOUTH OXFORDSHIRE      │ OXFORDSHIRE     │ 1628319.07 │         405 │
 └────────────────┴────────────────────────┴─────────────────┴────────────┴─────────────┘
+
+Ilkley had the highest average price in 2021, but from only 10 sales. Among places with many sales,
+the City of London stands out at about £4.0 million on average over 311 sales.
 ```
 
-如果想继续追问，就需要从头重新提问。
+助手执行了以下步骤：
 
-<div id="finding-expensive-properties-in-greater-london">
-  ### 查找 Greater London 的高价房产
-</div>
+1. 模式发现 - 浏览了各个数据库，以及相关数据库中的表
+2. 表分析 - 读取了 `uk_price_paid` 表的结构
+3. 查询执行 - 根据你的问题和它发现的 schema 构建并运行了查询。该查询只读取一张普通表，因此作为只读查询直接运行，无需征得确认，其结果的显示方式与你亲自输入该查询时相同
+4. 回答 - 读取查询结果并回答了问题
 
-由于该功能不会保留会话历史，因此每个查询都必须包含完整信息。提出后续问题时，你需要提供完整的上下文，而不是引用之前的查询。
-例如，看到前面的结果后，我们可能希望专门关注 Greater London 的房产。与其问“Greater London 呢？”，我们需要把完整上下文一并带上：
+### 继续追问 {#finding-expensive-properties-in-greater-london}
+
+在同一会话中，对话会在多次提问之间保留上下文，因此追问时无需重复之前已经说过的内容，助手也无需再次发现 schema：
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in Greater London across the years?;
+? What about Greater London, across the years?
 ```
 
-请注意，即使 AI 刚刚查看过这些数据，它仍会经历同样的探索过程：
-
 ```text
-• 正在启动 AI SQL 生成并进行 schema 发现...
-─────────────────────────────────────────────────
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_012m4ayaSHTYtX98gxrDy1rz
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking.✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01KU4SZRrJckutXUzfJ4NQtA
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking..✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01X9CnxoBpbD2xj2UzuRy2is
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking.✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QTMypS1XuhjgVpDir7N9wD
-─────────────────────────────────────────────────
-• ✨ SQL 查询生成成功！
-:) SELECT     district,     toYear(date) AS year,     round(avg(price), 2) AS avg_price,     count() AS total_sales FROM uk.uk_price_paid WHERE county = 'GREATER LONDON' GROUP BY district, year HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10;
-```
+The same table has the county. Let me break the Greater London prices down by district and year.
 
-这会生成一个更有针对性的查询，专门筛选 Greater London，并按年份细分结果。
-该查询的输出如下所示：
+:) SELECT district, toYear(date) AS year, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE county = 'GREATER LONDON'
+   GROUP BY district, year
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-```text
 ┌─district────────────┬─year─┬───avg_price─┬─total_sales─┐
 │ CITY OF LONDON      │ 2019 │ 14504772.73 │         299 │
 │ CITY OF LONDON      │ 2017 │  6351366.11 │         367 │
@@ -197,6 +137,19 @@ AI 会按以下步骤执行：
 │ CITY OF LONDON      │ 2022 │  3700867.19 │         290 │
 │ CITY OF WESTMINSTER │ 2018 │  3562457.76 │        3346 │
 └─────────────────────┴──────┴─────────────┴─────────────┘
+
+The City of London is the most expensive district of Greater London in almost every year,
+peaking in 2019 at about £14.5 million on average.
 ```
 
-伦敦金融城一直是价格最高的地区！你会注意到，AI 生成了一个相当合理的查询，不过结果是按平均价格排序，而不是按时间顺序排列。对于同比分析，我们可以进一步优化你的提问，明确要求“每年价格最高的地区”，以便让结果按不同方式分组。
+如需开始新的对话，请输入 `? clear`。
+
+### 修改数据的查询 {#queries-that-change-data}
+
+助手只会自动运行只读查询。其他任何操作——写入操作、DDL、`SET`，或可能访问服务器外部的读取操作 (例如表函数或使用 external engine 的表) ——都会先显示在提示符处，经您确认后才会运行。唯一的例外是读取 schema：对于基于外部系统 (`MySQL`、`PostgreSQL`、数据湖目录) 的数据库中的表，助手会直接从该系统拉取表定义，无需询问。它只读取元数据，且其中的凭证会被掩码处理——请参阅[安全](/zh/concepts/features/interfaces/client#ai-sql-generation-security)。确认提示如下所示：
+
+```text
+Run this query? [Y/n]
+```
+
+助手使用您的连接所具有的权限执行操作，因此凡是您自己无权执行的操作，它也无法执行。在 SQL 试验场中，`demo` 用户为只读用户，因此即使已确认，此类查询也会执行失败。

@@ -2,38 +2,39 @@
 slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'Генерация SQL с помощью ИИ'
 title: 'Генерация SQL с помощью ИИ'
-description: 'В этом руководстве объясняется, как использовать ИИ для генерации SQL-запросов в ClickHouse Client или clickhouse-local.'
-keywords: ['AI', 'SQL generation']
+description: 'В этом руководстве описано, как использовать ИИ-ассистента клиента ClickHouse и clickhouse-local для исследования данных, а также для генерации и выполнения SQL-запросов по запросам на естественном языке.'
+keywords: ['AI', 'SQL generation', 'AI assistant', 'agent']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-Начиная с ClickHouse 25.7, в [ClickHouse Client](/ru/concepts/features/interfaces/client) и [clickhouse-local](/ru/concepts/features/tools-and-utilities/clickhouse-local) доступна [функциональность на базе ИИ](/ru/concepts/features/interfaces/client#ai-sql-generation), которая преобразует описания на естественном языке в SQL-запросы. Эта возможность позволяет описывать требования к данным обычным текстом, после чего система преобразует их в соответствующие SQL-операторы.
+[Клиент ClickHouse](/ru/concepts/features/interfaces/client) и [clickhouse-local](/ru/concepts/features/tools-and-utilities/clickhouse-local) содержат [ИИ-ассистента](/ru/concepts/features/interfaces/client#ai-sql-generation), который преобразует вопросы на естественном языке в SQL-запросы, выполняет их через ваше соединение и отвечает на основе полученных результатов. Чтобы задать вопрос, начните его с префикса `?` в интерактивной строке ввода.
 
-Эта возможность особенно полезна, если вы не знакомы со сложным синтаксисом SQL или вам нужно быстро создавать запросы для исследовательского анализа данных. Функция работает со стандартными таблицами ClickHouse и поддерживает распространённые шаблоны запросов, включая фильтрацию, агрегацию и JOIN.
+Ассистент работает как агент: вместо того чтобы вслепую генерировать один запрос, он шаг за шагом приближается к ответу с помощью следующих инструментов:
 
-Для этого используются следующие встроенные инструменты/функции:
+* `list_databases` — получение списка баз данных на сервере
+* `list_tables` — получение списка таблиц базы данных
+* `show_create_table` — чтение оператора `CREATE TABLE` для таблицы
+* `consult_documentation` — поиск сущности во встроенной документации (таблица `system.documentation`)
+* `read_query_log` — чтение ваших предыдущих запросов из `system.user_query_log`
+* `run_readonly_query` — выполнение запроса только для чтения без подтверждения в песочнице (`readonly = 1`, ограничения в 30 секунд и 10 GiB)
+* `run_query` — выполнение любого другого запроса после вашего подтверждения
 
-* `list_databases` - Вывести список всех доступных баз данных в экземпляре ClickHouse
-* `list_tables_in_database` - Вывести список всех таблиц в указанной базе данных
-* `get_schema_for_table` - Получить оператор `CREATE TABLE` (схему) для указанной таблицы
+Кроме того, ассистент получает последние запросы, выполненные вами в текущем сеансе, вместе с их усечёнными результатами и сообщениями об ошибках, поэтому можно спрашивать о «моём последнем запросе» или «этой ошибке». Запускаемые им запросы отображаются и выполняются в вашем терминале точно так же, как если бы вы ввели их сами. Подробнее о том, что именно разрешено каждому инструменту, см. в [справочнике](/ru/concepts/features/interfaces/client#ai-sql-generation-usage).
 
-<div id="prerequisites">
-  ## Предварительные требования
-</div>
+## Предварительные требования {#prerequisites}
 
-Нужно добавить ключ Anthropic или OpenAI в виде переменной окружения:
+Для работы ассистента нужен провайдер модели. Проще всего задать ключ Anthropic или OpenAI в переменной окружения:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
+# or
 export OPENAI_API_KEY=your_api_key
 ```
 
-Либо вы можете [указать файл конфигурации](/ru/concepts/features/interfaces/client#ai-sql-generation-configuration).
+Кроме того, можно [указать файл конфигурации](/ru/concepts/features/interfaces/client#ai-sql-generation-configuration). Если не задано ни то, ни другое, ассистент использует функцию [`aiGenerate`](/ru/sql-reference/functions/ai-functions) сервера, к которому вы подключены. Для этого на сервере должны выполняться два условия: для функций ИИ настроены учётные данные по умолчанию (настройка `ai_function_text_default_credentials`) и функции ИИ не отключены (настройка `allow_ai_functions`, по умолчанию включена). Без учётных данных ассистент недоступен — см. раздел [«Провайдеры»](/ru/concepts/features/interfaces/client#ai-sql-generation-providers).
 
-<div id="connecting-to-the-clickhouse-sql-playground">
-  ## Подключение к Песочнице ClickHouse
-</div>
+## Подключение к Песочнице ClickHouse {#connecting-to-the-clickhouse-sql-playground}
 
 Мы рассмотрим эту возможность в [Песочнице ClickHouse](https://sql.clickhouse.com/).
 
@@ -50,74 +51,37 @@ clickhouse client -mn \
   Предполагается, что ClickHouse у вас уже установлен; если нет, обратитесь к [руководству по установке](/ru/get-started/setup/install)
 </Note>
 
-<div id="asking-clickhouse-questions-in-natural-language">
-  ## Как задавать вопросы ClickHouse на естественном языке
-</div>
+## Как задавать вопросы ClickHouse на естественном языке {#asking-clickhouse-questions-in-natural-language}
 
 Теперь пора начать задавать вопросы!
 
-Возможность преобразования текста в SQL — это, по сути, инструмент для разовой генерации запросов. Поскольку он не сохраняет историю диалога, добавляйте в вопрос как можно больше полезного контекста. Указывайте, в частности:
+### Поиск самых дорогих рынков жилья {#finding-expensive-housing-markets}
 
-Периоды времени или диапазоны дат
-Какой анализ вам нужен (средние значения, итоги, ранжирование и т. д.)
-Любые критерии фильтрации
-
-<div id="finding-expensive-housing-markets">
-  ### Поиск дорогих рынков жилья
-</div>
-
-Давайте начнём с вопроса о ценах на жильё. В Песочнице ClickHouse есть набор данных о ценах на жильё в Великобритании, который ИИ найдёт автоматически:
+Начнём с вопроса о ценах на жильё. В Песочнице ClickHouse есть набор данных о ценах на жильё в Великобритании, и ассистент находит его самостоятельно:
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in 2021?;
+? Can you tell me the most expensive place to buy a house in 2021?
 ```
 
-Как только мы нажмём Enter, мы увидим, как ИИ рассуждает, пытаясь ответить на наш вопрос.
+После нажатия Enter ассистент по ходу работы выводит вызовы инструментов и свои рассуждения. Вывод выглядит так (в сокращённом виде):
 
 ```text
-• Запуск генерации SQL с помощью ИИ с обнаружением схемы...
-─────────────────────────────────────────────────
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QpQd35ZD8HM9QSYFZuQ8Wh
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_016DxK8SMVKGrUPfFwi43AzE
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking.✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_015giF12wm619beNGC5aTrmw
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking..✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01HxT1HKbaTT3165Wx5bDtY9
-─────────────────────────────────────────────────
-• ✨ SQL-запрос успешно сгенерирован!
-:) SELECT     town,     district,     county,     round(avg(price), 2) as avg_price,     count() as total_sales FROM uk.uk_price_paid WHERE date >= '2021-01-01' AND date <= '2021-12-31' GROUP BY     town,     district,     county HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10
-```
+⚙ list_databases
+  ✓ amazon, bluesky, country, covid, default, dns, ...
+⚙ list_tables (database: uk)
+  ✓ uk_codes, uk_postcode_to_iso, uk_price_paid, ...
+⚙ show_create_table (database: uk, table: uk_price_paid)
+  ✓ CREATE TABLE uk.uk_price_paid (`price` UInt32, `date` Date, `postcode1` LowCardinality(String), ...
+The uk_price_paid table has the prices and the locations. Let me average the prices per town for 2021.
 
-ИИ выполняет следующие шаги:
+:) SELECT town, district, county, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE date >= '2021-01-01' AND date <= '2021-12-31'
+   GROUP BY town, district, county
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-1. Обнаружение схемы — исследует доступные базы данных и таблицы
-2. Анализ таблиц — изучает структуру релевантных таблиц
-3. Генерация запроса — создает SQL на основе вашего вопроса и обнаруженной схемы
-
-Мы видим, что таблица `uk_price_paid` действительно была найдена и для нас был сгенерирован запрос, который можно выполнить.
-Если выполнить этот запрос, мы увидим следующий вывод:
-
-```text
 ┌─town───────────┬─district───────────────┬─county──────────┬──avg_price─┬─total_sales─┐
 │ ILKLEY         │ HARROGATE              │ NORTH YORKSHIRE │    4310200 │          10 │
 │ LONDON         │ CITY OF LONDON         │ GREATER LONDON  │ 4008117.32 │         311 │
@@ -130,61 +94,37 @@ clickhouse client -mn \
 │ BROADWAY       │ TEWKESBURY             │ GLOUCESTERSHIRE │ 1633421.05 │          19 │
 │ OXFORD         │ SOUTH OXFORDSHIRE      │ OXFORDSHIRE     │ 1628319.07 │         405 │
 └────────────────┴────────────────────────┴─────────────────┴────────────┴─────────────┘
+
+Ilkley had the highest average price in 2021, but from only 10 sales. Among places with many sales,
+the City of London stands out at about £4.0 million on average over 311 sales.
 ```
 
-Если мы хотим задать уточняющие вопросы, нам нужно каждый раз формулировать вопрос заново.
+Ассистент выполнил следующие шаги:
 
-<div id="finding-expensive-properties-in-greater-london">
-  ### Поиск дорогой недвижимости в Большом Лондоне
-</div>
+1. Обнаружение схемы — изучил базы данных и таблицы в нужной из них
+2. Анализ таблицы — прочитал структуру таблицы `uk_price_paid`
+3. Выполнение запроса — выполнил запрос, составленный на основе вашего вопроса и обнаруженной схемы. Запрос только читает данные из обычной таблицы, поэтому был выполнен как запрос только для чтения без запроса подтверждения, а его результат отображается так, как если бы вы ввели этот запрос сами
+4. Ответ — прочитал результат и ответил на вопрос
 
-Поскольку эта возможность не сохраняет историю диалога, каждый запрос должен быть самодостаточным. Задавая уточняющие вопросы, нужно приводить полный контекст, а не ссылаться на предыдущие запросы.
-Например, просмотрев предыдущие результаты, мы можем захотеть сосредоточиться именно на объектах недвижимости в Большом Лондоне. Вместо вопроса &quot;А как насчёт Большого Лондона?&quot; нужно включить полный контекст:
+### Уточняющие вопросы {#finding-expensive-properties-in-greater-london}
+
+В рамках одного сеанса диалог сохраняет контекст между вопросами, поэтому в уточняющем вопросе не нужно повторять уже сказанное, а ассистенту не приходится заново обнаруживать схему:
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in Greater London across the years?;
+? What about Greater London, across the years?
 ```
 
-Обратите внимание, что ИИ проходит тот же процесс поиска, хотя только что проанализировал эти данные:
-
 ```text
-• Запуск генерации SQL с помощью ИИ с обнаружением схемы...
-─────────────────────────────────────────────────
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_012m4ayaSHTYtX98gxrDy1rz
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking.✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01KU4SZRrJckutXUzfJ4NQtA
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking..✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01X9CnxoBpbD2xj2UzuRy2is
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking.✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QTMypS1XuhjgVpDir7N9wD
-─────────────────────────────────────────────────
-• ✨ SQL-запрос успешно сгенерирован!
-:) SELECT     district,     toYear(date) AS year,     round(avg(price), 2) AS avg_price,     count() AS total_sales FROM uk.uk_price_paid WHERE county = 'GREATER LONDON' GROUP BY district, year HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10;
-```
+The same table has the county. Let me break the Greater London prices down by district and year.
 
-Это формирует более точный запрос, который отбирает данные именно по Большому Лондону и разбивает результаты по годам.
-Результат выполнения запроса показан ниже:
+:) SELECT district, toYear(date) AS year, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE county = 'GREATER LONDON'
+   GROUP BY district, year
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-```text
 ┌─district────────────┬─year─┬───avg_price─┬─total_sales─┐
 │ CITY OF LONDON      │ 2019 │ 14504772.73 │         299 │
 │ CITY OF LONDON      │ 2017 │  6351366.11 │         367 │
@@ -197,6 +137,19 @@ clickhouse client -mn \
 │ CITY OF LONDON      │ 2022 │  3700867.19 │         290 │
 │ CITY OF WESTMINSTER │ 2018 │  3562457.76 │        3346 │
 └─────────────────────┴──────┴─────────────┴─────────────┘
+
+The City of London is the most expensive district of Greater London in almost every year,
+peaking in 2019 at about £14.5 million on average.
 ```
 
-Сити Лондона неизменно оказывается самым дорогим районом! Вы заметите, что ИИ составил вполне корректный запрос, хотя результаты отсортированы по средней цене, а не по хронологии. Для годового анализа можно уточнить вопрос и явно попросить показать &quot;самый дорогой район в каждом году&quot;, чтобы результаты группировались иначе.
+Чтобы начать новый диалог, введите `? clear`.
+
+### Запросы, изменяющие данные {#queries-that-change-data}
+
+Самостоятельно ассистент выполняет только запросы только для чтения. Всё остальное — операции записи, DDL, `SET` или чтение, которое может выйти за пределы сервера (например, табличная функция или таблица с внешним движком), — сначала показывается в приглашении и выполняется только после вашего подтверждения. Единственное исключение — чтение схемы: для таблицы из базы данных, работающей поверх внешней системы (`MySQL`, `PostgreSQL`, каталог озера данных), ассистент получает определение таблицы из этой системы без подтверждения. При этом он читает только метаданные, а учётные данные в них маскируются — см. раздел [безопасность](/ru/concepts/features/interfaces/client#ai-sql-generation-security). Подтверждение выглядит так:
+
+```text
+Run this query? [Y/n]
+```
+
+Ассистент действует с разрешениями вашего соединения, поэтому не может сделать ничего, что было бы недоступно вам самим. В Песочнице ClickHouse пользователь `demo` имеет доступ только для чтения, поэтому такие запросы там завершаются ошибкой даже после подтверждения.

@@ -187,7 +187,7 @@ El Client ejecuta por sí mismo algunos comandos con el prefijo `/` en lugar de 
 | `/clear`                                              | Limpia la terminal                                                                                                         |
 | `/dialect <name>`, `/lang <name>`, `/language <name>` | Cambia el dialecto SQL o, si se introduce sin argumento, muestra el actual (véase [más abajo](#switching-the-sql-dialect)) |
 
-Al escribir `/` al principio de la entrada, se muestran los comandos como [indicaciones](#command-line-options-formatting), y la lista se va acotando a medida que se escribe más del nombre; `Tab` completa el comando que se está escribiendo, y es también la forma de completar los comandos cuando las indicaciones están deshabilitadas. Una `/` enviada sola no es un comando: al igual que en Oracle SQL*Plus, repite la última entrada. Si un nombre de comando está mal escrito, se notifica como tal, junto con los comandos que probablemente se querían usar, en lugar de ejecutarse como consulta:
+Al escribir `/` al principio de la entrada, se muestran los comandos como [indicaciones](#command-line-options-formatting), y la lista se va acotando a medida que se escribe más del nombre; `Tab` completa el comando que se está escribiendo, y es también la forma de completar los comandos cuando las indicaciones están deshabilitadas. Los comandos también funcionan en el modo [Asistente de IA](#ai-sql-generation), donde se ejecutan como comandos en lugar de enviarse al asistente, y un comando mal escrito se notifica como se describe a continuación en lugar de enviarse al asistente como pregunta. Una `/` enviada sola no es un comando: al igual que en Oracle SQL*Plus, repite la última entrada. Si un nombre de comando está mal escrito, se notifica como tal, junto con los comandos que probablemente se querían usar, en lugar de ejecutarse como consulta:
 
 ```text
 :) /hepl
@@ -409,72 +409,92 @@ $ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="numbe
     --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
 ```
 
-## Generación de SQL con IA {#ai-sql-generation}
+## Asistente de IA {#ai-sql-generation}
 
-ClickHouse Client incluye asistencia de IA integrada para generar consultas SQL a partir de descripciones en lenguaje natural. Esta funcionalidad permite a los usuarios escribir consultas complejas sin necesidad de tener conocimientos avanzados de SQL.
-
-La asistencia de IA funciona sin configuración adicional si tiene definida la variable de entorno `OPENAI_API_KEY` o `ANTHROPIC_API_KEY`. Para una configuración más avanzada, consulte la sección [Configuración](#ai-sql-generation-configuration).
-
-### Uso {#ai-sql-generation-usage}
-
-Para usar la generación de SQL con IA, anteponga `??` a su consulta en lenguaje natural:
+ClickHouse Client y `clickhouse-local` incluyen un Asistente de IA integrado que le ayuda a explorar sus datos, escribir y ejecutar SQL e investigar errores directamente desde el prompt interactivo. Para hacer una pregunta, añada el prefijo `?`:
 
 ```bash
-:) ?? show all users who made purchases in the last 30 days
+:) ? how many orders did we get per day last week?
 ```
 
-La IA realizará las siguientes acciones:
+El asistente es agéntico: puede inspeccionar el esquema, consultar la documentación integrada, revisar sus consultas recientes y ejecutar consultas en su conexión para responder a la pregunta. Ejecuta por su cuenta consultas seguras de solo lectura y pide confirmación para cualquier otra acción. Las consultas que ejecuta se muestran y se ejecutan en su terminal exactamente como si usted las hubiera escrito, de modo que puede ver y conservar cada resultado.
 
-1. Explorará automáticamente el esquema de su base de datos
-2. Generará el SQL adecuado a partir de las tablas y columnas detectadas
-3. Ejecutará de inmediato la consulta generada
+La conversación conserva su contexto entre preguntas dentro de la misma sesión, por lo que puede refinar sus preguntas y hacer otras de seguimiento. Escriba `? clear` para iniciar una conversación nueva.
+
+Cada conversación está vinculada a una única conexión con el servidor. Cuando el Client vuelve a conectarse (tras un error de red, cuando el servidor ha cerrado una conexión inactiva o para usar un token de acceso renovado), se trata de una sesión nueva, posiblemente en otro servidor detrás de la misma dirección, y lo que el asistente aprendió sobre la anterior deja de ser válido. Si hay una reconexión pendiente, se realiza antes de que el asistente empiece a responder una pregunta. Si se produce una reconexión mientras está respondiendo, la respuesta se detiene: no se ejecutan más consultas, no se vuelve a llamar al modelo y no se envía ninguna consulta del asistente por la nueva conexión. La siguiente pregunta inicia una nueva conversación.
+
+### Qué puede hacer el asistente {#ai-sql-generation-usage}
+
+Para responder a una pregunta, el asistente utiliza un conjunto de herramientas:
+
+* **Consultas recientes** — recibe las últimas consultas que ejecutó en esta sesión, con sus resultados truncados a las primeras y últimas filas y los mensajes de error que haya, y puede consultar el historial más antiguo en la table [`system.user_query_log`](/es/reference/system-tables/user_query_log). Cuando usted dice &quot;mi consulta&quot; o &quot;ese error&quot;, sabe a qué se refiere.
+* **Exploración del esquema** — lista bases de datos y tables y lee sentencias `CREATE TABLE` en lugar de adivinar nombres de columnas. Las credenciales de las tables con motores externos siempre aparecen enmascaradas en lo que ve el asistente: cada consulta que ejecuta —confirmada o no— fuerza [`format_display_secrets_in_show_and_select = 0`](/es/reference/settings/formats/format#format_display_secrets_in_show_and_select), incluso cuando la sesión lo habilita, y cuando ese parámetro de configuración no puede enviarse junto con la consulta (una sesión `readonly = 1` que muestra secretos, o un servidor que no admite el parámetro) las herramientas se niegan a ejecutarla en lugar de mostrar la definición sin enmascarar. También se rechaza cualquier consulta del asistente que modifique el propio `format_display_secrets_in_show_and_select` —en una cláusula `SETTINGS`, o con un `SET` junto a la sentencia a la que se aplica—, porque desharía el enmascaramiento del resultado que se le muestra al asistente; si quiere ver las credenciales, ejecute usted mismo esa consulta. Este es el único paso sin confirmación que puede salir de este servidor, y solo para metadatos: leer la sentencia `CREATE TABLE` de una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake) resuelve la table igual que cualquier consulta, por lo que la definición se obtiene de ese sistema. La enumeración, en cambio, no: las tables de una base de datos de este tipo se leen de `system.tables` con [`show_remote_databases_in_system_tables = 0`](/es/reference/settings/session-settings/show#show_remote_databases_in_system_tables) y [`show_data_lake_catalogs_in_system_tables = 0`](/es/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables), de modo que aparece vacía y no se contacta con ningún sistema, salvo cuando esos ajustes no pueden enviarse junto con la consulta —una sesión `readonly = 1`, que no acepta cambios de ajustes, o un servidor que no los admite—, en cuyo caso se aplica la visibilidad de la sesión. Establezca `enable_schema_access` en `false` para desactivar ambas herramientas.
+* **Documentación** — busca entidades en la documentación integrada (la table [`system.documentation`](/es/operations/system-tables/documentation)), la misma fuente que usa el comando `help`.
+* **Consultas de solo lectura sin confirmación** — ejecuta sentencias `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` y `EXISTS` dentro de un entorno aislado: `readonly = 1`, un límite de tiempo de 30 segundos y un límite de memoria de 10 GiB. Puede leer sus tables ordinarias, cualificadas o no: primero se comprueba en `system.tables` el motor de cada table mencionada en la consulta, y esta solo se ejecuta sin confirmación cuando todas ellas se limitan a contener datos de este servidor. En cambio, requiere confirmación todo aquello que pueda llegar más lejos: tables cuyo motor ejecuta una definición almacenada o redirige a otro lugar (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) o reside en un sistema externo (`S3`, `URL`, `MySQL`, `Kafka`, ...), bases de datos respaldadas por un catálogo externo, funciones de table como `file`, `url`, `s3`, `remote` y `executable`, las funciones de IA que llaman a proveedores externos, las búsquedas en diccionarios, las sentencias sobre un diccionario (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`) y las pocas tables `system` cuya lectura accede a Keeper o al almacenamiento de objetos (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), así como una estructura pasada a `values`, `generateRandom` o `format` que declare una columna con una expresión (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). Estas consultas se muestran y se ejecutan en su conexión sin preguntar. Su resultado se imprime con todos los caracteres de control visibles (`ESC` como `␛`, por ejemplo) y sin colores, sea cual sea el formato de salida, para que los datos no puedan enviar secuencias de control a su terminal.
+* **Cualquier consulta, con confirmación** — para escrituras, DDL, `SET` o consultas de lectura más pesadas, le pide confirmación antes de ejecutarlas. La consulta se muestra en el prompt antes de que usted decida.
+
+Cuando la sesión permite que el Client establezca `log_comment`, las consultas que el asistente ejecuta por su cuenta (exploración del esquema, búsquedas en la documentación y sus propias consultas de solo lectura) quedan etiquetadas en el registro de consultas con `log_comment = 'clickhouse-ai-agent'`, de modo que pueda distinguirlas de las consultas que haya escrito usted. El asistente también las excluye cuando vuelve a leer el registro de consultas; en las sesiones en las que no se puede establecer ese marcador, la herramienta de registro de consultas no está disponible. Una consulta que usted haya confirmado se ejecuta exactamente igual que si la hubiera escrito usted mismo, sin la etiqueta.
 
 ### Ejemplo {#ai-sql-generation-example}
 
 ```bash
-:) ?? count orders by product category
+:) ? which product category made the most revenue last month?
 
-Starting AI SQL generation with schema discovery...
-──────────────────────────────────────────────────
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
 
-🔍 list_databases
-   ➜ system, default, sales_db
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
 
-🔍 list_tables_in_database
-   database: sales_db
-   ➜ orders, products, categories
+Run this query? [Y/n] y
 
-🔍 get_schema_for_table
-   database: sales_db
-   table: orders
-   ➜ CREATE TABLE orders (order_id UInt64, product_id UInt64, quantity UInt32, ...)
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
 
-✨ SQL query generated successfully!
-──────────────────────────────────────────────────
-
-SELECT
-    c.name AS category,
-    COUNT(DISTINCT o.order_id) AS order_count
-FROM sales_db.orders o
-JOIN sales_db.products p ON o.product_id = p.product_id
-JOIN sales_db.categories c ON p.category_id = c.category_id
-GROUP BY c.name
-ORDER BY order_count DESC
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
+
+### Providers {#ai-sql-generation-providers}
+
+El asistente necesita un backend de modelo y lo selecciona en este orden:
+
+1. Un provider de IA configurado en el archivo de configuración del Client (véase más abajo).
+2. Una variable de entorno `OPENAI_API_KEY` o `ANTHROPIC_API_KEY`.
+3. La función [`aiGenerate`](/es/sql-reference/functions/ai-functions) del servidor al que está conectado (o de `clickhouse-local`), que se utiliza cuando no hay ningún provider Client-side disponible, el servidor tiene credenciales predeterminadas configuradas para las funciones de IA (el parámetro de configuración `ai_function_text_default_credentials`) y no las ha desactivado (el parámetro de configuración `allow_ai_functions`, habilitado de forma predeterminada). Así, el asistente puede funcionar sin ninguna configuración Client-side cuando el administrador del servidor ya ha configurado las funciones de IA.
+
+Si no hay ninguna de estas opciones disponible, el asistente queda deshabilitado y se lo indica.
+
+Cuando la clave de API proviene de una variable de entorno, el Client pide confirmación una vez por sesión antes de conectarse con el provider.
 
 ### Configuración {#ai-sql-generation-configuration}
 
-Para usar la generación de SQL con IA, debe configurar un proveedor de IA en el archivo de configuración de ClickHouse Client. Puede usar OpenAI, Anthropic o cualquier servicio de API compatible con OpenAI.
+Para controlar el provider, el modelo y los parámetros de generación, configure la sección `ai` del archivo de configuración de ClickHouse Client, ubicado en:
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (o `~/.config/clickhouse/config.xml` si `XDG_CONFIG_HOME` no está definida) (formato XML)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (o `~/.config/clickhouse/config.yaml` si `XDG_CONFIG_HOME` no está definida) (formato YAML)
+* `~/.clickhouse-client/config.xml` (formato XML, ubicación heredada)
+* `~/.clickhouse-client/config.yaml` (formato YAML, ubicación heredada)
+* O especifique una ubicación personalizada con `--config-file`
 
 #### Alternativa de respaldo basada en variables de entorno {#ai-sql-generation-fallback}
 
-Si no se especifica ninguna configuración de IA en el archivo de configuración, ClickHouse Client intentará usar automáticamente las variables de entorno:
+Si no se especifica ningún proveedor de IA en el archivo de configuración, ClickHouse Client intenta usar automáticamente las variables de entorno:
 
-1. Primero comprueba la variable de entorno `OPENAI_API_KEY`
-2. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_API_KEY`
-3. Si no encuentra ninguna de las dos, las funcionalidades de IA quedarán deshabilitadas
+1. Primero comprueba la variable de entorno `OPENAI_API_KEY`.
+2. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_API_KEY`.
+3. Si no encuentra ninguna de las dos, intenta usar la función `aiGenerate` del lado del servidor (disponible cuando el servidor tiene configurado `ai_function_text_default_credentials` y habilitado `allow_ai_functions`, que es el valor predeterminado).
 
-Esto permite una configuración rápida sin necesidad de archivos de configuración:
+Esto permite una configuración rápida sin necesidad de un archivo de configuración:
 
 ```bash
 # Using OpenAI
@@ -488,82 +508,72 @@ clickhouse-client
 
 #### Archivo de configuración {#ai-sql-generation-configuration-file}
 
-Para tener un mayor control sobre los ajustes de IA, configúrelos en el archivo de configuración de ClickHouse Client, ubicado en:
-
-* `$XDG_CONFIG_HOME/clickhouse/config.xml` (o `~/.config/clickhouse/config.xml` si `XDG_CONFIG_HOME` no está definida) (formato XML)
-* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (o `~/.config/clickhouse/config.yaml` si `XDG_CONFIG_HOME` no está definida) (formato YAML)
-* `~/.clickhouse-client/config.xml` (formato XML, ubicación heredada)
-* `~/.clickhouse-client/config.yaml` (formato YAML, ubicación heredada)
-* O especifique una ubicación personalizada con `--config-file`
-
 <Tabs>
-  <Tab title="XML">
+  <TabItem value="xml" label="XML" default>
     ```xml
     <config>
         <ai>
-            {/* Obligatorio: su clave de API (o configúrela mediante una variable de entorno) */}
+            <!-- Su clave de API (o configúrela mediante una variable de entorno) -->
             <api_key>your-api-key-here</api_key>
 
-            {/* Obligatorio: tipo de provider (openai, anthropic) */}
-            <provider>openai</provider>
+            <!-- Tipo de provider (openai, anthropic) -->
+            <provider>anthropic</provider>
 
-            {/* Modelo que se utilizará (los valores predeterminados varían según el provider) */}
-            <model>gpt-4o</model>
+            <!-- Modelo que se utilizará (el valor predeterminado varía según el provider) -->
+            <model>claude-sonnet-4-5</model>
 
-            {/* Opcional: punto de conexión de API personalizado para servicios compatibles con OpenAI */}
-            {/* <base_url>https://openrouter.ai/api</base_url> */}
+            <!-- Opcional: endpoint de API personalizado para servicios compatibles con OpenAI -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
-            {/* Ajustes de exploración del esquema */}
+            <!-- Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación (predeterminado: true) -->
             <enable_schema_access>true</enable_schema_access>
 
-            {/* Parámetros de generación */}
-            {/* Opcional: la temperatura solo se envía al modelo cuando se define aquí.
-                 Se omite de forma predeterminada porque algunos modelos rechazan este parámetro. */}
-            {/* <temperature>0.0</temperature> */}
-            <max_tokens>1000</max_tokens>
-            <timeout_seconds>30</timeout_seconds>
-            <max_steps>10</max_steps>
+            <!-- Parámetros de generación -->
+            <!-- Opcional: la temperatura solo se envía al modelo si se establece aquí.
+                 Se omite de forma predeterminada porque algunos modelos no admiten este parámetro. -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
 
-            {/* Opcional: instrucción del sistema personalizada */}
-            {/* <system_prompt>You are an expert ClickHouse SQL assistant...</system_prompt> */}
+            <!-- Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta -->
+            <max_steps>24</max_steps>
+
+            <!-- Opcional: instrucción del sistema personalizada -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
         </ai>
     </config>
     ```
-  </Tab>
+  </TabItem>
 
-  <Tab title="YAML">
+  <TabItem value="yaml" label="YAML">
     ```yaml
     ai:
-      # Obligatorio: su clave de API (o configúrela mediante una variable de entorno)
+      # Su clave de API (o configúrela mediante una variable de entorno)
       api_key: your-api-key-here
 
-      # Obligatorio: tipo de provider (openai, anthropic)
-      provider: openai
+      # Tipo de provider (openai, anthropic)
+      provider: anthropic
 
       # Modelo que se utilizará
-      model: gpt-4o
+      model: claude-sonnet-4-5
 
-      # Opcional: punto de conexión de API personalizado para servicios compatibles con OpenAI
-      # base_url: https://openrouter.ai/api
+      # Opcional: endpoint de API personalizado para servicios compatibles con OpenAI
+      # base_url: https://openrouter.ai/api/v1
 
-      # Activar el acceso al esquema: permite que la IA consulte información de bases de datos y tablas
+      # Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación
       enable_schema_access: true
 
       # Parámetros de generación
-      # La temperatura solo se envía al modelo cuando se define aquí; se omite de forma predeterminada
-      # porque algunos modelos rechazan este parámetro.
+      # La temperatura solo se envía al modelo si se establece aquí; se omite de forma predeterminada
+      # porque algunos modelos no admiten este parámetro.
       # temperature: 0.0    # Controla la aleatoriedad (0.0 = determinista)
-      max_tokens: 1000      # Longitud máxima de la respuesta
-      timeout_seconds: 30   # Tiempo de espera de la solicitud
-      max_steps: 10         # Número máximo de pasos de exploración del esquema
+      max_tokens: 4096      # Longitud máxima de la respuesta por llamada al modelo
+      max_steps: 24         # Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta
 
       # Opcional: instrucción del sistema personalizada
       # system_prompt: |
-      #   You are an expert ClickHouse SQL assistant. Convert natural language to SQL.
-      #   Focus on performance and use ClickHouse-specific optimizations.
-      #   Always return executable SQL without explanations.
+      #   You are an expert ClickHouse assistant.
     ```
-  </Tab>
+  </TabItem>
 </Tabs>
 
 <br />
@@ -581,89 +591,55 @@ ai:
 **Ejemplos de configuración mínima:**
 
 ```yaml
-# Minimal config - uses environment variable for API key
+# Minimal config - uses an environment variable for the API key
 ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section - will try OPENAI_API_KEY then ANTHROPIC_API_KEY)
+# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
+#  then the server-side aiGenerate function)
 
-# Only override model - uses env var for API key
+# Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-3.5-turbo
+  model: gpt-4o
 ```
 
 ### Parámetros {#ai-sql-generation-parameters}
 
-<Accordion title="Parámetros obligatorios">
-  * `api_key` - Su clave de API para el servicio de IA. Puede omitirse si se define mediante una variable de entorno:
-    * OpenAI: `OPENAI_API_KEY`
-    * Anthropic: `ANTHROPIC_API_KEY`
-    * Nota: la clave de API del archivo de configuración tiene precedencia sobre la variable de entorno
-  * `provider` - El provider de IA: `openai` o `anthropic`
-    * Si se omite, se utiliza una alternativa de respaldo automática en función de las variables de entorno disponibles
-</Accordion>
-
-<Accordion title="Configuración del modelo">
-  * `model` - El modelo que se utilizará (predeterminado: depende del provider)
+<Accordion title="Proveedor y modelo">
+  * `provider` - El provider de IA: `openai` o `anthropic`. Si se omite, se usa una alternativa de respaldo automática basada en las variables de entorno disponibles y, en último lugar, la función del lado del servidor `aiGenerate`.
+  * `api_key` - Su clave de API para el servicio de IA. Puede omitirse si se define mediante una variable de entorno (`OPENAI_API_KEY` o `ANTHROPIC_API_KEY`); el archivo de configuración tiene prioridad sobre la variable de entorno.
+  * `model` - El modelo que se usará (valor predeterminado: depende del provider).
     * OpenAI: `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`, etc.
-    * Anthropic: `claude-3-5-sonnet-20241022`, `claude-3-opus-20240229`, etc.
-    * OpenRouter: utilice su nomenclatura de modelos, como `anthropic/claude-3.5-sonnet`
+    * Anthropic: `claude-sonnet-4-5`, `claude-opus-4-1`, etc.
+    * OpenRouter: use su nomenclatura de modelos, como `anthropic/claude-3.5-sonnet`.
+  * `base_url` - Punto de conexión de API personalizado para servicios compatibles con OpenAI (opcional).
 </Accordion>
 
-<Accordion title="Configuración de conexión">
-  * `base_url` - Punto de conexión de API personalizado para servicios compatibles con OpenAI (opcional)
-  * `timeout_seconds` - Tiempo de espera de la solicitud en segundos (predeterminado: `30`)
+<Accordion title="Comportamiento">
+  * `enable_schema_access` - Permite que el asistente explore los esquemas de base de datos sin pedir confirmación. Cuando está deshabilitado, las herramientas de esquema y las consultas de metadata del esquema sin confirmación no están disponibles: solo se permiten `SELECT` y `EXPLAIN`; se rechazan todas las sentencias `SHOW` (incluidas `SHOW PROCESSLIST`, `SHOW GRANTS` y `SHOW CREATE USER`), `DESCRIBE` y `EXISTS`, así como la lectura de las bases de datos propias del servidor: `system` y ambas grafías de `information_schema`, que consiste en vistas sobre `system` (valor predeterminado: `true`).
+  * `max_steps` - Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta (valor predeterminado: `24`).
+  * `temperature` - Controla la aleatoriedad: 0.0 = determinista, 1.0 = creativo. Se omite de forma predeterminada y solo se envía al modelo cuando se establece explícitamente, ya que algunos modelos rechazan este parámetro.
+  * `max_tokens` - Longitud máxima de la respuesta, en tokens, por llamada al modelo (valor predeterminado: `4096`).
+  * `system_prompt` - Instrucciones personalizadas para el asistente (opcional).
 </Accordion>
-
-<Accordion title="Exploración del esquema">
-  * `enable_schema_access` - Permite que la IA explore los esquemas de la base de datos (predeterminado: `true`)
-  * `max_steps` - Número máximo de pasos de llamadas a herramientas para explorar el esquema (predeterminado: `10`)
-</Accordion>
-
-<Accordion title="Parámetros de generación">
-  * `temperature` - Controla la aleatoriedad: 0.0 = determinista, 1.0 = creativo. Se omite de forma predeterminada y solo se envía al modelo cuando se define explícitamente, ya que algunos modelos rechazan este parámetro.
-  * `max_tokens` - Longitud máxima de la respuesta en tokens (predeterminado: `1000`)
-  * `system_prompt` - Instrucciones personalizadas para la IA (opcional)
-</Accordion>
-
-### Cómo funciona {#ai-sql-generation-how-it-works}
-
-El generador de SQL con IA sigue un proceso de varios pasos:
-
-1. **Descubrimiento del esquema**
-
-La IA utiliza herramientas integradas para explorar su base de datos
-
-* Enumera las bases de datos disponibles
-* Descubre las tablas de las bases de datos relevantes
-* Examina las estructuras de las tablas mediante sentencias `CREATE TABLE`
-
-2. **Generación de consultas**
-
-A partir del esquema descubierto, la IA genera SQL que:
-
-* Se ajusta a la intención que usted expresa en lenguaje natural
-* Utiliza los nombres correctos de tablas y columnas
-* Aplica los joins y las agregaciones adecuados
-
-3. **Ejecución**
-
-El SQL generado se ejecuta automáticamente y se muestran los resultados
-
-### Limitaciones {#ai-sql-generation-limitations}
-
-* Requiere una conexión activa a Internet
-* El uso de la API está sujeto a los límites de solicitudes y los costes del proveedor de IA
-* Las consultas complejas pueden requerir varios ajustes
-* La IA tiene acceso de solo lectura a la información del esquema, no a los datos en sí
 
 ### Seguridad {#ai-sql-generation-security}
 
-* Las claves de API nunca se envían a los servidores ClickHouse
-* La IA solo ve información del esquema (nombres y tipos de las tables y columnas), no los datos reales
-* Todas las consultas generadas respetan los permisos de base de datos que ya tiene
+* Las claves de API nunca se envían al servidor de ClickHouse; el cliente las lee de su configuración o de su entorno.
+* El asistente se ejecuta sobre su conexión, por lo que actúa exactamente con sus permisos y no puede hacer nada que usted no pudiera hacer por sí mismo.
+* Las consultas de solo lectura se ejecutan con `readonly = 1`, con un límite de 30 segundos y de 10 GiB, y no pueden usar funciones de tabla que lean archivos o servidores externos (`file`, `url`, `s3`, `remote`, `executable`, ...) ni las funciones de IA que llaman a proveedores externos (`aiGenerate`, ...); cualquier otra consulta requiere su confirmación explícita, y la consulta se muestra antes de que usted decida. Si la sesión no puede restringirse a estos límites (por ejemplo, porque un perfil de configuración `readonly` prohíbe modificarlos), o si el servidor conectado no admite los ajustes que mantienen una consulta no confirmada dentro de él (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) y, por tanto, los ignoraría, la consulta no confirmada falla en lugar de ejecutarse sin ese aislamiento.
+* Una consulta no confirmada debe expresar en su propio texto todo lo que hace. Los parámetros de consulta (`{t:Identifier}`, `{x:UInt8}`), los ajustes que el servidor incorpora a la consulta después de comprobarla (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) y las funciones que resuelven una tabla indicada mediante una cadena (`hasColumnInTable`, `joinGet`) requieren su confirmación. Lo mismo ocurre con el transformador de columnas `APPLY` (`SELECT * APPLY(f)`), que llama a una función sin que la consulta la escriba como llamada, y con una función de tabla escrita de forma distinta a como la registra el servidor (`NUMBERS` en lugar de `numbers`): el servidor no resuelve ese nombre como la función, sino como una vista parametrizada con ese nombre. Por la misma razón, cada función de tabla de una consulta no confirmada se busca primero en el servidor conectado: un servidor que no tenga la función, por ejemplo uno más antiguo, leería una vista parametrizada con ese nombre, por lo que en ese caso la consulta requiere su confirmación. Mientras la propia sesión tenga establecido `additional_table_filters` o `additional_result_filter`, cualquier consulta de solo lectura también la requiere; los demás ajustes de este tipo que tenga la sesión se restablecen para las consultas de solo lectura y para las consultas internas del asistente, de modo que nunca se evalúan a sus espaldas.
+* Se permite leer sin confirmación las tablas ordinarias, y el cliente lo verifica en lugar de fiarse del nombre: antes de ejecutar una consulta no confirmada, consulta en `system.tables` el motor de cada tabla que nombra la consulta —resolviendo en el servidor los nombres no calificados, las tablas temporales y la base de datos actual— y solo continúa si cada motor contiene exclusivamente datos de este servidor (las familias MergeTree y Log, `Memory`, `Null`, `Set`, `Join`, `EmbeddedRocksDB`). Las tablas que el servidor define en `system`, en cambio, se admiten por nombre, salvo las enumeradas anteriormente. También quedan excluidas las tablas con los textos de las consultas y de los errores (`system.processes`, las tablas `*_log`), las entidades de acceso (`system.users`, `system.grants`), las definiciones de bases de datos, con los parámetros de sus motores (`system.databases`; los nombres están disponibles en `SHOW DATABASES`), las definiciones almacenadas de objetos de ámbito de servidor (`system.functions`, `system.named_collections`, las consultas de `system.dashboards`), las macros de la configuración del servidor (`system.macros`, `getMacro`) y la introspección del proceso del servidor, que muestra las direcciones de su código (`system.stack_trace`, `system.symbols`, el perfil de heap de jemalloc). Las tablas que describen el almacenamiento del servidor siguen siendo legibles (`system.parts`, `system.disks`, `system.storage_policies`), al igual que `DESCRIBE CACHE`: son las que usa el asistente para responder preguntas sobre tamaños, partes y espacio libre. Muestran los directorios del servidor, que no contienen credenciales y no se consideran información secreta. Las vistas de `information_schema`, en cambio, no se admiten: un usuario puede reemplazar una de ellas bajo su nombre predefinido con `CREATE OR REPLACE VIEW`, por lo que se rechazan como cualquier otra vista y deben leerse mediante una consulta confirmada. La comprobación abarca también la base de datos: una base de datos respaldada por un catálogo externo (`S3`, `Iceberg`, `MySQL`, ...) se rechaza directamente, porque puede resolver un nombre que `system.tables` nunca ha listado.
+* La misma comprobación abarca lo que el servidor evalúa cuando se lee una tabla sin que la consulta lo escriba: las expresiones predeterminadas de las columnas y los filtros de las políticas de filas de cada tabla que nombra la consulta deben cumplir por sí mismos las reglas de una consulta no confirmada. Un `SELECT` sin `FROM` no nombra ninguna tabla, pero el servidor lo lee de `system.one`, y una sentencia `SHOW` se lee de una tabla de `system` (`SHOW ENGINES` de `system.table_engines`, `SHOW SETTINGS` de `system.settings`), por lo que en esas consultas también se comprueban las políticas de filas de dichas tablas. Consultar las políticas de filas requiere el permiso `SHOW ROW POLICIES`; sin él, la comprobación falla y la consulta tiene que pasar por una confirmación. Estas búsquedas nunca se resuelven desde la caché de resultados de consultas, aunque la sesión la tenga activada, porque una respuesta almacenada en caché describiría una tabla tal como era antes de ser reemplazada.
+* La lectura del esquema es la excepción documentada a ese límite: las dos herramientas de esquema no requieren confirmación, y `SHOW CREATE TABLE` sobre una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake) obtiene la definición de ese sistema, porque la tabla se resuelve en el catálogo del servidor y no a través de `system.tables`. Lo que puede mostrar es una definición de tabla, con las credenciales enmascaradas; no se leen datos, y la parte de listado del mismo par se mantiene en este servidor, salvo que los ajustes que la mantienen ahí no puedan acompañar a la consulta (una sesión con `readonly = 1` o un servidor que no los tenga). Ambas herramientas desaparecen cuando `enable_schema_access` es `false`.
+* La definición de una tabla forma parte del esquema, y el asistente la lee sin confirmación: las columnas con sus tipos y sus expresiones predeterminadas, de alias y materializadas, los códecs, el TTL, las claves, las restricciones, los índices de omisión de datos y las proyecciones. Los obtiene de `SHOW CREATE TABLE` en la herramienta de esquema, y las consultas de solo lectura pueden leer las mismas expresiones desde `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices` y `system.projections`. El servidor enmascara lo que clasifica como secreto en estas expresiones, como la clave de una función de cifrado; cualquier otro literal escrito en la definición de una tabla se muestra tal cual, del mismo modo que los datos de la tabla se muestran a una consulta de solo lectura. Lo que no se lee sin su confirmación es el texto de una consulta almacenada: la consulta de una vista o de una vista materializada, el cuerpo de una función definida por el usuario o una colección con nombre.
+* La garantía de enmascaramiento abarca las consultas del asistente. Las consultas que **usted** escribe forman parte del contexto de la sesión que se muestra al asistente (las consultas recientes, con resultados truncados, y el log de consultas cuando la herramienta `read_query_log` está disponible), por lo que, en una sesión que muestra secretos, un `SHOW CREATE TABLE` que usted ejecute se comparte con el proveedor tal como se le mostró a usted.
+* Una consulta suya que no se pudo analizar es un caso especial de ese contexto. El servidor localiza las partes secretas de una consulta (las credenciales de un motor externo o de un usuario, una URL prefirmada) en su forma analizada, que en este caso no existe, por lo que el cliente oculta en su lugar todos los literales de cadena de dicha consulta y omite el texto del error de sintaxis siempre que haya ocultado algo, ya que el error cita la consulta. Todo lo demás se muestra, para que el asistente pueda ver qué falla en la consulta. En particular, una credencial escrita como identificador en lugar de como cadena entre comillas, algo que aceptan algunos motores como `MySQL`, no se oculta cuando la sentencia no se puede analizar.
+* El riesgo residual es lo que esta comprobación no puede ver. Se ejecuta en el cliente y antes de la consulta, por lo que no está vinculada a los metadatos que el servidor resuelve al ejecutar la consulta: no detecta una tabla que otra sesión haya intercambiado entre la comprobación y la lectura (`EXCHANGE TABLES`, `CREATE OR REPLACE`), ni una expresión almacenada o una política de filas modificada en ese intervalo, y un nombre que no se resuelve en nada se permite con el argumento de que el servidor lo rechazará. La comprobación también confía en lo que le indica el catálogo del servidor. Una política de filas aplicada a las propias `system.tables`, `system.columns`, `system.databases` o `system.row_policies` puede ocultar un objeto a la comprobación, y su filtro se evalúa en las consultas de la comprobación, igual que en cualquier otra consulta que lea esas tablas, como un `SHOW TABLES` que escriba usted mismo. Ambos casos requieren que un tercero ya pueda modificar los objetos de sus bases de datos o administrar el acceso en el servidor; el asistente no puede provocarlos por sí solo, porque las sentencias DDL y de gestión de accesos requieren su confirmación. Una confirmación tampoco los evitaría: muestra el texto de una consulta, no aquello en lo que se resuelven sus nombres cuando se ejecuta. Una tabla `Alias` es un tercer caso: el servidor abre el destino de un alias siempre que una tabla del catálogo lo describe, como hacen `system.tables` y `system.columns`, también en las búsquedas de la propia comprobación. Si el alias apunta a una base de datos respaldada por un sistema externo, el servidor solicita a ese sistema la definición de la tabla, y la configuración que impide que `system.tables` enumere una base de datos remota no se aplica a un alias que reside en una local. De este modo no se leen datos, y solo se devuelve una definición de la tabla, igual que con las herramientas de esquema anteriores. La comprobación es una protección frente a lo que el modelo decide ejecutar, no una barrera de seguridad frente a otros usuarios del servidor. Además, el asistente actúa con sus propios permisos y no puede leer nada que usted mismo no pueda leer, y cada consulta que ejecuta se muestra en su terminal.
+* Con la función del lado del servidor `aiGenerate`, el modelo solo devuelve texto, por lo que invoca una herramienta escribiendo un bloque en su respuesta. Las etiquetas de dicho bloque llevan un token aleatorio de la conversación, que el modelo recibe junto con sus instrucciones y que no aparece en ningún otro texto. Un bloque `<tool_call>` sin el token se muestra como texto y nunca se ejecuta: por ejemplo, un ejemplo de la sintaxis o un bloque que el modelo repite de su mensaje o de un resultado de la consulta. Un bloque dentro de código Markdown (un fragmento de código, un bloque delimitado, una línea con sangría) tampoco es una llamada. Se indica al modelo que escriba el token solo para invocar una herramienta. Si escribe un bloque con el token por otro motivo, como repetir una de sus propias llamadas anteriores fuera de un bloque de código, eso cuenta como llamada. Lo único que puede ejecutarse de este modo es lo que el asistente ya puede hacer por sí mismo: las herramientas de esquema y las consultas de solo lectura dentro de los límites anteriores; todo lo demás sigue requiriendo su confirmación.
+* En el cliente integrado (los protocolos SSH y WebSocket), los proveedores de IA client-side están deshabilitados, porque leerían las claves de API del entorno del proceso del servidor; allí solo se utiliza el backend del lado del servidor `aiGenerate`.
 
 ## Cadena de conexión {#connection_string}
 

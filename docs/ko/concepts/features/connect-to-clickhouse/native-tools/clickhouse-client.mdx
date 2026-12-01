@@ -187,7 +187,7 @@ help maxx_threads
 | `/clear`                                              | 터미널 화면을 지웁니다                                                                             |
 | `/dialect <name>`, `/lang <name>`, `/language <name>` | SQL 방언(SQL dialect)을 전환하거나, 인수 없이 입력하면 현재 방언을 출력합니다([아래](#switching-the-sql-dialect) 참조) |
 
-입력 맨 앞에 `/`를 입력하면 명령어 목록이 [힌트](#command-line-options-formatting)로 표시되며, 이름을 더 입력할수록 목록이 좁혀집니다. `Tab`을 누르면 입력 중인 명령어가 자동 완성되며, 힌트가 비활성화된 경우에도 이 방식으로 명령어를 완성할 수 있습니다. `/`만 단독으로 입력하면 명령어로 처리되지 않으며, Oracle SQL*Plus와 마찬가지로 마지막 입력을 다시 실행합니다. 명령어 이름을 잘못 입력하면 쿼리로 실행되지 않고, 잘못된 명령어라는 메시지와 함께 의도했을 가능성이 있는 명령어를 제안합니다.
+입력 맨 앞에 `/`를 입력하면 명령어 목록이 [힌트](#command-line-options-formatting)로 표시되며, 이름을 더 입력할수록 목록이 좁혀집니다. `Tab`을 누르면 입력 중인 명령어가 자동 완성되며, 힌트가 비활성화된 경우에도 이 방식으로 명령어를 완성할 수 있습니다. 명령어는 [AI 어시스턴트](#ai-sql-generation) 모드에서도 동작하며, 이 모드에서도 어시스턴트로 전송되지 않고 명령어로 실행됩니다. 또한 잘못 입력한 명령어는 어시스턴트에 질문으로 전송되지 않고, 아래에서 설명하는 방식으로 오류가 표시됩니다. `/`만 단독으로 입력하면 명령어로 처리되지 않으며, Oracle SQL*Plus와 마찬가지로 마지막 입력을 다시 실행합니다. 명령어 이름을 잘못 입력하면 쿼리로 실행되지 않고, 잘못된 명령어라는 메시지와 함께 의도했을 가능성이 있는 명령어를 제안합니다.
 
 ```text
 :) /hepl
@@ -409,70 +409,90 @@ $ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="numbe
     --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
 ```
 
-## AI 기반 SQL 생성 {#ai-sql-generation}
+## AI 어시스턴트 {#ai-sql-generation}
 
-ClickHouse Client에는 자연어 설명을 바탕으로 SQL 쿼리를 생성하는 AI 지원 기능이 내장되어 있습니다. 이 기능을 사용하면 SQL을 깊이 알지 못해도 복잡한 쿼리를 작성할 수 있습니다.
-
-`OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY` 환경 변수 중 하나가 설정되어 있으면 별도 설정 없이 AI 지원 기능을 바로 사용할 수 있습니다. 고급 구성은 [구성](#ai-sql-generation-configuration) 섹션을 참조하십시오.
-
-### 사용 방법 {#ai-sql-generation-usage}
-
-AI SQL 생성 기능을 사용하려면 자연어 쿼리 앞에 `??`를 붙이십시오.
+ClickHouse Client와 `clickhouse-local`에는 내장 AI 어시스턴트가 포함되어 있어, 대화형 프롬프트에서 바로 데이터를 탐색하고, SQL을 작성 및 실행하고, 오류를 조사할 수 있습니다. 질문하려면 앞에 `?`를 붙이세요:
 
 ```bash
-:) ?? show all users who made purchases in the last 30 days
+:) ? how many orders did we get per day last week?
 ```
 
-AI는 다음 작업을 수행합니다:
+어시스턴트는 에이전트형으로 동작합니다. 질문에 답하기 위해 스키마(schema)를 살펴보고, 내장 문서를 참고하고, 최근 쿼리를 확인하고, 현재 연결에서 쿼리를 실행할 수 있습니다. 안전한 읽기 전용 쿼리는 스스로 실행하며, 그 외의 작업은 실행하기 전에 확인을 요청합니다. 어시스턴트가 실행하는 쿼리는 사용자가 직접 입력한 것과 똑같이 터미널에 표시되고 실행되므로, 모든 결과(result)를 확인하고 그대로 남겨 둘 수 있습니다.
 
-1. 데이터베이스 스키마(database schema)를 자동으로 탐색합니다
-2. 확인된 테이블(tables)과 컬럼(columns)을 바탕으로 적절한 SQL을 생성합니다
-3. 생성된 쿼리(query)를 즉시 실행합니다
+같은 세션 내에서는 질문이 이어져도 대화의 컨텍스트가 유지되므로, 질문을 다듬거나 후속 질문을 이어갈 수 있습니다. 새 대화를 시작하려면 `? clear`를 입력하십시오.
+
+하나의 대화는 서버와의 연결 하나에 속합니다. 클라이언트가 다시 연결하면(네트워크 오류가 발생한 후, 서버가 유휴 상태의 연결을 닫은 경우, 또는 갱신된 액세스 토큰을 사용하기 위해) 새로운 세션이 시작되며, 이 세션은 같은 주소 뒤에 있는 다른 서버에 연결된 것일 수도 있습니다. 따라서 어시스턴트가 이전 세션에 대해 파악한 내용은 새 세션에 적용되지 않습니다. 재연결이 필요한 경우에는 어시스턴트가 질문에 답하기 시작하기 전에 재연결이 이루어집니다. 답변 도중 재연결이 발생하면 답변이 중단됩니다. 즉, 더 이상 쿼리가 실행되지 않고 모델도 다시 호출되지 않으며, 어시스턴트의 쿼리는 새 연결로 전송되지 않습니다. 다음 질문부터는 새 대화가 시작됩니다.
+
+### 어시스턴트가 할 수 있는 작업 {#ai-sql-generation-usage}
+
+어시스턴트는 질문에 답하기 위해 다음 도구를 사용합니다.
+
+* **최근 쿼리** — 현재 세션에서 마지막으로 실행한 쿼리가 어시스턴트에 제공됩니다. 이때 결과는 첫 행과 마지막 행만 남기고 잘라내며, 오류 메시지도 함께 제공됩니다. 어시스턴트는 [`system.user_query_log`](/ko/reference/system-tables/user_query_log) 테이블에서 더 이전 기록을 읽을 수도 있습니다. 따라서 &quot;내 쿼리&quot;나 &quot;그 오류&quot;라고 말하면 무엇을 가리키는지 이해합니다.
+* **스키마(schema) 탐색** — 컬럼 이름을 추측하지 않고 데이터베이스와 테이블 목록을 조회하며 `CREATE TABLE` SQL 문을 읽습니다. 외부 엔진 테이블의 자격 증명은 어시스턴트가 보는 내용에서 항상 마스킹됩니다. 어시스턴트가 실행하는 모든 쿼리에는 확인 여부와 관계없이, 세션에서 해당 설정을 활성화했더라도 [`format_display_secrets_in_show_and_select = 0`](/ko/reference/settings/formats/format#format_display_secrets_in_show_and_select)이 강제로 적용됩니다. 이 설정을 쿼리와 함께 전달할 수 없는 경우(시크릿을 표시하는 `readonly = 1` 세션 또는 해당 설정을 지원하지 않는 서버)에는 도구가 마스킹되지 않은 정의를 보여주지 않고 실행을 거부합니다. `SETTINGS` 절이나 적용 대상 SQL 문과 함께 쓰인 `SET`으로 `format_display_secrets_in_show_and_select` 자체를 변경하는 어시스턴트의 쿼리도 거부됩니다. 어시스턴트에게 표시되는 결과의 마스킹이 해제되기 때문입니다. 자격 증명을 확인하려면 해당 쿼리를 직접 실행하십시오. 이는 확인 없이 이 서버 외부로 나갈 수 있는 유일한 단계이며, 메타데이터에 한정됩니다. 외부 시스템(`MySQL`, `PostgreSQL`, 데이터 레이크 카탈로그(Catalog))을 기반으로 하는 데이터베이스의 `CREATE TABLE` SQL 문을 읽으면 일반 쿼리와 마찬가지로 테이블을 해석하므로 정의를 해당 시스템에서 가져옵니다. 목록 조회는 그렇지 않습니다. 이러한 데이터베이스의 테이블은 [`show_remote_databases_in_system_tables = 0`](/ko/reference/settings/session-settings/show#show_remote_databases_in_system_tables) 및 [`show_data_lake_catalogs_in_system_tables = 0`](/ko/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables)을 적용하여 `system.tables`에서 읽으므로 비어 있는 것으로 표시되며 외부와 통신하지 않습니다. 단, 이러한 설정을 쿼리와 함께 전달할 수 없는 경우, 즉 설정 변경을 허용하지 않는 `readonly = 1` 세션이나 해당 설정을 지원하지 않는 서버에서는 세션의 표시 설정이 적용됩니다. 두 도구를 모두 비활성화하려면 `enable_schema_access`를 `false`로 설정하십시오.
+* **문서** — 내장 문서([`system.documentation`](/ko/operations/system-tables/documentation) 테이블)에서 항목을 조회합니다. `help` 명령과 동일한 소스입니다.
+* **확인 없는 읽기 전용 쿼리** — `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `EXISTS` SQL 문을 샌드박스 환경에서 실행합니다. 샌드박스는 `readonly = 1`, 30초 시간 제한, 10 GiB 메모리 제한으로 구성됩니다. 어시스턴트는 정규화 여부와 관계없이 일반 테이블을 읽을 수 있습니다. 쿼리에 지정된 모든 테이블의 엔진을 먼저 `system.tables`에서 확인하며, 각 테이블이 이 서버의 데이터만 보유한 경우에만 확인 없이 쿼리를 실행합니다. 반면 더 넓은 범위에 접근할 수 있는 항목은 확인이 필요합니다. 여기에는 저장된 정의를 실행하거나 다른 곳으로 리디렉션하는 엔진의 테이블(`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) 또는 외부 시스템에 있는 테이블(`S3`, `URL`, `MySQL`, `Kafka`, ...), 외부 카탈로그 기반 데이터베이스, `file`, `url`, `s3`, `remote`, `executable` 등의 테이블 함수, 외부 제공자를 호출하는 AI 함수, 딕셔너리 조회, 딕셔너리 관련 SQL 문(`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`), 읽기 시 Keeper 또는 오브젝트 스토리지에 접근하는 일부 `system` 테이블(`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...)이 포함되며, 표현식(`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`)으로 컬럼을 선언하는 구조를 `values`, `generateRandom`, `format`에 전달하는 경우도 포함됩니다. 확인 없이 실행되는 쿼리는 화면에 표시된 후 별도 확인 없이 사용자의 연결에서 실행됩니다. 결과는 출력 포맷과 관계없이 모든 제어 문자를 보이는 형태로 변환하고(예: `ESC`는 `␛`) 색상 없이 출력하므로, 데이터가 터미널에 제어 시퀀스를 보낼 수 없습니다.
+* **확인 후 모든 쿼리** — 쓰기, DDL, `SET` 또는 부하가 큰 읽기 쿼리는 실행 전에 확인을 요청합니다. 결정하기 전에 프롬프트에 쿼리가 표시됩니다.
+
+세션에서 클라이언트가 `log_comment`를 설정할 수 있으면, Assistant가 자체적으로 실행하는 쿼리(스키마(schema) 탐색, 문서 조회, 읽기 전용 쿼리)에는 쿼리 로그(query log)에서 `log_comment = 'clickhouse-ai-agent'` 태그가 지정되므로 사용자가 직접 입력한 쿼리와 구분할 수 있습니다. 또한 Assistant는 쿼리 로그를 다시 읽을 때 이러한 쿼리를 제외합니다. 이 마커를 설정할 수 없는 세션에서는 쿼리 로그 도구를 사용할 수 없습니다. 사용자가 확인한 쿼리는 태그 없이, 사용자가 직접 입력한 경우와 똑같이 실행됩니다.
 
 ### 예시 {#ai-sql-generation-example}
 
 ```bash
-:) ?? count orders by product category
+:) ? which product category made the most revenue last month?
 
-Starting AI SQL generation with schema discovery...
-──────────────────────────────────────────────────
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
 
-🔍 list_databases
-   ➜ system, default, sales_db
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
 
-🔍 list_tables_in_database
-   database: sales_db
-   ➜ orders, products, categories
+Run this query? [Y/n] y
 
-🔍 get_schema_for_table
-   database: sales_db
-   table: orders
-   ➜ CREATE TABLE orders (order_id UInt64, product_id UInt64, quantity UInt32, ...)
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
 
-✨ SQL query generated successfully!
-──────────────────────────────────────────────────
-
-SELECT
-    c.name AS category,
-    COUNT(DISTINCT o.order_id) AS order_count
-FROM sales_db.orders o
-JOIN sales_db.products p ON o.product_id = p.product_id
-JOIN sales_db.categories c ON p.category_id = c.category_id
-GROUP BY c.name
-ORDER BY order_count DESC
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
+
+### provider {#ai-sql-generation-providers}
+
+Assistant가 동작하려면 모델 백엔드가 필요합니다. 백엔드는 다음 순서로 선택됩니다.
+
+1. 클라이언트 설정 파일에 구성된 AI provider(아래 참조)
+2. `OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY` 환경 변수
+3. 연결된 서버(또는 `clickhouse-local`)의 [`aiGenerate`](/ko/sql-reference/functions/ai-functions) 함수. client-side provider를 사용할 수 없고, 서버에 AI 함수용 기본 자격 증명(`ai_function_text_default_credentials` 설정)이 구성되어 있으며, AI 함수가 비활성화되지 않은 경우(`allow_ai_functions` 설정, 기본값은 활성화)에 사용됩니다. 따라서 서버 관리자가 이미 AI 함수를 설정해 두었다면 client-side 구성 없이도 Assistant를 사용할 수 있습니다.
+
+이 중 어느 것도 사용할 수 없으면 Assistant가 비활성화되며, 이 사실을 사용자에게 알려 줍니다.
+
+API Key를 환경 변수에서 가져오는 경우, 클라이언트는 provider에 연결하기 전에 세션마다 한 번씩 확인을 요청합니다.
 
 ### 구성 {#ai-sql-generation-configuration}
 
-AI SQL 생성을 사용하려면 ClickHouse Client 설정 파일에서 AI 프로바이더를 구성해야 합니다. OpenAI, Anthropic 또는 OpenAI 호환 API 서비스 중 원하는 것을 사용할 수 있습니다.
+provider, 모델, 생성 매개변수를 제어하려면 다음 위치의 ClickHouse Client 설정 파일에서 `ai` 섹션을 구성하십시오.
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (`XDG_CONFIG_HOME`이 설정되지 않은 경우 `~/.config/clickhouse/config.xml`) (XML 포맷)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (`XDG_CONFIG_HOME`이 설정되지 않은 경우 `~/.config/clickhouse/config.yaml`) (YAML 포맷)
+* `~/.clickhouse-client/config.xml` (XML 포맷, 이전 위치)
+* `~/.clickhouse-client/config.yaml` (YAML 포맷, 이전 위치)
+* 또는 `--config-file`로 다른 위치를 지정하십시오.
 
 #### 환경 변수 기반 폴백 {#ai-sql-generation-fallback}
 
-구성 파일에 AI 설정이 없으면 ClickHouse Client는 자동으로 다음 순서에 따라 환경 변수를 사용하려고 시도합니다.
+설정 파일에 AI 프로바이더가 지정되어 있지 않으면 ClickHouse Client는 자동으로 다음 순서에 따라 환경 변수를 사용하려고 시도합니다.
 
-1. 먼저 `OPENAI_API_KEY` 환경 변수가 있는지 확인합니다
-2. 없으면 `ANTHROPIC_API_KEY` 환경 변수가 있는지 확인합니다
-3. 둘 다 없으면 AI 기능이 비활성화됩니다
+1. 먼저 `OPENAI_API_KEY` 환경 변수가 있는지 확인합니다.
+2. 없으면 `ANTHROPIC_API_KEY` 환경 변수가 있는지 확인합니다.
+3. 둘 다 없으면 서버 측 `aiGenerate` 함수를 사용하려고 시도합니다(서버에 `ai_function_text_default_credentials`가 설정되어 있고 `allow_ai_functions`가 활성화되어 있으면 사용할 수 있으며, `allow_ai_functions`는 기본적으로 활성화되어 있습니다).
 
 이 방식으로 설정 파일 없이도 빠르게 설정할 수 있습니다.
 
@@ -488,87 +508,77 @@ clickhouse-client
 
 #### 설정 파일 {#ai-sql-generation-configuration-file}
 
-AI 설정을 더 세밀하게 제어하려면 다음 위치의 ClickHouse Client 설정 파일에서 설정을 구성하십시오.
-
-* `$XDG_CONFIG_HOME/clickhouse/config.xml` (`XDG_CONFIG_HOME`이 설정되지 않은 경우 `~/.config/clickhouse/config.xml`) (XML 포맷)
-* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (`XDG_CONFIG_HOME`이 설정되지 않은 경우 `~/.config/clickhouse/config.yaml`) (YAML 포맷)
-* `~/.clickhouse-client/config.xml` (XML 포맷, 이전 위치)
-* `~/.clickhouse-client/config.yaml` (YAML 포맷, 이전 위치)
-* 또는 `--config-file`로 다른 위치를 지정하십시오.
-
 <Tabs>
-  <Tab title="XML">
+  <TabItem value="xml" label="XML" default>
     ```xml
     <config>
         <ai>
-            {/* 필수: API Key (또는 환경 변수로 설정) */}
+            <!-- API Key (또는 환경 변수로 설정) -->
             <api_key>your-api-key-here</api_key>
 
-            {/* 필수: provider 유형 (openai, anthropic) */}
-            <provider>openai</provider>
+            <!-- provider 유형 (openai, anthropic) -->
+            <provider>anthropic</provider>
 
-            {/* 사용할 모델 (기본값은 provider마다 다름) */}
-            <model>gpt-4o</model>
+            <!-- 사용할 모델 (기본값은 provider에 따라 다름) -->
+            <model>claude-sonnet-4-5</model>
 
-            {/* 선택 사항: OpenAI 호환 서비스에 사용할 사용자 지정 API 엔드포인트 */}
-            {/* <base_url>https://openrouter.ai/api</base_url> */}
+            <!-- 선택 사항: OpenAI 호환 서비스용 사용자 정의 API 엔드포인트 -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
-            {/* 스키마(schema) 탐색 설정 */}
+            <!-- 어시스턴트가 스키마 도구와 확인 절차 없이 스키마 메타데이터 쿼리를 사용하도록 허용 (기본값: true) -->
             <enable_schema_access>true</enable_schema_access>
 
-            {/* 생성 매개변수 */}
-            {/* 선택 사항: temperature는 여기에서 설정한 경우에만 모델에 전송됩니다.
-                 일부 모델이 이 매개변수를 거부하므로 기본적으로 생략됩니다. */}
-            {/* <temperature>0.0</temperature> */}
-            <max_tokens>1000</max_tokens>
-            <timeout_seconds>30</timeout_seconds>
-            <max_steps>10</max_steps>
+            <!-- 생성 매개변수 -->
+            <!-- 선택 사항: 샘플링 온도(temperature)는 여기에서 설정한 경우에만 모델로 전송됩니다.
+                 일부 모델은 이 매개변수를 거부하므로 기본적으로는 전송되지 않습니다. -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
 
-            {/* 선택 사항: 사용자 지정 시스템 프롬프트 */}
-            {/* <system_prompt>ClickHouse SQL 전문 도우미로서...</system_prompt> */}
+            <!-- 질문당 최대 모델 단계 수 (도구 호출 반복 횟수) -->
+            <max_steps>24</max_steps>
+
+            <!-- 선택 사항: 사용자 정의 시스템 프롬프트 -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
         </ai>
     </config>
     ```
-  </Tab>
+  </TabItem>
 
-  <Tab title="YAML">
+  <TabItem value="yaml" label="YAML">
     ```yaml
     ai:
-      # 필수: API Key (또는 환경 변수로 설정)
+      # API Key (또는 환경 변수로 설정)
       api_key: your-api-key-here
 
-      # 필수: provider 유형 (openai, anthropic)
-      provider: openai
+      # provider 유형 (openai, anthropic)
+      provider: anthropic
 
       # 사용할 모델
-      model: gpt-4o
+      model: claude-sonnet-4-5
 
-      # 선택 사항: OpenAI 호환 서비스에 사용할 사용자 지정 API 엔드포인트
-      # base_url: https://openrouter.ai/api
+      # 선택 사항: OpenAI 호환 서비스용 사용자 정의 API 엔드포인트
+      # base_url: https://openrouter.ai/api/v1
 
-      # 스키마 액세스 활성화 - AI가 데이터베이스/테이블 정보를 쿼리하도록 허용
+      # 어시스턴트가 스키마 도구와 확인 절차 없이 스키마 메타데이터 쿼리를 사용하도록 허용
       enable_schema_access: true
 
       # 생성 매개변수
-      # temperature는 여기에서 설정한 경우에만 모델에 전송됩니다. 일부 모델이
-      # 이 매개변수를 거부하므로 기본적으로 생략됩니다.
+      # 샘플링 온도(temperature)는 여기에서 설정한 경우에만 모델로 전송됩니다.
+      # 일부 모델은 이 매개변수를 거부하므로 기본적으로는 전송되지 않습니다.
       # temperature: 0.0    # 무작위성 제어 (0.0 = 결정적)
-      max_tokens: 1000      # 최대 응답 길이
-      timeout_seconds: 30   # 요청 타임아웃
-      max_steps: 10         # 최대 스키마 탐색 단계 수
+      max_tokens: 4096      # 모델 호출당 최대 응답 길이
+      max_steps: 24         # 질문당 최대 모델 단계 수 (도구 호출 반복 횟수)
 
-      # 선택 사항: 사용자 지정 시스템 프롬프트
+      # 선택 사항: 사용자 정의 시스템 프롬프트
       # system_prompt: |
-      #   ClickHouse SQL 전문 도우미로서 자연어를 SQL로 변환하십시오.
-      #   성능에 중점을 두고 ClickHouse 전용 최적화를 사용하십시오.
-      #   항상 설명 없이 실행 가능한 SQL만 반환하십시오.
+      #   You are an expert ClickHouse assistant.
     ```
-  </Tab>
+  </TabItem>
 </Tabs>
 
 <br />
 
-**OpenAI 호환 API 사용(예: OpenRouter):**
+**OpenAI 호환 API 사용 (예: OpenRouter):**
 
 ```yaml
 ai:
@@ -581,89 +591,55 @@ ai:
 **최소 구성 예시:**
 
 ```yaml
-# Minimal config - uses environment variable for API key
+# Minimal config - uses an environment variable for the API key
 ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section - will try OPENAI_API_KEY then ANTHROPIC_API_KEY)
+# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
+#  then the server-side aiGenerate function)
 
-# Only override model - uses env var for API key
+# Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-3.5-turbo
+  model: gpt-4o
 ```
 
 ### 매개변수 {#ai-sql-generation-parameters}
 
-<Accordion title="필수 매개변수">
-  * `api_key` - AI 서비스의 API Key입니다. 다음 환경 변수로 설정한 경우 생략할 수 있습니다:
-    * OpenAI: `OPENAI_API_KEY`
-    * Anthropic: `ANTHROPIC_API_KEY`
-    * 참고: 구성 파일에 설정된 API Key가 환경 변수보다 우선합니다
-  * `provider` - AI 프로바이더: `openai` 또는 `anthropic`
-    * 생략하면 사용 가능한 환경 변수를 기반으로 자동 폴백을 수행합니다
-</Accordion>
-
-<Accordion title="모델 구성">
-  * `model` - 사용할 모델입니다(기본값: provider에 따라 다름)
+<Accordion title="provider 및 모델">
+  * `provider` - AI 프로바이더: `openai` 또는 `anthropic`. 생략하면 사용 가능한 환경 변수에 따라 자동 폴백을 수행하고, 그다음으로 서버 측 `aiGenerate` 함수를 사용합니다.
+  * `api_key` - AI 서비스용 API Key입니다. 환경 변수(`OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY`)로 설정한 경우 생략할 수 있으며, 구성 파일의 값이 환경 변수보다 우선합니다.
+  * `model` - 사용할 모델입니다(기본값: provider별로 다름).
     * OpenAI: `gpt-4o`, `gpt-4`, `gpt-3.5-turbo` 등
-    * Anthropic: `claude-3-5-sonnet-20241022`, `claude-3-opus-20240229` 등
-    * OpenRouter: `anthropic/claude-3.5-sonnet`과 같은 OpenRouter의 모델 이름 형식을 사용하십시오
+    * Anthropic: `claude-sonnet-4-5`, `claude-opus-4-1` 등
+    * OpenRouter: `anthropic/claude-3.5-sonnet`과 같은 OpenRouter의 모델 명명 규칙을 사용합니다.
+  * `base_url` - OpenAI 호환 서비스용 사용자 정의 API 엔드포인트입니다(선택 사항).
 </Accordion>
 
-<Accordion title="연결 설정">
-  * `base_url` - OpenAI 호환 서비스에 사용할 사용자 지정 API 엔드포인트입니다(선택 사항)
-  * `timeout_seconds` - 초 단위의 요청 타임아웃입니다(기본값: `30`)
+<Accordion title="동작">
+  * `enable_schema_access` - Assistant가 확인 절차 없이 데이터베이스 스키마(schemas)를 탐색하도록 허용합니다. 비활성화하면 스키마 도구와 확인 없이 실행되는 스키마 메타데이터 쿼리를 사용할 수 없습니다. `SELECT`와 `EXPLAIN`만 허용되며, 모든 `SHOW` SQL 문(`SHOW PROCESSLIST`, `SHOW GRANTS`, `SHOW CREATE USER` 포함)과 `DESCRIBE`, `EXISTS`는 거부됩니다. 서버가 소유한 데이터베이스인 `system`과, `system`에 대한 뷰인 `information_schema`(두 가지 표기 모두)의 읽기도 거부됩니다(기본값: `true`).
+  * `max_steps` - 질문당 최대 모델 단계 수(도구 호출 반복 횟수)입니다(기본값: `24`).
+  * `temperature` - 무작위성을 제어합니다. 0.0은 결정적, 1.0은 창의적인 출력을 의미합니다. 일부 모델은 이 매개변수를 거부하므로 기본적으로는 생략되며, 명시적으로 설정한 경우에만 모델에 전송됩니다.
+  * `max_tokens` - 모델 호출당 최대 응답 길이(토큰 단위)입니다(기본값: `4096`).
+  * `system_prompt` - Assistant에 적용할 사용자 지정 지침입니다(선택 사항).
 </Accordion>
-
-<Accordion title="스키마 탐색">
-  * `enable_schema_access` - AI가 데이터베이스 스키마(schemas)를 탐색할 수 있도록 허용합니다(기본값: `true`)
-  * `max_steps` - 스키마(schema) 탐색 시 도구를 호출할 수 있는 최대 단계 수입니다(기본값: `10`)
-</Accordion>
-
-<Accordion title="생성 매개변수">
-  * `temperature` - 출력의 무작위성을 제어합니다. 0.0은 결정적인 출력을, 1.0은 창의적인 출력을 생성합니다. 일부 모델은 이 매개변수를 허용하지 않으므로 기본적으로 생략되며, 명시적으로 설정한 경우에만 모델에 전송됩니다.
-  * `max_tokens` - 토큰 단위의 최대 응답 길이입니다(기본값: `1000`)
-  * `system_prompt` - AI에 제공할 사용자 지정 지침입니다(선택 사항)
-</Accordion>
-
-### 작동 방식 {#ai-sql-generation-how-it-works}
-
-AI SQL 생성기는 다음 단계에 따라 작동합니다:
-
-1. **스키마 탐색(schema discovery)**
-
-AI는 내장 도구를 사용하여 데이터베이스를 탐색합니다
-
-* 사용 가능한 데이터베이스 목록을 조회합니다
-* 관련 데이터베이스에서 테이블(tables)을 찾습니다
-* `CREATE TABLE` SQL 문을 통해 테이블 구조(table structure)를 확인합니다
-
-2. **쿼리 생성**
-
-AI는 탐색한 스키마(schema)를 바탕으로 다음 조건을 충족하는 SQL을 생성합니다:
-
-* 자연어로 표현한 의도에 부합합니다
-* 올바른 테이블 및 컬럼 이름(Column Names)을 사용합니다
-* 적절한 조인(join)과 집계(aggregations)를 적용합니다
-
-3. **실행**
-
-생성된 SQL이 자동으로 실행되고 결과(result)가 표시됩니다
-
-### 제한 사항 {#ai-sql-generation-limitations}
-
-* 활성 인터넷 연결이 필요합니다
-* API 사용 시 AI 프로바이더의 요청 빈도 제한이 적용되며 비용이 발생합니다
-* 복잡한 쿼리(query)는 여러 차례 수정해야 할 수 있습니다
-* AI는 스키마(schema) 정보에만 읽기 전용으로 액세스할 수 있으며, 실제 데이터에는 액세스할 수 없습니다
 
 ### 보안 {#ai-sql-generation-security}
 
-* API 키는 ClickHouse 서버로 절대 전송되지 않습니다
-* AI는 스키마(schema) 정보(테이블/컬럼 이름(Column Names) 및 타입)만 확인하며, 실제 데이터는 확인하지 않습니다
-* 생성된 모든 쿼리는 기존 데이터베이스 권한을 준수합니다
+* API 키는 ClickHouse 서버로 전송되지 않으며, 클라이언트가 자체 구성 또는 환경에서 읽습니다.
+* 어시스턴트는 사용자의 연결에서 실행되므로 사용자와 정확히 동일한 권한으로 동작하며, 사용자가 직접 할 수 없는 작업은 수행할 수 없습니다.
+* 읽기 전용 쿼리는 `readonly = 1` 상태에서 30초 및 10 GiB 제한으로 실행되며, 외부 파일이나 서버를 읽는 테이블 함수(`file`, `url`, `s3`, `remote`, `executable`, ...) 또는 외부 제공자를 호출하는 AI 함수(`aiGenerate`, ...)를 사용할 수 없습니다. 그 외의 모든 쿼리는 사용자의 명시적인 확인이 필요하며, 사용자가 결정하기 전에 해당 쿼리가 표시됩니다. 세션에 이러한 제한을 적용할 수 없는 경우(예: `readonly` 설정 프로필이 해당 설정의 변경을 금지하는 경우), 또는 연결된 서버가 확인되지 않은 쿼리를 서버 내부로 한정하는 설정(`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`)을 지원하지 않아 이를 무시하게 되는 경우, 확인되지 않은 쿼리는 격리 없이 실행되지 않고 실패합니다.
+* 확인되지 않은 쿼리는 수행하는 모든 작업을 쿼리 텍스트 자체에 드러내야 합니다. 쿼리 매개변수(`{t:Identifier}`, `{x:UInt8}`), 검사 후 서버가 쿼리의 일부로 변환하는 설정(`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`), 그리고 문자열로 지정된 테이블을 해석하는 함수(`hasColumnInTable`, `joinGet`)는 사용자의 확인이 필요합니다. 쿼리에 호출 형태로 작성되지 않은 함수를 호출하는 `APPLY` 컬럼 변환자(`SELECT * APPLY(f)`)와, 서버에 등록된 이름과 다르게 표기된 테이블 함수(`numbers` 대신 `NUMBERS`)도 마찬가지입니다. 서버는 이러한 이름을 해당 함수가 아니라 같은 이름의 매개변수화된 뷰(parameterized view)로 해석하기 때문입니다. 같은 이유로, 확인되지 않은 쿼리의 모든 테이블 함수는 먼저 연결된 서버에서 조회됩니다. 이전 버전 서버처럼 해당 함수가 없는 서버는 같은 이름의 매개변수화된 뷰를 읽게 되므로, 그러한 서버에서는 쿼리에 사용자의 확인이 필요합니다. 세션 자체에 `additional_table_filters` 또는 `additional_result_filter`가 설정되어 있는 동안에는 모든 읽기 전용 쿼리에도 확인이 필요합니다. 세션에 설정된 이 밖의 같은 종류의 설정은 읽기 전용 쿼리와 어시스턴트의 내부 쿼리에서는 재설정되므로, 사용자가 모르는 사이에 평가되는 일은 없습니다.
+* 확인 없이 테이블을 읽는 것은 일반 테이블에 대해서만 허용되며, 클라이언트는 이름을 그대로 신뢰하지 않고 이를 직접 검증합니다. 확인되지 않은 쿼리를 실행하기 전에 클라이언트는 쿼리가 지정한 모든 테이블의 엔진을 `system.tables`에서 조회하고(정규화되지 않은 이름, 임시 테이블, 현재 데이터베이스는 서버에서 해석), 각 엔진이 이 서버만의 데이터를 보유하는 경우(MergeTree 및 Log 계열, `Memory`, `Null`, `Set`, `Join`, `EmbeddedRocksDB`)에만 진행합니다. 서버가 `system`에 정의한 테이블은 엔진 대신 이름으로 허용하되, 위에 나열된 테이블은 제외됩니다. 다음 테이블도 제외됩니다. 쿼리 및 오류 텍스트가 담긴 테이블(`system.processes`, `*_log` 테이블), 접근 엔터티(`system.users`, `system.grants`), 엔진 매개변수를 포함한 데이터베이스 정의(`system.databases`, 이름은 `SHOW DATABASES`에서 확인 가능), 서버 전역 객체의 저장된 정의(`system.functions`, `system.named_collections`, `system.dashboards`의 쿼리), 서버 구성의 매크로(`system.macros`, `getMacro`), 그리고 코드 주소를 노출하는 서버 프로세스 내부 정보(`system.stack_trace`, `system.symbols`, jemalloc의 힙 프로필). 서버의 스토리지를 설명하는 테이블(`system.parts`, `system.disks`, `system.storage_policies`)과 `DESCRIBE CACHE`는 계속 읽을 수 있습니다. 어시스턴트는 이를 사용하여 크기, 파트, 여유 공간에 관한 질문에 답합니다. 이 테이블들은 서버의 디렉터리를 보여 주지만, 자격 증명을 포함하지 않으므로 시크릿으로 취급되지 않습니다. 반면 `information_schema`의 뷰는 허용되지 않습니다. 사용자가 `CREATE OR REPLACE VIEW`로 미리 정의된 이름의 뷰를 대체할 수 있으므로, 다른 뷰와 마찬가지로 거부되며 확인된 쿼리를 통해 읽어야 합니다. 이 검사는 데이터베이스도 대상으로 합니다. 외부 카탈로그(Catalog)(`S3`, `Iceberg`, `MySQL`, ...)를 기반으로 하는 데이터베이스는 `system.tables`에 나열된 적 없는 이름을 해석할 수 있으므로 즉시 거부됩니다.
+* 쿼리가 테이블에 직접 쓰지 않고 테이블을 읽기만 할 때 서버가 평가하는 항목에도 동일한 검사가 적용됩니다. 쿼리가 지정하는 모든 테이블의 컬럼 기본 표현식과 row policy 필터 역시 그 자체로 확인되지 않은 쿼리의 규칙을 통과해야 합니다. `FROM`이 없는 `SELECT`는 테이블을 지정하지 않지만 서버는 이를 `system.one`에서 읽으며, `SHOW` SQL 문은 `system`의 테이블에서 읽습니다(`SHOW ENGINES`는 `system.table_engines`에서, `SHOW SETTINGS`는 `system.settings`에서 읽음). 따라서 이러한 쿼리에 대해서도 해당 테이블의 row policy를 검사합니다. row policy를 조회하려면 `SHOW ROW POLICIES` 권한이 필요하며, 이 권한이 없으면 검사가 실패하여 쿼리는 확인 절차를 거쳐야 합니다. 세션에서 쿼리 결과 캐시를 활성화한 경우에도 이 조회에는 캐시된 응답을 사용하지 않습니다. 캐시된 응답은 테이블이 교체되기 전의 상태를 나타낼 수 있기 때문입니다.
+* 스키마(schema) 읽기는 이 경계에 대해 문서화된 예외입니다. 두 스키마 도구는 확인을 거치지 않으며, 외부 시스템(`MySQL`, `PostgreSQL`, 데이터 레이크 카탈로그(Catalog))을 기반으로 하는 데이터베이스에서 `SHOW CREATE TABLE`을 실행하면 해당 시스템에서 정의를 가져옵니다. 테이블이 `system.tables`를 거치지 않고 서버의 카탈로그에서 확인되기 때문입니다. 이때 출력될 수 있는 것은 자격 증명이 마스킹된 테이블 정의뿐이며, 데이터는 읽지 않습니다. 두 도구 중 목록 조회 도구는 이 서버 안에서만 동작하지만, 이를 보장하는 설정을 쿼리와 함께 전달할 수 없는 경우(`readonly = 1` 세션 또는 해당 설정이 없는 서버)는 예외입니다. `enable_schema_access`가 `false`이면 두 도구 모두 제공되지 않습니다.
+* 테이블 정의는 스키마에 해당하므로 어시스턴트는 이를 확인 없이 읽습니다. 여기에는 유형과 기본·별칭·구체화된(materialized) 표현식을 포함한 컬럼, 코덱, TTL, 키, 제약 조건, 데이터 스키핑 인덱스, 프로젝션이 포함됩니다. 어시스턴트는 스키마 도구의 `SHOW CREATE TABLE`로 이를 가져오며, 읽기 전용 쿼리도 `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices`, `system.projections`에서 동일한 표현식을 읽을 수 있습니다. 서버는 이러한 표현식 중 암호화 함수의 키처럼 시크릿으로 분류한 항목을 마스킹합니다. 테이블 정의에 작성된 그 밖의 리터럴(Literal)은 읽기 전용 쿼리에서 테이블 데이터가 표시되는 것과 마찬가지로 그대로 표시됩니다. 반면 저장된 쿼리의 텍스트, 즉 뷰(view)나 구체화된 뷰(Materialized View)의 쿼리, 사용자 정의 함수의 본문, named collection은 사용자의 확인 없이는 읽지 않습니다.
+* 마스킹 보장은 어시스턴트가 실행하는 쿼리에 적용됩니다. **사용자**가 직접 입력한 쿼리는 어시스턴트에 제공되는 세션 컨텍스트(최근 쿼리와 잘린 결과, 그리고 `read_query_log` 도구를 사용할 수 있는 경우 쿼리 로그)에 포함됩니다. 따라서 시크릿을 표시하는 세션에서 사용자가 직접 실행한 `SHOW CREATE TABLE`은 사용자에게 표시된 그대로 제공자와 공유됩니다.
+* 파싱에 실패한 사용자 쿼리는 이 컨텍스트의 특수한 경우입니다. 서버는 쿼리의 시크릿 부분(외부 엔진이나 사용자의 자격 증명, presigned URL)을 파싱된 형태에서 찾는데, 이 경우에는 파싱된 형태가 존재하지 않습니다. 그래서 클라이언트는 대신 해당 쿼리의 모든 문자열 리터럴을 숨기며, 숨긴 내용이 있으면 구문 오류 메시지도 제공하지 않습니다. 오류 메시지가 쿼리를 인용하기 때문입니다. 그 밖의 내용은 모두 표시되므로 어시스턴트가 쿼리의 문제를 파악할 수 있습니다. 특히 `MySQL` 등 일부 엔진은 인증 정보를 따옴표로 묶인 문자열 대신 식별자로 작성하는 것을 허용하는데, 이렇게 작성된 인증 정보는 SQL 문이 파싱되지 않으면 숨겨지지 않습니다.
+* 잔여 위험은 이 검사가 확인할 수 없는 부분입니다. 이 검사는 클라이언트에서 쿼리 실행 전에 수행되므로, 서버가 쿼리를 실행할 때 해석하는 메타데이터와 연동되지 않습니다. 검사와 읽기 사이에 다른 세션이 교체한 테이블(`EXCHANGE TABLES`, `CREATE OR REPLACE`)이나 그 사이에 변경된 저장 표현식 또는 행 정책(row policy)은 감지되지 않으며, 아무것도 가리키지 않는 이름은 서버가 거부할 것이라는 전제하에 허용됩니다. 또한 이 검사는 서버의 카탈로그가 알려 주는 정보를 그대로 신뢰합니다. `system.tables`, `system.columns`, `system.databases` 또는 `system.row_policies` 자체에 설정된 행 정책은 검사로부터 객체를 숨길 수 있으며, 해당 정책의 필터는 이 테이블을 읽는 다른 모든 쿼리(예: 사용자가 직접 입력한 `SHOW TABLES`)와 마찬가지로 검사 쿼리에도 적용됩니다. 두 경우 모두 사용자 데이터베이스의 객체를 변경하거나 서버의 접근 관리를 수행할 수 있는 다른 주체가 이미 존재해야 합니다. DDL 및 접근 관리 SQL 문은 사용자의 확인을 거치므로 어시스턴트가 스스로 이러한 상황을 만들 수는 없습니다. 그렇다고 확인 절차로 이를 막을 수 있는 것도 아닙니다. 확인 화면은 쿼리의 텍스트만 보여 줄 뿐, 쿼리 실행 시 그 이름이 실제로 무엇을 가리키는지는 보여 주지 않기 때문입니다. `Alias` 테이블은 세 번째 경우입니다. 서버는 카탈로그 테이블이 별칭을 기술할 때마다 별칭의 대상을 여는데, `system.tables`와 `system.columns`는 검사 자체의 조회에서도 별칭을 기술합니다. 별칭이 외부 시스템 기반의 데이터베이스를 가리키면 서버는 해당 시스템에 테이블 정의를 요청하며, `system.tables`가 원격 데이터베이스를 열거하지 않도록 하는 설정은 로컬 데이터베이스에 있는 별칭에는 적용되지 않습니다. 이 방식으로 데이터가 읽히지는 않으며, 위의 스키마 도구와 마찬가지로 테이블 정의 외에는 아무것도 반환되지 않습니다. 이 검사는 모델이 실행하기로 결정한 작업을 막기 위한 안전장치이며, 서버의 다른 사용자로부터 보호하는 보안 경계가 아닙니다. 또한 어시스턴트는 사용자 본인의 권한으로 동작하므로 사용자가 직접 읽을 수 없는 것은 읽을 수 없으며, 실행하는 모든 쿼리는 터미널에 그대로 표시됩니다.
+* 서버 측 `aiGenerate` 함수를 사용하면 모델은 텍스트만 반환하므로, 답변에 블록을 작성하는 방식으로 도구를 호출합니다. 이러한 블록의 태그에는 대화별 무작위 토큰이 포함되며, 이 토큰은 모델이 지침과 함께 전달받는 것으로 다른 어떤 텍스트에도 들어 있지 않습니다. 토큰이 없는 `<tool_call>` 블록은 텍스트로만 표시되고 실행되지 않습니다. 구문 예시나 모델이 사용자 메시지 또는 쿼리 결과(query result)에서 그대로 옮겨 온 블록이 이에 해당합니다. Markdown 코드(코드 스팬, 펜스 블록, 들여쓰기된 줄) 안의 블록도 호출로 간주되지 않습니다. 모델은 도구를 호출할 때만 토큰을 작성하도록 지시받습니다. 모델이 다른 이유로(예: 코드 밖에서 자신의 이전 호출을 다시 쓰는 경우) 토큰이 포함된 블록을 작성하면 이는 호출로 처리됩니다. 이 방식으로 실행될 수 있는 것은 어시스턴트가 원래 스스로 수행할 수 있는 작업, 즉 스키마 도구와 위의 제한 범위 내의 읽기 전용 쿼리뿐이며, 그 밖의 모든 작업은 여전히 사용자의 확인을 거칩니다.
+* 내장 클라이언트(SSH 및 WebSocket 프로토콜)에서는 client-side AI 프로바이더가 서버 프로세스 환경에서 API 키를 읽게 되므로 비활성화되며, 서버 측 `aiGenerate` 백엔드만 사용됩니다.
 
 ## 연결 문자열(Connection String) {#connection_string}
 

@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T01:12:57.429Z",
+          "updatedAt": "2026-12-01T01:16:36.774Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "zh": {
-          "updatedAt": "2026-12-01T01:12:57.580Z",
+          "updatedAt": "2026-12-01T01:16:36.931Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "fr": {
-          "updatedAt": "2026-12-01T01:12:57.732Z",
+          "updatedAt": "2026-12-01T01:16:37.089Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ar": {
-          "updatedAt": "2026-12-01T01:12:57.656Z",
+          "updatedAt": "2026-12-01T01:16:37.010Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ko": {
-          "updatedAt": "2026-12-01T01:12:57.352Z",
+          "updatedAt": "2026-12-01T01:16:36.695Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ru": {
-          "updatedAt": "2026-12-01T01:12:57.504Z",
+          "updatedAt": "2026-12-01T01:16:36.852Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "es": {
-          "updatedAt": "2026-12-01T01:12:57.193Z",
+          "updatedAt": "2026-12-01T01:16:36.518Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ja": {
-          "updatedAt": "2026-12-01T01:12:57.270Z",
+          "updatedAt": "2026-12-01T01:16:36.610Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         }
@@ -35453,47 +35453,47 @@
     },
     {
       "fileId": "4f641781848760e39ac17961e3fff1a1ff7ae1d43bd5a788ead514ee7fcca901",
-      "versionId": "51b1fe338ddfb19fac5cea5b2098d20ce29815360aca0cb322fad1caa61fbf8d",
+      "versionId": "a44eb8e2b5ee71228c7b50b3d830c05356e9e21aed2cabbacefb82445ce13e0b",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-08-27T21:27:24.447Z",
-          "fileName": "zh/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "40fc123314a397a0454db8285886038b8310bbc6923029004f995a5a5be32f71"
-        },
         "es": {
-          "updatedAt": "2026-08-27T21:27:24.454Z",
+          "updatedAt": "2026-12-01T01:16:40.363Z",
           "fileName": "es/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "6b328382555446b1eaf5ff136a7ab48ab2d0b30980fac21d2fb45f2be1b9844a"
+          "postProcessHash": "9f43464d4100b397be00ca650ffbe5f283832c7cb0429b7817f1dfb0266cb6f4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-01T01:16:40.364Z",
+          "fileName": "zh/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
+          "postProcessHash": "a8755222668f9da9997be20af2cb9ace22e86bdd620512de1c8fc7857a95667b"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-27T21:27:24.473Z",
+          "updatedAt": "2026-12-01T01:16:40.364Z",
           "fileName": "pt-BR/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "e067b1c1838327ab9f09ee9176cce6c56e2614719ba05ad1d1008a63a8fa9537"
-        },
-        "fr": {
-          "updatedAt": "2026-08-27T21:27:24.473Z",
-          "fileName": "fr/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "5eeac24af346cb005d0038df71b7f1af04659e011d191746d73ead1c13769eab"
-        },
-        "ko": {
-          "updatedAt": "2026-08-27T21:27:24.481Z",
-          "fileName": "ko/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "caa3fa60a0c0c8b0916c8e3a12936d494aa3072748cff2b45940b109dab42bdd"
+          "postProcessHash": "04dc74f61de614ace16f25d1692468c41dfba1175a70dc42b2576bdc5350bdb9"
         },
         "ar": {
-          "updatedAt": "2026-08-27T21:27:24.484Z",
+          "updatedAt": "2026-12-01T01:16:40.364Z",
           "fileName": "ar/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "5319c52e81a4d538899ac3cf6385f5d0b80c862c1030321cbf20e1dd2fc13924"
+          "postProcessHash": "9de24794a39e8f2dbb751768488b4e6dca355099b4484451ad9735c121c96c5f"
         },
         "ru": {
-          "updatedAt": "2026-08-27T21:27:24.502Z",
+          "updatedAt": "2026-12-01T01:16:40.365Z",
           "fileName": "ru/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "7f2920f8d5d8fe4cdc6eb4b04f69c6fa072bf763e01e2e0d8ec0a21952bba43c"
+          "postProcessHash": "3c6698135a0d0ead697720ed45370ccab0a14b3610a9b7babba0ee7ea1dbec06"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T01:16:40.365Z",
+          "fileName": "fr/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
+          "postProcessHash": "5e76f521bc18cda5b2ddd70d893c9bcfa3ae4e68ff23935a6f9ba20a662d76a4"
+        },
+        "ko": {
+          "updatedAt": "2026-12-01T01:16:40.366Z",
+          "fileName": "ko/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
+          "postProcessHash": "32a1656c6c385566474b14a8965f8ab98a82210198cd8d9f5af52be430c1ea51"
         },
         "ja": {
-          "updatedAt": "2026-08-27T21:27:24.503Z",
+          "updatedAt": "2026-12-01T01:16:40.367Z",
           "fileName": "ja/guides/use-cases/ai-ml/ai-powered-sql-generation.mdx",
-          "postProcessHash": "f9f1c69b1a3f94694b1d3e4453e22fc23e95da55d77f51ef776fa86e2f11f4b3"
+          "postProcessHash": "7185d8741d16fca059bf94929bf02a483e73bed05fb4b99cabf1515cfcd27f1d"
         }
       },
       "fileName": "guides/use-cases/ai-ml/ai-powered-sql-generation.mdx"
@@ -152942,47 +152942,47 @@
     },
     {
       "fileId": "ddf59dbb7fdb1bb08140deddfe035990e3467890e425818c29f186f608208f81",
-      "versionId": "3c2789f17f1bd70da32ba4aeac03e8a27d086342aee067a209ed221a38669e00",
+      "versionId": "bc0ee97b1ed3366e77057797b3b35b46331b73565f2fe5c1788382219d786c44",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.853Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "c6b62ab354557c4bbcf2885d42c4bf0d1a31ee6248381e124a3ac6cc92e6a937"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.859Z",
-          "fileName": "fr/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "dfce3403c6e334bd108efddfa3324dcb741faefc6830a79b961330efbcf4a033"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.862Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "b26032c28202279ce5a47e25d78e7e7077b14848e2f0fd3380d708425541af1a"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.866Z",
-          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "09a310a9b0415361ac7c70012a7ed8a7dbb4499de129b4aa4639ebce615bd785"
-        },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.872Z",
+          "updatedAt": "2026-12-01T01:16:40.366Z",
           "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "51e4049a92475a2b88c149bb9420bba48847808c6e372d170696edf2e3482202"
+          "postProcessHash": "e1aa8119008e57466d3b05cf0878d21c1de42ce34f1832d2dee753a42c547a94"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.877Z",
+          "updatedAt": "2026-12-01T01:16:40.367Z",
           "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "205ef89b147600f8b90b88d021e35f0c8f96ec6cf6ebf02f8311c3ed78ce77c0"
+          "postProcessHash": "eb01eb6ff2ad4b5c60f53b2ae8cdd24849c332a8c5e7add042062529db5a59c8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T01:16:40.368Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "c680da65a877d1b5f3af31aee3e4db6295f2d9b6fee3d71e1755ed54c60f44e2"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.880Z",
+          "updatedAt": "2026-12-01T01:16:40.369Z",
           "fileName": "ko/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "cfc5dcfcb5a060c3491bdc467831468525002830d5792c8e0afbccbac5797680"
+          "postProcessHash": "105ce6d4b545e45369cf16c74ffb740bb8c19d0d23f72caa4b03b88ab558d216"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T01:16:40.369Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "7e726bddb4c5c82c793624abdfa6616737ff6b2d6e95230f542620f4f9793469"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T01:16:40.370Z",
+          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "db002fdd880ea9aaa3dc9716581b4c37fc345c843fd0cd3bd42b5bd1744a73c9"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T01:16:40.371Z",
+          "fileName": "fr/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "114072e3390dbdec307dd1d0e5cb1d7e9dacb2254f3833da66c80905dbcc5e68"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.890Z",
+          "updatedAt": "2026-12-01T01:16:40.371Z",
           "fileName": "es/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "c971b61d4f2b8288d25608156dedce6aa29a37dc34a63e7a46174c5655cdb128"
+          "postProcessHash": "495226da88cf4b56c2fc2eab4f8151a48353ee8cc49c238397bbd918c8c4a6f2"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx"

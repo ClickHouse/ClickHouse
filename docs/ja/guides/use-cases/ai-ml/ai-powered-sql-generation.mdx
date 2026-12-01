@@ -2,38 +2,39 @@
 slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'AI による SQL クエリ生成'
 title: 'AI による SQL クエリ生成'
-description: 'このガイドでは、ClickHouse Client または clickhouse-local で AI を使って SQL クエリを生成する方法を説明します。'
-keywords: ['AI', 'SQL クエリ生成']
+description: 'このガイドでは、ClickHouse クライアントおよび clickhouse-local の AIAssistantを使用して、データを探索し、自然言語から SQL クエリを生成・実行する方法を説明します。'
+keywords: ['AI', 'SQL generation', 'AI assistant', 'agent']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-ClickHouse 25.7 以降、[ClickHouse Client](/ja/concepts/features/interfaces/client) と [clickhouse-local](/ja/concepts/features/tools-and-utilities/clickhouse-local) には、自然言語による説明を SQL クエリに変換する [AI 搭載機能](/ja/concepts/features/interfaces/client#ai-sql-generation) が含まれています。この機能を使うと、必要なデータを平易なテキストで記述でき、システムがそれを対応する SQL ステートメントに変換します。
+[ClickHouse クライアント](/ja/concepts/features/interfaces/client) と [clickhouse-local](/ja/concepts/features/tools-and-utilities/clickhouse-local) には [AIAssistant](/ja/concepts/features/interfaces/client#ai-sql-generation) が搭載されています。このAssistantは、自然言語による質問を SQL クエリに変換して現在の接続上で実行し、その結果をもとに回答します。質問するには、対話型プロンプトで質問の先頭に `?` を付けます。
 
-この機能は、複雑な SQL 構文に不慣れな場合や、探索的データ分析のためのクエリをすばやく生成したい場合に特に便利です。標準的な ClickHouse テーブルで動作し、フィルタリング、集約、JOIN など、一般的なクエリパターンをサポートします。
+このAssistantはエージェントとして動作します。1 つのクエリをやみくもに生成するのではなく、次のツールを活用しながら段階的に回答へとたどり着きます。
 
-この機能は、次の組み込みツール/関数を利用して実現されています。
+* `list_databases` - サーバー上のデータベースを一覧表示します
+* `list_tables` - データベース内のテーブルを一覧表示します
+* `show_create_table` - テーブルの `CREATE TABLE` ステートメントを読み取ります
+* `consult_documentation` - 組み込まれたドキュメント (`system.documentation` テーブル) でエンティティを検索します
+* `read_query_log` - `system.user_query_log` から過去に実行したクエリを読み取ります
+* `run_readonly_query` - 読み取り専用のクエリを、確認なしでサンドボックス内 (`readonly = 1`、30 秒および 10 GiB の上限) で実行します
+* `run_query` - それ以外のクエリを、ユーザーの確認を得てから実行します
 
-* `list_databases` - ClickHouse インスタンスで利用可能なすべてのデータベースを一覧表示します
-* `list_tables_in_database` - 特定のデータベース内のすべてのテーブルを一覧表示します
-* `get_schema_for_table` - 特定のテーブルの `CREATE TABLE` ステートメント (スキーマ) を取得します
+また、Assistantには session 内で直近に実行したクエリが、切り詰められた結果およびエラーメッセージとともに渡されるため、「直前のクエリ」や「そのエラー」について質問することもできます。Assistantが実行するクエリは、ユーザー自身が入力した場合とまったく同じように端末に表示され、実行されます。各ツールで具体的に何が許可されているかについては、[リファレンス](/ja/concepts/features/interfaces/client#ai-sql-generation-usage)を参照してください。
 
-<div id="prerequisites">
-  ## 前提条件
-</div>
+## 前提条件 {#prerequisites}
 
-Anthropic または OpenAI のキーを環境変数として追加する必要があります。
+Assistantを使用するには、モデルプロバイダーが必要です。最も手軽なのは、Anthropic または OpenAI の API キーを環境変数に設定する方法です：
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
+# or
 export OPENAI_API_KEY=your_api_key
 ```
 
-また、[設定ファイルを指定する](/ja/concepts/features/interfaces/client#ai-sql-generation-configuration)こともできます。
+または、[設定ファイルを指定する](/ja/concepts/features/interfaces/client#ai-sql-generation-configuration)こともできます。どちらも設定されていない場合、Assistantは接続先のサーバーの [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数を使用します。この場合、サーバー側で次の 2 つの条件を満たしている必要があります。1 つは AI関数用のデフォルトの認証情報が設定されていること (`ai_function_text_default_credentials` 設定) 、もう 1 つは AI関数が無効化されていないこと (`allow_ai_functions` 設定。デフォルトで有効) です。認証情報がない場合、Assistantは利用できません。詳しくは[プロバイダ](/ja/concepts/features/interfaces/client#ai-sql-generation-providers)を参照してください。
 
-<div id="connecting-to-the-clickhouse-sql-playground">
-  ## ClickHouse SQL playground への接続
-</div>
+## ClickHouse SQL playground への接続 {#connecting-to-the-clickhouse-sql-playground}
 
 ここでは、[ClickHouse SQL playground](https://sql.clickhouse.com/) を使ってこの機能を見ていきます。
 
@@ -50,74 +51,37 @@ clickhouse client -mn \
   ClickHouse はインストール済みであることを前提とします。まだの場合は、[インストールガイド](/ja/get-started/setup/install)を参照してください
 </Note>
 
-<div id="asking-clickhouse-questions-in-natural-language">
-  ## 自然言語でClickHouseに質問する
-</div>
+## 自然言語でClickHouseに質問する {#asking-clickhouse-questions-in-natural-language}
 
 では、実際に質問してみましょう。
 
-text to SQL 機能は、実質的に一問一答のクエリ生成ツールです。会話履歴は保持されないため、質問にはできるだけ多くの有用なコンテキストを含めてください。特に、次の点を具体的にしましょう。
+### 住宅価格の高い市場を探す {#finding-expensive-housing-markets}
 
-期間または日付範囲
-必要な分析の種類 (平均、totals、ランキングなど)
-フィルタ条件
-
-<div id="finding-expensive-housing-markets">
-  ### 住宅価格が高い市場を見つける
-</div>
-
-まずは住宅価格について質問してみましょう。SQL playground には英国の住宅価格データセットが含まれており、AI がそれを自動的に見つけます。
+まずは住宅価格について質問してみましょう。SQLプレイグラウンドには英国の住宅価格データセットが用意されており、Assistantはこれを自力で見つけ出します。
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in 2021?;
+? Can you tell me the most expensive place to buy a house in 2021?
 ```
 
-Enterキーを押すと、AIが質問に答えようとする際の思考プロセスが表示されます。
+Enter キーを押すと、Assistantは処理を進めながら、ツール呼び出しと思考内容を出力します。出力は次のようになります (一部省略) 。
 
 ```text
-• AIによるSQLクエリ生成をスキーマ検出とともに開始しています...
-─────────────────────────────────────────────────
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QpQd35ZD8HM9QSYFZuQ8Wh
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_016DxK8SMVKGrUPfFwi43AzE
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking.✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_015giF12wm619beNGC5aTrmw
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking..✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01HxT1HKbaTT3165Wx5bDtY9
-─────────────────────────────────────────────────
-• ✨ SQLクエリが正常に生成されました！
-:) SELECT     town,     district,     county,     round(avg(price), 2) as avg_price,     count() as total_sales FROM uk.uk_price_paid WHERE date >= '2021-01-01' AND date <= '2021-12-31' GROUP BY     town,     district,     county HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10
-```
+⚙ list_databases
+  ✓ amazon, bluesky, country, covid, default, dns, ...
+⚙ list_tables (database: uk)
+  ✓ uk_codes, uk_postcode_to_iso, uk_price_paid, ...
+⚙ show_create_table (database: uk, table: uk_price_paid)
+  ✓ CREATE TABLE uk.uk_price_paid (`price` UInt32, `date` Date, `postcode1` LowCardinality(String), ...
+The uk_price_paid table has the prices and the locations. Let me average the prices per town for 2021.
 
-AI は次の手順で処理します。
+:) SELECT town, district, county, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE date >= '2021-01-01' AND date <= '2021-12-31'
+   GROUP BY town, district, county
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-1. スキーマ検出 - 利用可能なデータベースとテーブルを調べます
-2. テーブル分析 - 関連するテーブルの構造を確認します
-3. クエリ生成 - 質問内容と検出したスキーマに基づいて SQL を生成します
-
-`uk_price_paid` テーブルが見つかり、実行用のクエリが生成されていることがわかります。
-そのクエリを実行すると、次の出力が表示されます。
-
-```text
 ┌─town───────────┬─district───────────────┬─county──────────┬──avg_price─┬─total_sales─┐
 │ ILKLEY         │ HARROGATE              │ NORTH YORKSHIRE │    4310200 │          10 │
 │ LONDON         │ CITY OF LONDON         │ GREATER LONDON  │ 4008117.32 │         311 │
@@ -130,61 +94,37 @@ AI は次の手順で処理します。
 │ BROADWAY       │ TEWKESBURY             │ GLOUCESTERSHIRE │ 1633421.05 │          19 │
 │ OXFORD         │ SOUTH OXFORDSHIRE      │ OXFORDSHIRE     │ 1628319.07 │         405 │
 └────────────────┴────────────────────────┴─────────────────┴────────────┴─────────────┘
+
+Ilkley had the highest average price in 2021, but from only 10 sales. Among places with many sales,
+the City of London stands out at about £4.0 million on average over 311 sales.
 ```
 
-続けて質問したい場合でも、毎回最初から質問する必要があります。
+Assistant は次の手順を実行しました。
 
-<div id="finding-expensive-properties-in-greater-london">
-  ### Greater London の高額物件を探す
-</div>
+1. スキーマ検出 - データベースを探索し、該当するデータベース内のテーブルを調べました
+2. テーブル分析 - `uk_price_paid` テーブルの構造を読み取りました
+3. クエリ実行 - 質問内容と検出したスキーマをもとに構築したクエリを実行しました。このクエリは通常のテーブルを読み取るだけなので、確認なしに読み取り専用クエリとして実行され、その結果はユーザー自身が入力したかのように表示されます
+4. 回答 - 結果を読み取り、質問に回答しました
 
-この機能では会話履歴が保持されないため、各クエリはそれだけで完結している必要があります。追加で質問する場合は、前のクエリを参照するのではなく、必要な前提情報をすべて含める必要があります。
-たとえば、前の結果を見て、Greater London の物件に絞って調べたくなるかもしれません。その場合も、「Greater London はどうですか？」と尋ねるのではなく、必要な前提情報をすべて含める必要があります。
+### フォローアップの質問をする {#finding-expensive-properties-in-greater-london}
+
+同じ session 内であれば、会話のコンテキストは質問をまたいで保持されます。そのため、フォローアップの質問ですでに伝えた内容を繰り返す必要はなく、Assistantがスキーマを改めて調べ直すこともありません：
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in Greater London across the years?;
+? What about Greater London, across the years?
 ```
 
-AI はこのデータをたった今調べたばかりなのに、同じ発見のプロセスをたどることに注目してください。
-
 ```text
-• AIによるSQLスキーマ検出を開始しています...
-─────────────────────────────────────────────────
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_012m4ayaSHTYtX98gxrDy1rz
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking.✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01KU4SZRrJckutXUzfJ4NQtA
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking..✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01X9CnxoBpbD2xj2UzuRy2is
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking.✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QTMypS1XuhjgVpDir7N9wD
-─────────────────────────────────────────────────
-• ✨ SQLクエリが正常に生成されました！
-:) SELECT     district,     toYear(date) AS year,     round(avg(price), 2) AS avg_price,     count() AS total_sales FROM uk.uk_price_paid WHERE county = 'GREATER LONDON' GROUP BY district, year HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10;
-```
+The same table has the county. Let me break the Greater London prices down by district and year.
 
-これにより、Greater London に対象を絞ってフィルタリングし、結果を年ごとに分類する、より的を絞ったクエリが生成されます。
-クエリの出力を以下に示します。
+:) SELECT district, toYear(date) AS year, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE county = 'GREATER LONDON'
+   GROUP BY district, year
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-```text
 ┌─district────────────┬─year─┬───avg_price─┬─total_sales─┐
 │ CITY OF LONDON      │ 2019 │ 14504772.73 │         299 │
 │ CITY OF LONDON      │ 2017 │  6351366.11 │         367 │
@@ -197,6 +137,19 @@ AI はこのデータをたった今調べたばかりなのに、同じ発見�
 │ CITY OF LONDON      │ 2022 │  3700867.19 │         290 │
 │ CITY OF WESTMINSTER │ 2018 │  3562457.76 │        3346 │
 └─────────────────────┴──────┴─────────────┴─────────────┘
+
+The City of London is the most expensive district of Greater London in almost every year,
+peaking in 2019 at about £14.5 million on average.
 ```
 
-City of London は、一貫して最も高額な地区として表示されています！AI は妥当なクエリを作成していますが、結果は時系列ではなく平均価格順に並んでいることがわかります。前年比で分析するには、結果のグループ化が変わるよう、質問を「各年で最も高額な地区」とより具体的にするとよいでしょう。
+新しい会話を始めるには、`? clear` と入力します。
+
+### データを変更するクエリ {#queries-that-change-data}
+
+Assistantが自動で実行するのは読み取り専用クエリのみです。それ以外のクエリ、つまり書き込み、DDL、`SET`、あるいはテーブル関数や外部エンジンのテーブルなど、サーバーの外部にアクセスし得る読み取りは、まずプロンプトに表示され、ユーザーが確認した後にのみ実行されます。唯一の例外はスキーマの読み取りです。外部システム (`MySQL`、`PostgreSQL`、データレイクのカタログ) をバックエンドとするデータベースのテーブルについては、Assistantは確認を求めることなく、そのシステムからテーブル定義を取得します。読み取るのはメタデータのみで、そこに含まれる認証情報はマスクされます。詳しくは[セキュリティ](/ja/concepts/features/interfaces/client#ai-sql-generation-security)を参照してください。確認画面は次のように表示されます。
+
+```text
+Run this query? [Y/n]
+```
+
+Assistant は接続に付与されたアクセス許可の範囲内で動作するため、ユーザー自身が実行できない操作は行えません。SQLプレイグラウンドでは `demo` ユーザーが読み取り専用のため、このようなクエリは確認しても失敗します。

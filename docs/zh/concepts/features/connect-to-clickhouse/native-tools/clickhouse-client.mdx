@@ -181,13 +181,13 @@ help maxx_threads
 
 有少数以 `/` 为前缀的命令由客户端自行执行，而不会发送到服务器：
 
-| 命令                                                    | 描述                                                           |
-| ----------------------------------------------------- | ------------------------------------------------------------ |
-| `/help <name>`, `/man <name>`                         | 显示 `<name>` 的文档，与上文的 `help` 相同                               |
-| `/clear`                                              | 清空终端                                                         |
-| `/dialect <name>`, `/lang <name>`, `/language <name>` | 切换 SQL 方言；不带参数时则打印当前方言 (参见[下文](#switching-the-sql-dialect))  |
+| 命令                                                    | 描述                                                          |
+| ----------------------------------------------------- | ----------------------------------------------------------- |
+| `/help <name>`, `/man <name>`                         | 显示 `<name>` 的文档，与上文的 `help` 相同                              |
+| `/clear`                                              | 清空终端                                                        |
+| `/dialect <name>`, `/lang <name>`, `/language <name>` | 切换 SQL 方言；不带参数时则打印当前方言 (参见[下文](#switching-the-sql-dialect)) |
 
-在输入开头键入 `/` 时，会以[提示](#command-line-options-formatting)的形式列出这些命令，继续输入名称可进一步缩小列表范围；按 `Tab` 可补全正在输入的命令，提示被禁用时同样通过这种方式补全。单独提交的 `/` 不是命令：与 Oracle SQL*Plus 一样，它会重复执行上一次的输入。命令名称拼写错误时，客户端会报告该错误并列出可能想输入的命令，而不会将其当作查询执行：
+在输入开头键入 `/` 时，会以[提示](#command-line-options-formatting)的形式列出这些命令，继续输入名称可进一步缩小列表范围；按 `Tab` 可补全正在输入的命令，提示被禁用时同样通过这种方式补全。这些命令在 [AI 助手](#ai-sql-generation)模式下同样可用：此时它们会作为命令执行，而不会发送给助手；拼写错误的命令也会按下文所述进行报告，而不会作为问题发送给助手。单独提交的 `/` 不是命令：与 Oracle SQL*Plus 一样，它会重复执行上一次的输入。命令名称拼写错误时，客户端会报告该错误并列出可能想输入的命令，而不会将其当作查询执行：
 
 ```text
 :) /hepl
@@ -409,70 +409,90 @@ $ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="numbe
     --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
 ```
 
-## AI 驱动的 SQL 生成 {#ai-sql-generation}
+## AI 助手 {#ai-sql-generation}
 
-ClickHouse 客户端内置 AI 辅助功能，可根据自然语言描述生成 SQL 查询。借助该功能，即使不具备深厚的 SQL 知识，用户也能编写复杂查询。
-
-只要设置了 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 环境变量，AI 辅助功能即可开箱即用。如需进行更高级的配置，请参阅[配置](#ai-sql-generation-configuration)部分。
-
-### 用法 {#ai-sql-generation-usage}
-
-如需使用 AI SQL 生成，请在自然语言查询前加上前缀 `??`：
+ClickHouse 客户端和 `clickhouse-local` 内置了 AI 助手，可直接在交互式提示词下帮助您探索数据、编写和运行 SQL，以及排查错误。只需在问题前加上 `?` 前缀即可提问：
 
 ```bash
-:) ?? show all users who made purchases in the last 30 days
+:) ? how many orders did we get per day last week?
 ```
 
-AI 将会：
+该助手具备智能体能力：它可以检查 schema、查阅内嵌文档、查看您最近的查询，并通过您的连接运行查询来回答问题。安全的只读查询由它自主运行，其他任何操作则会先征求您的确认。它运行的查询会在您的终端中显示并执行，与您亲自输入的效果完全相同，因此每一个结果您都能看到并保留。
 
-1. 自动探索您的数据库 schema
-2. 根据发现的表和列生成相应的 SQL
-3. 立即执行生成的查询
+在同一会话中，对话会在多个问题之间保留上下文，因此您可以逐步细化问题或继续追问。输入 `? clear` 即可开始新的对话。
+
+一个对话只对应与服务器之间的一个连接。当客户端重新连接时 (例如发生网络错误后、服务器关闭了空闲连接后，或需要使用续期后的访问令牌时) ，会话即为新会话，且可能位于同一地址后的另一台服务器上，助手从之前会话中获得的信息不再适用。如需重新连接，会在助手开始回答问题之前完成。如果在助手回答过程中发生重新连接，回答将被中止：不再运行任何查询，也不会再次调用模型，助手的查询也不会通过新连接发送。下一个问题将开启新的对话。
+
+### 助手能做什么 {#ai-sql-generation-usage}
+
+为了回答问题，助手会使用一组工具：
+
+* **最近的查询** —— 助手会获取你在本会话中最近运行的查询，其结果会被截断为仅保留首行和末行，并附带所有错误消息；它还可以从 [`system.user_query_log`](/zh/reference/system-tables/user_query_log) 表中读取更早的记录。因此当你说“我的查询”或“那个错误”时，它能明白你指的是什么。
+* **schema 探索** —— 它会列出数据库和表，并读取 `CREATE TABLE` 语句，而不是猜测列名。在助手看到的内容中，外部引擎表的凭证始终会被掩码处理：它运行的每个查询 (无论是否经过确认) 都会强制设置 [`format_display_secrets_in_show_and_select = 0`](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)，即使会话启用了该设置也不例外；如果该设置无法随查询一起传递 (例如显示机密信息的 `readonly = 1` 会话，或不支持该设置的服务器) ，这些工具会拒绝执行，而不会显示未掩码的定义。如果助手发出的查询自行更改 `format_display_secrets_in_show_and_select` (在 `SETTINGS` 子句中，或通过紧邻其作用语句的 `SET`) ，同样会被拒绝，因为这会撤销对助手所见结果的掩码处理；如需查看凭证，请自行运行此类查询。这是唯一一个可能离开本服务器的未确认步骤，且仅涉及元数据：读取由外部系统 (`MySQL`、`PostgreSQL`、数据湖目录) 支持的数据库的 `CREATE TABLE` 语句时，会像任何查询一样解析该表，因此定义会从该系统获取。列出操作则不会——此类数据库的表是在设置了 [`show_remote_databases_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_remote_databases_in_system_tables) 和 [`show_data_lake_catalogs_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) 的情况下从 `system.tables` 中读取的，因此会显示为空，也不会连接任何外部系统；除非这些设置无法随查询一起传递 (例如不接受任何设置更改的 `readonly = 1` 会话，或不支持这些设置的服务器) ，此时将沿用会话本身的可见性。将 `enable_schema_access` 设置为 `false` 可同时禁用这两个工具。
+* **文档** —— 它会在内嵌文档 ([`system.documentation`](/zh/operations/system-tables/documentation) 表) 中查找实体，其来源与 `help` 命令相同。
+* **无需确认的只读查询** —— 它会在沙箱中运行 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 和 `EXISTS` 语句：`readonly = 1`、30 秒时间限制以及 10 GiB 内存限制。它可以读取你的普通表，无论是否使用限定名——查询中引用的每个表的引擎都会先与 `system.tables` 进行核对，只有当每个表都只是存储本服务器的数据时，查询才会在未经确认的情况下运行。而任何可能触及更大范围的操作都需要确认，包括：引擎会执行已存储的定义或重定向到其他位置的表 (`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`) ，或位于外部系统中的表 (`S3`、`URL`、`MySQL`、`Kafka` 等) ；由外部目录支持的数据库；`file`、`url`、`s3`、`remote` 和 `executable` 等表函数；调用外部提供商的 AI 函数；字典查找；有关字典的语句 (`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`) ；读取时会访问 Keeper 或对象存储的少数 `system` 表 (`system.zookeeper`、`system.replicas`、`system.iceberg_history` 等) ；以及传递给 `values`、`generateRandom` 或 `format` 且使用表达式 (`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`) 声明列的结构。无需确认的查询会在你的连接上直接显示并执行，不会征询你的意见。无论采用何种输出格式，其结果在打印时都会将所有控制字符转为可见形式 (例如 `ESC` 显示为 `␛`) ，且不带颜色，以确保数据无法向你的终端发送控制序列。
+* **任意查询，需确认** —— 对于写入、DDL、`SET` 或开销较大的读取查询，它会在运行前请求你确认。在你做出决定之前，查询会显示在提示词处。
+
+当会话允许客户端设置 `log_comment` 时，助手自主运行的查询 (包括 schema 探索、文档查找及其只读查询) 会在查询日志中以 `log_comment = 'clickhouse-ai-agent'` 进行标记，便于您将其与自己输入的查询区分开来。助手在读取查询日志时也会排除这些查询；在无法设置该标记的会话中，查询日志工具不可用。经您确认的查询将完全按照您亲自输入的方式执行，且不带该标签。
 
 ### 示例 {#ai-sql-generation-example}
 
 ```bash
-:) ?? count orders by product category
+:) ? which product category made the most revenue last month?
 
-Starting AI SQL generation with schema discovery...
-──────────────────────────────────────────────────
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
 
-🔍 list_databases
-   ➜ system, default, sales_db
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
 
-🔍 list_tables_in_database
-   database: sales_db
-   ➜ orders, products, categories
+Run this query? [Y/n] y
 
-🔍 get_schema_for_table
-   database: sales_db
-   table: orders
-   ➜ CREATE TABLE orders (order_id UInt64, product_id UInt64, quantity UInt32, ...)
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
 
-✨ SQL query generated successfully!
-──────────────────────────────────────────────────
-
-SELECT
-    c.name AS category,
-    COUNT(DISTINCT o.order_id) AS order_count
-FROM sales_db.orders o
-JOIN sales_db.products p ON o.product_id = p.product_id
-JOIN sales_db.categories c ON p.category_id = c.category_id
-GROUP BY c.name
-ORDER BY order_count DESC
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
+
+### 提供商 {#ai-sql-generation-providers}
+
+AI 助手需要一个模型后端，并按以下顺序进行选择：
+
+1. 客户端配置文件中配置的 AI 服务提供商 (见下文) 。
+2. `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 环境变量。
+3. 当前所连接服务器 (或 `clickhouse-local`) 的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。当客户端没有可用的提供商，且服务器已为 AI 函数配置了默认凭证 (`ai_function_text_default_credentials` 设置) 并且未禁用 AI 函数 (`allow_ai_functions` 设置，默认启用) 时，将采用此方式。这样一来，只要服务器管理员已设置好 AI 函数，AI 助手无需任何客户端配置即可使用。
+
+如果以上方式均不可用，AI 助手将被禁用，并给出相应提示。
+
+当 API key 来自环境变量时，客户端会在每个会话中首次连接提供商之前请求确认 (每个会话仅一次) 。
 
 ### 配置 {#ai-sql-generation-configuration}
 
-要使用 AI SQL 生成，您需要在 ClickHouse 客户端配置文件中配置 AI 服务提供商。您可以使用 OpenAI、Anthropic 或任何兼容 OpenAI 的 API 服务。
+如需控制提供商、模型和生成参数，请配置 ClickHouse 客户端配置文件中的 `ai` 分组，该文件位于：
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.xml`)  (XML 格式)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.yaml`)  (YAML 格式)
+* `~/.clickhouse-client/config.xml` (XML 格式，旧版位置)
+* `~/.clickhouse-client/config.yaml` (YAML 格式，旧版位置)
+* 或使用 `--config-file` 指定自定义位置
 
 #### 基于环境变量的回退 {#ai-sql-generation-fallback}
 
-如果配置文件中未指定 AI 配置，ClickHouse 客户端会自动尝试使用环境变量：
+如果配置文件中未指定 AI 服务提供商，ClickHouse 客户端会自动尝试使用环境变量：
 
-1. 首先检查 `OPENAI_API_KEY` 环境变量
-2. 若未找到，则检查 `ANTHROPIC_API_KEY` 环境变量
-3. 若两者均未找到，则禁用 AI 功能
+1. 首先检查 `OPENAI_API_KEY` 环境变量。
+2. 若未找到，则检查 `ANTHROPIC_API_KEY` 环境变量。
+3. 若两者均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
 
 这样无需配置文件即可快速完成设置：
 
@@ -488,82 +508,72 @@ clickhouse-client
 
 #### 配置文件 {#ai-sql-generation-configuration-file}
 
-如需更精细地控制 AI 设置，可在 ClickHouse 客户端配置文件中进行配置，该文件位于：
-
-* `$XDG_CONFIG_HOME/clickhouse/config.xml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.xml`)  (XML 格式)
-* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.yaml`)  (YAML 格式)
-* `~/.clickhouse-client/config.xml` (XML 格式，旧版位置)
-* `~/.clickhouse-client/config.yaml` (YAML 格式，旧版位置)
-* 或使用 `--config-file` 指定自定义位置
-
 <Tabs>
-  <Tab title="XML">
+  <TabItem value="xml" label="XML" default>
     ```xml
     <config>
         <ai>
-            {/* 必填：您的 API key（也可通过环境变量设置） */}
+            <!-- 您的 API key（也可以通过环境变量设置） -->
             <api_key>your-api-key-here</api_key>
 
-            {/* 必填：提供商类型（openai、anthropic） */}
-            <provider>openai</provider>
+            <!-- 提供商类型（openai、anthropic） -->
+            <provider>anthropic</provider>
 
-            {/* 要使用的模型（默认值因提供商而异） */}
-            <model>gpt-4o</model>
+            <!-- 要使用的模型（默认值因提供商而异） -->
+            <model>claude-sonnet-4-5</model>
 
-            {/* 可选：用于兼容 OpenAI 的服务的自定义 API 端点 */}
-            {/* <base_url>https://openrouter.ai/api</base_url> */}
+            <!-- 可选：用于兼容 OpenAI 的服务的自定义 API 端点 -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
-            {/* schema 探索设置 */}
+            <!-- 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询（默认值：true） -->
             <enable_schema_access>true</enable_schema_access>
 
-            {/* 生成参数 */}
-            {/* 可选：只有在此处设置 temperature 时，才会将其发送给模型。
-                 由于部分模型不接受该参数，默认不发送。 */}
-            {/* <temperature>0.0</temperature> */}
-            <max_tokens>1000</max_tokens>
-            <timeout_seconds>30</timeout_seconds>
-            <max_steps>10</max_steps>
+            <!-- 生成参数 -->
+            <!-- 可选：仅当在此处设置时，才会将 temperature 发送给模型。
+                 默认不发送该参数，因为部分模型不接受此参数。 -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
 
-            {/* 可选：自定义系统提示 */}
-            {/* <system_prompt>You are an expert ClickHouse SQL assistant...</system_prompt> */}
+            <!-- 每个问题的最大模型步骤数（工具调用轮数） -->
+            <max_steps>24</max_steps>
+
+            <!-- 可选：自定义系统提示 -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
         </ai>
     </config>
     ```
-  </Tab>
+  </TabItem>
 
-  <Tab title="YAML">
+  <TabItem value="yaml" label="YAML">
     ```yaml
     ai:
-      # 必填：您的 API key（也可通过环境变量设置）
+      # 您的 API key（也可以通过环境变量设置）
       api_key: your-api-key-here
 
-      # 必填：提供商类型（openai、anthropic）
-      provider: openai
+      # 提供商类型（openai、anthropic）
+      provider: anthropic
 
       # 要使用的模型
-      model: gpt-4o
+      model: claude-sonnet-4-5
 
       # 可选：用于兼容 OpenAI 的服务的自定义 API 端点
-      # base_url: https://openrouter.ai/api
+      # base_url: https://openrouter.ai/api/v1
 
-      # 启用 schema 访问 - 允许 AI 查询数据库/表信息
+      # 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询
       enable_schema_access: true
 
       # 生成参数
-      # 只有在此处设置 temperature 时，才会将其发送给模型；
-      # 由于部分模型不接受该参数，默认不发送。
+      # 仅当在此处设置时，才会将 temperature 发送给模型；默认不发送，
+      # 因为部分模型不接受此参数。
       # temperature: 0.0    # 控制随机性（0.0 = 确定性输出）
-      max_tokens: 1000      # 最大响应长度
-      timeout_seconds: 30   # 请求超时
-      max_steps: 10         # schema 探索的最大步骤数
+      max_tokens: 4096      # 每次模型调用的最大响应长度
+      max_steps: 24         # 每个问题的最大模型步骤数（工具调用轮数）
 
       # 可选：自定义系统提示
       # system_prompt: |
-      #   You are an expert ClickHouse SQL assistant. Convert natural language to SQL.
-      #   Focus on performance and use ClickHouse-specific optimizations.
-      #   Always return executable SQL without explanations.
+      #   You are an expert ClickHouse assistant.
     ```
-  </Tab>
+  </TabItem>
 </Tabs>
 
 <br />
@@ -578,92 +588,58 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
-**最小配置示例：**
+**最简配置示例：**
 
 ```yaml
-# Minimal config - uses environment variable for API key
+# Minimal config - uses an environment variable for the API key
 ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section - will try OPENAI_API_KEY then ANTHROPIC_API_KEY)
+# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
+#  then the server-side aiGenerate function)
 
-# Only override model - uses env var for API key
+# Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-3.5-turbo
+  model: gpt-4o
 ```
 
 ### 参数 {#ai-sql-generation-parameters}
 
-<Accordion title="必需参数">
-  * `api_key` - AI 服务的 API key。如果已通过环境变量设置，则可省略：
-    * OpenAI：`OPENAI_API_KEY`
-    * Anthropic：`ANTHROPIC_API_KEY`
-    * 注意：配置文件中的 API key 优先于环境变量
-  * `provider` - AI 服务提供商：`openai` 或 `anthropic`
-    * 如果省略，则根据可用的环境变量自动回退
+<Accordion title="提供商与模型">
+  * `provider` - AI 服务提供商：`openai` 或 `anthropic`。若省略，则根据可用的环境变量自动回退，最后回退到服务端的 `aiGenerate` 函数。
+  * `api_key` - 用于 AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`) 设置，则可省略；配置文件的优先级高于环境变量。
+  * `model` - 要使用的模型 (默认值：因提供商而异) 。
+    * OpenAI：`gpt-4o`、`gpt-4`、`gpt-3.5-turbo` 等。
+    * Anthropic：`claude-sonnet-4-5`、`claude-opus-4-1` 等。
+    * OpenRouter：使用其模型命名方式，例如 `anthropic/claude-3.5-sonnet`。
+  * `base_url` - 兼容 OpenAI 的服务所使用的自定义 API 端点 (可选) 。
 </Accordion>
 
-<Accordion title="模型配置">
-  * `model` - 要使用的模型 (默认值：因提供商而异)
-    * OpenAI：`gpt-4o`、`gpt-4`、`gpt-3.5-turbo` 等
-    * Anthropic：`claude-3-5-sonnet-20241022`、`claude-3-opus-20240229` 等
-    * OpenRouter：使用其模型命名方式，例如 `anthropic/claude-3.5-sonnet`
+<Accordion title="行为">
+  * `enable_schema_access` - 允许助手无需确认即可探索数据库 schema。禁用后，schema 工具以及无需确认的 schema 元数据查询将不可用：仅保留 `SELECT` 和 `EXPLAIN`——所有 `SHOW` 语句 (包括 `SHOW PROCESSLIST`、`SHOW GRANTS` 和 `SHOW CREATE USER`) 、`DESCRIBE` 和 `EXISTS` 都会被拒绝，读取服务器自有的数据库也同样会被拒绝，即 `system` 以及两种拼写形式的 `information_schema` (后者是基于 `system` 的视图)  (默认值：`true`) 。
+  * `max_steps` - 每个问题允许的最大模型步骤数 (即工具调用轮数)  (默认值：`24`) 。
+  * `temperature` - 控制输出的随机性，0.0 = 确定性输出，1.0 = 更具创造性。默认不设置，仅在显式指定时才会发送给模型，因为部分模型不支持此参数。
+  * `max_tokens` - 每次模型调用的最大响应长度，以 token 计 (默认值：`4096`) 。
+  * `system_prompt` - 为助手提供的自定义指令 (可选) 。
 </Accordion>
-
-<Accordion title="连接设置">
-  * `base_url` - 兼容 OpenAI 的服务所使用的自定义 API 端点 (可选)
-  * `timeout_seconds` - 请求超时时间，单位为秒 (默认值：`30`)
-</Accordion>
-
-<Accordion title="Schema 探索">
-  * `enable_schema_access` - 允许 AI 探索数据库 schema (默认值：`true`)
-  * `max_steps` - 探索 schema 时工具调用的最大步骤数 (默认值：`10`)
-</Accordion>
-
-<Accordion title="生成参数">
-  * `temperature` - 控制随机性，0.0 = 确定性的，1.0 = 富有创造性。默认不设置，仅在显式设置时才发送给模型，因为部分模型不接受此参数。
-  * `max_tokens` - 最大响应长度，以标记数计 (默认值：`1000`)
-  * `system_prompt` - 提供给 AI 的自定义指令 (可选)
-</Accordion>
-
-### 工作原理 {#ai-sql-generation-how-it-works}
-
-AI SQL 生成器的工作流程分为多个步骤：
-
-1. **模式发现**
-
-AI 使用内置工具探索您的数据库：
-
-* 列出可用的数据库
-* 发现相关数据库中的表
-* 通过 `CREATE TABLE` 语句查看表结构
-
-2. **查询生成**
-
-AI 基于发现的 schema 生成 SQL，生成的 SQL 能够：
-
-* 匹配您以自然语言表达的意图
-* 使用正确的表名和列名
-* 应用恰当的连接和聚合
-
-3. **执行**
-
-生成的 SQL 会自动执行并显示结果
-
-### 限制 {#ai-sql-generation-limitations}
-
-* 需要可用的互联网连接
-* API 的使用受 AI 服务提供商的速率限制和费用约束
-* 复杂查询可能需要多次调整
-* AI 仅能以只读方式访问 schema 信息，无法访问实际数据
 
 ### 安全 {#ai-sql-generation-security}
 
-* API 密钥绝不会发送到 ClickHouse 服务器
-* AI 只能看到 schema 信息 (表名、列名及类型) ，无法访问实际数据
-* 所有生成的查询均遵循您现有的数据库权限
+* API 密钥永远不会发送到 ClickHouse 服务器；客户端会从自身配置或环境变量中读取这些密钥。
+* 助手通过您的连接运行，因此其权限与您的权限完全一致，无法执行任何您自己无权执行的操作。
+* 只读查询在 `readonly = 1` 下运行，受 30 秒时长和 10 GiB 的限制，且不得使用读取外部文件或服务器的表函数 (`file`、`url`、`s3`、`remote`、`executable` 等) ，也不得使用调用外部提供方的 AI 函数 (`aiGenerate` 等) ；其他所有查询都需要您明确确认，并会在您做出决定前显示该查询。如果无法将会话约束在这些限制内 (例如某个 `readonly` 设置 profile 禁止更改这些设置) ，或者所连接的服务器不支持那些将未经确认的查询限定在该服务器内部的设置 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) ，从而会忽略这些设置，则未经确认的查询会直接失败，而不会在缺乏隔离的情况下运行。
+* 未经确认的查询必须在其自身文本中完整体现它执行的所有操作。查询参数 (`{t:Identifier}`、`{x:UInt8}`) 、服务器在检查之后会转换为查询一部分的设置 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) ，以及通过字符串解析表名的函数 (`hasColumnInTable`、`joinGet`) 都需要您确认。`APPLY` 列转换器 (`SELECT * APPLY(f)`) 同样需要确认，因为它所调用的函数在查询中并未以调用形式出现；拼写与服务器注册名称不同的表函数 (例如用 `NUMBERS` 代替 `numbers`) 也需要确认：服务器不会将此类名称解析为该函数，而是解析为同名的参数化视图。出于同样的原因，未经确认的查询中的每个表函数都会先在所连接的服务器上查找：如果服务器不具备该函数 (例如较旧版本的服务器) ，就会读取同名的参数化视图，因此该查询在这类服务器上需要您确认。如果会话本身设置了 `additional_table_filters` 或 `additional_result_filter`，则任何只读查询也都需要确认；会话中的其他同类设置会在执行只读查询和助手内部查询时被重置，因此绝不会在您不知情的情况下被求值。
+* 普通表可在未经确认的情况下读取，且客户端会对此进行验证，而不是仅凭表名就予以信任：在运行未经确认的查询之前，客户端会向 `system.tables` 查询该查询所涉及的每个表的引擎 (未限定名称、临时表和当前数据库均在服务器上解析) ，只有当每个引擎都仅保存本服务器的数据时 (MergeTree 和 Log 系列、`Memory`、`Null`、`Set`、`Join`、`EmbeddedRocksDB`) 才会继续执行。服务器在 `system` 中定义的表则按名称放行，但上面列出的表除外。同样被排除的还有：包含查询文本和错误文本的表 (`system.processes`、`*_log` 表) 、访问实体 (`system.users`、`system.grants`) 、包含引擎参数的数据库定义 (`system.databases`；数据库名称可通过 `SHOW DATABASES` 获取) 、服务器级对象的存储定义 (`system.functions`、`system.named_collections`、`system.dashboards` 中的查询) 、服务器配置中的宏 (`system.macros`、`getMacro`) ，以及会暴露代码地址的服务器进程内省信息 (`system.stack_trace`、`system.symbols`、jemalloc 的堆 profile) 。描述服务器存储的表仍然可读 (`system.parts`、`system.disks`、`system.storage_policies`) ，`DESCRIBE CACHE` 也同样可用：助手正是借助它们来回答有关大小、parts 和可用空间的问题。这些表会显示服务器的目录，但其中不含凭据，因此不被视为机密信息。`information_schema` 的视图则不然：用户可以使用 `CREATE OR REPLACE VIEW` 以预定义名称替换其中某个视图，因此这些视图会像其他视图一样被拒绝，必须通过经确认的查询来读取。该检查同样涵盖数据库：由外部目录支持的数据库 (`S3`、`Iceberg`、`MySQL` 等) 会被直接拒绝，因为此类数据库可能解析出 `system.tables` 从未列出的名称。
+* 同一项检查也适用于服务器在读取表时自行求值、而非由查询本身写出的内容：查询中引用的每个表，其列的默认表达式以及行策略的过滤条件，本身都必须满足未经确认的查询所需遵循的规则。不带 `FROM` 的 `SELECT` 不引用任何表，但服务器会从 `system.one` 读取它；`SHOW` 语句则从 `system` 中的某个表读取 (`SHOW ENGINES` 读取 `system.table_engines`，`SHOW SETTINGS` 读取 `system.settings`) ，因此对于此类查询，同样会检查这些表的行策略。查找行策略需要 `SHOW ROW POLICIES` 权限；若没有该权限，检查将失败，查询必须经过确认。即使会话启用了查询结果缓存，这些查找也绝不会从缓存中获取结果，因为缓存的结果描述的可能是表被替换之前的状态。
+* 读取 schema 是该边界的明文例外：两个 schema 工具无需确认；对于由外部系统支持的数据库 (`MySQL`、`PostgreSQL`、数据湖目录) ，`SHOW CREATE TABLE` 会从该外部系统获取定义，因为该表是在服务器的目录中解析的，而不是通过 `system.tables`。它能呈现的只是表定义，且凭证已被掩码；不会读取任何数据。同一对工具中负责列举的那一个仍在本服务器上执行，除非使其保持在本地的设置无法随查询一并传递 (例如 `readonly = 1` 会话，或不支持这些设置的服务器) 。当 `enable_schema_access` 为 `false` 时，这两个工具均不可用。
+* 表的定义属于 schema，Assistant 无需确认即可读取，包括：列及其类型和默认、别名与 materialized 表达式、编解码器、TTL、键、约束、数据跳过索引以及投影。它通过 schema 工具中的 `SHOW CREATE TABLE` 获取这些内容，而只读查询也可以从 `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices` 和 `system.projections` 中读取相同的表达式。服务器会对这些表达式中被其归类为机密信息的部分进行掩码，例如加密函数的密钥；表定义中写入的其他字面量则会原样显示，正如表中的数据会原样显示给只读查询一样。未经您确认不会读取的是存储查询的文本：视图或物化视图的查询、用户定义函数的函数体，以及命名集合。
+* 掩码保证仅覆盖 Assistant 发出的查询。**您**自己输入的查询属于向 Assistant 展示的会话上下文 (最近的查询及其截断后的结果，以及在 `read_query_log` 工具可用时的查询日志) ，因此在会显示机密信息的会话中，您自己运行的 `SHOW CREATE TABLE` 会按照向您显示的原样共享给提供商。
+* 解析失败的查询是该上下文中的一种特殊情况。服务器是基于查询的解析形式来识别其中的机密部分 (外部引擎或用户的凭证、预签名 URL) 的，而此时并不存在解析形式，因此客户端会转而隐藏此类查询中的所有字符串字面量；只要隐藏了任何内容，客户端还会一并隐去语法错误的文本，因为错误信息会引用查询内容。其余内容均会显示，以便 Assistant 判断查询的问题所在。需要特别注意的是，如果凭证以标识符而非带引号的字符串形式写入 (`MySQL` 等少数引擎接受这种写法) ，那么在语句无法解析时，该凭证不会被隐藏。
+* 剩余风险在于此检查无法察觉的部分。该检查在客户端运行，且发生在查询执行之前，因此它并不绑定服务器执行查询时解析出的元数据：如果在检查与读取之间，表被另一个会话替换 (`EXCHANGE TABLES`、`CREATE OR REPLACE`) ，或者存储的表达式或行策略在这段时间内被修改，检查都无法发现；而无法解析到任何对象的名称会被放行，理由是服务器自然会拒绝它。此检查还信任服务器目录所提供的信息。直接设置在 `system.tables`、`system.columns`、`system.databases` 或 `system.row_policies` 上的行策略可以对检查隐藏某个对象，并且其过滤条件会作用于检查自身的查询，正如它会作用于读取这些表的任何其他查询一样，例如您自己输入的 `SHOW TABLES`。这两种情况都要求另一方本身已经能够修改您数据库中的对象或管理服务器上的访问权限；助手无法自行造成这些情况，因为 DDL 语句和访问管理语句都需要经过您的确认。但确认也无法堵住这些漏洞：它显示的只是查询文本，而不是查询执行时其中各名称实际解析到的对象。`Alias` 表是第三种情况：每当目录表描述某个别名时，服务器都会打开该别名的目标，而 `system.tables` 和 `system.columns` 正会这样做，检查自身的查找也不例外。如果别名指向由外部系统支持的数据库，服务器会向该系统请求表定义，而用于阻止 `system.tables` 枚举远程数据库的设置，对位于本地数据库中的别名并不适用。这种方式不会读取任何数据，返回的也只有表定义，与上文的 schema 工具相同。此检查旨在防范模型决定执行的操作，而不是用于隔离服务器其他用户的安全边界。此外，助手以您自己的权限运行，无法读取您本人无权读取的任何内容，并且它执行的每个查询都会在您的终端中回显。
+* 使用服务端 `aiGenerate` 函数时，模型只返回文本，因此它通过在回答中写入一个块来调用工具。此类块的标签带有当前对话专属的随机标记，该标记随指令一同提供给模型，不会出现在任何其他文本中。不含该标记的 `<tool_call>` 块只会作为文本显示，绝不会被执行，例如语法示例，或模型从您的消息或查询结果中复述的块。位于 Markdown 代码 (行内代码、围栏代码块、缩进行) 中的块也不算调用。模型被告知仅在调用工具时才写入该标记。如果模型出于其他原因写入了带该标记的块，例如在代码之外复述自己先前的某次调用，该块仍会被视为一次调用。通过这种方式能够执行的，仅限于助手本来就可以自行执行的操作：schema 工具以及符合上述限制的只读查询；其他所有操作仍需经过您的确认。
+* 对于嵌入式客户端 (SSH 和 WebSocket 协议) ，客户端 AI 服务提供商处于禁用状态，因为它们会从服务器进程的环境变量中读取 API 密钥；此时仅使用服务端 `aiGenerate` 后端。
 
 ## 连接字符串 {#connection_string}
 

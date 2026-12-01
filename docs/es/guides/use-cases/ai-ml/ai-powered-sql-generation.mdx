@@ -2,38 +2,39 @@
 slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'Generación de SQL con IA'
 title: 'Generación de SQL con IA'
-description: 'Esta guía explica cómo usar IA para generar consultas SQL en ClickHouse Client o clickhouse-local.'
-keywords: ['IA', 'generación de SQL']
+description: 'Esta guía explica cómo usar el Asistente de IA de ClickHouse Client y clickhouse-local para explorar datos y generar y ejecutar consultas SQL a partir de lenguaje natural.'
+keywords: ['AI', 'SQL generation', 'AI assistant', 'agent']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-A partir de ClickHouse 25.7, [ClickHouse Client](/es/concepts/features/interfaces/client) y [clickhouse-local](/es/concepts/features/tools-and-utilities/clickhouse-local) incluyen [funcionalidad con IA](/es/concepts/features/interfaces/client#ai-sql-generation) que convierte descripciones en lenguaje natural en consultas SQL. Esta función le permite describir sus necesidades de datos en texto plano, que el sistema traduce después en las Sentencias SQL correspondientes.
+[ClickHouse Client](/es/concepts/features/interfaces/client) y [clickhouse-local](/es/concepts/features/tools-and-utilities/clickhouse-local) incluyen un [Asistente de IA](/es/concepts/features/interfaces/client#ai-sql-generation) que convierte preguntas en lenguaje natural en consultas SQL, las ejecuta en su conexión y responde a partir de sus resultados. Para hacer una pregunta, escríbala en el prompt interactivo precedida del prefijo `?`.
 
-Esta capacidad resulta especialmente útil si no está familiarizado con sintaxis SQL complejas o necesita generar consultas rápidamente para realizar análisis exploratorio de datos. La función funciona con tablas estándar de ClickHouse y admite patrones de consulta habituales, como filtrado, aggregation y joins.
+El asistente es un agente: en lugar de generar una única consulta a ciegas, avanza paso a paso hacia la respuesta con la ayuda de las siguientes herramientas:
 
-Lo hace con la ayuda de las siguientes herramientas/funciones integradas:
+* `list_databases`: lista las bases de datos del servidor
+* `list_tables`: lista las tablas de una base de datos
+* `show_create_table`: lee la sentencia `CREATE TABLE` de una tabla
+* `consult_documentation`: busca una entidad en la documentación integrada (la tabla `system.documentation`)
+* `read_query_log`: lee sus consultas anteriores de `system.user_query_log`
+* `run_readonly_query`: ejecuta una consulta de solo lectura sin pedir confirmación, dentro de un sandbox (`readonly = 1`, con un límite de 30 segundos y otro de 10 GiB)
+* `run_query`: ejecuta cualquier otra consulta, previa confirmación por su parte
 
-* `list_databases` - Enumera todas las bases de datos disponibles en la instancia de ClickHouse
-* `list_tables_in_database` - Enumera todas las tablas de una base de datos específica
-* `get_schema_for_table` - Obtiene la Sentencia `CREATE TABLE` (esquema) de una tabla específica
+Además, recibe las últimas consultas que ejecutó en la sesión, con sus resultados truncados y sus mensajes de error, por lo que puede preguntarle por «mi última consulta» o «ese error». Las consultas que ejecuta se muestran y se ejecutan en su terminal exactamente como si usted las hubiera escrito. Consulte la [referencia](/es/concepts/features/interfaces/client#ai-sql-generation-usage) para saber qué puede hacer exactamente cada herramienta.
 
-<div id="prerequisites">
-  ## Requisitos previos
-</div>
+## Requisitos previos {#prerequisites}
 
-Tendremos que añadir una clave de Anthropic o de OpenAI como variable de entorno:
+El asistente necesita un provider de modelos. La forma más rápida es definir una clave de Anthropic u OpenAI en una variable de entorno:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
+# or
 export OPENAI_API_KEY=your_api_key
 ```
 
-Como alternativa, puedes [usar un archivo de configuración](/es/concepts/features/interfaces/client#ai-sql-generation-configuration).
+Como alternativa, puede [proporcionar un archivo de configuración](/es/concepts/features/interfaces/client#ai-sql-generation-configuration). Si no se define ninguna de las dos opciones, el asistente utiliza la función [`aiGenerate`](/es/sql-reference/functions/ai-functions) del servidor al que está conectado. Para ello, el servidor debe cumplir dos requisitos: tener credenciales predeterminadas configuradas para las funciones de IA (el parámetro de configuración `ai_function_text_default_credentials`) y no tener deshabilitadas las funciones de IA (el parámetro de configuración `allow_ai_functions`, que está activado de forma predeterminada). Sin las credenciales, el asistente no está disponible; consulte [proveedores](/es/concepts/features/interfaces/client#ai-sql-generation-providers).
 
-<div id="connecting-to-the-clickhouse-sql-playground">
-  ## Conexión al Playground de SQL de ClickHouse
-</div>
+## Conexión al Playground de SQL de ClickHouse {#connecting-to-the-clickhouse-sql-playground}
 
 Vamos a explorar esta funcionalidad con el [Playground de SQL de ClickHouse](https://sql.clickhouse.com/).
 
@@ -50,74 +51,37 @@ clickhouse client -mn \
   Supondremos que ya tienes ClickHouse instalado, pero si no es así, consulta la [guía de instalación](/es/get-started/setup/install)
 </Note>
 
-<div id="asking-clickhouse-questions-in-natural-language">
-  ## Hacerle preguntas a ClickHouse en lenguaje natural
-</div>
+## Hacerle preguntas a ClickHouse en lenguaje natural {#asking-clickhouse-questions-in-natural-language}
 
 Ahora es momento de empezar a hacer preguntas.
 
-La funcionalidad de texto a SQL es, en la práctica, una herramienta de generación puntual de consultas. Como no mantiene historial de conversación, incluye en tu pregunta todo el contexto útil que puedas. Especifica claramente lo siguiente:
+### Búsqueda de mercados inmobiliarios caros {#finding-expensive-housing-markets}
 
-Períodos de tiempo o rangos de fechas
-El tipo de análisis que quieres (promedios, totales, clasificaciones, etc.)
-Cualquier criterio de filtrado
-
-<div id="finding-expensive-housing-markets">
-  ### Encontrar mercados inmobiliarios caros
-</div>
-
-Empecemos con una pregunta sobre el precio de la vivienda. El Playground de SQL contiene un conjunto de datos sobre precios de la vivienda en el Reino Unido, que la IA detectará automáticamente:
+Empecemos con una pregunta sobre los precios de la vivienda. El Playground de SQL incluye un conjunto de datos de precios de la vivienda del Reino Unido, que el asistente descubre por sí solo:
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in 2021?;
+? Can you tell me the most expensive place to buy a house in 2021?
 ```
 
-Una vez que pulsemos Intro, veremos el Thought process de la IA mientras intenta responder a nuestra pregunta.
+Una vez que pulsamos Intro, el asistente muestra sus llamadas a herramientas y sus razonamientos mientras trabaja. La salida es similar a esta (abreviada):
 
 ```text
-• Starting AI SQL generation with schema discovery...
-─────────────────────────────────────────────────
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QpQd35ZD8HM9QSYFZuQ8Wh
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_016DxK8SMVKGrUPfFwi43AzE
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking.✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_015giF12wm619beNGC5aTrmw
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking..✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01HxT1HKbaTT3165Wx5bDtY9
-─────────────────────────────────────────────────
-• ✨ SQL query generated successfully!
-:) SELECT     town,     district,     county,     round(avg(price), 2) as avg_price,     count() as total_sales FROM uk.uk_price_paid WHERE date >= '2021-01-01' AND date <= '2021-12-31' GROUP BY     town,     district,     county HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10
-```
+⚙ list_databases
+  ✓ amazon, bluesky, country, covid, default, dns, ...
+⚙ list_tables (database: uk)
+  ✓ uk_codes, uk_postcode_to_iso, uk_price_paid, ...
+⚙ show_create_table (database: uk, table: uk_price_paid)
+  ✓ CREATE TABLE uk.uk_price_paid (`price` UInt32, `date` Date, `postcode1` LowCardinality(String), ...
+The uk_price_paid table has the prices and the locations. Let me average the prices per town for 2021.
 
-La IA sigue estos pasos:
+:) SELECT town, district, county, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE date >= '2021-01-01' AND date <= '2021-12-31'
+   GROUP BY town, district, county
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-1. Descubrimiento del esquema - Explora las bases de datos y las tablas disponibles
-2. Análisis de tablas - Examina la estructura de las tablas pertinentes
-3. Generación de consultas - Crea SQL a partir de tu pregunta y del esquema detectado
-
-Podemos ver que efectivamente encontró la tabla `uk_price_paid` y generó una consulta para que la ejecutemos.
-Si ejecutamos esa consulta, veremos la siguiente salida:
-
-```text
 ┌─town───────────┬─district───────────────┬─county──────────┬──avg_price─┬─total_sales─┐
 │ ILKLEY         │ HARROGATE              │ NORTH YORKSHIRE │    4310200 │          10 │
 │ LONDON         │ CITY OF LONDON         │ GREATER LONDON  │ 4008117.32 │         311 │
@@ -130,61 +94,37 @@ Si ejecutamos esa consulta, veremos la siguiente salida:
 │ BROADWAY       │ TEWKESBURY             │ GLOUCESTERSHIRE │ 1633421.05 │          19 │
 │ OXFORD         │ SOUTH OXFORDSHIRE      │ OXFORDSHIRE     │ 1628319.07 │         405 │
 └────────────────┴────────────────────────┴─────────────────┴────────────┴─────────────┘
+
+Ilkley had the highest average price in 2021, but from only 10 sales. Among places with many sales,
+the City of London stands out at about £4.0 million on average over 311 sales.
 ```
 
-Si queremos hacer preguntas de seguimiento, tenemos que volver a formular la pregunta desde cero.
+El asistente siguió estos pasos:
 
-<div id="finding-expensive-properties-in-greater-london">
-  ### Encontrar propiedades costosas en el Gran Londres
-</div>
+1. Descubrimiento del esquema: exploró las bases de datos y las tablas de la base de datos pertinente
+2. Análisis de la tabla: leyó la estructura de la tabla `uk_price_paid`
+3. Ejecución de consultas: ejecutó una consulta elaborada a partir de su pregunta y del esquema que descubrió. Como la consulta solo lee una tabla ordinaria, se ejecutó como consulta de solo lectura sin pedir confirmación, y su resultado se muestra como si usted la hubiera escrito
+4. Respuesta: leyó el resultado y respondió a la pregunta
 
-Como esta función no mantiene el historial de conversación, cada consulta debe ser autosuficiente. Al hacer preguntas de seguimiento, debes proporcionar todo el contexto en lugar de remitirte a consultas anteriores.
-Por ejemplo, después de ver los resultados anteriores, quizá queramos centrarnos específicamente en las propiedades del Gran Londres. En lugar de preguntar &quot;¿Y qué pasa con el Gran Londres?&quot;, debemos incluir el contexto completo:
+### Hacer preguntas de seguimiento {#finding-expensive-properties-in-greater-london}
+
+La conversación conserva su contexto entre preguntas dentro de la misma sesión, de modo que en una pregunta de seguimiento no hace falta repetir lo que ya se dijo, y el asistente no necesita volver a descubrir el esquema:
 
 ```sql
-?? Can you tell me the most expensive place to buy a house in Greater London across the years?;
+? What about Greater London, across the years?
 ```
 
-Ten en cuenta que la IA sigue el mismo proceso de descubrimiento, aunque acaba de examinar estos datos:
-
 ```text
-• Starting AI SQL generation with schema discovery...
-─────────────────────────────────────────────────
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_012m4ayaSHTYtX98gxrDy1rz
-🔧 Calling: list_databases [toolu_01...]
-✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🔧 Calling: list_databases [toolu_01...]
-🧠 thinking.✓ list_databases completed
-  └─ Found 37 databases: - amazon - bluesky - country - covid - default - dns - en...
-🧠 thinking.[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01KU4SZRrJckutXUzfJ4NQtA
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-🧠 thinking..✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🔧 Calling: list_tables_in_database [toolu_01...]
-  └─ Args: {"database":"uk"}
-✓ list_tables_in_database completed
-  └─ Found 9 tables in database 'uk': - uk_codes - uk_postcode_to_iso - uk_price_p...
-🧠 thinking[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01X9CnxoBpbD2xj2UzuRy2is
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-🧠 thinking.✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🔧 Calling: get_schema_for_table [toolu_01...]
-  └─ Args: {"database":"uk","table":"uk_price_paid"}
-✓ get_schema_for_table completed
-  └─ Schema for uk.uk_price_paid: CREATE TABLE uk.uk_price_paid (     `price` UInt...
-🧠 thinking...[INFO] Text generation successful - model: claude-3-5-sonnet-latest, response_id: msg_01QTMypS1XuhjgVpDir7N9wD
-─────────────────────────────────────────────────
-• ✨ SQL query generated successfully!
-:) SELECT     district,     toYear(date) AS year,     round(avg(price), 2) AS avg_price,     count() AS total_sales FROM uk.uk_price_paid WHERE county = 'GREATER LONDON' GROUP BY district, year HAVING total_sales >= 10 ORDER BY avg_price DESC LIMIT 10;
-```
+The same table has the county. Let me break the Greater London prices down by district and year.
 
-Esto genera una consulta más específica que filtra específicamente por Greater London y desglosa los resultados por año.
-El resultado de la consulta se muestra a continuación:
+:) SELECT district, toYear(date) AS year, round(avg(price), 2) AS avg_price, count() AS total_sales
+   FROM uk.uk_price_paid
+   WHERE county = 'GREATER LONDON'
+   GROUP BY district, year
+   HAVING total_sales >= 10
+   ORDER BY avg_price DESC
+   LIMIT 10
 
-```text
 ┌─district────────────┬─year─┬───avg_price─┬─total_sales─┐
 │ CITY OF LONDON      │ 2019 │ 14504772.73 │         299 │
 │ CITY OF LONDON      │ 2017 │  6351366.11 │         367 │
@@ -197,6 +137,19 @@ El resultado de la consulta se muestra a continuación:
 │ CITY OF LONDON      │ 2022 │  3700867.19 │         290 │
 │ CITY OF WESTMINSTER │ 2018 │  3562457.76 │        3346 │
 └─────────────────────┴──────┴─────────────┴─────────────┘
+
+The City of London is the most expensive district of Greater London in almost every year,
+peaking in 2019 at about £14.5 million on average.
 ```
 
-¡La City of London aparece sistemáticamente como el distrito más caro! Verás que la IA creó una consulta razonable, aunque los resultados están ordenados por precio medio en lugar de cronológicamente. Para un análisis interanual, podríamos afinar la pregunta para pedir específicamente &quot;el distrito más caro de cada año&quot; y así obtener resultados agrupados de forma diferente.
+Para iniciar una nueva conversación, escribe `? clear`.
+
+### Consultas que modifican datos {#queries-that-change-data}
+
+El asistente solo ejecuta por su cuenta consultas de solo lectura. Cualquier otra cosa (escrituras, DDL, `SET` o una lectura que pueda acceder a recursos fuera del servidor, como una función de tabla o una tabla de un motor externo) se muestra primero en el prompt y solo se ejecuta después de que usted la confirme. La única excepción es la lectura del esquema: en el caso de una tabla de una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake), el asistente recupera la definición de la tabla desde ese sistema sin pedir confirmación. Solo lee metadata, y las credenciales que contiene se enmascaran; consulte [seguridad](/es/concepts/features/interfaces/client#ai-sql-generation-security). La confirmación tiene este aspecto:
+
+```text
+Run this query? [Y/n]
+```
+
+El asistente actúa con los permisos de su conexión, por lo que no puede hacer nada que usted no pueda hacer por sí mismo. En el Playground de SQL, el usuario `demo` es de solo lectura, por lo que este tipo de consultas fallan allí aunque se confirmen.
