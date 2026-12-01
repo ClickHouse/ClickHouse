@@ -848,7 +848,7 @@ SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 #### `position` and `countSubstrings` {#functions-example-position}
 
 `position(col, 'value') > 0` ([position](/reference/functions/regular-functions/string-search-functions#position)) is true exactly when `col LIKE '%value%'` is, so it uses the text index the same way as that `LIKE` query, see [LIKE/ILIKE queries](#like-ilike-queries-perf).
-Disable the setting `use_text_index_for_substring_search` to search the column instead, e.g. when most rows have a token of their own, such as a unique id, where scanning the dictionary is slower than searching the column.
+Disable the setting `use_text_index_for_substring_search` to always search the column instead, e.g. where scanning the dictionary is slower than searching the column and the [cost check](#like-ilike-queries-perf) does not detect it.
 The same holds for `!= 0`, `>= 1` and the mirrored comparisons such as `0 < position(col, 'value')`, and for [positionUTF8](/reference/functions/regular-functions/string-search-functions#positionUTF8) and [countSubstrings](/reference/functions/regular-functions/string-search-functions#countSubstrings).
 [positionCaseInsensitive](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (alias `instr`), [positionCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) and [countSubstringsCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) use the index like `col ILIKE '%value%'`.
 `positionCaseInsensitive` and `countSubstringsCaseInsensitive` fold the case of ASCII letters only, so unlike `ILIKE` they also use the index with the `array` tokenizer for a needle with non-ASCII characters.
@@ -1559,6 +1559,8 @@ Needles that span several tokens keep using the complete tokens of the needle an
 As a special case, if the index tokenizer is `array`, then _any_ pattern qualifies for the optimization: anchors, punctuation, `_` wildcards, several `%`-separated needles and escaped metacharacters.
 
 When the optimization is enabled, LIKE/ILIKE queries should be significantly faster than a full-table scan. However, when the pattern matches most dictionary tokens, the performance can be worse compared to a full-table scan. Luckily, there is a fallback mechanism to prevent that.
+
+The dictionary scan of a part is also skipped when it is estimated to cost more than searching the rows left to read, e.g. when most rows are short and have a token of their own, such as a unique id.
 
 The speed-up of a `value%` or `%value` pattern comes from skipping granules, so it depends on how the matching rows are laid out. Needles that match rows in every granule prune nothing, and the query pays for the dictionary scan on top of the full scan it would have done anyway. Disable [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) for such workloads.
 

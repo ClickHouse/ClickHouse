@@ -11489,8 +11489,8 @@ A `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` or `mu
     DECLARE(Bool, use_text_index_for_substring_search, true, R"(
 Use the text index for `position(s, 'value') > 0` and the equivalent comparisons of `positionUTF8`, `countSubstrings` and their case-insensitive versions, by evaluating them as `s LIKE '%value%'` (`ILIKE` for the case-insensitive functions).
 
-Such a comparison goes through the same settings and checks as that `LIKE`, e.g. [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan); the dictionary scan is skipped when the dictionary blocks to scan take more bytes than the rows left to read.
-When most rows have a token of their own, such as a unique id, the scan can still be slower than searching the column, as it is for `LIKE`.
+Such a comparison goes through the same settings and checks as that `LIKE`, e.g. [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan); the dictionary scan of a part is skipped when it is estimated to cost more than searching the rows left to read, e.g. when most rows are short and have a token of their own, such as a unique id.
+The estimate is rough, so the scan can still be slower than searching the column in some cases, as it is for `LIKE`.
 )", 0, \
         {"26.12", false, true, "New setting"}) \
     DECLARE(UInt64, text_index_like_min_pattern_length, 4, R"(

@@ -64,7 +64,7 @@
   <query>SELECT count() FROM tab WHERE startsWith(message, 'toxx12')</query>
   <query>SELECT count() FROM tab WHERE endsWith(message, 'toxx12')</query>
 
-  <!-- Served as LIKE '%toxx12%' (ILIKE for positionCaseInsensitive), i.e. by the same dictionary scan -->
+  <!-- Served as LIKE '%toxx12%' (ILIKE for positionCaseInsensitive): the cost check skips the dictionary scan of these short rows -->
   <query>SELECT count() FROM tab WHERE position(message, 'toxx12') > 0</query>
   <query>SELECT count() FROM tab WHERE countSubstrings(message, 'toxx12') > 0</query>
   <query>SELECT count() FROM tab WHERE positionCaseInsensitive(message, 'TOXX12') > 0</query>
@@ -73,7 +73,8 @@
        shares, so almost no token is filtered out and the scan pays the filter on top of the matcher calls it
        still makes. One part keeps the query inside the harness's window. Each matching token has a single
        posting, hence an embedded one, which never charges the postings budget; the budget is raised anyway so
-       the query keeps measuring the whole scan rather than an early bypass. -->
+       the query keeps measuring the whole scan rather than an early bypass.
+       The rows are long enough that the cost check keeps the scan. -->
   <create_query>
     CREATE TABLE tab_dense
     (
@@ -86,7 +87,7 @@
     SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
   </create_query>
 
-  <fill_query>INSERT INTO tab_dense SELECT number, concat('toxx', toString(number), ' the quick brown fox jumps over the lazy dog') FROM numbers(500000) SETTINGS max_insert_block_size = 1000000</fill_query>
+  <fill_query>INSERT INTO tab_dense SELECT number, concat('toxx', toString(number), repeat(' the quick brown fox jumps over the lazy dog', 4)) FROM numbers(500000) SETTINGS max_insert_block_size = 1000000</fill_query>
 
   <query>SELECT count() FROM tab_dense WHERE message LIKE '%toxx%' SETTINGS text_index_like_max_postings_to_read = 1000000</query>
 
