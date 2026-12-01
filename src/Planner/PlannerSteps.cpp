@@ -751,9 +751,12 @@ void addInToJoinStepsIfPossible(
         }
 
         /// A distributed plan cannot take in a subquery plan that could not be distributed on its own.
-        if (settings[Setting::make_distributed_plan]
+        const auto & context = planner_context->getQueryContext();
+        const bool may_be_distributed = settings[Setting::make_distributed_plan]
+            || (context->hasQueryContext() && context->getQueryContext()->getSettingsRef()[Setting::make_distributed_plan]);
+        if (may_be_distributed
             && QueryPlanOptimizations::getReasonPlanCannotBeDistributed(
-                *subquery_plan.getRootNode(), QueryPlanOptimizationSettings(planner_context->getQueryContext())))
+                *subquery_plan.getRootNode(), QueryPlanOptimizationSettings(context)))
         {
             kept_sets.insert(in_subquery->in_node->result_name);
             continue;
