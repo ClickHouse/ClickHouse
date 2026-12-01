@@ -396,26 +396,34 @@ bool HashJoinTable::disableFingerprints(size_t bucket)
     return disabled;
 }
 
-bool HashJoinTable::frequentFingerprintBucketHits(size_t bucket, size_t rows, size_t hits)
+bool HashJoinTable::shouldDisableFingerprintBucket(size_t bucket, size_t rows, size_t hits, size_t repeats)
 {
     if (!rows)
         return false;
 
-    /// Pack the row and hit counts in separate 32-bit fields. Readers contribute disjoint samples.
-    /// The reader completing a window consumes it and the next reader starts a fresh one.
+    /// Each partial window contains fewer than monitor_sample_rows rows. A repeat is counted only
+    /// when the exact key already occurred in the same block sample. Adding these counts across
+    /// readers gives a lower bound on repetition in the combined sample without retaining any keys.
+    static_assert(AutoFingerprintPolicy::monitor_sample_rows <= std::numeric_limits<UInt16>::max());
+    const auto retire = [](size_t sampled, size_t matched, size_t repeated)
+    {
+        return matched * AutoFingerprintPolicy::monitor_sample_rows >= AutoFingerprintPolicy::monitor_disable_hits * sampled
+            || AutoFingerprintPolicy::hasFrequentKeyReuse(sampled - repeated, sampled);
+    };
     auto & counter = fingerprint_bucket_samples ? fingerprint_bucket_samples[bucket] : serial_fingerprint_samples;
     UInt64 previous = counter.load(std::memory_order_relaxed);
     while (true)
     {
         /// A complete sample observed with no pending rows leaves the counter at zero.
         if (!previous && rows == AutoFingerprintPolicy::monitor_sample_rows)
-            return hits >= AutoFingerprintPolicy::monitor_disable_hits;
+            return retire(rows, hits, repeats);
         const size_t total_rows = (previous >> 32) + rows;
-        const size_t total_hits = static_cast<UInt32>(previous) + hits;
+        const size_t total_hits = static_cast<UInt16>(previous >> 16) + hits;
+        const size_t total_repeats = static_cast<UInt16>(previous) + repeats;
         const bool complete = total_rows >= AutoFingerprintPolicy::monitor_sample_rows;
-        const UInt64 next = complete ? 0 : (static_cast<UInt64>(total_rows) << 32) | total_hits;
+        const UInt64 next = complete ? 0 : (static_cast<UInt64>(total_rows) << 32) | (static_cast<UInt64>(total_hits) << 16) | total_repeats;
         if (counter.compare_exchange_weak(previous, next, std::memory_order_relaxed))
-            return complete && total_hits * AutoFingerprintPolicy::monitor_sample_rows >= AutoFingerprintPolicy::monitor_disable_hits * total_rows;
+            return complete && retire(total_rows, total_hits, total_repeats);
     }
 }
 

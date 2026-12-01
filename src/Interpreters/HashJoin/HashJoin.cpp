@@ -1981,10 +1981,10 @@ void HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
         if (!table.fingerprintsEnabled(i))
             return;
         const auto sample = summarizeFingerprintKeys(table, values, source);
-        const bool frequent_hits = table.frequentFingerprintBucketHits(i, sample.eligible, sample.hits);
-        const bool repeated = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
+        const size_t repeats = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse ? sample.eligible - sample.distinct : 0;
+        const bool short_window_reuse = repeats && sample.eligible >= rows / 2
             && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
-        if (frequent_hits || repeated)
+        if (short_window_reuse || table.shouldDisableFingerprintBucket(i, sample.eligible, sample.hits, repeats))
             disableFingerprintBucket(i);
     });
 }
@@ -2008,7 +2008,7 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
-    const bool frequent_hits = table.frequentFingerprintBucketHits(0, sample.eligible, sample.hits);
+    const bool frequent_hits = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, /*repeats=*/0);
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
     if (frequent_hits || repeated_keys)

@@ -408,8 +408,8 @@ public:
     [[nodiscard]] size_t activeFingerprintBuckets() const { return active_fingerprint_buckets.load(std::memory_order_relaxed); }
     [[nodiscard]] bool fingerprintsEnabled(size_t bucket) const;
     [[nodiscard]] bool disableFingerprints(size_t bucket);
-    /// Accumulate at least one monitoring sample of a bucket's own eligible probes across blocks.
-    bool frequentFingerprintBucketHits(size_t bucket, size_t rows, size_t hits);
+    /// Pool hit and within-block repeat counts over a window of this bucket's eligible probes.
+    bool shouldDisableFingerprintBucket(size_t bucket, size_t rows, size_t hits, size_t repeats);
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
