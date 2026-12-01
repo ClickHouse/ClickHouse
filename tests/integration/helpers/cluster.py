@@ -1163,6 +1163,8 @@ class ClickHouseCluster:
         self.prometheus_servers = set()
         self.prometheus_remote_write_handlers = []
         self.prometheus_remote_read_handlers = []
+        # Whether the "writer" Prometheus scrapes native histograms and sends them over remote-write.
+        self.prometheus_writer_native_histograms = False
 
         # available when with_ytsaurus = True
         self._ytsaurus_port = None
@@ -2319,12 +2321,21 @@ class ClickHouseCluster:
         self.with_prometheus = True
         return self.base_prometheus_cmd
 
+    def setup_prometheus_writer_native_histograms(self, env_variables):
+        # Prometheus before 3.9 (the compose file pins 3.7.3) scrapes native histograms only with this feature flag, 3.9 and later
+        # use the `scrape_native_histograms` scrape option instead; it then prefers the protobuf scrape format, so the classic
+        # `_bucket` series of a metric which also has a native histogram are no longer scraped. Native histograms with custom
+        # buckets are not sent by Prometheus 3.7 and later over remote-write 1.0, so classic histograms are not converted to them here.
+        self.prometheus_writer_native_histograms = True
+        env_variables["PROMETHEUS_WRITER_EXTRA_FLAGS"] = "--enable-feature=native-histograms"
+
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
         handler_urls = []
         for host, port, path in self.prometheus_remote_write_handlers:
             handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'}}" for url in handler_urls]) + ']'
+        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2382,6 +2393,7 @@ class ClickHouseCluster:
         with_hive=False,
         with_coredns=False,
         with_prometheus_writer=False,
+        prometheus_writer_native_histograms=False,
         with_prometheus_reader=False,
         with_prometheus_receiver=False,
         with_iceberg_catalog=False,
@@ -2845,6 +2857,8 @@ class ClickHouseCluster:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'writer')
             )
+            if prometheus_writer_native_histograms:
+                self.setup_prometheus_writer_native_histograms(env_variables)
         if with_prometheus_reader:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'reader')
@@ -6368,6 +6382,12 @@ class ClickHouseInstance:
                 if not wait_start:
                     return exec_id
                 if expected_to_fail:
+                    # The exec is detached, so the server process may not exist yet. Without
+                    # waiting for the exec, `wait_start_failed` could see no process and
+                    # return before the server has started, let alone failed.
+                    self.wait_exec_finished(
+                        exec_id, start_wait_sec + start_time - time.time()
+                    )
                     self.wait_start_failed(start_wait_sec + start_time - time.time())
                     return
                 time.sleep(1)
@@ -6440,6 +6460,16 @@ class ClickHouseInstance:
         self.dump_backtrace("on start timeout")
         if last_err is not None:
             raise last_err
+
+    def wait_exec_finished(self, exec_id, timeout_sec):
+        """Wait until the exec is no longer running. Returns False on timeout."""
+        deadline = time.time() + timeout_sec
+        while True:
+            if not self.cluster.docker_client.api.exec_inspect(exec_id)["Running"]:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def wait_start_failed(self, start_wait_sec):
         start_time = time.time()
