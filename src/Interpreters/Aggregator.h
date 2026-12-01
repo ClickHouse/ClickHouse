@@ -1095,7 +1095,8 @@ private:
         size_t row_end,
         bool no_more_keys,
         AggregateDataPtr overflow_row,
-        size_t prefetch_look_ahead) const;
+        size_t prefetch_look_ahead,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.
