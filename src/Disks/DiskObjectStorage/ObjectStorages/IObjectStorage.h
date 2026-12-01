@@ -372,6 +372,8 @@ public:
     /// the first request of a listing (when `continuation_token` is empty), and lets a caller list an
     /// arbitrary sub-range of the keyspace. One call corresponds to one page; pass the returned
     /// continuation token back to fetch the next page.
+    /// With an empty `delimiter` the page is one of the recursive listing of the prefix, as `iterate`
+    /// lists it: every key under the prefix is an object, and there are no common prefixes.
     [[nodiscard]] virtual ObjectStorageListResult listObjectsSingleLevel(
         const std::string & path_prefix,
         const std::string & delimiter,

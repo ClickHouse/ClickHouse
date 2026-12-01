@@ -133,6 +133,7 @@ namespace Setting
     extern const SettingsBool engine_file_truncate_on_insert;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsSeconds max_execution_time;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsMaxThreads max_parsing_threads;
     extern const SettingsNonZeroUInt64 max_read_buffer_size;
     extern const SettingsBool optimize_count_from_files;
@@ -2073,7 +2074,7 @@ bool StorageFile::prefersLargeBlocks() const
 
 bool StorageFile::parallelizeOutputAfterReading(ContextPtr context) const
 {
-    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context);
+    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context, format_settings);
 }
 
 size_t StorageFile::getMaxReadStreams(size_t num_streams, ContextPtr)
@@ -2404,6 +2405,7 @@ StorageFileSource::StorageFileSource(
     , map_columns_read_by_keys(info.map_columns_read_by_keys)
     , map_columns_read_by_values(info.map_columns_read_by_values)
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
+    , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
@@ -3065,9 +3067,12 @@ Chunk StorageFileSource::generate()
 
             if (columns_description.hasDefaults())
             {
+                auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+                    hive_partition_columns_read_by_defaults, current_path, storage->format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(header, columns_description, *input_format, getContext());
+                    return std::make_shared<AddingDefaultsTransform>(
+                        header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
                 });
             }
 
@@ -4006,6 +4011,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             /*strict=*/ false,
             std::min<UInt64>(build_settings.min_outstreams_per_resize_after_split, split_file_min_streams_per_resize));
     }
+    else if (parallelize_output && storage->parallelizeOutputAfterReading(ctx))
+        resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
@@ -4320,7 +4327,9 @@ public:
             compression_method,
             static_cast<int>(settings[Setting::output_format_compression_level]),
             static_cast<int>(settings[Setting::output_format_compression_zstd_window_log]),
-            settings[Setting::snappy_mode]);
+            settings[Setting::snappy_mode],
+            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            settings[Setting::max_generic_compression_threads]);
 
         writer = FormatFactory::instance().getOutputFormatParallelIfPossible(format_name,
                                                                              *write_buf, metadata_snapshot->getSampleBlock(), getContext(), format_settings);
