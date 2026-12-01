@@ -56,6 +56,11 @@ NOT_IMPLEMENTED
 4
 [1,2]
 [4]
+[4]
+--- legacy tables after promoting the int column to long
+legacy_promoted	[1,2]
+legacy_v3_del	[2,3]
+legacy_v3_upd	[2,3,4]
 --- manifest-list pruning
 x = 5	[1]
 x = 25	[2]

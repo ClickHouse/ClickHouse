@@ -40,6 +40,9 @@ public:
     /// Types of the keys `partitionChunk` returns: Iceberg `int` for `truncate[W]` of an `int` column, else the transform function's type.
     [[nodiscard]] const DataTypes & getResultTypes() const { return result_data_types; }
 
+    /// Types of the transform functions. They also hold the `long` keys older ClickHouse versions recorded for `int` columns.
+    [[nodiscard]] const DataTypes & getTransformResultTypes() const { return transform_result_data_types; }
+
 private:
     SharedHeader sample_block;
 

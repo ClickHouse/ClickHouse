@@ -9,6 +9,8 @@
 # Fixture `iceberg_truncate_int_legacy_long`: written by ClickHouse 26.10.2.103, `(id int, x int)` partitioned by
 # `truncate[10](x)`: INSERT (1, -2147483648), INSERT (2, -2147483648), (3, -2147483648), DELETE WHERE id = 3, so the
 # partition has two data files and a position delete file, all recorded as `long` -2147483650.
+# Fixture `iceberg_truncate_int_legacy_long_v3`: written by ClickHouse 26.11.1.2942, format-version 3, the same table:
+# INSERT (1, -2147483648), (2, 5), INSERT (3, -2147483647), so two data files record `long` -2147483650.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -128,6 +130,28 @@ ${CH} --query "INSERT INTO legacy VALUES (4, 5)"
 ${CH} --use_iceberg_partition_pruning=1 --query "
     SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = -2147483648 ORDER BY id);
     SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = 5 ORDER BY id)"
+${CH} --query "
+    ALTER TABLE legacy DROP PARTITION -2147483650;
+    SELECT groupArray(id) FROM (SELECT id FROM legacy ORDER BY id)"
+
+echo '--- legacy tables after promoting the int column to long'
+cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy_promoted"
+for name in legacy_v3_del legacy_v3_upd; do
+    cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long_v3" "${LAKE}/${name}"
+done
+for name in legacy_promoted legacy_v3_del legacy_v3_upd; do
+    ${CH} --query "
+        CREATE TABLE ${name} ENGINE = IcebergLocal('${LAKE}/${name}', 'Parquet');
+        ALTER TABLE ${name} MODIFY COLUMN x Int64"
+done
+${CH} --allow_experimental_iceberg_compaction=1 \
+    --query "OPTIMIZE TABLE legacy_promoted MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1"
+${CH} --query "
+    DELETE FROM legacy_v3_del WHERE id = 1;
+    ALTER TABLE legacy_v3_upd UPDATE id = 4 WHERE id = 1;"
+for name in legacy_promoted legacy_v3_del legacy_v3_upd; do
+    ${CH} --query "SELECT '${name}', groupArray(id) FROM (SELECT id FROM ${name} ORDER BY id)"
+done
 
 echo '--- manifest-list pruning'
 ${CH} --query "
@@ -200,7 +224,8 @@ ${CH} --query "SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)
 
 ${CH} --query "
     DROP TABLE t_int; DROP TABLE t_nullable; DROP TABLE t_int16; DROP TABLE t_wide; DROP TABLE t_too_wide;
-    DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE t_ml;
+    DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE legacy_promoted;
+    DROP TABLE legacy_v3_del; DROP TABLE legacy_v3_upd; DROP TABLE t_ml;
     DROP TABLE t_promoted; DROP TABLE t_promoted_ok; DROP TABLE py_del_control; DROP TABLE py_del_wrapped;
     DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide;"
 rm -rf "${LAKE}"

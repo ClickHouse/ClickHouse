@@ -219,8 +219,9 @@ DataTypes resolvePartitionTypes(
     if (!schema_fields || schema_fields->size() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find key '{}' in schema {} or fields is empty", f_fields, schema_id);
 
+    /// The key is compared with recorded keys, not written.
     ChunkPartitioner partitioner(partition_fields, schema_fields, context, sample_block);
-    return partitioner.getResultTypes();
+    return partitioner.getTransformResultTypes();
 }
 
 }
