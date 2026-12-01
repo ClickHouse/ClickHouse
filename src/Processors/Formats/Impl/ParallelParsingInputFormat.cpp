@@ -115,14 +115,13 @@ void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_numb
         Chunk chunk;
         while (!parsing_finished && (chunk = parser.getChunk()))
         {
-            /// Variable chunk is moved, but it is not really used in the next iteration.
-            /// NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved)
-            unit.chunk_ext.chunk.emplace_back(std::move(chunk));
-
             if (const auto * block_missing_values = parser.getMissingValues())
                 unit.chunk_ext.block_missing_values.emplace_back(*block_missing_values);
             else
                 unit.chunk_ext.block_missing_values.emplace_back(chunk.getNumColumns());
+
+            /// Move the chunk last: the code above reads its number of columns.
+            unit.chunk_ext.chunk.emplace_back(std::move(chunk));
 
             size_t approx_chunk_size = input_format->getApproxBytesReadForChunk();
             /// We could decompress data during file segmentation.
