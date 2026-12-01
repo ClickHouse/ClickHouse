@@ -91,7 +91,7 @@ private:
 
     /// Charges the memory of `num_ranges` more ranges to the limit.
     void charge(size_t num_ranges);
-    bool overLimit() const;
+    [[nodiscard]] bool overLimit() const;
 
     /// Past the limit, counts the bytes of the ranges of every registry of the statistics and frees them: also those of
     /// a registry whose reads are done, which would not register again.
