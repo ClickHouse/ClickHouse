@@ -103,7 +103,7 @@ SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
    └──────────┴────────┴───────┴────────┴───────┘
 ```
 
-Each partition is deduplicated on its own instead of merging all parts of the table together. A partition that consists of a single merged part is read without any deduplication work, so a month that has already been merged into one part costs the same as without `FINAL`. ClickHouse decides this automatically when [`enable_automatic_decision_for_merging_across_partitions_for_final`](/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) is on (the default).
+Each partition is deduplicated on its own instead of merging all parts of the table together. A partition that consists of a single merged part is read without any deduplication work, so a month that has already been merged into one part costs the same as without `FINAL`. ClickHouse decides this automatically when [`enable_automatic_decision_for_merging_across_partitions_for_final`](/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) is on (the default). For this decision it looks at the primary key, not at the whole sorting key: if the table has an explicit `PRIMARY KEY` that is shorter than `ORDER BY`, the columns of the partition key must be in the `PRIMARY KEY` as well. With `PRIMARY KEY customer_id` on the example table, partitions are still pruned, but the parts of all the remaining partitions are merged together.
 
 If the partition key uses a column that is not in the sorting key, neither happens. On a copy of this table with `ORDER BY (customer_id, order_id)`, the query above reads all 12 parts and 1,100,000 rows: since version 26.3, partitions are not pruned for `FINAL` on such a table, because two versions of a row could be in different partitions. If you know that all versions of a row always stay in one partition, you can change that by hand:
 
@@ -111,6 +111,10 @@ If the partition key uses a column that is not in the sorting key, neither happe
 - [`defer_partition_pruning_after_final = 0`](/reference/settings/session-settings/other#defer_partition_pruning_after_final) only brings back partition pruning.
 
 Both settings can return duplicates or outdated versions if that assumption does not hold. The partition key of an existing table cannot be changed; to repartition, create a new table and copy the data.
+
+<Warning>
+Add a partition column to the sorting key only if its value never changes between the versions of a row. The sorting key is what identifies a row in `ReplacingMergeTree`: two rows that differ in any sorting key column are different rows and are never deduplicated. With `PARTITION BY month ORDER BY (id, month)`, an order that gets a new version with another `month` stays in the result of `FINAL` twice, once for each month. With `ORDER BY id`, the query returns only the newer version.
+</Warning>
 
 ## What ClickHouse already does for you {#what-clickhouse-already-does-for-you}
 

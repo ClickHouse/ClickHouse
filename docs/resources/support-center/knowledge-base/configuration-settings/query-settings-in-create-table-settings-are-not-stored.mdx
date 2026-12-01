@@ -113,15 +113,17 @@ SELECT id, payload FROM events;
 
 Everything after `VALUES` is data. A `SETTINGS` clause written after the values is read as data too and fails with error 27, `CANNOT_PARSE_INPUT_ASSERTION_FAILED` (`Cannot parse input: expected '(' before: 'SETTINGS ...`).
 
-On the user that inserts the data, or on a settings profile, so that every query of that user gets the setting:
+On the user that inserts the data, or on a settings profile that is assigned to that user, so that every query of the user gets the setting. Either statement is enough:
 
 ```sql
 ALTER USER etl_user MODIFY SETTING type_json_skip_duplicated_paths = 1;
 
-CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1;
+CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1 TO etl_user;
 ```
 
 `ALTER USER ... MODIFY SETTING` changes one setting and keeps the others. `ALTER USER ... SETTINGS` replaces the whole list of settings of the user.
+
+A settings profile affects only the users and roles it is assigned to, which is what the `TO` clause does. A profile created without `TO` changes nothing until you assign it, for example with `ALTER SETTINGS PROFILE etl_profile TO etl_user`. In both cases the user gets the setting in new sessions: a session that is already open keeps the old value, so reconnect before you check with `SELECT getSetting('type_json_skip_duplicated_paths')`.
 
 For the session or the connection: run `SET type_json_skip_duplicated_paths = 1`, pass `--type_json_skip_duplicated_paths 1` to `clickhouse-client`, or add `type_json_skip_duplicated_paths=1` to the URL parameters of the HTTP interface.
 

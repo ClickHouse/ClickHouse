@@ -114,7 +114,12 @@ The counters are server-wide and cumulative since the server started. They inclu
 - failed queries of every user and application, including the ones that a client retried successfully;
 - exceptions received from other servers during distributed queries, counted in separate rows with `remote = 1`.
 
-Where the data is parsed also matters. `clickhouse-client` parses the data of an `INSERT` on the client side, so parsing errors of that data never reach the server. Over the HTTP interface the server parses the data, and its parsing exceptions are counted on the server.
+Where the data is parsed also matters, and for `clickhouse-client` it depends on the insert:
+
+- Data that follows the query text (`INSERT ... FORMAT CSV` with the rows after it, or `INSERT ... VALUES`) is sent to the server as text when the insert is asynchronous (`async_insert = 1`, the default since ClickHouse 26.2) or when the client runs with `--inline-insert-data`. The server parses it and counts the parsing exceptions, and the client reports the error as `Received exception from server`.
+- Data of a synchronous insert (`async_insert = 0`), and data that the client reads from standard input or with `FROM INFILE`, is parsed by the client. These parsing errors are reported as `Error on processing query` and never reach the server.
+
+Over the HTTP interface the server parses the data, and its parsing exceptions are counted on the server.
 
 <Note>
 Before ClickHouse 26.8, an ordinary `INSERT ... VALUES` could increment parse error counters such as `CANNOT_PARSE_INPUT_ASSERTION_FAILED`: when the fast parser of the `Values` format could not read a value, the value was parsed again as an SQL expression, and the failed first attempt was counted although the insert succeeded. Starting with 26.8 these attempts are no longer counted.

@@ -97,13 +97,14 @@ Replace `241` with another code to track a different error, for example `202` fo
 
 ## Peak CPU usage {#peak-cpu-usage}
 
-[`system.metric_log`](/reference/system-tables/metric_log) stores, for every collection interval (one second by default), how much each profile event grew. `OSCPUVirtualTimeMicroseconds` is the CPU time used by the server, so dividing it by 1,000,000 gives the number of CPU cores that were busy during that second:
+[`system.metric_log`](/reference/system-tables/metric_log) stores, for every collection interval, how much each profile event grew. The interval is `collect_interval_milliseconds` in the [`metric_log`](/reference/settings/server-settings/settings/other#metric_log) section of the server configuration, 1000 (one second) by default. `OSCPUVirtualTimeMicroseconds` is the CPU time used by the server, so dividing it by the length of the interval in microseconds gives the number of CPU cores that were busy during the interval:
 
 ```sql
+WITH 1000 AS collect_interval_milliseconds
 SELECT
     toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS interval_start,
-    round(max(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000, 2) AS peak_cpu_cores,
-    round(avg(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000, 2) AS avg_cpu_cores
+    round(max(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS peak_cpu_cores,
+    round(avg(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS avg_cpu_cores
 FROM system.metric_log
 WHERE event_date >= yesterday()
     AND event_time >= now() - INTERVAL 1 HOUR
@@ -111,20 +112,21 @@ GROUP BY interval_start
 ORDER BY interval_start;
 ```
 
-Compare `peak_cpu_cores` with the number of cores available to the server.
+Compare `peak_cpu_cores` with the number of cores available to the server. If your server collects the metrics at another interval, change the first line of the query: with the wrong value the result is off by the ratio of the two intervals, for example twice too high for a two-second interval.
 
 ## CPU wait {#cpu-wait}
 
-`OSCPUWaitMicroseconds` is the time that threads were ready to run but waited for a CPU core. Seconds in which the threads of the server waited for more than one second in total indicate that the server had more work than cores:
+`OSCPUWaitMicroseconds` is the time that threads were ready to run but waited for a CPU core. Collection intervals in which the threads of the server waited, in total, for longer than the interval lasts (more than one second with the default interval) indicate that the server had more work than cores:
 
 ```sql
+WITH 1000 AS collect_interval_milliseconds
 SELECT
     event_time,
     round(ProfileEvent_OSCPUWaitMicroseconds / 1000000, 2) AS wait_seconds
 FROM system.metric_log
 WHERE event_date >= yesterday()
     AND event_time >= now() - INTERVAL 1 HOUR
-    AND wait_seconds > 1
+    AND wait_seconds > collect_interval_milliseconds / 1000
 ORDER BY wait_seconds DESC
 LIMIT 10;
 ```

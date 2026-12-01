@@ -14,6 +14,8 @@ When an `INSERT` repeats a block of data that the table has already received, Cl
 - per query, the `DuplicatedInsertedBlocks` profile event in [`system.query_log`](/reference/system-tables/query_log) is greater than zero;
 - per table, [`system.part_log`](/reference/system-tables/part_log) has a `NewPart` entry with the error `INSERT_WAS_DEDUPLICATED`.
 
+Asynchronous inserts are deduplicated by the flush that writes them and are recorded differently: see [Asynchronous inserts](#asynchronous-inserts).
+
 ## Example {#example}
 
 `Replicated*MergeTree` tables keep a deduplication log by default. A plain `MergeTree` table does so only when [`non_replicated_deduplication_window`](/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window) is set, which this example uses to stay self-contained. A materialized view is included to show that its target table is deduplicated as well. The inserts turn off `async_insert` so that each one is written by its own query:
@@ -146,7 +148,26 @@ The server log has the same information as text. For a non-replicated table the 
 
 ## Asynchronous inserts {#asynchronous-inserts}
 
-With `async_insert = 1`, which is the default since ClickHouse 26.2, the data of several `INSERT` queries is collected in a buffer and written by a separate flush. Deduplication happens during the flush and is counted by the `DuplicatedAsyncInserts` event. A flush in which every insert was a duplicate is recorded in `system.part_log` in the same way as above. See [Deduplication for asynchronous inserts](/concepts/features/operations/insert/deduplicating-inserts-on-retries#deduplication-for-asynchronous-inserts).
+With `async_insert = 1`, which is the default since ClickHouse 26.2, the data of several `INSERT` queries is collected in a buffer and written by a separate flush. Deduplication happens during the flush, so it is recorded in the entry of the flush in `system.query_log` (`query_kind = 'AsyncInsertFlush'`) and not in the entries of the `INSERT` queries, where `DuplicatedInsertedBlocks` stays zero. Two events count it:
+
+- `SelfDuplicatedAsyncInserts`: inserts that repeated another insert of the same flush;
+- `DuplicatedAsyncInserts`: inserts that repeated data the table had already received before the flush.
+
+```sql
+SELECT
+    event_time,
+    ProfileEvents['SelfDuplicatedAsyncInserts'] AS duplicates_within_flush,
+    ProfileEvents['DuplicatedAsyncInserts'] AS duplicates_of_earlier_inserts
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'AsyncInsertFlush'
+    AND has(tables, 'default.events')
+    AND event_time >= now() - INTERVAL 10 MINUTE
+    AND (duplicates_within_flush > 0 OR duplicates_of_earlier_inserts > 0)
+ORDER BY event_time_microseconds;
+```
+
+`system.part_log` shows only one case: a flush in which every insert repeated earlier data is recorded with `INSERT_WAS_DEDUPLICATED`, as above. A flush that dropped some of its inserts as duplicates and wrote the rest is an ordinary `NewPart` entry without an error, so for asynchronous inserts check the two events. See [Deduplication for asynchronous inserts](/concepts/features/operations/insert/deduplicating-inserts-on-retries#deduplication-for-asynchronous-inserts).
 
 ## If the deduplication is not wanted {#if-the-deduplication-is-not-wanted}
 

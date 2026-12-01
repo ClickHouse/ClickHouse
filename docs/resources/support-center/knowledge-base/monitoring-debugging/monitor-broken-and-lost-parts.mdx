@@ -43,12 +43,12 @@ The following output comes from a test table where one partition was detached wi
    └──────────┴────────┴─────────────────┴───────┴───────────┘
 ```
 
-An empty `reason` means that a user detached the part, which is not a problem. Every other value means that the server detached the part itself. For an alert, count only those:
+An empty `reason` means that a user detached the part, which is not a problem. The reasons `attaching`, `deleting` and `tmp-fetch` are not a problem either: they mark a directory that an `ATTACH PART`, `DROP DETACHED PART` or `FETCH PARTITION` query is working on, and the prefix is gone when the query ends. Every other value means that the server detached the part itself. For an alert, count only those:
 
 ```sql
 SELECT count() AS unexpected_detached_parts
 FROM system.detached_parts
-WHERE coalesce(reason, 'unknown') != '';
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch');
 ```
 
 ```text
@@ -68,11 +68,11 @@ SELECT
     disk,
     modification_time
 FROM system.detached_parts
-WHERE coalesce(reason, 'unknown') != ''
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
 ORDER BY modification_time DESC;
 ```
 
-The same numbers are available as asynchronous metrics: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is the number of parts that the server detached.
+Two asynchronous metrics give a rougher number without a query: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is not the same as the result of the alert query: it includes the directories of operations in progress, and it leaves out directories whose name is not a valid part name.
 
 ## What the reasons mean {#what-the-reasons-mean}
 
@@ -90,7 +90,7 @@ The `reason` is the prefix of the directory name in `detached`, for example `bro
 | `merge-not-byte-identical`, `mutate-not-byte-identical` | Replicated table with the `detach_not_byte_identical_parts` setting: the result of a merge or mutation that differs from the result on other replicas. |
 | `broken-from-backup` | A broken part found in a backup by `RESTORE` with the `restore_broken_parts_as_detached` setting. |
 
-The prefixes `attaching`, `deleting` and `tmp-fetch` mark directories of operations that are in progress.
+The prefixes `attaching`, `deleting` and `tmp-fetch` mark directories of operations that are in progress, which is why the alert query skips them.
 
 What happens to the data depends on the engine:
 
@@ -110,7 +110,9 @@ FROM system.replicas
 WHERE lost_part_count > 0;
 ```
 
-`lost_part_count` is the number of parts lost by all replicas of the table since the table was created. It is stored in ClickHouse Keeper, so it survives restarts and never decreases: alert on an increase, not on a non-zero value. The column is available since ClickHouse 23.4.
+`lost_part_count` is the number of parts lost by all replicas of the table since the table was created. It is stored in ClickHouse Keeper, so it survives restarts, and the stored value never decreases: alert on an increase, not on a non-zero value. The column is available since ClickHouse 23.4.
+
+The server reads the value from ClickHouse Keeper each time you query the column and shows `0` when it cannot, that is while `is_session_expired` is `1` or `zookeeper_exception` is not empty. After a short outage of ClickHouse Keeper the column returns from `0` to the stored value, which is not a new loss. Ignore the samples taken in that state (`WHERE NOT is_session_expired AND zookeeper_exception = ''`), and compare a sample with the highest value seen before, not with the previous sample.
 
 The [`ReplicatedDataLoss`](/reference/system-tables/events#replicateddataloss) counter in `system.events` counts the same event on one server, but it is reset when the server restarts:
 
@@ -162,6 +164,6 @@ SELECT
     hostName() AS host,
     count() AS unexpected_detached_parts
 FROM clusterAllReplicas('default', system.detached_parts)
-WHERE coalesce(reason, 'unknown') != ''
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
 GROUP BY host;
 ```
