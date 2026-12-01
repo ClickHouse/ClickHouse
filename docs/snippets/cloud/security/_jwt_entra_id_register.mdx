@@ -21,12 +21,12 @@ In the Microsoft Entra admin center, open **App registrations** and select **New
 
 Select **Register**. On the **Overview** page, copy these values:
 
-- **Application (client) ID**, referred to below as `<CLIENT_ID>`. It becomes the `aud` claim of the tokens.
-- **Directory (tenant) ID**, referred to below as `<TENANT_ID>`. It's part of the issuer and the JWKS URL.
+- **Application (client) ID**, referred to below as `<client-id>`. It becomes the `aud` claim of the tokens.
+- **Directory (tenant) ID**, referred to below as `<tenant-id>`. It's part of the issuer and the JWKS URL.
 </Step>
 <Step title="Request v2.0 access tokens" id="request-v2-tokens">
 
-By default, Entra ID issues v1.0 access tokens, whose issuer is `https://sts.windows.net/<TENANT_ID>/`. Configure the application to receive v2.0 tokens instead, whose issuer is `https://login.microsoftonline.com/<TENANT_ID>/v2.0` and whose `aud` claim is always the client ID.
+By default, Entra ID issues v1.0 access tokens, whose issuer is `https://sts.windows.net/<tenant-id>/`. Configure the application to receive v2.0 tokens instead, whose issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0` and whose `aud` claim is always the client ID.
 
 In your app registration, open **Manifest**, set the access token version to `2`, and select **Save**. The property name depends on the manifest format the editor shows:
 
@@ -47,7 +47,7 @@ In your app registration, open **Manifest**, set the access token version to `2`
 
 Open **Expose an API**:
 
-1. Next to **Application ID URI**, select **Add**, accept the default value `api://<CLIENT_ID>`, and save. Clients use this URI to request tokens for ClickHouse. It doesn't change the `aud` claim of v2.0 tokens, which stays the client ID.
+1. Next to **Application ID URI**, select **Add**, accept the default value `api://<client-id>`, and save. Clients use this URI to request tokens for ClickHouse. It doesn't change the `aud` claim of v2.0 tokens, which stays the client ID.
 
    <div className="ch-image-lg">
 
@@ -83,7 +83,7 @@ Open **Expose an API**:
 
 Users get tokens through a public client application. Pre-authorizing that application for the `access_as_application` scope means users aren't asked to consent. This guide uses Azure CLI, whose client ID is `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, both for `az` and for `clickhouse-client --login`.
 
-In **Expose an API**, under **Authorized client applications**, select **Add a client application**. Enter `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, select the `api://<CLIENT_ID>/access_as_application` scope, and select **Add application**.
+In **Expose an API**, under **Authorized client applications**, select **Add a client application**. Enter `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, select the `api://<client-id>/access_as_application` scope, and select **Add application**.
 
 <div className="ch-image-lg">
 

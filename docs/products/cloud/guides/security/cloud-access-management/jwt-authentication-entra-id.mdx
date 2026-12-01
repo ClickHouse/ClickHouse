@@ -79,9 +79,9 @@ Follow the steps in [Add a JWT provider](/products/cloud/guides/security/cloud-a
 | Field | Value |
 |---|---|
 | **Name** | Any name, for example `entra-id` |
-| **Issuer** | `https://login.microsoftonline.com/<TENANT_ID>/v2.0` |
-| **Audience** | `<CLIENT_ID>`, the application (client) ID. Don't use `api://<CLIENT_ID>`. |
-| **JWKS URL** | `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys` |
+| **Issuer** | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
+| **Audience** | `<client-id>`, the application (client) ID. Don't use `api://<client-id>`. |
+| **JWKS URL** | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys` |
 | **Roles claim** | `roles` |
 
 <Warning>
@@ -132,9 +132,9 @@ Add a `jwt` entry to `user_directories` in the server configuration of the clust
 
 | Setting | Value |
 |---|---|
-| `aud` | `<CLIENT_ID>`, the application (client) ID. Don't use `api://<CLIENT_ID>`. |
-| `iss` | `https://login.microsoftonline.com/<TENANT_ID>/v2.0` |
-| `jwks.url` | `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys`. On an air-gapped cluster, use the URL of an internal copy of this document. |
+| `aud` | `<client-id>`, the application (client) ID. Don't use `api://<client-id>`. |
+| `iss` | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
+| `jwks.url` | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`. On an air-gapped cluster, use the URL of an internal copy of this document. |
 | `jwks.update_interval_ms` | The interval, in milliseconds, at which ClickHouse fetches the keys again. The examples use `300000` (5 minutes). |
 | `permission_limit.user` | The user whose privileges are the upper limit for JWT users, for example `default`. This guide calls it the `permission_limit` user. |
 | `remap_claims.roles` | `roles`, the claim that contains the Entra ID app roles. |
@@ -150,10 +150,10 @@ spec:
     server:
       user_directories:
         jwt:
-          aud: "<CLIENT_ID>"
-          iss: "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
+          aud: "<client-id>"
+          iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
           jwks:
-            url: "https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys"
+            url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
             update_interval_ms: 300000
           permission_limit:
             user: default
@@ -171,10 +171,10 @@ server:
   config:
     user_directories:
       jwt:
-        aud: "<CLIENT_ID>"
-        iss: "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
+        aud: "<client-id>"
+        iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
         jwks:
-          url: "https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys"
+          url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
           update_interval_ms: 300000
         permission_limit:
           user: default
@@ -196,8 +196,8 @@ Set `remap_claims.roles` to `roles`. If you don't, ClickHouse reads roles from t
 Put the IDs from your app registration and the hostname of your ClickHouse service or cluster in shell variables:
 
 ```bash
-TENANT_ID="<TENANT_ID>"
-CLIENT_ID="<CLIENT_ID>"
+TENANT_ID="<tenant-id>"
+CLIENT_ID="<client-id>"
 CH_HOST="<your-clickhouse-hostname>"
 ```
 
@@ -237,7 +237,7 @@ The client prints a URL and a code. Open the URL, enter the code, and sign in wi
 
 Applications such as ETL jobs and backend services authenticate as themselves with the OAuth 2.0 client credentials grant. The app roles you grant to an application must allow the **Applications** member type.
 
-1. In **App registrations**, register a separate application for the workload. Under **Certificates & secrets**, create a client secret or upload a certificate. The commands below refer to the workload's client ID and secret as `<WORKLOAD_CLIENT_ID>` and `<WORKLOAD_CLIENT_SECRET>`.
+1. In **App registrations**, register a separate application for the workload. Under **Certificates & secrets**, create a client secret or upload a certificate. The commands below refer to the workload's client ID and secret as `<workload-client-id>` and `<workload-client-secret>`.
 2. In the workload's app registration, open **API permissions** and select **Add a permission**. Under **APIs my organization uses**, find the ClickHouse application, select **Application permissions**, select the app roles the workload needs, and select **Add permissions**.
 3. Select **Grant admin consent** to assign the app roles to the workload.
 
@@ -246,8 +246,8 @@ Request a token from the Entra ID token endpoint and send it to ClickHouse:
 ```bash
 TOKEN=$(curl -s "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
   -d grant_type=client_credentials \
-  -d client_id="<WORKLOAD_CLIENT_ID>" \
-  --data-urlencode client_secret="<WORKLOAD_CLIENT_SECRET>" \
+  -d client_id="<workload-client-id>" \
+  --data-urlencode client_secret="<workload-client-secret>" \
   --data-urlencode scope="api://$CLIENT_ID/.default" | jq -r .access_token)
 
 curl -H "Authorization: Bearer $TOKEN" "https://$CH_HOST:8443/?query=SELECT%20currentUser()"
@@ -300,7 +300,7 @@ Entra ID issued a v1.0 token. Set `requestedAccessTokenVersion` to `2` in the ap
 
 <Accordion title="The token is rejected because of its audience" id="audience-mismatch">
 
-- Set the audience to the client ID, not to `api://<CLIENT_ID>`. In ClickHouse Cloud, the audience is the **Audience** field of the provider. On ClickHouse Private, it's the `aud` setting.
+- Set the audience to the client ID, not to `api://<client-id>`. In ClickHouse Cloud, the audience is the **Audience** field of the provider. On ClickHouse Private, it's the `aud` setting.
 - Check that you requested a token for the ClickHouse application. Without `--resource`, `az account get-access-token` returns a token for Azure Resource Manager instead.
 </Accordion>
 
@@ -332,7 +332,7 @@ python3 -c 'import sys, base64, json; p = sys.argv[1].split(".")[1]; print(json.
 
 <Accordion title="The token is rejected after configuring a claims-mapping policy" id="app-signing-key">
 
-If you configured a claims-mapping policy or a custom signing key for the application, Entra ID signs its tokens with a key that isn't in the tenant's JWKS. Set the JWKS URL to `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys?appid=<CLIENT_ID>`. In ClickHouse Cloud, this is the **JWKS URL** field of the provider. On ClickHouse Private, it's the `jwks.url` setting.
+If you configured a claims-mapping policy or a custom signing key for the application, Entra ID signs its tokens with a key that isn't in the tenant's JWKS. Set the JWKS URL to `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys?appid=<client-id>`. In ClickHouse Cloud, this is the **JWKS URL** field of the provider. On ClickHouse Private, it's the `jwks.url` setting.
 </Accordion>
 
 </AccordionGroup>
