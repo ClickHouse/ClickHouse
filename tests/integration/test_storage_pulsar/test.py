@@ -610,48 +610,67 @@ def test_direct_select_rejected_while_consumers_not_ready(pulsar_cluster):
 def test_streaming_resumes_after_broker_restart(pulsar_cluster):
     # A broker outage in the middle of streaming must not leave the table
     # permanently stalled: consumption must resume once the broker is back.
+    #
+    # The table, the topic and the subscriptions have names of their own in every run:
+    # the test waits for a line of this table in the server log, where a line left by
+    # an earlier test with a table of the same name would end the wait at once.
+    suffix = uuid.uuid4().hex[:8]
+    table = f"pulsar_outage_stream_{suffix}"
+    topic = f"outage_stream_topic_{suffix}"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_reader", "outage_stream_topic", "outage_stream_group"))
-    instance.query(
-        pulsar_table("test.pulsar_writer", "outage_stream_topic", "outage_stream_writer_group")
-    )
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value UInt64)
-        ENGINE = MergeTree ORDER BY key
-        """
-    )
-    instance.query(
-        """
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-        SELECT key, value FROM test.pulsar_reader
-        """
-    )
-
-    num_rows = 10
-    instance.query(
-        f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
-    )
-    expected = "\n".join(f"{i}\t{i}" for i in range(num_rows))
-    wait_query_result(expected, "SELECT key, value FROM test.view ORDER BY key")
-
-    stop_pulsar(pulsar_cluster)
+    instance.query(pulsar_table(f"test.{table}", topic, f"outage_stream_group_{suffix}"))
     try:
-        # Let the streaming task observe the outage.
-        time.sleep(5)
-    finally:
-        start_pulsar(pulsar_cluster)
+        instance.query(
+            pulsar_table("test.pulsar_writer", topic, f"outage_stream_writer_group_{suffix}")
+        )
+        instance.query(
+            """
+            CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree ORDER BY key
+            """
+        )
+        instance.query(
+            f"""
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT key, value FROM test.{table}
+            """
+        )
 
-    instance.query(
-        f"INSERT INTO test.pulsar_writer SELECT number + {num_rows}, number + {num_rows} FROM numbers({num_rows})"
-    )
-    # Reconnection of both the producer and the consumers can take a while on
-    # slow (sanitizer) builds, so use a generous deadline. Messages interrupted
-    # by the outage may be redelivered, so tolerate duplicate rows.
-    expected = "\n".join(f"{i}\t{i}" for i in range(2 * num_rows))
-    wait_query_result(
-        expected, "SELECT DISTINCT key, value FROM test.view ORDER BY key", timeout=240
-    )
+        num_rows = 10
+        instance.query(
+            f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
+        )
+        expected = "\n".join(f"{i}\t{i}" for i in range(num_rows))
+        wait_query_result(expected, "SELECT key, value FROM test.view ORDER BY key")
+
+        stop_pulsar(pulsar_cluster)
+        try:
+            # Keep the broker down until the table has seen the outage: otherwise the
+            # broker could be back before the table has noticed anything, and its
+            # recovery would not be tested. A poll of the streaming task fails once
+            # the client cannot reach the broker (right away if the connection is
+            # refused, otherwise after the timeouts of the client), and the table
+            # drops the consumer. From then on streaming can resume only if the
+            # table creates the consumer again.
+            instance.wait_for_log_line(
+                rf"Storage Pulsar\({table}\).*Dropped an unusable Pulsar consumer",
+                timeout=180,
+            )
+        finally:
+            start_pulsar(pulsar_cluster)
+
+        instance.query(
+            f"INSERT INTO test.pulsar_writer SELECT number + {num_rows}, number + {num_rows} FROM numbers({num_rows})"
+        )
+        # Reconnection of both the producer and the consumers can take a while on
+        # slow (sanitizer) builds, so use a generous deadline. Messages interrupted
+        # by the outage may be redelivered, so tolerate duplicate rows.
+        expected = "\n".join(f"{i}\t{i}" for i in range(2 * num_rows))
+        wait_query_result(
+            expected, "SELECT DISTINCT key, value FROM test.view ORDER BY key", timeout=240
+        )
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
 
 
 def test_direct_select(pulsar_cluster):
