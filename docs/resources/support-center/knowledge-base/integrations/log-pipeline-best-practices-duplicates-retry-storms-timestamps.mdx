@@ -127,7 +127,7 @@ In ClickHouse Cloud, read `clusterAllReplicas(default, system.query_log)` instea
 
 ## Bad timestamps {#bad-timestamps}
 
-An insert is rejected as a whole if one row can't be parsed or stored. The shipper then retries a batch that can never succeed, and the share of failing requests grows. Two errors come from event timestamps:
+One row that can't be parsed or stored fails the insert. A batch of the usual size for a shipper is a single block, and a block is written entirely or not at all, so the whole batch is rejected. The shipper then retries a batch that can never succeed, and the share of failing requests grows. A large insert that is split into several blocks, or into several partitions, can fail after earlier blocks are already stored, see [the conditions for an atomic insert](/concepts/features/operations/insert/transactions); a retry of such a request inserts those rows again unless they are deduplicated. Two errors come from event timestamps:
 
 ```sql
 CREATE TABLE raw_logs

@@ -71,7 +71,8 @@ The following numbers of rows per batch were measured on the `ArrowStream` outpu
 `output_format_arrow_record_batch_size` sets a target number of rows per record batch and [`output_format_arrow_record_batch_size_bytes`](/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes) a target size in bytes. Both are `0` by default, which means one record batch per block. With a target:
 
 - Blocks are collected until one of the targets is reached, and then written as one batch.
-- A block is never split. With a row target, a combined batch holds fewer than twice that many rows.
+- The targets never split a block. With a row target, a combined batch holds fewer than twice that many rows.
+- A batch is split only by [`output_format_arrow_max_record_batch_size_bytes`](/reference/settings/formats/output-format#output_format_arrow_max_record_batch_size_bytes), a limit on the `String`, binary and `Array` data of one batch. Its default, `2147483646`, is the largest buffer that Arrow can address, so it matters only for batches with about 2 GiB of such data, or when you lower it.
 - The server buffers the blocks, so it uses more memory and the first batch arrives later. A result that never reaches the target arrives as one batch when the query finishes.
 
 Use it in particular when a selective `WHERE` leaves a few rows in every block, as in the last two rows of the table above: the block size settings below don't merge such blocks.
@@ -113,7 +114,7 @@ SELECT * FROM file('reviews.parquet');
 
 ## Things to keep in mind {#things-to-keep-in-mind}
 
-- Pass the settings in the `settings` argument of the query method or of `get_client`. ClickHouse Connect drops settings that the server marks as read-only for the user and logs a warning, see [Settings argument](/integrations/language-clients/python/driver-api#settings-argument-1).
+- Pass the settings in the `settings` argument of the query method or of `get_client`, see [Settings argument](/integrations/language-clients/python/driver-api#settings-argument-1). The user must be allowed to change them: for a setting that the server marks as read-only for the user, for example with `readonly = 1`, ClickHouse Connect raises `ProgrammingError` unless its `invalid_setting_action` option is set to `drop` or `send`, see [Additional options](/integrations/language-clients/python/additional-options).
 - `query_df_arrow_stream` converts the same Arrow batches to DataFrames, so the same settings control the size of its chunks.
 - The size of a block isn't a guarantee. Treat the settings as limits and targets, and write the application so that it accepts batches of any size.
 - Larger batches need more memory on the server and in the client for every batch.

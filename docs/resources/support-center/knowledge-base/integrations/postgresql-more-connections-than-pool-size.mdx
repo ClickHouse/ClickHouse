@@ -48,7 +48,8 @@ SELECT
     name,
     engine
 FROM system.tables
-WHERE engine = 'PostgreSQL'
+WHERE (engine = 'PostgreSQL'
+        AND database NOT IN (SELECT name FROM system.databases WHERE engine = 'PostgreSQL'))
     OR (engine = 'Dictionary' AND create_table_query ILIKE '%SOURCE(POSTGRESQL(%')
 ORDER BY database, name;
 ```
@@ -61,7 +62,7 @@ ORDER BY database, name;
    └──────────┴──────────────────┴────────────┘
 ```
 
-Databases with the `PostgreSQL` engine are listed by `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'`.
+The subquery leaves out the tables of databases with the `PostgreSQL` engine. They also report the `PostgreSQL` table engine, but they share the one pool of their database. Count each such database once; they are listed by `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'`.
 
 On the PostgreSQL side, count the sessions of the user that ClickHouse connects as, by client address and state:
 
