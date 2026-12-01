@@ -2962,7 +2962,7 @@ void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_des
             /// `StorageFile` pipeline, so unlike the inline/stdin paths there is no input format at hand
             /// to attach a lazy provider to; classify the exception here instead and re-read a bounded
             /// prefix of the file.
-            if (isInsertDataErrorWorthExplaining(e.code()))
+            tryAddInsertDataSchemaMismatchDescription(e, [&]
             {
                 /// Bound the inference by the row the parser had reached, so that a row it never read
                 /// cannot contaminate the diagnosis of an earlier failure. The row number is taken
@@ -2975,12 +2975,9 @@ void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_des
                 /// error came from segmentation rather than from a row parser), sampling stays
                 /// unbounded.
                 std::optional<size_t> rows_reached_by_parser = getRowsReachedFromParseErrorMessage(e.message());
-
-                String description = getInsertDataSchemaMismatchDescriptionFromFile(
+                return getInsertDataSchemaMismatchDescriptionFromFile(
                     in_file, compression_method, current_format, sample, client_context, rows_reached_by_parser);
-                if (!description.empty())
-                    e.addMessage(description);
-            }
+            });
             e.addMessage("data for INSERT was parsed from file");
             throw;
         }

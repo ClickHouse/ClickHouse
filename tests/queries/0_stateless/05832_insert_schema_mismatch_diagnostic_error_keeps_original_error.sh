@@ -30,3 +30,20 @@ printf "SYSTEM ENABLE FAILPOINT insert_schema_mismatch_diagnostic_fail; $QUERY" 
 
 echo "-- with a failure while attaching the prepared explanation"
 printf "SYSTEM ENABLE FAILPOINT insert_schema_mismatch_diagnostic_attach_fail; $QUERY" | $CLICKHOUSE_LOCAL 2>&1 | report
+
+# The same for `INSERT ... FROM INFILE`, where the client explains the error of the `StorageFile`
+# pipeline itself, re-reading a bounded prefix of the file.
+DATA_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.tsv"
+printf '1\tpage_view\t/users/profile\n' > "$DATA_FILE"
+INFILE_QUERY="CREATE TABLE t (c1 Int64, c2 Int64, c3 Int64) ENGINE = Memory; INSERT INTO t FROM INFILE '${DATA_FILE}' FORMAT TSV"
+
+echo "-- FROM INFILE without the failpoint"
+$CLICKHOUSE_LOCAL --query "$INFILE_QUERY" 2>&1 | report
+
+echo "-- FROM INFILE with a failure while preparing the explanation"
+$CLICKHOUSE_LOCAL --query "SYSTEM ENABLE FAILPOINT insert_schema_mismatch_diagnostic_fail; $INFILE_QUERY" 2>&1 | report
+
+echo "-- FROM INFILE with a failure while attaching the prepared explanation"
+$CLICKHOUSE_LOCAL --query "SYSTEM ENABLE FAILPOINT insert_schema_mismatch_diagnostic_attach_fail; $INFILE_QUERY" 2>&1 | report
+
+rm -f "$DATA_FILE"

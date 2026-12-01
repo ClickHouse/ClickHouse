@@ -267,4 +267,12 @@ using InputFormatPtr = std::shared_ptr<IInputFormat>;
 /// destination type, e.g. a source `String` into `UInt8`.
 bool isInsertDataErrorWorthExplaining(int code);
 
+class Exception;
+
+/// If `e` is worth explaining (`isInsertDataErrorWorthExplaining`), compute the schema-mismatch
+/// explanation with `make_description` and attach it to `e`. The explanation is best-effort: a
+/// failure while it is computed or attached (e.g. exceeding the memory limit) is ignored, so the
+/// original exception is preserved. Shared by every place that explains `INSERT` parse errors.
+void tryAddInsertDataSchemaMismatchDescription(Exception & e, const std::function<String()> & make_description) noexcept;
+
 }

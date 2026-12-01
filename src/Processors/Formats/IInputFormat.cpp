@@ -28,6 +28,41 @@ bool isInsertDataErrorWorthExplaining(int code)
     return isParseError(code) || code == ErrorCodes::CANNOT_PARSE_TEXT;
 }
 
+void tryAddInsertDataSchemaMismatchDescription(Exception & e, const std::function<String()> & make_description) noexcept
+{
+    if (!isInsertDataErrorWorthExplaining(e.code()))
+        return;
+
+    try
+    {
+        /// Stands in for a failure while the diagnostic is prepared, e.g. exceeding the memory
+        /// limit when a provider copies the captured data.
+        fiu_do_on(FailPoints::insert_schema_mismatch_diagnostic_fail,
+        {
+            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::insert_schema_mismatch_diagnostic_fail);
+        });
+        String description = make_description();
+        if (!description.empty())
+        {
+            /// Stands in for a failure while a prepared explanation is attached, e.g. exceeding
+            /// the memory limit when `addMessage` copies it into the message of the exception.
+            fiu_do_on(FailPoints::insert_schema_mismatch_diagnostic_attach_fail,
+            {
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::insert_schema_mismatch_diagnostic_attach_fail);
+            });
+            e.addMessage(description);
+        }
+    }
+    catch (...) // NOLINT(bugprone-empty-catch)
+    {
+        /// The explanation is an optional addition to the exception being handled. A failure
+        /// anywhere in preparing it, including in the provider before the explanation itself
+        /// is computed (e.g. copying the captured data under the query memory limit), or in
+        /// attaching it to the exception (`addMessage` allocates as well), must not replace
+        /// the original exception, so it is Ok to ignore it and omit the explanation.
+    }
+}
+
 ChunkInfoRowNumbers::ChunkInfoRowNumbers(size_t row_num_offset_, std::optional<IColumnFilter> applied_filter_)
     : row_num_offset(row_num_offset_), applied_filter(std::move(applied_filter_)) { }
 
@@ -58,37 +93,9 @@ Chunk IInputFormat::generate()
             e.addMessage(fmt::format("(in file/uri {})", file_name));
 
         /// For a parse or conversion error, attach the schema-mismatch explanation if one is available.
-        if (parse_error_diagnostic_provider && isInsertDataErrorWorthExplaining(e.code()))
-        {
-            try
-            {
-                /// Stands in for a failure while the diagnostic is prepared, e.g. exceeding the memory
-                /// limit when a provider copies the captured data.
-                fiu_do_on(FailPoints::insert_schema_mismatch_diagnostic_fail,
-                {
-                    throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::insert_schema_mismatch_diagnostic_fail);
-                });
-                String diagnostic = parse_error_diagnostic_provider(getRowsReachedOnParseError());
-                if (!diagnostic.empty())
-                {
-                    /// Stands in for a failure while a prepared explanation is attached, e.g. exceeding
-                    /// the memory limit when `addMessage` copies it into the message of the exception.
-                    fiu_do_on(FailPoints::insert_schema_mismatch_diagnostic_attach_fail,
-                    {
-                        throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::insert_schema_mismatch_diagnostic_attach_fail);
-                    });
-                    e.addMessage(diagnostic);
-                }
-            }
-            catch (...) // NOLINT(bugprone-empty-catch)
-            {
-                /// The explanation is an optional addition to the exception being handled. A failure
-                /// anywhere in preparing it, including in the provider before the explanation itself
-                /// is computed (e.g. copying the captured data under the query memory limit), or in
-                /// attaching it to the exception (`addMessage` allocates as well), must not replace
-                /// the original exception, so it is Ok to ignore it and omit the explanation.
-            }
-        }
+        if (parse_error_diagnostic_provider)
+            tryAddInsertDataSchemaMismatchDescription(
+                e, [&] { return parse_error_diagnostic_provider(getRowsReachedOnParseError()); });
 
         throw;
     }
