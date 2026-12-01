@@ -480,6 +480,27 @@ ASTPtr makeRenamedValue(const std::string & source, const std::string & target)
         fmt::format("'$rename' cannot move the field '{}' to the field '{}', whose type does not hold every value of its type", source, target));
 }
 
+/** Whether the field `column` is present in a row. A row has a value for every column, and a field
+  * that a document does not have - or that `$unset` removed - holds the default of the column type
+  * (see `makeDefaultValue`), so the field is present when its value is not that default. `has`
+  * compares `NULL` with `NULL` as equal, unlike `equals`, so a `NULL` of a `Nullable` column, its
+  * default, is not present and any other value is.
+  */
+ASTPtr makeIsPresent(const std::string & column)
+{
+    return makeASTFunction(
+        "not", makeASTFunction("has", makeASTFunction("array", makeDefaultValue(column)), make_intrusive<ASTIdentifier>(column)));
+}
+
+/** The value `$rename` writes to the field `target` in a row: Mongo leaves a document whose source
+  * field is missing unchanged, so the target is only overwritten when `present` holds. Without the
+  * condition every matched row would lose the value of its target, also when it has no source.
+  */
+ASTPtr makeGuardedRenameValue(ASTPtr present, ASTPtr value, const std::string & target)
+{
+    return makeASTFunction("if", std::move(present), std::move(value), make_intrusive<ASTIdentifier>(target));
+}
+
 }
 
 void expandMongoSubtreeAssignments(
@@ -559,15 +580,30 @@ void expandMongoSubtreeAssignments(
             {
                 if (auto suffixes = leaves(source->name()); !suffixes.empty())
                 {
+                    /// The subdocument is present when any of its leaves is, and then it replaces
+                    /// the whole target: a leaf the source does not have is reset in the target too.
+                    ASTPtr present;
+                    if (suffixes.size() == 1)
+                        present = makeIsPresent(source->name() + suffixes.front());
+                    else
+                    {
+                        present = makeASTFunction("or");
+                        for (const auto & suffix : suffixes)
+                            present->as<ASTFunction &>().arguments->children.push_back(makeIsPresent(source->name() + suffix));
+                    }
                     const std::unordered_set<std::string> moved(suffixes.begin(), suffixes.end());
                     for (const auto & suffix : suffixes)
-                        expanded.push_back(makeAssignment(assignment.column_name + suffix, make_intrusive<ASTIdentifier>(source->name() + suffix)));
+                    {
+                        const auto leaf = assignment.column_name + suffix;
+                        expanded.push_back(makeAssignment(
+                            leaf, makeGuardedRenameValue(present->clone(), makeRenamedValue(source->name() + suffix, leaf), leaf)));
+                    }
                     for (const auto & suffix : leaves(assignment.column_name))
                     {
                         if (moved.contains(suffix))
                             continue;
                         const auto leaf = assignment.column_name + suffix;
-                        expanded.push_back(makeAssignment(leaf, makeDefaultValue(leaf)));
+                        expanded.push_back(makeAssignment(leaf, makeGuardedRenameValue(present->clone(), makeDefaultValue(leaf), leaf)));
                     }
                     expanded_any = true;
                     continue;
@@ -576,13 +612,17 @@ void expandMongoSubtreeAssignments(
             expanded.push_back(child_assignment);
         }
 
-        /// The value moved by `$rename` must fit the type of its target, see `makeRenamedValue`.
+        /// The value moved by `$rename` of a field that is a column itself must fit the type of its
+        /// target, see `makeRenamedValue`, and is only moved from a row that has the field.
         for (auto & assignment : expanded)
         {
             const auto & target = assignment->as<const ASTAssignment &>();
             if (const auto * source = target.children.at(0)->as<ASTIdentifier>())
             {
-                assignment = makeAssignment(target.column_name, makeRenamedValue(source->name(), target.column_name));
+                assignment = makeAssignment(
+                    target.column_name,
+                    makeGuardedRenameValue(
+                        makeIsPresent(source->name()), makeRenamedValue(source->name(), target.column_name), target.column_name));
                 expanded_any = true;
             }
         }

@@ -89,6 +89,11 @@ ASTPtr makeEqualityCondition(const std::string & field, ASTPtr constant, Constan
   * normalized to the array of its elements and every one of them is tested. A scalar field
   * becomes the one element array of itself, so it keeps the plain match. A field of nested
   * arrays is flattened through every level rather than one.
+  *
+  * As in Mongo, an element that is not a string - a number, a boolean, a date - does not match,
+  * instead of failing the query: `match` only accepts a string, so the element is converted with
+  * `toString`, which analyzes for every type, and the match is guarded by the type of the element,
+  * a constant for a typed column and the type of the value in each row for a `Dynamic`.
   */
 ASTPtr makeRegularExpressionCondition(const std::string & field, const String & pattern)
 {
@@ -96,7 +101,13 @@ ASTPtr makeRegularExpressionCondition(const std::string & field, const String & 
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", make_intrusive<ASTIdentifier>(element)),
-        makeASTFunction("match", make_intrusive<ASTIdentifier>(element), make_intrusive<ASTLiteral>(Field(pattern))));
+        makeASTFunction(
+            "and",
+            makeIsRuntimeString(make_intrusive<ASTIdentifier>(element)),
+            makeASTFunction(
+                "match",
+                makeASTFunction("toString", make_intrusive<ASTIdentifier>(element)),
+                make_intrusive<ASTLiteral>(Field(pattern)))));
     auto field_elements = makeASTFunction("flatten", makeASTFunction("array", make_intrusive<ASTIdentifier>(field)));
     return makeASTFunction("arrayExists", std::move(lambda), std::move(field_elements));
 }

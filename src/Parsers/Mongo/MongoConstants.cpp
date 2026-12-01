@@ -186,9 +186,15 @@ std::pair<std::string_view, std::string_view> readExtendedJSONRegularExpression(
     auto pattern_it = value.FindMember("pattern");
     if (pattern_it == value.MemberEnd() || !pattern_it->value.IsString())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$regularExpression' must have a string 'pattern'");
+    /// A present `options` member that is not a string is rejected, as `$options` is: dropping it
+    /// would run the expression with other flags than the request names.
     std::string_view options;
-    if (auto options_it = value.FindMember("options"); options_it != value.MemberEnd() && options_it->value.IsString())
+    if (auto options_it = value.FindMember("options"); options_it != value.MemberEnd())
+    {
+        if (!options_it->value.IsString())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'options' of '$regularExpression' must be a string");
         options = stringView(options_it->value);
+    }
     return {stringView(pattern_it->value), options};
 }
 

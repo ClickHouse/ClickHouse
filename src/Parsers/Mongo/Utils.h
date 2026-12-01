@@ -129,6 +129,12 @@ ASTPtr makeMongoOrderByElement(ASTPtr key, int direction);
   */
 ASTPtr makeIsRuntimeArray(ASTPtr value);
 
+/** Whether `value` is a string in each row, in the same sense as `makeIsRuntimeArray`: by the type
+  * of its value for a `Dynamic` and by its own type, a constant, otherwise. `String`, `FixedString`
+  * and their `Nullable` and `LowCardinality` forms are strings.
+  */
+ASTPtr makeIsRuntimeString(ASTPtr value);
+
 /** The number of elements of `value` in each row, for a value that `makeIsRuntimeArray` tells is
   * an array. For a `Dynamic` it is taken from the JSON text of the value, `NULL` when that is not an
   * array: `length` of a `Dynamic` throws for a row that holds a number. For any other type it is

@@ -453,16 +453,34 @@ ASTPtr makeIsDynamicType(const ASTPtr & value)
 
 }
 
-ASTPtr makeIsRuntimeArray(ASTPtr value)
+namespace
+{
+
+/// The name of the type of `value` in each row: the type of its value for a `Dynamic`, its own type otherwise.
+ASTPtr makeRuntimeTypeName(const ASTPtr & value)
 {
     /// `dynamicType` only accepts a `Dynamic`, so the value is cast to it, which is a no-op for a
     /// `Dynamic` and analyzes for the other types too, which the constant condition then drops.
-    auto type_name = makeASTFunction(
+    return makeASTFunction(
         "if",
         makeIsDynamicType(value),
         makeASTFunction("dynamicType", makeASTFunction("CAST", value->clone(), make_intrusive<ASTLiteral>(Field(String("Dynamic"))))),
         makeASTFunction("toTypeName", value->clone()));
-    return makeASTFunction("startsWith", std::move(type_name), make_intrusive<ASTLiteral>(Field(String("Array("))));
+}
+
+}
+
+ASTPtr makeIsRuntimeArray(ASTPtr value)
+{
+    return makeASTFunction("startsWith", makeRuntimeTypeName(value), make_intrusive<ASTLiteral>(Field(String("Array("))));
+}
+
+ASTPtr makeIsRuntimeString(ASTPtr value)
+{
+    return makeASTFunction(
+        "match",
+        makeRuntimeTypeName(value),
+        make_intrusive<ASTLiteral>(Field(String(R"(^(Nullable\(|LowCardinality\()*(String|FixedString\(\d+\))\)*$)"))));
 }
 
 ASTPtr makeRuntimeArraySize(ASTPtr value)
