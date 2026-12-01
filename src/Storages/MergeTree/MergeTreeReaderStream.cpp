@@ -5,7 +5,6 @@
 
 #include <base/getThreadId.h>
 #include <base/range.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <utility>
 #include <filesystem>
@@ -79,6 +78,10 @@ void MergeTreeReaderStream::init()
     if (!read_settings.local_fs_settings.buffer_size || !read_settings.remote_fs_settings.buffer_size)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read to empty buffer.");
 
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front
+    /// lets a pipeline stage that reads before the bound is set, such as the encryption header, already use it.
+    const size_t right_offset = getRightOffset(getLastMark(all_mark_ranges));
+
     auto build_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         ReadPipeline pipeline;
@@ -87,12 +90,11 @@ void MergeTreeReaderStream::init()
             read_settings,
             estimated_sum_mark_range_bytes,
             pipeline);
+        if (right_offset)
+            pipeline.setInitialReadUntilPosition(right_offset);
 
         return pipeline.build();
     };
-
-    /// The same for every part of the table, so that the read streams of a column share decoder statistics.
-    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / (path_prefix + data_file_extension)).string()) | 1;
 
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
@@ -110,7 +112,7 @@ void MergeTreeReaderStream::init()
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
             std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
-            [this, estimated_sum_mark_range_bytes, read_settings]()
+            [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
                 auto local_component_guard = Coordination::setCurrentComponent("MergeTreeReaderStream::create_buffer");
@@ -120,6 +122,8 @@ void MergeTreeReaderStream::init()
                     read_settings,
                     estimated_sum_mark_range_bytes,
                     pipeline);
+                if (right_offset)
+                    pipeline.setInitialReadUntilPosition(right_offset);
 
                 return pipeline.build();
             },
@@ -131,7 +135,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -147,7 +150,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();

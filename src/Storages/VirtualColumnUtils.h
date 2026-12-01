@@ -14,6 +14,7 @@
 namespace DB
 {
 
+struct Map;
 class Block;
 class Chunk;
 class NamesAndTypesList;
@@ -83,7 +84,6 @@ bool isDeterministic(const ActionsDAG::Node * node);
 /// of the threshold's exact trajectory through the run — such granules may be recorded in the
 /// query condition cache, provided the cache key is salted with the TopK plan parameters
 /// (`TopKFilterInfo::condition_hash`) so the entries are only reused under the same TopK plan.
-/// A read whose filter drops the rows equal to the threshold records nothing from then on.
 /// All query condition cache write and read sites for TopK reads must use this same gate,
 /// otherwise their keys diverge.
 bool isDeterministicAllowingTopKFilter(const ActionsDAG::Node * node);
@@ -205,6 +205,8 @@ struct VirtualsForFileLikeStorage
     std::optional<UInt64> first_row_id = std::nullopt;
     ColumnPtr materialized_row_ids = {};
     ColumnPtr materialized_last_updated_sequence_numbers = {};
+    /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
+    const Map * http_response_headers { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(
