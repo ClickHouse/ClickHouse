@@ -16,9 +16,11 @@ namespace
 /// If no function has this name, either returns `std::nullopt` or throws `UNKNOWN_FUNCTION`, depending on `throw_if_unknown`.
 std::optional<FunctionProperties> getFunctionPropertiesImpl(const String & function_name, const ContextPtr & context, bool throw_if_unknown)
 {
-    /// An `EXECUTABLE` function is not stateful, so only its `deterministic` flag matters. It is read from the configuration
-    /// and the function is not built: `UserDefinedExecutableFunctionFactory::tryGet` builds it without parameters, which
-    /// throws `BAD_ARGUMENTS` for a function that declares them, e.g. `test_function_parameter_python(1)(k)`.
+    /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the
+    /// configuration instead of instantiating the function: `UserDefinedExecutableFunctionFactory::tryGet`
+    /// builds a `UserDefinedFunction` with an empty `parameters` array, and that constructor throws
+    /// `BAD_ARGUMENTS` for a parametric UDF such as `test_function_parameter_python(1)(k)`, which would
+    /// turn a mere check of the properties into a query failure.
     if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(function_name, context))
         return FunctionProperties{
             .name = function_name,

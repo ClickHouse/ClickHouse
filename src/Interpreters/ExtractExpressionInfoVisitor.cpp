@@ -46,9 +46,13 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     }
     else
     {
-        /// A non-deterministic `EXECUTABLE` or `WASM` UDF must not look like an unknown function here: it would be treated as
-        /// deterministic, so a predicate over it may be pushed into a subquery and the function evaluated twice per row.
-        /// A name that is not a function, e.g. `lambda`, is not found and is skipped.
+        /// User-defined functions are not registered in `FunctionFactory`, so they have to be resolved
+        /// through their own factories, the same way `ActionsVisitor` and `TreeOptimizer` do. Otherwise
+        /// a non-deterministic `EXECUTABLE` or `WASM` UDF looks like an unknown function here and is
+        /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
+        /// function evaluated twice per row.
+        ///
+        /// Skip lambda, tuple and other special functions
         if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
         {
             if (properties->is_stateful)
