@@ -13,7 +13,6 @@
 #include <IO/ByteRangeSet.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <Common/logger_useful.h>
 
 namespace fs = std::filesystem;
 
@@ -361,11 +360,9 @@ ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatistics
 ReadRangesRegistry::~ReadRangesRegistry()
 {
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    {
-        std::lock_guard lock(block->read_ranges_registries_mutex);
-        std::erase(block->read_ranges_registries, this);
-    }
-
+    /// Under the mutex, so that no sweep sees the charge of this registry while it can't be freed.
+    std::lock_guard lock(block->read_ranges_registries_mutex);
+    std::erase(block->read_ranges_registries, this);
     /// Freed here rather than with the members, which are destroyed after the timer.
     countAndFree();
 }
