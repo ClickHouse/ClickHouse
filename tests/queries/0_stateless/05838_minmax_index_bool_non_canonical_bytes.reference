@@ -68,3 +68,13 @@ several marks, stored byte
 several marks, skipped
 Granules: 3/3
 Granules: 0/3
+bool next to json
+1	2	{}
+2	1	{"a":true}
+3	0	{"a":false}
+1
+1
+2
+2
+3
+3

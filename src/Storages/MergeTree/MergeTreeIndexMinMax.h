@@ -44,6 +44,8 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
 
 private:
     void initSerializations();
+    /// Reads a bound of the index column `i`, keeping the stored bytes of its `Bool` values.
+    void deserializeBound(size_t i, Field & bound, ReadBuffer & istr) const;
     /// Makes the bounds of the index column `i` cover both the stored bytes of a `Bool` and their converted values.
     void widenBoolBounds(size_t i, Field & min, Field & max) const;
 };
@@ -154,6 +156,8 @@ private:
     static void getTopKMarks(int direction, size_t n, size_t index_granularity, const std::vector<std::vector<MinMaxGranule>> & parts, std::vector<MarkRanges> & result);
 
     SerializationPtr serialization;
+    /// Set when the column has a `Bool` next to a `Dynamic`, `Variant` or `JSON` value, whose bounds are read in two passes.
+    DataTypePtr bound_type;
     [[maybe_unused]] const String & index_name;
     const Block & index_sample_block;
     FormatSettings format_settings;

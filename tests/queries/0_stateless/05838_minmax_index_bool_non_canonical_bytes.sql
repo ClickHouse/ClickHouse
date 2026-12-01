@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_saf;
 DROP TABLE IF EXISTS t_nested;
 DROP TABLE IF EXISTS t_multi_mark;
 DROP TABLE IF EXISTS t_multi_mark_middle;
+DROP TABLE IF EXISTS t_bool_json;
 
 CREATE TABLE t_bool (k UInt8, b Bool, nb Nullable(Bool), INDEX i_nb nb TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS add_minmax_index_for_numeric_columns = 1, index_granularity = 1, auto_statistics_types = '';
@@ -132,8 +133,25 @@ SELECT 'several marks, skipped';
 -- With parallel replicas the plan is drawn inside a frame, so the line is not just indented.
 SELECT extract(explain, 'Granules: \\d+/\\d+') FROM (EXPLAIN indexes = 1 SELECT k FROM t_multi_mark_middle WHERE n IN ((4, true, 0), (5, false, 0))) WHERE explain LIKE '%Granules: _/_%';
 
+-- A `Bool` next to a `JSON` value keeps its stored byte, while a `Bool` inside the `JSON` value is still read as a `Bool`.
+CREATE TABLE t_bool_json (k UInt8, n Tuple(Bool, JSON), INDEX i n TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS allow_minmax_index_for_json = 1, index_granularity = 1, auto_statistics_types = '';
+INSERT INTO t_bool_json SELECT 1, tuple(toUInt8(2), CAST('{}', 'JSON'));
+INSERT INTO t_bool_json SELECT 2, tuple(true, CAST('{"a": true}', 'JSON'));
+INSERT INTO t_bool_json SELECT 3, tuple(false, CAST('{"a": false}', 'JSON'));
+
+SELECT 'bool next to json';
+SELECT k, toUInt8(n.1), n.2 FROM t_bool_json ORDER BY k;
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(toUInt8(2), CAST('{}', 'JSON'));
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(toUInt8(2), CAST('{}', 'JSON')) SETTINGS use_skip_indexes = 0;
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(true, CAST('{"a": true}', 'JSON'));
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(true, CAST('{"a": true}', 'JSON')) SETTINGS use_skip_indexes = 0;
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(false, CAST('{"a": false}', 'JSON'));
+SELECT sum(k) FROM t_bool_json WHERE n = tuple(false, CAST('{"a": false}', 'JSON')) SETTINGS use_skip_indexes = 0;
+
 DROP TABLE t_bool;
 DROP TABLE t_saf;
 DROP TABLE t_nested;
 DROP TABLE t_multi_mark;
 DROP TABLE t_multi_mark_middle;
+DROP TABLE t_bool_json;
