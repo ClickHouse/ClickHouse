@@ -682,7 +682,9 @@ public:
     /// With `large_constants_by_identity` such a value is identified by the column holding it instead, which costs
     /// nothing to hash however large the value is. Two DAGs then hash alike only if they share that column, which
     /// two analyses of one query do for the result of a scalar subquery and not for a value each computes on its own.
-    /// It is for comparing DAGs that are alive at the same time, as no other column can be at that address then.
+    /// It is for comparing DAGs that are alive at the same time, as no other column can be at that address then. A
+    /// lambda is the exception: each analysis builds its own, so one is identified by its body and by what it captures,
+    /// each captured value as a constant.
     void updateHash(
         SipHash & hash_state,
         bool build_independent = false,

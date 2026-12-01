@@ -133,38 +133,109 @@ std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::N
 /// A short value is kept even without a fixed size: a build-independent key has no names, so the value is all that tells
 /// `trimBoth(s, 'x')` from `trimBoth(s, 'y')`. `byteSize` can understate an aggregate state, so one is never kept, even
 /// inside a `Dynamic` value.
-bool isConstantValueInCacheKey(const ActionsDAG::Node & node)
+bool isConstantValueInCacheKey(const IColumn & column, const IDataType & type)
 {
-    if (node.column->valuesHaveFixedSize())
+    if (column.valuesHaveFixedSize())
         return true;
-    WhichDataType which(node.result_type);
-    if (which.isSet() || which.isFunction() || node.column->byteSize() > 1024)
+    WhichDataType which(type);
+    if (which.isSet() || which.isFunction() || column.byteSize() > 1024)
         return false;
     bool has_aggregate_state = false;
-    node.column->forEachSubcolumnRecursively(
+    column.forEachSubcolumnRecursively(
         [&](const IColumn & subcolumn) { has_aggregate_state |= typeid_cast<const ColumnAggregateFunction *>(&subcolumn) != nullptr; });
     return !has_aggregate_state;
 }
 
-/// Identifies a constant that `isConstantValueInCacheKey` leaves out by the column holding its value, without reading
-/// the value (see `large_constants_by_identity` of `ActionsDAG::updateHash`). A set is identified by its hash, which
-/// `Node::updateHash` adds on its own. A lambda is hashed by what it is: each analysis builds its own, and what it
-/// captures is usually small.
-void updateHashWithConstantIdentity(const ActionsDAG::Node & node, SipHash & hash_state)
+bool isConstantValueInCacheKey(const ActionsDAG::Node & node)
 {
-    const WhichDataType which(node.result_type);
-    if (which.isSet())
-        return;
-    if (which.isFunction())
+    return isConstantValueInCacheKey(*node.column, *node.result_type);
+}
+
+void updateHashWithString(SipHash & hash_state, std::string_view value)
+{
+    hash_state.update(value.size());
+    hash_state.update(value);
+}
+
+/// A lambda's body is not in its name in build-independent mode, so hash the capture and the body, mirroring what
+/// `serialize` writes.
+void updateHashWithLambda(
+    SipHash & hash_state,
+    const LambdaCapture & capture,
+    const ActionsDAG & lambda_dag,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool large_constants_by_identity)
+{
+    updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(capture.return_name));
+    updateHashWithString(hash_state, capture.return_type->getName());
+    hash_state.update(capture.captured_names.size());
+    for (const auto & captured_name : capture.captured_names)
+        updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(captured_name));
+    for (const auto & captured_type : capture.captured_types)
+        updateHashWithString(hash_state, captured_type->getName());
+    /// The lambda's own argument names are written by the user, so they are the same in every build.
+    hash_state.update(capture.lambda_arguments.size());
+    for (const auto & argument : capture.lambda_arguments)
     {
-        node.column->updateHashWithValue(0, hash_state);
+        updateHashWithString(hash_state, argument.name);
+        updateHashWithString(hash_state, argument.type->getName());
+    }
+    lambda_dag.updateHash(
+        hash_state, /*build_independent=*/true, input_header, with_variable_size_constant_values, large_constants_by_identity);
+}
+
+/// Identifies a constant that `isConstantValueInCacheKey` leaves out by the column holding its value, without reading
+/// the value (see `large_constants_by_identity` of `ActionsDAG::updateHash`). A set is identified by its hash. A lambda
+/// is identified by its body and by what it captures, each captured value in the same way as a constant: each analysis
+/// builds its own lambda, so the column holding it says nothing.
+void updateHashWithConstantIdentity(const IColumn & column, const IDataType & type, SipHash & hash_state)
+{
+    const IColumn * data = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
+        data = &column_const->getDataColumn();
+
+    const WhichDataType which(type);
+    if (which.isSet())
+    {
+        const auto * column_set = typeid_cast<const ColumnSet *>(data);
+        if (!column_set)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnSet is expected for DataTypeSet. Got {}", data->getName());
+        hash_state.update(column_set->getData()->getHash());
         return;
     }
 
-    const IColumn * data = node.column.get();
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
-        data = &column_const->getDataColumn();
+    if (which.isFunction())
+    {
+        const auto * column_function = typeid_cast<const ColumnFunction *>(data);
+        const auto * function_expression
+            = column_function ? typeid_cast<const FunctionExpression *>(column_function->getFunction().get()) : nullptr;
+        if (!function_expression)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A lambda is expected for DataTypeFunction. Got {}", data->getName());
+
+        updateHashWithLambda(
+            hash_state,
+            function_expression->getCapture(),
+            function_expression->getAcionsDAG(),
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/false,
+            /*large_constants_by_identity=*/true);
+        for (const auto & captured : column_function->getCapturedColumns())
+        {
+            if (isConstantValueInCacheKey(*captured.column, *captured.type))
+                captured.column->updateHashWithValue(0, hash_state);
+            else
+                updateHashWithConstantIdentity(*captured.column, *captured.type, hash_state);
+        }
+        return;
+    }
+
     hash_state.update(reinterpret_cast<uintptr_t>(data));
+}
+
+void updateHashWithConstantIdentity(const ActionsDAG::Node & node, SipHash & hash_state)
+{
+    updateHashWithConstantIdentity(*node.column, *node.result_type, hash_state);
 }
 
 void tryFoldFunctionToConstant(
@@ -293,12 +364,6 @@ ColumnPtr tryGetScalarSubqueryPayload(const ActionsDAG::Node * node, const DataT
         return nullptr;
 
     return node->column;
-}
-
-void updateHashWithString(SipHash & hash_state, std::string_view value)
-{
-    hash_state.update(value.size());
-    hash_state.update(value);
 }
 
 }
@@ -483,27 +548,14 @@ void ActionsDAG::Node::updateOwnHash(
     /// `optimizeJoin` reads exact hashes back for its own statistics.
     if (build_independent)
     {
-        const auto hash_capture = [&](const LambdaCapture & capture, const ActionsDAG & lambda_dag)
-        {
-            updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(capture.return_name));
-            updateHashWithString(hash_state, capture.return_type->getName());
-            hash_state.update(capture.captured_names.size());
-            for (const auto & captured_name : capture.captured_names)
-                updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(captured_name));
-            for (const auto & captured_type : capture.captured_types)
-                updateHashWithString(hash_state, captured_type->getName());
-            /// The lambda's own argument names are written by the user, so they are the same in every build.
-            hash_state.update(capture.lambda_arguments.size());
-            for (const auto & argument : capture.lambda_arguments)
-            {
-                updateHashWithString(hash_state, argument.name);
-                updateHashWithString(hash_state, argument.type->getName());
-            }
-            lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity);
-        };
-
         if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
-            hash_capture(function_capture->getCapture(), function_capture->getAcionsDAG());
+            updateHashWithLambda(
+                hash_state,
+                function_capture->getCapture(),
+                function_capture->getAcionsDAG(),
+                input_header,
+                with_variable_size_constant_values,
+                large_constants_by_identity);
 
         /// The same lambda can arrive as the value of a constant column instead of as the node's function.
         if (column && result_type && WhichDataType(result_type).isFunction())
@@ -514,7 +566,13 @@ void ActionsDAG::Node::updateOwnHash(
             if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
             {
                 if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
-                    hash_capture(function_expression->getCapture(), function_expression->getAcionsDAG());
+                    updateHashWithLambda(
+                        hash_state,
+                        function_expression->getCapture(),
+                        function_expression->getAcionsDAG(),
+                        input_header,
+                        with_variable_size_constant_values,
+                        large_constants_by_identity);
             }
         }
     }
