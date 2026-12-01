@@ -133,6 +133,14 @@ public:
 
     String getObjectsNamespace() const override { return objects_location.get()->objects_namespace; }
 
+    /// The client and the namespace it reaches, read together: `applyNewSettings` replaces both together.
+    struct ClientAndNamespace
+    {
+        std::shared_ptr<const AzureBlobStorage::ContainerClient> client;
+        String objects_namespace;
+    };
+    [[nodiscard]] ClientAndNamespace getClientAndNamespace() const;
+
     ObjectStorageKeyGeneratorPtr createKeyGenerator() const override;
 
     bool isRemote() const override { return true; }
@@ -187,8 +195,9 @@ private:
     /// client used to access the files in the Blob Storage cloud
     MultiVersion<AzureBlobStorage::ContainerClient> client;
     MultiVersion<AzureBlobStorage::RequestSettings> settings;
-    /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. Only `cloneImpl` reads
-    /// both under `client_inputs_mutex`; other readers can briefly see the new location with the old client.
+    /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. `cloneImpl` and
+    /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can briefly see the new location
+    /// with the old client.
     MultiVersion<ObjectsLocation> objects_location;
 
     const String common_key_prefix;

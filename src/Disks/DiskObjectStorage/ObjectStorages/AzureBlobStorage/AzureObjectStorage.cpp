@@ -174,6 +174,12 @@ AzureObjectStorage::ObjectsLocation AzureObjectStorage::getObjectsLocation(const
     };
 }
 
+AzureObjectStorage::ClientAndNamespace AzureObjectStorage::getClientAndNamespace() const
+{
+    std::lock_guard lock(client_inputs_mutex);
+    return {.client = client.get(), .objects_namespace = objects_location.get()->objects_namespace};
+}
+
 ObjectStoragePtr AzureObjectStorage::cloneImpl() const
 {
     /// Taken before reading the client and where it points, which `applyNewSettings` replaces together under it.
