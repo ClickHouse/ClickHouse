@@ -773,12 +773,28 @@ bool isNonNegativeConstant(const QueryTreeNodePtr & node)
     return value.getType() != Field::Types::Int64 || value.safeGet<Int64>() >= 0;
 }
 
+bool isFloatConstant(const QueryTreeNodePtr & node)
+{
+    const auto * constant = node ? node->as<ConstantNode>() : nullptr;
+    return constant && constant->getValue().getType() == Field::Types::Float64;
+}
+
 /// The legacy path sorts on each shard and merges the sorted streams on the initiator. The plan-level read
 /// sorts on the shards only when it can also copy the limit there (see `tryCopySortingAndLimitToRemotePlan`),
 /// otherwise the whole sort would move to the initiator. Such queries keep the legacy path.
 bool queryTreeSortingCanBePushedDown(const QueryTreeNodePtr & root, const Settings & settings)
 {
     const auto & query_node = root->as<const QueryNode &>();
+
+    /// `LIMIT ... AFTER` and `LIMIT ... UNTIL` produce a `LimitRangeStep`, and a fractional limit or offset
+    /// produces a `FractionalLimitStep` or `FractionalOffsetStep`. The pushdown handles only `LimitStep`,
+    /// so the shards would not sort.
+    if (query_node.hasLimitAfter() || query_node.hasLimitUntil() || query_node.isLimitAfterAll())
+        return false;
+    if (query_node.hasLimit() && isFloatConstant(query_node.getLimit()))
+        return false;
+    if (query_node.hasOffset() && isFloatConstant(query_node.getOffset()))
+        return false;
 
     if (query_node.hasLimit() && !isNonNegativeConstant(query_node.getLimit()))
         return false;
