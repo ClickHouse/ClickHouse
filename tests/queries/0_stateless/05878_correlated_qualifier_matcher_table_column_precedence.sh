@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --analyzer_alias_hides_table_name 1 --multiquery "
+$CLICKHOUSE_CLIENT --analyzer_alias_hides_table_name 1 --multiquery "
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS scalar_first;
 DROP TABLE IF EXISTS tuple_first;

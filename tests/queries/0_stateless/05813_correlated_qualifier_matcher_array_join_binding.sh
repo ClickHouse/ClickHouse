@@ -7,7 +7,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --analyzer_alias_hides_table_name 1 --multiquery "
+$CLICKHOUSE_CLIENT --analyzer_alias_hides_table_name 1 --multiquery "
 DROP TABLE IF EXISTS t;
 
 CREATE TABLE t (val UInt64) ENGINE = Memory;
