@@ -231,7 +231,7 @@ The input is scanned from left to right:
 
 So masks are tried only where a token of the base tokenizer starts: never inside a token, and never at a separator.
 A mask whose matches begin with a separator never matches. For example, with `splitByNonAlpha`, the sign of `-5` is a separator and the token is `5`, and the leading `/` of the path `/var/lib/clickhouse/x.bin` is a separator and the token is `var/lib/clickhouse/x.bin`.
-Likewise, a match does not end with a separator: with `splitByNonAlpha`, `45%` gives the token `45`, because `%` is a separator.
+Likewise, a match does not end with a separator: with `splitByNonAlpha`, `var/log/x.` gives the token `var/log/x`, because `.` is a separator.
 A match that is followed by other characters does not count, but a shorter match can: in `10.0.0.1x`, the address is followed by `x`, so the tokens are the numbers `10.0` and `0.1x`.
 Tokens are separated by at least one separator, every token consists of whole tokens of the base tokenizer and the separators between them, every masked token is exactly a match of a mask, and the tokens of a piece of text do not depend on the text before or after it.
 With `masks = []` and no custom masks, the tokens are exactly those of the base tokenizer.
@@ -247,7 +247,7 @@ The built-in masks are:
 | `ip` | An IPv4 address (without the port); an IPv6 address that begins with a hexadecimal group and contains a digit | `10.0.0.1`, `fe80::1:2` (but not `DB::Add`) |
 | `uuid` | A UUID | `97a133f8-4d41-4e4f-b869-db7c48b6da4c` |
 | `hex` | `0x` followed by hexadecimal digits; eight or more hexadecimal digits that contain a decimal digit | `0x7f3a`, `9f2c1a7b3d4e5f60` (but not `deadbeef`) |
-| `number` | An unsigned integer or decimal number with an optional exponent and an optional unit or `%` | `9000`, `1.5GB`, `3.2e5`, `45%` (with a base tokenizer that does not split at `%`) |
+| `number` | An unsigned integer or decimal number with an optional exponent and an optional unit | `9000`, `1.5GB`, `3.2e5` |
 | `path` | Two or more segments joined by `/` or `\`; a Windows path with a drive letter | `var/lib/clickhouse/x.bin`, `11/15/2026`, `C:\Users\x` (but not `read/write`) |
 | `url` | A scheme, `://` and the following characters up to a whitespace | `http://host:8123/?q=1` |
 
@@ -262,7 +262,7 @@ ip          \d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}
 uuid        [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 hex         0x[0-9a-f]+
             [0-9a-f]{8,}    (must contain a digit)
-number      \d+(?:\.\d+)?(?:e[-+]?\d+)?(?:[a-z]+|%)?
+number      \d+(?:\.\d+)?(?:e[-+]?\d+)?[a-z]*
 path        [a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,}
             [a-z]:\\[a-z0-9._\-~%+@/\\]+
 url         [a-z][a-z0-9+.\-]*://[^\s]+

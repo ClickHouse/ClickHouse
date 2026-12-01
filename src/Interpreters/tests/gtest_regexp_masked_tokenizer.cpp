@@ -303,7 +303,7 @@ TEST(RegexpMaskedTokenizer, Rules)
     /// A match does not end with a separator, wherever it is: the separators after a value stay separators.
     check("regexpMasked(splitByNonAlpha)", "50%x 50% 50%", {"<50>", "x", "<50>", "<50>"});
     check("regexpMasked(splitByNonAlpha)", "/var/log/x.", {"<var/log/x>"});
-    check("regexpMasked(splitByString([' ']))", "50%x 50%", {"50%x", "<50%>"});
+    check("regexpMasked(splitByString([' ']))", "50%x 50%", {"50%x", "50%"});
 
     /// Separators are matched case-sensitively, unlike masks.
     check("regexpMasked(splitByString(['b']), masks = [], custom_masks = ['ab?'])", "abc", {"<a>", "c"});

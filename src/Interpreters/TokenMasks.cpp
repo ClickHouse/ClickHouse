@@ -182,7 +182,7 @@ constexpr BuiltinPatternDefinition builtin_pattern_definitions[] = {
     {HEX_WITH_PREFIX, "hex", R"(0x[0-9a-f]+)", false},
     {HEX, "hex", R"([0-9a-f]{8,})", true},
     /// No sign: a sign is a separator.
-    {NUMBER, "number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?(?:[a-z]+|%)?)", false},
+    {NUMBER, "number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?[a-z]*)", false},
     /// Segments joined by two or more slashes, from the first segment.
     {PATH, "path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})", false},
     /// Windows drive.
