@@ -1,0 +1,52 @@
+<test>
+    <!--
+      Transposed distances that rebuild each vector from several bit planes: groups of whole 128-dimension chunks (768) and a
+      group with a partial chunk (64), for Float32 QBits and for the Int8 codes of the `...Quantized` functions.
+    -->
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>p</name>
+            <values>
+                <value>4</value>
+                <value>8</value>
+                <value>16</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>pq</name>
+            <values>
+                <value>2</value>
+                <value>4</value>
+                <value>8</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE qbit_f32_768 (id UInt32, vec QBit(Float32, 768)) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE qbit_i8_768 (id UInt32, vec QBit(Int8, 768)) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE qbit_f32_64 (id UInt32, vec QBit(Float32, 64)) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE qbit_i8_64 (id UInt32, vec QBit(Int8, 64)) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO qbit_f32_768 SELECT number, arrayMap(i -> toFloat32(sipHash64(number, i) % 2001) / 1000 - 1, range(768)) FROM numbers_mt(450000) SETTINGS max_insert_threads = 8, max_threads = 8, max_block_size = 8192</fill_query>
+    <fill_query>INSERT INTO qbit_i8_768 SELECT id, CAST(quantizeBFloat16ToInt8(CAST(arrayMap(x -> x * 2, CAST(vec AS Array(Float32))) AS Array(BFloat16))) AS QBit(Int8, 768)) FROM qbit_f32_768 SETTINGS max_insert_threads = 8, max_threads = 8, max_block_size = 8192</fill_query>
+    <fill_query>INSERT INTO qbit_f32_64 SELECT number, arrayMap(i -> toFloat32(sipHash64(number, i) % 2001) / 1000 - 1, range(64)) FROM numbers_mt(1300000) SETTINGS max_insert_threads = 8, max_threads = 8, max_block_size = 8192</fill_query>
+    <fill_query>INSERT INTO qbit_i8_64 SELECT id, CAST(quantizeBFloat16ToInt8(CAST(arrayMap(x -> x * 2, CAST(vec AS Array(Float32))) AS Array(BFloat16))) AS QBit(Int8, 64)) FROM qbit_f32_64 SETTINGS max_insert_threads = 8, max_threads = 8, max_block_size = 8192</fill_query>
+    <fill_query>OPTIMIZE TABLE qbit_f32_768 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE qbit_i8_768 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE qbit_f32_64 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE qbit_i8_64 FINAL</fill_query>
+
+    <query>SELECT id FROM qbit_f32_768 ORDER BY L2DistanceTransposed(vec, arrayMap(i -> toFloat32(sin(i)), range(768)), {p}) LIMIT 10</query>
+    <query>SELECT id FROM qbit_i8_768 ORDER BY cosineDistanceTransposedQuantized(vec, arrayMap(i -> toFloat32(sin(i)), range(768)), {pq}) LIMIT 10</query>
+    <query>SELECT id FROM qbit_f32_64 ORDER BY L2DistanceTransposed(vec, arrayMap(i -> toFloat32(sin(i)), range(64)), 8) LIMIT 10</query>
+    <query>SELECT id FROM qbit_i8_64 ORDER BY L2DistanceTransposedQuantized(vec, arrayMap(i -> toFloat32(sin(i)), range(64)), 4) LIMIT 10</query>
+
+    <drop_query>DROP TABLE IF EXISTS qbit_f32_768</drop_query>
+    <drop_query>DROP TABLE IF EXISTS qbit_i8_768</drop_query>
+    <drop_query>DROP TABLE IF EXISTS qbit_f32_64</drop_query>
+    <drop_query>DROP TABLE IF EXISTS qbit_i8_64</drop_query>
+</test>
