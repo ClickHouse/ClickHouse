@@ -1,5 +1,6 @@
 -- The number of distinct values of a column without statistics is estimated from its compressed size
 -- for join reordering, see the setting `estimate_distinct_values_from_metadata`.
+-- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
@@ -17,7 +18,7 @@ DROP TABLE IF EXISTS dim;
 -- the column is known.
 CREATE TABLE facts (id UInt32 CODEC(LZ4), k UInt32 CODEC(ZSTD(1)), fk UInt32 CODEC(LZ4))
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 
 -- The same data, compressed by the order of the values.
 CREATE TABLE facts_delta (id UInt32, k UInt32 CODEC(Delta, ZSTD(1)), fk UInt32 CODEC(Delta, LZ4))

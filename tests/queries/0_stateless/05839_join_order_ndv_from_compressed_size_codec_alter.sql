@@ -1,7 +1,7 @@
 -- The estimate of the number of distinct values from the compressed size of a column (`estimate_distinct_values_from_metadata`)
 -- takes the codec that the parts are stored with rather than the declared one: `ALTER TABLE ... MODIFY COLUMN ... CODEC`
 -- changes the declaration without rewriting the parts.
--- The local disk is set explicitly: on a remote disk the files of the parts are not read to find their codec.
+-- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
 SET use_statistics = 1;
 SET materialize_statistics_on_insert = 1;

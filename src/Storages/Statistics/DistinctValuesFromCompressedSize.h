@@ -7,8 +7,9 @@
 namespace DB
 {
 
-/// Estimates the number of distinct values of a column of `rows` rows that takes `compressed_bytes` compressed
-/// by a general purpose codec (LZ4, ZSTD), see the setting `estimate_distinct_values_from_metadata`.
+/// Estimates the number of distinct values of a column from its compressed size, see the setting
+/// `estimate_distinct_values_from_metadata`: `rows` rows of the column take `compressed_bytes` compressed by a general
+/// purpose codec (LZ4, ZSTD), and `rows_without_size` more rows are stored in a way whose size tells nothing.
 ///
 /// The compressed size bounds the entropy H of the values: no codec stores them in less than H bits per row. So
 /// `2^(compressed bits per row)` is about `2^H`, the effective number of distinct values (the number of equally
@@ -21,7 +22,14 @@ namespace DB
 /// with 10 million distinct values takes 11 bits per row, as its values repeat within a block. Then there is no
 /// estimate.
 ///
-/// Returns nullopt for no rows or 10 compressed bits per row or more; otherwise a number in `[1, rows]`.
-std::optional<UInt64> estimateDistinctValuesFromCompressedSize(UInt64 rows, UInt64 compressed_bytes);
+/// The size describes only the rows it was measured on, and the other rows can hold any values, so each of them
+/// counts as a value of its own. With `D` the estimate for the `rows` rows and `all = rows + rows_without_size`, two
+/// rows of the column have equal values with a probability of at least `(rows / all)^2 / D + rows_without_size / all^2`:
+/// both among the rows with the size and equal, or the same row without it. The estimate for all rows is the
+/// reciprocal. It is close to `D` when a few rows have no size, and close to `all` when most of them have none: a
+/// constant in 1000 rows next to 100000 rows without a size gives about 9000 rather than 1.
+///
+/// Returns nullopt for no rows with a size or 10 compressed bits per row or more; otherwise a number in `[1, all]`.
+std::optional<UInt64> estimateDistinctValuesFromCompressedSize(UInt64 rows, UInt64 compressed_bytes, UInt64 rows_without_size);
 
 }

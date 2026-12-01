@@ -76,24 +76,31 @@ bool hasGeneralPurposeDefaultCodec(const IMergeTreeDataPart & part)
     return hasOnlyGeneralPurposeCodecs(part.default_codec->getFullCodecDescription(), uses_default) && !uses_default;
 }
 
-/// Whether the column of the part is stored by general purpose codecs. The codec declared for the column is the
-/// current one, while a codec-only `ALTER` leaves the parts as they were written: a part written with
-/// `CODEC(Delta, ZSTD)` keeps it under a column altered to `CODEC(ZSTD)`. So the codec is taken from the data files of
-/// the column, which costs a small read per file, once for a part.
-///
-/// On a remote disk that is a request per file of every part, too much for the planning of a query, so there the
-/// declaration is taken instead. A replicated table tells whether a part was written with the current metadata, and
-/// a part written with another one leaves the column without an estimate. The metadata version of other tables does
-/// not change, so on a remote disk their parts are taken as declared: a codec-only `ALTER` is not noticed there.
-bool isStoredWithGeneralPurposeCodecs(const IMergeTreeDataPart & part, const String & column_name, const StorageInMemoryMetadata & metadata)
+/// The sizes of the columns of the part if they can tell the numbers of distinct values, nullptr if they cannot. A
+/// Compact part does not keep the sizes of its columns. A projection part holds the rows of the projection in the
+/// order of its own sorting key, which compresses the columns of that key by their runs of equal values (the sorting
+/// key of the table is excluded for the same reason). The files of a part on a remote disk do not tell the codec
+/// they were written with: reading it from them, as for a part on a local disk (see
+/// `IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`), is a request per file of every part, too much for
+/// the planning of a query, and the declared codec is the current one, while a codec-only `ALTER` leaves the parts as
+/// they were written. The metadata version of a part does not tell it either: a mutation of another column gives the
+/// new part the current version and keeps the files of this column, and so does `ATTACH PARTITION FROM` a table with
+/// other codecs.
+IMergeTreeDataPart::ColumnSizeByNameConstPtr getColumnSizesIfUsable(const IMergeTreeDataPart & part)
 {
-    if (!part.isStoredOnRemoteDisk())
-        return part.isColumnStoredWithGeneralPurposeCodecs(column_name);
+    if (part.getType() != MergeTreeDataPartType::Wide || part.isProjectionPart() || part.isStoredOnRemoteDisk())
+        return nullptr;
+    return part.getColumnSizes();
+}
 
-    if (!part.storage.supportsReplication())
-        return true;
-
-    return !part.old_part_with_no_metadata_version_on_disk && part.getMetadataVersion() == metadata.getMetadataVersion();
+/// The compressed size of the column in `part_sizes`, 0 if there is none: without `part_sizes`, or for a part without
+/// the column (added by `ALTER` and not materialized).
+UInt64 getCompressedSize(const IMergeTreeDataPart::ColumnSizeByNameConstPtr & part_sizes, const String & column_name)
+{
+    if (!part_sizes)
+        return 0;
+    const auto it = part_sizes->find(column_name);
+    return it == part_sizes->end() ? 0 : it->second.data_compressed;
 }
 
 }
@@ -111,13 +118,20 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
     /// not the one each part was written with.
     const bool adaptive_default_codec = (*parts.front().data_part->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection];
 
-    /// The rows and the compressed bytes of a column in the parts that keep the sizes of their columns.
+    /// The rows and the compressed bytes of a column in the parts whose size of the column tells its number of
+    /// distinct values, and the rows of the other parts, which can hold any values.
     struct CompressedSize
     {
         UInt64 rows = 0;
         UInt64 compressed_bytes = 0;
+        UInt64 rows_without_size = 0;
         /// The column is compressed by the default codec of each part (without a codec, or with `CODEC(Default)`).
         bool uses_default_codec = false;
+
+        [[nodiscard]] std::optional<UInt64> estimateDistinctValues() const
+        {
+            return estimateDistinctValuesFromCompressedSize(rows, compressed_bytes, rows_without_size);
+        }
     };
     /// The codec compresses the sequence of the values, so a column in the order of the sorting key compresses by
     /// its runs of equal values rather than by their number: 5000 values repeated 20 times each take less than a bit
@@ -146,57 +160,58 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
     for (const auto & part : parts)
     {
         const auto & data_part = part.data_part;
-        if (data_part->getType() != MergeTreeDataPartType::Wide)
-            continue;
+        const auto part_sizes = getColumnSizesIfUsable(*data_part);
 
         /// The default codec of a part is the one of the table (`default_compression_codec`), of the `<compression>`
         /// configuration of the server, or of a `TTL ... RECOMPRESS`. When it is specialized or unknown in any part,
         /// the columns that it compresses get no estimate.
-        if (!hasGeneralPurposeDefaultCodec(*data_part))
+        if (part_sizes && !hasGeneralPurposeDefaultCodec(*data_part))
             std::erase_if(sizes, [](const auto & column) { return column.second.uses_default_codec; });
 
         if (sizes.empty())
             return {};
 
-        const auto part_sizes = data_part->getColumnSizes();
         for (auto & [column_name, size] : sizes)
         {
-            /// A part without the column (added by `ALTER` and not materialized) keeps no size for it.
-            const auto size_it = part_sizes->find(column_name);
-            if (size_it == part_sizes->end() || size_it->second.data_compressed == 0)
+            if (const UInt64 compressed_bytes = getCompressedSize(part_sizes, column_name))
+            {
+                size.rows += data_part->rows_count;
+                size.compressed_bytes += compressed_bytes;
+            }
+            else
+            {
+                size.rows_without_size += data_part->rows_count;
+            }
+        }
+    }
+
+    /// A part that stores the column by another codec than the declared one (after a codec-only `ALTER`) tells nothing
+    /// by its size either, so its rows have no size. That is checked only for the columns with an estimate by their
+    /// sizes, as it reads the beginning of each data file of the column in every part.
+    std::erase_if(sizes, [](const auto & column) { return !column.second.estimateDistinctValues(); });
+    for (const auto & part : parts)
+    {
+        if (sizes.empty())
+            return {};
+
+        const auto & data_part = part.data_part;
+        const auto part_sizes = getColumnSizesIfUsable(*data_part);
+        for (auto & [column_name, size] : sizes)
+        {
+            const UInt64 compressed_bytes = getCompressedSize(part_sizes, column_name);
+            if (compressed_bytes == 0 || data_part->isColumnStoredWithGeneralPurposeCodecs(column_name))
                 continue;
 
-            size.rows += data_part->rows_count;
-            size.compressed_bytes += size_it->second.data_compressed;
+            size.rows -= data_part->rows_count;
+            size.compressed_bytes -= compressed_bytes;
+            size.rows_without_size += data_part->rows_count;
         }
     }
 
     UnorderedMapWithMemoryTracking<String, UInt64> result;
     for (const auto & [column_name, size] : sizes)
-        if (auto distinct_values = estimateDistinctValuesFromCompressedSize(size.rows, size.compressed_bytes))
+        if (auto distinct_values = size.estimateDistinctValues())
             result.emplace(column_name, *distinct_values);
-
-    /// A part that stores the column by another codec than the declared one leaves it without an estimate. That is
-    /// checked only for the columns with an estimate by their sizes, as on a local disk it reads the beginning of
-    /// each data file of the column in every part.
-    for (const auto & part : parts)
-    {
-        if (result.empty())
-            break;
-
-        const auto & data_part = part.data_part;
-        if (data_part->getType() != MergeTreeDataPartType::Wide)
-            continue;
-
-        const auto part_sizes = data_part->getColumnSizes();
-        std::erase_if(result, [&](const auto & column)
-        {
-            const auto size_it = part_sizes->find(column.first);
-            if (size_it == part_sizes->end() || size_it->second.data_compressed == 0)
-                return false;
-            return !isStoredWithGeneralPurposeCodecs(*data_part, column.first, *metadata);
-        });
-    }
     return result;
 }
 

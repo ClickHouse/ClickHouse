@@ -1,6 +1,7 @@
 -- The planning of a join over cold parts reads only the headers of the data files of the columns whose compressed
 -- size gives an estimate of the number of distinct values (`estimate_distinct_values_from_metadata`), to check that
 -- they are stored by general purpose codecs. Columns that take too many compressed bits per row read nothing.
+-- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
@@ -15,7 +16,7 @@ DROP TABLE IF EXISTS t;
 -- `k` has 16 distinct values and gets an estimate; `r` and `s` are unique and take far more than 10 bits per row.
 CREATE TABLE t (id UInt32, k UInt32 CODEC(ZSTD(1)), r UInt64 CODEC(LZ4), s String CODEC(LZ4))
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 
 SYSTEM STOP MERGES t;
 
