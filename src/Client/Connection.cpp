@@ -1143,9 +1143,6 @@ void Connection::sendQuery(
         if (!hasVerifiedShardCertificate(*socket, tls_sni_override.empty() ? host : tls_sni_override))
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                 "Forwarding a view definer to {} requires TLS with a verified shard certificate", getDescription());
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Forwarding a view definer requires TLS support");
-#endif
 
         /// Session authentication supplies current_address. A client can submit a secondary
         /// query, so its initial_address alone cannot authorize a delegated read.
@@ -1153,6 +1150,9 @@ void Connection::sendQuery(
             || !client_info->initial_address || !client_info->current_address
             || client_info->initial_address->host() != client_info->current_address->host())
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "A delegated view read requires the authenticated caller and original address");
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Forwarding a view definer requires TLS support");
+#endif
     }
 
     writeVarUInt(Protocol::Client::Query, *out);

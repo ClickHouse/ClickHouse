@@ -240,7 +240,7 @@ String ClientInfo::getInterserverQueryHash(const Poco::Net::StreamSocket & socke
         /// query cannot authorize a definer, and removing the definer invalidates the proof.
         const auto * impl = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket.impl());
         auto * ssl = impl ? impl->ssl() : nullptr;
-        std::array<unsigned char, 32> binding;
+        std::array<unsigned char, 32> binding{};
         constexpr std::string_view label = "EXPORTER-ClickHouse-view-definer";
         if (!ssl || SSL_export_keying_material(ssl, binding.data(), binding.size(), label.data(), label.size(), nullptr, 0, 0) != 1)
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "A view definer requires an end-to-end TLS connection");
