@@ -1,0 +1,21 @@
+dynamic	b
+variant	b
+shared variant	b
+or default	b
+or default no fallback	b
+enum16	y
+negative first value	o
+tuple element	('b')
+tuple element low cardinality	('b')
+tuple alternative variant	('b')
+tuple alternative dynamic	('b')
+json typed path	{"x":"b"}
+mixed or null	b
+mixed or null	5
+mixed or null	\N
+mixed or default	b
+mixed or default	5
+mixed or default	fallback
+zero element	a
+not convertible	\N
+not convertible	1

@@ -1,0 +1,27 @@
+-- accurateCastOrNull / accurateCastOrDefault from a Variant or Dynamic must convert an Enum alternative
+-- even when the Enum has no element with value 0. https://github.com/ClickHouse/ClickHouse/issues/132404
+
+SELECT 'dynamic', accurateCastOrNull(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic'), 'String');
+SELECT 'variant', accurateCastOrNull(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), 'String');
+SELECT 'shared variant', accurateCastOrNull(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic(max_types = 0)'), 'String');
+
+SELECT 'or default', accurateCastOrDefault(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), 'String', 'fallback');
+SELECT 'or default no fallback', accurateCastOrDefault(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), 'String');
+
+SELECT 'enum16', accurateCastOrNull(CAST(materialize('y'::Enum16('x' = 1000, 'y' = 2000)), 'Dynamic'), 'String');
+SELECT 'negative first value', accurateCastOrNull(CAST(materialize('o'::Enum8('m' = -3, 'o' = 4)), 'Dynamic'), 'String');
+
+SELECT 'tuple element', accurateCastOrNull(tuple(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic')), 'Nullable(Tuple(String))');
+SELECT 'tuple element low cardinality', accurateCastOrNull(tuple(CAST(materialize('b'::Enum8('a' = 1, 'b' = 2)), 'Dynamic')), 'Nullable(Tuple(LowCardinality(String)))');
+
+SELECT 'tuple alternative variant', accurateCastOrNull(CAST(materialize(tuple('b'::Enum8('a' = 1, 'b' = 2))), 'Variant(Tuple(Enum8(\'a\' = 1, \'b\' = 2)), UInt64)'), 'Tuple(String)');
+SELECT 'tuple alternative dynamic', accurateCastOrNull(CAST(materialize(tuple('b'::Enum8('a' = 1, 'b' = 2))), 'Dynamic'), 'Tuple(String)');
+
+SELECT 'json typed path', accurateCastOrNull(CAST(materialize('{"x":"b"}'::JSON(x Enum8('a' = 1, 'b' = 2))), 'Dynamic'), 'String');
+
+SELECT 'mixed or null', accurateCastOrNull(v, 'String') FROM (SELECT arrayJoin([CAST('b'::Enum8('a' = 1, 'b' = 2), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), CAST(5::UInt64, 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), NULL]) AS v);
+SELECT 'mixed or default', accurateCastOrDefault(v, 'String', 'fallback') FROM (SELECT arrayJoin([CAST('b'::Enum8('a' = 1, 'b' = 2), 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), CAST(5::UInt64, 'Variant(Enum8(\'a\' = 1, \'b\' = 2), UInt64)'), NULL]) AS v);
+
+-- Controls: an Enum with a 0 element, and an alternative that cannot be converted.
+SELECT 'zero element', accurateCastOrNull(CAST(materialize('a'::Enum8('z' = 0, 'a' = 1)), 'Dynamic'), 'String');
+SELECT 'not convertible', accurateCastOrNull(v, 'UInt64') FROM (SELECT arrayJoin([CAST([1]::Array(UInt8), 'Variant(Array(UInt8), Enum8(\'a\' = 1))'), CAST('a'::Enum8('a' = 1), 'Variant(Array(UInt8), Enum8(\'a\' = 1))')]) AS v);

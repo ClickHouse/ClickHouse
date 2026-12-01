@@ -4008,10 +4008,10 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// requires quite a lot of work. By now let's simply use try/catch.
         /// First, check that we can create a wrapper.
         WrapperType wrapper = prepareUnpackDictionaries(from, to, report_failures_as_null);
-        /// Second, check if we can perform a conversion on column with default value.
+        /// Second, check if we can perform a conversion on a column with the default value of the type (an Enum may have no 0).
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        test_col->insertDefault();
+        from->insertDefaultInto(*test_col);
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
         wrapper(column_from, to, nullptr, 1);
         return wrapper;
