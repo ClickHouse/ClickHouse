@@ -22,7 +22,7 @@ from pathlib import Path
 BASE_IMAGE = os.environ.get("MACOS_VM_BASE_IMAGE", "ghcr.io/cirruslabs/macos-tahoe-base:latest")
 SLOTS = int(os.environ.get("MACOS_VM_SLOTS", "2"))
 VM_CPU = int(os.environ.get("MACOS_VM_CPU", os.cpu_count()))
-VM_MEMORY_MIB = int(os.environ.get("MACOS_VM_MEMORY_MIB", "14336"))
+VM_MEMORY_MIB = int(os.environ.get("MACOS_VM_MEMORY_MIB", os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**20 - 2048))
 GUEST_USER = "admin"
 RUNNER_URL = "https://github.com/ClickHouse"
 
