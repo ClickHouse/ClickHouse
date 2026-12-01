@@ -1647,7 +1647,10 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                     {
                         file_metadata->prepareProcessedRequests(requests);
                     }
-                    successful_files.push_back(StoredObject(file_metadata->getPath()));
+                    /// An overtaken file whose reader had no destination is finalized as Failed with its rows nowhere: keep it
+                    /// out of `successful_files` so the destructive `after_processing` action is not run on the only copy.
+                    if (!file_metadata->wasOvertakenWithoutPersistence())
+                        successful_files.push_back(StoredObject(file_metadata->getPath()));
                 }
                 else
                 {

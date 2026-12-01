@@ -14,6 +14,7 @@ from helpers.s3_queue_common import (
     create_table,
     create_mv,
     generate_random_string,
+    count_minio_objects,
 )
 from helpers.config_cluster import minio_secret_key
 from helpers.test_tools import assert_eq_with_retry
@@ -3096,39 +3097,64 @@ def test_committing_select_waiting_with_break_on_timeout(started_cluster):
 
 def test_committing_select_background_yields(started_cluster):
     """
-    The background of an unbucketed ordered queue (here without views, so its
-    commits have nothing to insert) yields to a committing SELECT of the same
-    queue: while the SELECT holds the queue (read until commit), the
-    background's commit is held back, so it cannot move the processed pointer
-    past a file the SELECT still reads.
-    The background is parked mid-file on a.csv by a failpoint, enabled before
-    a.csv is uploaded (it sleeps on every pull after the first). The SELECT
-    then claims and commits c.csv, moving the pointer past a.csv. When the
-    background finally commits a.csv, the pointer is strictly past it; since
-    the background had no destination (no views) its rows were discarded, so
-    a.csv is marked Failed (it is never reprocessed: the pointer is past it).
-    The streaming task stays alive: a new file is taken
-    into processing afterwards.
-    c.csv is uploaded only after the background is parked, so the background's
-    batch contains a.csv alone and cannot race the SELECT for c.csv.
+    Two tables share one ordered keeper path (one processed pointer): `bg`
+    has a materialized view attached (its background batch's rows are
+    persisted to the view, so a background reader exists); `sel` has no
+    views and commit_on_select=1, so its SELECT is the committing one.
+    Tables sharing a keeper path must agree on after_processing, so both
+    move their processed files (each to its own move prefix).
+    The background of `bg` takes a.csv and is parked mid-file by a failpoint
+    (enabled before a.csv is uploaded; it fires once, on the first reader),
+    and its commit is additionally bounded by
+    s3queue_max_processing_time_sec_before_commit, so it lands after the
+    SELECT has committed c.csv: the processed pointer is strictly past a.csv.
+    The SELECT claims c.csv (a.csv is already Processing) and commits it while
+    holding the queue, so the background's commit of a.csv is held back until
+    the release, then finds the pointer past a.csv. The overtaken file's rows
+    are durable in the view, so it ends Processed (not Failed) without moving
+    the pointer, its source object is still moved (the after_processing action
+    must run even though the commit needed no Keeper update), and the
+    streaming task stays alive (a new file is processed afterwards).
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
-    table_name = f"test_background_yield_{generate_random_string()}"
-    files_path = f"{table_name}_data"
-    small_rows = 500000
-    big_rows = 3000000
+    suffix = generate_random_string()
+    bg, sel = [f"test_bg_yield_{i}_{suffix}" for i in range(2)]
+    keeper_path = f"/clickhouse/test_{bg}"
+    files_path = f"{bg}_data"
+    small_rows = 2000000
+    big_rows = 10
+    bg_moved, sel_moved = f"{bg}_moved", f"{sel}_moved"
 
     create_table(
         started_cluster,
         node,
-        table_name,
+        bg,
         "ordered",
         files_path,
+        after_processing="move",
+        move_to_prefix=bg_moved,
         additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_processing_threads_num": 1,
+            "enable_hash_ring_filtering": 0,
+            "s3queue_polling_max_timeout_ms": 50,
+            "s3queue_max_processing_time_sec_before_commit": 8,
+        },
+    )
+    create_mv(node, bg, f"{bg}_dst")
+    create_table(
+        started_cluster,
+        node,
+        sel,
+        "ordered",
+        files_path,
+        after_processing="move",
+        move_to_prefix=sel_moved,
+        additional_settings={
+            "keeper_path": keeper_path,
             "s3queue_processing_threads_num": 1,
             "commit_on_select": 1,
             "enable_hash_ring_filtering": 0,
-            "s3queue_polling_max_timeout_ms": 50,
         },
     )
 
@@ -3141,11 +3167,11 @@ def test_committing_select_background_yields(started_cluster):
     def cache_status(file_name):
         return node.query(
             f"SELECT status FROM system.s3queue_metadata_cache "
-            f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%{file_name}'"
+            f"WHERE zookeeper_path = '{keeper_path}' AND file_name ilike '%{file_name}'"
         ).strip()
 
     # Enable the failpoint before a.csv exists, so the first reader of any file parks mid-pull
-    # (it sleeps on every pull after the first); the background takes a.csv and stays parked.
+    # (it sleeps once after the first block); the background of `bg` is that reader.
     node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
     try:
         node.query(
@@ -3157,7 +3183,7 @@ def test_committing_select_background_yields(started_cluster):
 
         def run_select():
             results["select"] = node.query_and_get_answer_with_error(
-                f"SELECT count() FROM {table_name}", timeout=300
+                f"SELECT count() FROM {sel}", timeout=300
             )
 
         select_thread = threading.Thread(target=run_select)
@@ -3169,7 +3195,7 @@ def test_committing_select_background_yields(started_cluster):
             if int(
                 node.query(
                     f"SELECT count() FROM system.s3queue_metadata_cache "
-                    f"WHERE zookeeper_path ilike '%{table_name}%' "
+                    f"WHERE zookeeper_path = '{keeper_path}' "
                     f"AND file_name ilike '%a.csv' "
                     f"AND status = 'Processing' AND rows_processed > 0"
                 )
@@ -3195,34 +3221,73 @@ def test_committing_select_background_yields(started_cluster):
     # a.csv is claimed by the parked background, so the SELECT reads only c.csv.
     assert big_rows == int(answer), answer
 
-    # The background's commit of a.csv lands after the SELECT moved the pointer past it. The background
-    # had no destination (no views), so its rows were discarded: the file is marked Failed and never
-    # reprocessed (the processed pointer is already past it).
+    # The background's commit of a.csv lands after the SELECT moved the pointer past it
+    # (held back by the queue lock, then bounded by the processing-time limit). The rows are
+    # durable in the view, so the overtaken file ends Processed, not Failed.
     deadline = time.time() + 60
     while time.time() < deadline:
-        if cache_status("a.csv") == "Failed":
+        if cache_status("a.csv") == "Processed":
             break
         time.sleep(0.1)
-    assert cache_status("a.csv") == "Failed", cache_status("a.csv")
-    assert "overtaken by the processed pointer" in node.query(
-        f"SELECT exception FROM system.s3queue_metadata_cache "
-        f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%a.csv'"
-    )
+    assert cache_status("a.csv") == "Processed", cache_status("a.csv")
 
-    # The streaming task is alive despite the overtaken file: it takes a new file and processes it.
+    # The view received the rows the background read before the commit (a prefix of a.csv,
+    # possibly all of it), exactly once.
+    a_in_view = int(node.query(f"SELECT count() FROM {bg}_dst WHERE _path ilike '%a.csv'"))
+    assert 0 < a_in_view <= small_rows, a_in_view
+    assert int(node.query(f"SELECT uniqExact(column1) FROM {bg}_dst WHERE _path ilike '%a.csv'")) == a_in_view
+
+    # The commit needed no Keeper update (the pointer is past a.csv), but the after_processing
+    # action must still run: a.csv is moved to `bg`'s prefix and c.csv (committed by the
+    # SELECT) to `sel`'s prefix, so the source path ends up empty.
+    def minio_counts():
+        return (
+            count_minio_objects(started_cluster, started_cluster.minio_bucket, files_path),
+            count_minio_objects(started_cluster, started_cluster.minio_bucket, bg_moved),
+            count_minio_objects(started_cluster, started_cluster.minio_bucket, sel_moved),
+        )
+
+    source_count, bg_moved_count, sel_moved_count = minio_counts()
+    deadline = time.time() + 60
+    while not (source_count == 0 and bg_moved_count >= 1 and sel_moved_count >= 1) \
+            and time.time() < deadline:
+        time.sleep(0.1)
+        source_count, bg_moved_count, sel_moved_count = minio_counts()
+    assert source_count == 0, minio_counts()
+    assert bg_moved_count >= 1 and sel_moved_count >= 1, minio_counts()
+
+    # The streaming task is alive despite the overtaken file: it takes a new file and processes it
+    # fully (d.csv is tiny, so it is read to the end and committed normally, then moved).
     node.query(
         f"INSERT INTO FUNCTION {s3_function('d.csv')} "
         f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers(10)"
     )
     deadline = time.time() + 60
     while time.time() < deadline:
-        if cache_status("d.csv") in ("Processing", "Processed", "Failed"):
+        if cache_status("d.csv") == "Processed":
             break
         time.sleep(0.1)
-    assert cache_status("d.csv") in ("Processing", "Processed", "Failed"), cache_status("d.csv")
-    assert cache_status("a.csv") == "Failed", cache_status("a.csv")
+    assert cache_status("d.csv") == "Processed", cache_status("d.csv")
+    assert cache_status("a.csv") == "Processed", cache_status("a.csv")
+    assert int(node.query(f"SELECT count() FROM {bg}_dst WHERE _path ilike '%d.csv'")) == 10
+    source_count, bg_moved_count, sel_moved_count = minio_counts()
+    deadline = time.time() + 30
+    while not (source_count == 0 and bg_moved_count == 2 and sel_moved_count == 1) \
+            and time.time() < deadline:
+        time.sleep(0.1)
+        source_count, bg_moved_count, sel_moved_count = minio_counts()
+    assert source_count == 0, minio_counts()
+    assert bg_moved_count == 2 and sel_moved_count == 1, minio_counts()
 
-    node.query(f"DROP TABLE {table_name} SYNC")
+    # The committing SELECT returned the rows exactly once (asserted above); committed rows then
+    # leave the committing table, and the background's rows went to the view only, so neither
+    # table holds them afterwards.
+    assert 0 == int(node.query(f"SELECT count() FROM {sel}"))
+    assert 0 == int(node.query(f"SELECT count() FROM {bg}"))
+
+    node.query(f"DROP TABLE {bg} SYNC")
+    node.query(f"DROP TABLE {sel} SYNC")
+    node.query(f"DROP TABLE {bg}_dst")
 
 
 def test_committing_select_loopback_remote_waits_for_release(started_cluster):

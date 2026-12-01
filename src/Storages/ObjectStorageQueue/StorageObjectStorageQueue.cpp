@@ -1522,7 +1522,9 @@ void StorageObjectStorageQueue::commit(
 
     const auto mode = metadata.getTableMetadata().getMode();
 
-    if (mode != ObjectStorageQueueMode::EXCLUSIVE && requests.empty())
+    /// All consumed files may have been overtaken (no Keeper update needed), leaving `requests` empty
+    /// while `successful_objects` is not; then the after_processing action and finalization must still run.
+    if (mode != ObjectStorageQueueMode::EXCLUSIVE && requests.empty() && successful_objects.empty())
     {
         LOG_TEST(log, "Nothing to commit");
         return;
@@ -1548,7 +1550,9 @@ void StorageObjectStorageQueue::commit(
                 ProfileEvents::ObjectStorageQueueRemoveObjectFailures, post_processing_failed_paths.size());
         }
     }
-    else
+    /// All consumed files may have been overtaken, so there may be nothing to write to Keeper; the
+    /// per-file finalization below must still run, so only skip the Keeper round-trip when nothing was prepared.
+    else if (!requests.empty())
     {
         auto context = getContext();
         const auto & settings = context->getSettingsRef();
