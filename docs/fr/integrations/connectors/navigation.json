@@ -246,7 +246,8 @@
         "fr/integrations/connectors/tools/misc-index",
         "fr/integrations/connectors/tools/gui",
         "fr/integrations/connectors/tools/proxy",
-        "fr/integrations/connectors/tools/third-party-libraries"
+        "fr/integrations/connectors/tools/third-party-libraries",
+        "fr/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],

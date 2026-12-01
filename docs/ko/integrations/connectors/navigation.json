@@ -246,7 +246,8 @@
         "ko/integrations/connectors/tools/misc-index",
         "ko/integrations/connectors/tools/gui",
         "ko/integrations/connectors/tools/proxy",
-        "ko/integrations/connectors/tools/third-party-libraries"
+        "ko/integrations/connectors/tools/third-party-libraries",
+        "ko/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],

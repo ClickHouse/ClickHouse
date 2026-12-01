@@ -1,0 +1,149 @@
+---
+title: 'Nightingale e ClickHouse'
+sidebarTitle: 'Nightingale'
+slug: /integrations/nightingale
+description: 'Execute, a partir do Nightingale, alertas de limiar agendados baseados em consultas SQL no ClickHouse.'
+doc_type: 'guide'
+keywords: ['Nightingale', 'n9e', 'alerting', 'ClickHouse']
+---
+
+import { CommunityMaintainedBadge } from '/snippets/pt-BR/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx';
+
+<CommunityMaintainedBadge />
+
+O [Nightingale](https://github.com/ccfos/nightingale) é um motor de alertas auto-hospedado. Sua fonte de dados do ClickHouse executa consultas SQL agendadas, permitindo criar alertas com base em limiares nos dados que você já armazena no ClickHouse.
+
+## Pré-requisitos {#prerequisites}
+
+* [Nightingale v9.3.0](https://github.com/ccfos/nightingale/releases/tag/v9.3.0), com permissão para adicionar uma fonte de dados e criar uma regra de alerta em um grupo de negócios.
+* Um serviço do ClickHouse acessível a partir do servidor do Nightingale e, se for o caso, do motor de alertas de borda que executa a regra.
+* Um usuário do ClickHouse com permissão de `SELECT` na tabela lida pela regra. Para o exemplo, você também precisa de uma conta separada com permissão para criar a tabela e inserir os dados de amostra.
+
+| Nightingale          | ClickHouse Cloud                                                                                                                        | ClickHouse autogerenciado                                                                                      |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| v9.3.0 (Linux ARM64) | Verificado na versão `26.6.1.2455` usando **HTTP** sobre TLS na porta `8443`, com a verificação de certificados do servidor habilitada. | Referência de configuração. As versões testadas anteriormente e as configurações de TLS não estão disponíveis. |
+
+O TLS nativo na porta `9440` está incluído como referência de configuração.
+
+## Autenticação e privilégios {#authentication-and-privileges}
+
+Use um usuário do banco de dados dedicado, com senha e conexão via TLS, e conceda `SELECT` na tabela ou visão usada pela regra. Para este exemplo, primeiro [prepare os dados de amostra](#prepare-the-sample-data) e, em seguida, execute estas instruções como administrador do ClickHouse. Substitua a senha de exemplo antes de executá-las.
+
+```sql
+CREATE USER nightingale_reader IDENTIFIED WITH sha256_password BY 'replace-with-a-strong-password';
+GRANT SELECT ON n9e_demo.requests TO nightingale_reader;
+```
+
+Use `nightingale_reader` na fonte de dados. Execute as instruções `CREATE` e `INSERT` do exemplo com uma conta privilegiada distinta.
+
+## Conectar o Nightingale ao ClickHouse {#connect-nightingale-to-clickhouse}
+
+No Nightingale, abra **Integrations** → **Data sources** → **Add** e selecione **ClickHouse**. Informe um nome e preencha os campos **User** e **Password** do ClickHouse com os dados da conta read-only. Em **Nodes**, informe um único `host:port`, sem esquema de URL nem caminho. Em **Associated alerting engine cluster**, selecione o cluster que executa a regra. Use `default` em uma instalação com um único motor e a configuração padrão.
+
+<Tabs>
+  <Tab title="ClickHouse Cloud" id="clickhouse-cloud">
+    Abra seu serviço no Console do Cloud e selecione **Connect**. Copie o nome de host do serviço e use a porta correspondente ao protocolo escolhido. Ative **Secure connection (SSL/TLS)** e mantenha **Skip SSL verify** desativado.
+
+    | Protocolo no Nightingale | Porta          |
+    | ------------------------ | -------------- |
+    | **Native**               | `9440`         |
+    | **HTTP**                 | `8443` (HTTPS) |
+
+    Se o serviço restringir conexões de entrada, libere o IP de saída do servidor do Nightingale ou do motor de alerta. Use as credenciais de banco de dados do serviço. [Detalhes de conexão do Cloud](/pt-BR/cloud/guides/sql-console/gather-connection-details) · [Filtros de IP](/pt-BR/cloud/security/setting-ip-filters)
+  </Tab>
+
+  <Tab title="ClickHouse autogerenciado" id="self-managed-clickhouse">
+    Ajuste o protocolo, a porta e a configuração de TLS de acordo com o listener do servidor. Para conexões criptografadas, ative **Secure connection (SSL/TLS)** e mantenha **Skip SSL verify** desativado. Use o hostname que consta no certificado. Se o seu servidor usar uma autoridade certificadora privada, adicione o certificado de CA dela ao repositório de certificados confiáveis de cada processo do Nightingale que se conecta ao ClickHouse.
+
+    | Protocolo no Nightingale | Porta típica com TLS | Porta padrão sem TLS |
+    | ------------------------ | -------------------- | -------------------- |
+    | **Native**               | `9440`               | `9000`               |
+    | **HTTP**                 | `8443` (HTTPS)       | `8123`               |
+
+    Se a porta do listener for diferente, use a porta real. [Portas de rede](/pt-BR/guides/sre/network-ports) · [Configurar TLS](/pt-BR/guides/sre/tls/configuring-tls)
+  </Tab>
+</Tabs>
+
+Clique em **Save &amp; test** para executar a verificação de conexão com `SHOW DATABASES`. Em seguida, use a **prévia** do editor de regras para confirmar que a conta consegue ler a tabela de destino e retorna as colunas esperadas.
+
+## Alertas para erros HTTP recentes {#alert-on-recent-http-errors}
+
+### Prepare os dados de amostra {#prepare-the-sample-data}
+
+Crie uma tabela e insira dados de referência. Os doze erros antigos ficam fora da janela de um minuto da regra. A resposta `200` recente está dentro da janela, mas não conta como erro.
+
+```sql
+CREATE DATABASE n9e_demo;
+
+CREATE TABLE n9e_demo.requests
+(
+    event_time DateTime,
+    service LowCardinality(String),
+    status UInt16
+)
+ENGINE = MergeTree
+ORDER BY (service, event_time);
+
+INSERT INTO n9e_demo.requests
+SELECT now() - INTERVAL 2 MINUTE, 'checkout', 503 FROM numbers(12);
+
+INSERT INTO n9e_demo.requests VALUES (now(), 'checkout', 200);
+```
+
+Crie o [usuário somente leitura](#authentication-and-privileges) e [salve a fonte de dados correspondente](#connect-nightingale-to-clickhouse) antes de criar a regra.
+
+### Crie e visualize a regra {#build-and-preview-the-rule}
+
+Em **Alerts &amp; Notifications** → **Alert rules**, adicione uma regra ao seu grupo de negócio. Escolha **ClickHouse** como tipo de fonte de dados e selecione a fonte de dados que você salvou. Cole este SQL como a consulta `A`.
+
+```sql
+SELECT
+    'checkout' AS service,
+    countIf(status >= 500) AS error_count
+FROM n9e_demo.requests AS requests
+WHERE requests.service = 'checkout'
+  AND event_time >= now() - INTERVAL 1 MINUTE
+  AND event_time <= now()
+```
+
+Nas configurações auxiliares da consulta, defina **campo de valor** como `error_count` e **Label field** como `service`. Clique em **prévia** e verifique se a consulta `A` retorna `0` com o rótulo `service=checkout`.
+
+Defina a expressão do gatilho como `$A.error_count >= 10` e escolha uma severidade. Defina o intervalo de avaliação como 15 segundos, use atraso zero tanto para o gatilho quanto para a recuperação e mantenha o comportamento de recuperação padrão. O intervalo determina quando o Nightingale executa a consulta. Já a cláusula `WHERE` define a janela retrospectiva de um minuto.
+
+### Verifique o disparo e a recuperação {#verify-firing-and-recovery}
+
+Habilite a regra e aguarde um registro de avaliação com o valor `0`.
+
+Insira doze erros recentes usando a conta privilegiada.
+
+```sql
+INSERT INTO n9e_demo.requests
+SELECT now(), 'checkout', 503 FROM numbers(12);
+```
+
+Na próxima avaliação, a consulta deve retornar `12` e a regra deve criar um evento atual com `service=checkout`. Pare de inserir erros e aguarde até que a janela termine. A mesma consulta passa a retornar `0`, então a regra deve se recuperar na próxima avaliação e registrar a recuperação nos eventos históricos. A agregação retorna uma linha com o mesmo rótulo mesmo quando a janela está vazia. Não é necessário configurar um canal de notificação para inspecionar esses eventos.
+
+No teste no Cloud, o Nightingale verificou a fonte de dados ao salvá-la. A regra agendada avaliou o conjunto de dados de teste de 25 linhas, que passou de `0` para `12` e voltou para `0`. Os registros de disparo e de recuperação compartilharam a mesma regra, o mesmo rótulo `service=checkout` e o mesmo hash de evento.
+
+Ao terminar, desative ou exclua a regra de demonstração. Para ver as configurações das regras, consulte o [guia de regras baseadas em SQL do Nightingale](https://n9e.io/docs/alerting/sql-rules).
+
+## Mantenha as consultas agendadas com escopo limitado {#keep-scheduled-queries-bounded}
+
+* Sempre que possível, filtre por uma chave de ordenação ou chave de particionamento. No exemplo, a cláusula `WHERE` restringe tanto `service` quanto `event_time` para corresponder à chave `ORDER BY` da tabela.
+* Agregue os dados em uma linha por conjunto de rótulos que você deseja avaliar. Retorne os valores numéricos e as colunas de rótulos usados pela regra.
+* Meça o tempo de execução da consulta com a mesma conta e uma janela de tempo representativa antes de escolher um intervalo de avaliação. Para consultas custosas que precisam ser avaliadas com frequência, aponte a regra para uma tabela pré-agregada.
+
+## Limites conhecidos {#known-limits}
+
+* Na edição de código aberto, a fonte de dados do ClickHouse está disponível apenas no editor de regras de alerta em SQL.
+* O Nightingale usa a primeira entrada em **Nodes**. Aponte-a para um endpoint de serviço se a sua implantação precisar de failover.
+* O formulário da fonte de dados oferece suporte apenas à autenticação por senha.
+* Use um número escalar finito no campo de valor. Valores complexos, como um array, uma tupla ou um map, não podem ser comparados diretamente. Agregue-os ou extraia um número em SQL. Os valores são convertidos para `Float64`, portanto inteiros muito grandes podem perder precisão.
+* O limite padrão de resultados é de 500 linhas. O Nightingale primeiro conta as linhas em uma subconsulta e rejeita resultados que excedam o limite configurado. Na verificação feita no Cloud, uma consulta de 500 linhas retornou 500 pontos, e uma consulta de 501 linhas foi rejeitada. Use os predicados SQL para limitar o volume de dados que o ClickHouse lê.
+
+## Solução de problemas {#troubleshooting}
+
+* **O teste de conexão ou de TLS falha.** Verifique o protocolo e a porta do listener, o caminho de rede a partir do Nightingale e eventuais Filtros de IP do Cloud. Em caso de erros de certificado, verifique o hostname e a cadeia de confiança. Mantenha a verificação de certificados habilitada.
+* **O teste de conexão é bem-sucedido, mas a consulta falha.** Verifique a concessão na tabela, use um nome totalmente qualificado, como `n9e_demo.requests`, e valide o SQL com a mesma conta read-only.
+* **A prévia é bem-sucedida, mas a regra não tem registros de avaliação.** Verifique se a regra está habilitada e se a fonte de dados está associada a um cluster do motor de alertas em execução.
+* **A regra não dispara ou não se recupera como esperado.** Confira nos registros de avaliação da regra o valor e o rótulo retornados pela consulta. Verifique a janela de tempo, o alias exato em **campo de valor** e a referência na expressão. Uma consulta agrupada pode descartar um rótulo quando o grupo está ausente. Se o alerta precisar continuar disparado nesse caso, selecione em **Recovery configuration** a opção que exige dados e uma condição de gatilho que não seja mais atendida.

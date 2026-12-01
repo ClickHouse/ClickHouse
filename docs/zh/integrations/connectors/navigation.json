@@ -246,7 +246,8 @@
         "zh/integrations/connectors/tools/misc-index",
         "zh/integrations/connectors/tools/gui",
         "zh/integrations/connectors/tools/proxy",
-        "zh/integrations/connectors/tools/third-party-libraries"
+        "zh/integrations/connectors/tools/third-party-libraries",
+        "zh/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],

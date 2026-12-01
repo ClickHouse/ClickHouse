@@ -7,44 +7,44 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T09:53:28.677Z",
+          "updatedAt": "2026-12-01T09:56:25.684Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T09:53:28.789Z",
+          "updatedAt": "2026-12-01T09:56:25.807Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T09:53:28.902Z",
+          "updatedAt": "2026-12-01T09:56:25.928Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T09:53:28.845Z",
+          "updatedAt": "2026-12-01T09:56:25.869Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T09:53:28.620Z",
+          "updatedAt": "2026-12-01T09:56:25.618Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T09:53:28.733Z",
+          "updatedAt": "2026-12-01T09:56:25.745Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T09:53:28.501Z",
+          "updatedAt": "2026-12-01T09:56:25.480Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T09:53:28.558Z",
+          "updatedAt": "2026-12-01T09:56:25.550Z",
           "fileName": "docs.json",
-          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
+          "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
       },
       "fileName": "docs.json"
@@ -153879,6 +153879,53 @@
         }
       },
       "fileName": "resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx"
+    },
+    {
+      "fileId": "6acf42aa76082988ed59fab619664b66562a7d1cae1b27dbca65b6f29e5ce1a2",
+      "versionId": "118f71c50f6295de37d9976d42678e8eee68f5e316b79cde3e6eca5fe2162bbf",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-01T09:56:27.656Z",
+          "fileName": "pt-BR/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "098a4cd296c100c358e31dfa51fc436fb8c834b6fdaf7d82e835d7f559d6cc33"
+        },
+        "zh": {
+          "updatedAt": "2026-12-01T09:56:27.657Z",
+          "fileName": "zh/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "2ff159e45e5c216ccb36fc5f2743c2b2e0997fdb4ed0ebd384d4d34d95ea3b31"
+        },
+        "fr": {
+          "updatedAt": "2026-12-01T09:56:27.658Z",
+          "fileName": "fr/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "edaf3b9bb46fce64e9ea6c754fcbbcb6aa0d52624025ae6ba573917ac1b94f91"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T09:56:27.658Z",
+          "fileName": "ja/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "7764580f211ca320ee2285b83ed2aa571541c5abefecdc9d1b2deb5cb2a7cfa5"
+        },
+        "ar": {
+          "updatedAt": "2026-12-01T09:56:27.659Z",
+          "fileName": "ar/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "c60e05d6f68d09b77dbb28edf29b86beb35fa57340b39eaa164d6cb3ae18212d"
+        },
+        "es": {
+          "updatedAt": "2026-12-01T09:56:27.659Z",
+          "fileName": "es/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "2721f0bcbd66d5997a76300c6649760f941c2865a2c514692cf67a2bcb588421"
+        },
+        "ru": {
+          "updatedAt": "2026-12-01T09:56:27.660Z",
+          "fileName": "ru/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "ec146a3580eb696b86b596bdde709db53cd3cccdd60260d9bc95c7235f184e3d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-01T09:56:27.660Z",
+          "fileName": "ko/integrations/connectors/tools/nightingale/index.mdx",
+          "postProcessHash": "6bbd1d301d84c955a5e008af200f1904558c514c35aea5dd73db5b0773ea2cf2"
+        }
+      },
+      "fileName": "integrations/connectors/tools/nightingale/index.mdx"
     }
   ]
 }
