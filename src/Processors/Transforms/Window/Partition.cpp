@@ -18,8 +18,7 @@ void Partition::beginAt(const SlidingBlocks & blocks, RowNumber first_row)
     partition_bounds.start_visible = true;
     partition_bounds.end_visible = false;
 
-    /// With a unique `PARTITION BY` key every partition is a single row, and this runs once per row.
-    /// When the next row starts a partition, finish here instead of calling `advance`.
+    /// Fast path for one-row partitions, e.g. a unique `PARTITION BY` key, where this runs once per row.
     const RowNumber & end = partition_bounds.end;
     if (end < blocks.end() && blocks.blockAt(end.block).index.partition_starts[end.row])
     {
@@ -32,7 +31,7 @@ void Partition::beginAt(const SlidingBlocks & blocks, RowNumber first_row)
 
 void Partition::advance(const SlidingBlocks & blocks)
 {
-    /// Rows tested one by one before `std::find`: a short partition ends sooner than the call to `std::find` pays off.
+    /// A short partition ends before a call to `std::find` would pay off.
     constexpr size_t rows_to_test_one_by_one = 16;
 
     RowNumber & end = partition_bounds.end;
