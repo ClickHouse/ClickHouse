@@ -8894,6 +8894,22 @@ if (user_from_url) {
     user_elem.value = user_from_url;
 }
 
+/// The name under which the login of an empty `user` field is offered to the browser's password
+/// manager (`storeCredentials`), which needs a non-empty name. An empty `user` field means the user
+/// the server authenticates such a request as (`default_session_user`, not necessarily `default`).
+/// The page does not ask the server for that name, so this is a placeholder and not a user name: it
+/// is assumed that no real user is called like this.
+///
+/// When the password manager fills the placeholder back into the `user` field, the field is emptied
+/// again, so the requests are sent without a `user` as before, and the rest of the page only ever
+/// sees an empty field. For that, the listener below is registered before every other `input`
+/// listener of the field.
+const IMPLICIT_USER_LOGIN = '(default)';
+function restoreImplicitUser() {
+    if (user_elem.value === IMPLICIT_USER_LOGIN) user_elem.value = '';
+}
+user_elem.addEventListener('input', restoreImplicitUser);
+
 const pass_from_url = current_url.searchParams.get('password');
 if (pass_from_url) {
     password_elem.value = pass_from_url;
@@ -10537,7 +10553,12 @@ function isAutofilled(elem) {
 /// `PASSWORDLESS_LOGINS_KEY`). Called wherever an autofilled value can first show up or first be
 /// sent: from the `input` event autofill raises, and from the points that read the field to build a
 /// request, since autofill does not always raise `input`. Returns whether the field was cleared.
+///
+/// The placeholder of an empty `user` field (`IMPLICIT_USER_LOGIN`) is autofilled together with the
+/// password, so it is turned back into an empty field here as well: the lookup below is by the user
+/// of the request, and no request may be sent with the placeholder.
 function dropAutofilledStalePassword() {
+    restoreImplicitUser();
     if (!password_elem.value || !isAutofilled(password_elem)) return false;
     if (!loadPasswordlessLogins().has(passwordlessLoginKey(url_elem.value, user_elem.value))) return false;
     password_elem.value = '';
@@ -18039,12 +18060,18 @@ async function cancel()
     cancelTabRun(getActiveTab());
 }
 
+/// Offer the connection's login to the browser's password manager, so that it is autofilled on the
+/// next visit. `PasswordCredential` rejects an empty `id` with a `TypeError` (as it rejects an empty
+/// password), so the login of an empty `user` field is saved under a placeholder name
+/// (`IMPLICIT_USER_LOGIN`). Firefox does not implement `PasswordCredential`, and the other browsers
+/// provide it only in a secure context: nothing is offered there, instead of an exception out of
+/// every Run.
 function storeCredentials() {
     /// A stale autofilled password must not be re-offered to the browser's store either.
     dropAutofilledStalePassword();
-    if (password_elem.value) {
+    if (password_elem.value && typeof PasswordCredential === 'function') {
         const cred = new PasswordCredential({
-            id: user_elem.value,
+            id: user_elem.value || IMPLICIT_USER_LOGIN,
             password: password_elem.value,
             name: url_elem.value,
         });

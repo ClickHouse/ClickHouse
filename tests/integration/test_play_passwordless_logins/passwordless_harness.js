@@ -14,6 +14,15 @@
 ///  - an error response that did not come from the server (no `X-ClickHouse-Exception-Code`, as
 ///    from a proxy) never remembers an empty password, but a real password still forgets it.
 ///
+/// It also runs the functions that offer the login to the browser's password manager
+/// (`storeCredentials`, `dropAutofilledStalePassword`) against stubbed connection fields and a
+/// stubbed `PasswordCredential`, and asserts that:
+///
+///  - the login of an empty `user` field is offered under a placeholder name, and nothing is
+///    offered (and nothing throws) in a browser without `PasswordCredential`;
+///  - the placeholder the password manager fills back is turned into an empty `user` field again,
+///    and counts as that login for the bookkeeping above.
+///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine),
 /// against the `/play` page served by a real ClickHouse server. Can also be run standalone
 /// against a checkout for development: node passwordless_harness.js programs/server/play.html
@@ -57,6 +66,91 @@ function loadHelpers(js) {
         '\nthis.api = { rememberAuthenticationOutcome, loadPasswordlessLogins, passwordlessLoginKey };',
         context, { filename: 'passwordless_helpers.js' });
     return context.api;
+}
+
+/// The source of the top-level function `name` of the page script: its closing brace is the first
+/// one in column 0 after its header.
+function functionSource(js, name) {
+    const start = js.indexOf(`\nfunction ${name}(`);
+    const end = js.indexOf('\n}\n', start);
+    if (start < 0 || end < 0) throw new Error(`function ${name} not found in the page script`);
+    return js.slice(start, end + 3);
+}
+
+/// Everything of the page that talks to the browser's password manager, on top of the helpers above:
+/// the placeholder of an empty `user` field (from `IMPLICIT_USER_LOGIN` to the `input` listener that
+/// resolves it), the autofill detection with `dropAutofilledStalePassword`, and `storeCredentials`.
+/// The three connection fields are stubs, as are the `:autofill` state of the password field,
+/// `navigator.credentials` and `PasswordCredential`, which rejects an empty `id` and an empty
+/// password like the real one. `password_credential = false` is a browser without it (Firefox).
+function loadPasswordManager(js, { password_credential = true } = {}) {
+    const placeholder_start = js.indexOf('const IMPLICIT_USER_LOGIN');
+    const placeholder_listener = "user_elem.addEventListener('input', restoreImplicitUser);";
+    const placeholder_end = js.indexOf(placeholder_listener, placeholder_start);
+    const start = js.indexOf('const PASSWORDLESS_LOGINS_KEY');
+    const end = js.indexOf('\n}\n', js.indexOf('\nfunction dropAutofilledStalePassword(', start));
+    if (placeholder_start < 0 || placeholder_end < 0 || start < 0 || end < 0) {
+        throw new Error('password manager markers not found in the page script');
+    }
+    const storage = new Map();
+    const input_listeners = [];
+    const stored = [];
+    const context = {
+        URL,
+        JSON,
+        location: { href: 'http://localhost:8123/play' },
+        window: {
+            localStorage: {
+                getItem: k => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+            },
+        },
+        CSS: { supports: condition => condition === 'selector(:autofill)' },
+        url_elem: { value: '' },
+        user_elem: {
+            value: '',
+            addEventListener: (type, listener) => { if (type === 'input') input_listeners.push(listener); },
+        },
+        password_elem: {
+            value: '',
+            autofilled: false,
+            matches(selector) { return selector === ':autofill' && this.autofilled; },
+        },
+        navigator: {
+            credentials: {
+                store: ({ id, password, name }) => { stored.push({ id, password, name }); return Promise.resolve(); },
+            },
+        },
+        effectiveConnectionUser: (server_address, user) => user,
+    };
+    if (password_credential) {
+        context.PasswordCredential = function (data) {
+            if (!data.id) throw new TypeError("Failed to construct 'PasswordCredential': 'id' must not be empty.");
+            if (!data.password) throw new TypeError("Failed to construct 'PasswordCredential': 'password' must not be empty.");
+            Object.assign(this, data);
+        };
+    }
+    vm.runInNewContext(
+        js.slice(placeholder_start, placeholder_end + placeholder_listener.length) + '\n' +
+        js.slice(start, end + 3) +
+        functionSource(js, 'storeCredentials') +
+        '\nthis.api = { IMPLICIT_USER_LOGIN, rememberAuthenticationOutcome, dropAutofilledStalePassword, storeCredentials };',
+        context, { filename: 'password_manager.js' });
+    return {
+        ...context.api,
+        stored,
+        /// What the connection fields hold, as `[user, password]`.
+        fields: () => [context.user_elem.value, context.password_elem.value],
+        /// Type the connection into the fields, or have the password manager fill it (`autofilled`).
+        fill(server_address, user, password, autofilled = false) {
+            context.url_elem.value = server_address;
+            context.user_elem.value = user;
+            context.password_elem.value = password;
+            context.password_elem.autofilled = autofilled;
+        },
+        /// The `input` event of the `user` field.
+        input() { input_listeners.forEach(listener => listener({ isTrusted: true })); },
+    };
 }
 
 function response(status, exception_code = null) {
@@ -153,6 +247,61 @@ async function main() {
         h.rememberAuthenticationOutcome(response(200), server, user, '');
         h.rememberAuthenticationOutcome(response(502), server, user, 'secret');
         check('proxy-error', 'a proxy error with a real password still forgets it', remembered(), false);
+    }
+
+    /// Contract 5: the login is offered to the password manager under the name of the `user` field,
+    /// and under a placeholder when the field is empty. An empty password is not offered.
+    {
+        const h = loadPasswordManager(js);
+        h.fill(server, user, 'secret');
+        h.storeCredentials();
+        h.fill(server, '', 'secret');
+        h.storeCredentials();
+        h.fill(server, '', '');
+        h.storeCredentials();
+        check('store', 'an empty user is offered under a placeholder', h.stored, [
+            { id: user, password: 'secret', name: server },
+            { id: h.IMPLICIT_USER_LOGIN, password: 'secret', name: server },
+        ]);
+    }
+
+    /// Contract 5a: a browser without `PasswordCredential` is offered nothing, without an exception.
+    {
+        const h = loadPasswordManager(js, { password_credential: false });
+        h.fill(server, '', 'secret');
+        h.storeCredentials();
+        check('store', 'nothing is offered without PasswordCredential', h.stored, []);
+    }
+
+    /// Contract 6: the placeholder the password manager fills back is an empty `user` field again -
+    /// on the `input` event of the field, and (autofill does not always raise it) at every point
+    /// that builds a request, all of which call `dropAutofilledStalePassword` first.
+    {
+        const h = loadPasswordManager(js);
+        h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
+        h.input();
+        check('refill', 'the input event empties the placeholder', h.fields(), ['', 'secret']);
+        h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
+        h.storeCredentials();
+        check('refill', 'a request empties the placeholder', h.fields(), ['', 'secret']);
+        check('refill', 'and the login is offered under it again', h.stored,
+            [{ id: h.IMPLICIT_USER_LOGIN, password: 'secret', name: server }]);
+        h.fill(server, user, 'secret', true);
+        h.input();
+        h.dropAutofilledStalePassword();
+        check('refill', 'another user is left alone', h.fields(), [user, 'secret']);
+    }
+
+    /// Contract 7: the refilled placeholder is the login of the empty `user` field for the
+    /// passwordless bookkeeping too, so its stale autofilled password is dropped.
+    {
+        const h = loadPasswordManager(js);
+        h.rememberAuthenticationOutcome(response(200), server, '', '');
+        h.fill(server, h.IMPLICIT_USER_LOGIN, 'stale', true);
+        check('refill-stale', 'the stale password is reported as dropped', h.dropAutofilledStalePassword(), true);
+        check('refill-stale', 'both fields are empty', h.fields(), ['', '']);
+        h.storeCredentials();
+        check('refill-stale', 'and nothing is offered', h.stored, []);
     }
 
     if (failures) {
