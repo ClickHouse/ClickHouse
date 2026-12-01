@@ -41,6 +41,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getDateTime64CastLossMap.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Processors/Chunk.h>
 
@@ -481,8 +482,17 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
     {
         /// The caller holds the shared lock. A spill can start concurrently, but it cannot replace
         /// the table until the lock is released.
-        return set.isCreated() && !set.isTruncated() && set.data && !set.data->empty()
-            && !set.disk_set && !set.spill_after_build_started.load();
+        if (!set.isCreated() || set.isTruncated() || !set.data || set.data->empty()
+            || set.disk_set || set.spill_after_build_started.load())
+            return false;
+
+        /// Skip only sources that could spill while the union is used. Tiny sets cannot spill
+        /// automatically, but the memory scheduler can still request a spill at any size.
+        const bool may_spill = set.spill_settings.tmp_data
+            && (set.isLargeEnoughToSpill()
+                || (set.spill_settings.process_list_element
+                    && set.spill_settings.process_list_element->getMemoryReservation()));
+        return !may_spill;
     };
 
     using Type = SetVariants::Type;
@@ -543,9 +553,24 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
     if (max_result_rows && input_rows > max_result_rows)
         return {};
 
+    /// `setHeader` constructs the destination hash table before its growth can be estimated.
+    /// The `UInt16` fixed table has the largest initial buffer among these methods (64 KiB).
+    /// Leave room for that buffer, the `Set` metadata, and later mutation work under a hard limit.
+    constexpr size_t largest_initial_table_bytes
+        = (size_t{1} << (sizeof(UInt16) * 8)) * sizeof(FixedHashSet<UInt16>::Cell);
+    static_assert(HashSet<UInt256, UInt256HashCRC32>::initial_buffer_bytes <= largest_initial_table_bytes);
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && *available < 8 * largest_initial_table_bytes)
+        return {};
+
     auto united = std::make_shared<Set>(SizeLimits(max_rows, 0, OverflowMode::THROW), 0, first.transform_null_in);
     united->setHeader(tuple_header.empty() ? header : tuple_header);
     if (united->data->type != expected_type || united->key_sizes != expected_key_sizes)
+        return {};
+
+    const size_t growth_bytes = united->data->estimateGrowthMemory({}, 0, input_rows);
+    /// This optional copy must leave room for the original sets and later mutation work.
+    /// The snapshot includes the server RSS limit, which can be tighter than tracked bytes.
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && growth_bytes > *available / 2)
         return {};
 
     if (max_result_bytes)
@@ -553,8 +578,7 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
         /// The fixed-width methods store keys in the hash-table buffer. The growth estimate
         /// includes the old and new buffers simultaneously during a rehash.
         const size_t initial_bytes = united->data->getTotalByteCount();
-        if (initial_bytes > max_result_bytes
-            || united->data->estimateGrowthMemory({}, 0, input_rows) > max_result_bytes - initial_bytes)
+        if (initial_bytes > max_result_bytes || growth_bytes > max_result_bytes - initial_bytes)
             return {};
     }
 
@@ -603,6 +627,42 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
 
     united->finishInsert();
     return united;
+}
+
+bool Set::hasRoomForFixedWidthInsert(size_t rows, size_t input_key_bytes, bool copy_elements) const
+{
+    const auto available = getCurrentQueryAvailableMemoryForAllocation();
+    if (!available)
+        return true;
+
+    /// The replacement hash-table buffer is charged before its predecessor is released.
+    /// Fixed-key methods can also pack an entire input block before insertion.
+    size_t estimate = data->estimateGrowthMemory({}, 0, rows);
+    if (common::addOverflow(estimate, data->estimatePreparedKeysMemory(rows, key_sizes), estimate))
+        return false;
+
+    /// Literal sources materialize their explicit columns lazily even when the destination
+    /// does not retain explicit elements. Allow for the source's filter/index and temporary
+    /// column copies, then for destination element growth when requested.
+    size_t row_index_bytes = 0;
+    size_t source_column_bytes = 0;
+    if (common::mulOverflow(rows, size_t{16}, row_index_bytes)
+        || common::mulOverflow(input_key_bytes, size_t{4}, source_column_bytes)
+        || common::addOverflow(estimate, row_index_bytes, estimate)
+        || common::addOverflow(estimate, source_column_bytes, estimate))
+        return false;
+
+    if (copy_elements)
+    {
+        size_t destination_element_bytes = 0;
+        if (common::mulOverflow(input_key_bytes, size_t{4}, destination_element_bytes)
+            || common::addOverflow(estimate, destination_element_bytes, estimate))
+            return false;
+    }
+
+    /// Leave half of the sampled headroom for the original mutation pipeline and other
+    /// allocations. This is an admission check, not a reservation against concurrent work.
+    return estimate <= *available / 2;
 }
 
 

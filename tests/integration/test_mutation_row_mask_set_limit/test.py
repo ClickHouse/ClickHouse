@@ -692,6 +692,79 @@ def test_typed_row_mask_union_precheck(case, enabled):
             replicated_node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
+def test_typed_row_mask_union_precheck_stays_part_local_with_distributed_background():
+    table = "typed_precheck_distributed_background"
+    try:
+        replicated_node.query(
+            f"CREATE TABLE {table} (p UInt8, row_key UInt64, payload UInt8) "
+            "ENGINE = AggregatingMergeTree PARTITION BY p ORDER BY (p, row_key) "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
+            "enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1"
+        )
+        replicated_node.query(
+            f"INSERT INTO {table} VALUES (1, 1, 11), (1, 2, 12), (2, 101, 21), (2, 102, 22)"
+        )
+        assert replicated_node.query(
+            "SELECT count() FROM system.parts WHERE database = currentDatabase() "
+            f"AND table = '{table}' AND active"
+        ) == "2\n"
+        start = replicated_node.query("SELECT toUnixTimestamp64Micro(now64(6))").strip()
+
+        # The background profile requests a distributed plan. The precheck must still read
+        # each source part locally, including the second part with no matching rows.
+        replicated_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE _row_exists = 0 WHERE row_key IN (toUInt64(1)), "
+            "UPDATE _row_exists = 0 WHERE row_key IN (toUInt64(2)) "
+            "SETTINGS mutations_sync = 2"
+        )
+        assert_typed_union_part_log(
+            typed_union_part_log(table, start),
+            "count() >= 1 AND countIf(error != 0) = 0 "
+            "AND sum(ProfileEvents['MutationAffectedRowsUpperBound']) = 2 "
+            "AND sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) >= 1",
+        )
+        assert replicated_node.query(
+            f"SELECT p, row_key, _row_exists, payload FROM {table} ORDER BY p, row_key "
+            "SETTINGS apply_deleted_mask = 0, apply_mutations_on_fly = 0"
+        ) == "1\t1\t0\t11\n1\t2\t0\t12\n2\t101\t1\t21\n2\t102\t1\t22\n"
+    finally:
+        replicated_node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_multi_partition_row_mask_command_keeps_coalescing_barrier():
+    table = "multi_partition_row_mask_barrier"
+    try:
+        replicated_node.query(
+            f"CREATE TABLE {table} (p UInt8, tenant UInt64, item_key UInt128, payload UInt8) "
+            "ENGINE = AggregatingMergeTree PARTITION BY p ORDER BY (tenant, item_key) "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
+            "enable_row_mask_update_coalescing = 1, enable_row_mask_typed_set_union = 1"
+        )
+        replicated_node.query(
+            f"INSERT INTO {table} SELECT toUInt8(p), toUInt64(1), toUInt128(k), toUInt8(k) "
+            "FROM (SELECT number AS p FROM numbers(1, 2)) "
+            "CROSS JOIN (SELECT number AS k FROM numbers(1, 3))"
+        )
+        coalesced_before = replicated_node.count_in_log("Coalesced row-mask updates for part")
+        replicated_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE _row_exists = 0 WHERE tenant = 1 AND item_key IN (SELECT toUInt128(arrayJoin(['1']))), "
+            "UPDATE _row_exists = 0 IN PARTITION 1, 2 "
+            "WHERE tenant = 1 AND item_key IN (SELECT toUInt128(arrayJoin(['2']))) "
+            "SETTINGS mutations_sync = 2"
+        )
+        assert replicated_node.count_in_log("Coalesced row-mask updates for part") == coalesced_before
+        assert replicated_node.query(
+            f"SELECT p, item_key, _row_exists FROM {table} ORDER BY p, item_key "
+            "SETTINGS apply_deleted_mask = 0, apply_mutations_on_fly = 0"
+        ) == "1\t1\t0\n1\t2\t0\n1\t3\t1\n2\t1\t0\n2\t2\t0\n2\t3\t1\n"
+    finally:
+        replicated_node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 def test_typed_row_mask_union_respects_background_set_limit():
     table = "typed_union_background_set_limit"
     try:

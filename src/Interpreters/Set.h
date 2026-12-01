@@ -186,6 +186,11 @@ public:
         size_t max_result_rows,
         size_t max_result_bytes);
 
+    /// Check headroom for an optional fixed-width insertion after `setHeader`. The caller must
+    /// account for the initial hash table before constructing this `Set`. The estimate includes
+    /// hash-table rehash peaks, prepared keys, and optional explicit-element copies.
+    bool hasRoomForFixedWidthInsert(size_t rows, size_t input_key_bytes, bool copy_elements) const;
+
     /// Limitations on the maximum size of the set
     const SizeLimits limits;
 

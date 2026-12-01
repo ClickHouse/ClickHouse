@@ -257,7 +257,7 @@ static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
         return std::nullopt;
 
     auto alter = command.ast();
-    if (!alter || alter->partition || !alter->predicate || !alter->update_assignments
+    if (!alter || alter->partition || alter->partitions || !alter->predicate || !alter->update_assignments
         || alter->update_assignments->children.size() != 1)
         return std::nullopt;
 
@@ -5425,6 +5425,8 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
+    /// Affected-row checks read one source part, which a distributed plan cannot preserve.
+    context_for_reading->setSetting("make_distributed_plan", false);
 
     for (const auto & command : *ctx->commands)
     {
@@ -5518,6 +5520,9 @@ bool MutateTask::prepare()
             if (command.type != MutationCommand::UPDATE
                 || command.mutation_version != ctx->commands_for_part.front().mutation_version
                 || command.ast_text.size() > max_coalescing_ast_bytes - input_bytes)
+                return false;
+            const auto alter = command.ast();
+            if (!alter || alter->partition || alter->partitions)
                 return false;
             input_bytes += command.ast_text.size();
         }

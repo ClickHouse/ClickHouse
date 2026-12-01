@@ -729,7 +729,9 @@ finish if a conservative source-row and hash-table growth check fits the
 finite row and byte limits and both the original and replacement expressions
 fit the temporary-column limits.
 The affected-row precheck admits literal `Set`s. The part rewrite also admits
-compatible in-memory subquery `Set`s after their original build steps finish.
+compatible in-memory subquery `Set`s after their original build steps finish,
+unless those `Set`s can spill while used. An optional union is skipped
+when its estimated allocation would leave too little memory under a hard limit.
 The precheck also requires complete explicit Set elements within any finite
 `use_index_for_in_with_subqueries_max_values` limit for normal index analysis.
 The command and AST budgets are controlled by `max_row_mask_update_coalescing_commands`

@@ -10,6 +10,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/FailPoint.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <algorithm>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
@@ -110,6 +111,7 @@ namespace Setting
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
+    extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 max_rows_in_set;
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
@@ -264,6 +266,15 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(const std::vector<MutationCommand
     return query_tree;
 }
 
+bool hasRowMaskUnionHeadroom(size_t source_key_bytes)
+{
+    /// A `UInt16` Set allocates 64 KiB of fixed hash-table cells in `setHeader`, even for one key.
+    /// Account for that setup before constructing an optional union. Check layout-specific
+    /// growth again after setHeader, before materializing literal elements or inserting keys.
+    const auto available = getCurrentQueryAvailableMemoryForAllocation();
+    return !available || std::max(source_key_bytes, size_t{1} << 16) <= *available / 8;
+}
+
 bool canUniteRowMaskPrecheckSets(const std::vector<MutationCommand> & commands)
 {
     if (commands.size() < 2)
@@ -299,6 +310,9 @@ bool tryUniteRowMaskPrecheckSets(
 
     const auto & query_settings = context->getSettingsRef();
     const ExpressionActionsSettings actions_settings(context);
+    /// The private union `Set` has no storage ID and cannot be serialized in a distributed plan.
+    if (query_settings[Setting::make_distributed_plan])
+        return false;
     /// Preserve the original per-`Set` and temporary-column limit semantics.
     if (query_settings[Setting::max_rows_in_set] || query_settings[Setting::max_bytes_in_set]
         || actions_settings.max_temporary_columns || actions_settings.max_temporary_non_const_columns)
@@ -488,6 +502,8 @@ bool tryUniteRowMaskPrecheckSets(
     const auto index_limit = query_settings[Setting::use_index_for_in_with_subqueries_max_values];
     if (literal_sets.size() < 2 || (index_limit && input_rows > index_limit))
         return false;
+    if (!hasRowMaskUnionHeadroom(input_rows * key_bytes))
+        return false;
 
     ActionsDAG united;
     UnorderedMapWithMemoryTracking<std::string_view, const Node *> inputs;
@@ -525,6 +541,8 @@ bool tryUniteRowMaskPrecheckSets(
     auto union_set = std::make_shared<Set>(
         SizeLimits(max_input_rows, 0, OverflowMode::THROW), 0, literal_sets.front()->get()->transformNullIn());
     union_set->setHeader(set_header);
+    if (!union_set->hasRoomForFixedWidthInsert(input_rows, input_rows * key_bytes, true))
+        return false;
     union_set->fillSetElements();
     for (const auto * literal : literal_sets)
         union_set->insertFromColumns(literal->getKeyColumns());
@@ -3636,9 +3654,14 @@ MutationsInterpreter::RowMaskSetUnion MutationsInterpreter::tryUniteRowMaskSets(
         }};
     }
 
+    if (!hasRowMaskUnionHeadroom(input_rows * key_bytes))
+        return {};
+
     auto union_set = std::make_shared<Set>(
         SizeLimits(max_input_rows, 0, OverflowMode::THROW), 0, literal_sets.front()->get()->transformNullIn());
     union_set->setHeader(set_header);
+    if (!union_set->hasRoomForFixedWidthInsert(input_rows, input_rows * key_bytes, false))
+        return {};
     for (const auto * literal : literal_sets)
         union_set->insertFromColumns(literal->getKeyColumns());
     union_set->finishInsert();
