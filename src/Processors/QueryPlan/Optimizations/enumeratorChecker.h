@@ -64,7 +64,6 @@ private:
     /// outer join.
     void acceptMergeJoins(UInt result_subset, UInt lhs_subset, UInt rhs_subset, JoinKind kind, JoinStrictness strictness,
         const SelectivityEstimate & selectivity, const VectorWithMemoryTracking<JoinActionRef *> & edges);
-    /// Offers the sort-merge join of the two sides on the class `left_key` of the left side and `right_key` of the right side.
     void acceptMergeJoin(UInt result_subset, UInt lhs_subset, UInt rhs_subset, JoinKind kind, JoinStrictness strictness,
         const SelectivityEstimate & selectivity, const VectorWithMemoryTracking<JoinActionRef *> & edges,
         Int32 left_key, Int32 right_key, UInt64 key_classes);

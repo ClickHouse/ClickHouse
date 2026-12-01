@@ -486,9 +486,8 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
         dpsub_data.rel_to_classes[*rel].push_back(it->second);
     }
 
-    /// An outer join's equality holds only on the rows it matches, so its two columns are not equivalent: a merge join on it
-    /// pairs the class of each column, a class of its own unless the column is in one. Such a class has a single column, so
-    /// it equates nothing, and it stays out of `rel_to_classes`.
+    /// An outer join's equality holds only on the rows it matches, so its two columns are not equivalent: each column keeps
+    /// its class, or gets a class of its own, which equates nothing and stays out of `rel_to_classes`.
     dpsub_data.edge_outer_key.assign(n, {});
     if (query_graph.use_interesting_orders)
     {
