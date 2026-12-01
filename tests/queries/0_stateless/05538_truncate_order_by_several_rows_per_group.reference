@@ -80,10 +80,32 @@ nan	1	0
 time zones
 nan	18	3
 nan	0	9
-lambda functions, correlated subqueries
-nan	2
+correlated subqueries
 1	2
 2	4
+names of arguments
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+nan	2
+nan	3
+nan	3
+nan	2
+nan	2
+nan	3
+nan	3
+nan	2
 parallel replicas with a custom key
 0	4
 0	2

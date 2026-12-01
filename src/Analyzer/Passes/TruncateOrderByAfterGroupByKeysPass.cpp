@@ -2,6 +2,7 @@
 
 #include <Functions/IFunction.h>
 
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -22,6 +23,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 distributed_group_by_no_merge;
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool optimize_truncate_order_by_after_group_by_keys;
 }
 
@@ -124,12 +126,12 @@ public:
         }
 
         /// Remove only the elements that are functions of the keys, and those that cannot be calculated: a part of it is already replaced
-        /// by another pass, or it has a correlated subquery.
+        /// by another pass, it has a correlated subquery, or it needs aliases.
         const auto is_removed = [&](const QueryTreeNodePtr & sort_elem)
         {
             const auto & expression = sort_elem->as<SortNode &>().getExpression();
             return isFunctionOfKeys(expression, columns_of_merged_keys) || !canBeCalculatedFromKeys(expression, group_by_nodes)
-                || containsCorrelatedSubquery(expression);
+                || containsCorrelatedSubquery(expression) || usesNamesOfArguments(expression, getContext());
         };
         order_by_nodes.erase(
             std::remove_if(order_by_nodes.begin() + truncate_after, order_by_nodes.end(), is_removed), order_by_nodes.end());
@@ -176,6 +178,39 @@ private:
         }
 
         return std::ranges::any_of(node->getChildren(), [](const auto & child) { return child && hasStatefulFunction(child); });
+    }
+
+    /// The results of `formatRow` and of a named `tuple` depend on aliases that a remote server does not get, so it can fail to
+    /// calculate them (https://github.com/ClickHouse/ClickHouse/issues/130512).
+    static bool usesNamesOfArguments(const QueryTreeNodePtr & node, ContextPtr context, bool check_sources_of_columns = true)
+    {
+        checkStackSize();
+
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            context = query_node->getContext();
+            check_sources_of_columns = false;
+        }
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            const auto & name = function_node->getFunctionName();
+            if (name == "formatRow" || name == "formatRowNoNewline"
+                || (name == "tuple" && context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple]))
+                return true;
+        }
+
+        /// The column can be calculated in a subquery or in ARRAY JOIN.
+        if (const auto * column_node = node->as<ColumnNode>(); column_node && check_sources_of_columns)
+        {
+            const auto source = column_node->getColumnSourceOrNull();
+            if (source && usesNamesOfArguments(source, context, /*check_sources_of_columns=*/ false))
+                return true;
+        }
+
+        return std::ranges::any_of(
+            node->getChildren(),
+            [&](const auto & child) { return child && usesNamesOfArguments(child, context, check_sources_of_columns); });
     }
 
     /// An expression in ORDER BY of a query with GROUP BY is a function of keys, unless it has aggregate or window functions, or
