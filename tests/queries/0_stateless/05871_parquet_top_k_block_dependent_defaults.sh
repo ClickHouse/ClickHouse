@@ -84,7 +84,7 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
 subcolumn_schemas=(
     "k UInt64, v UInt64, t Tuple(a UInt64) DEFAULT tuple(v), g UInt64 DEFAULT t.a % 7"
     "k UInt64, v UInt64, n Nested(x UInt64), g UInt64 DEFAULT length(n) + rowNumberInBlock()"
-    "k UInt64, v UInt64, \`n.x\` UInt64 DEFAULT v, \`n.y\` UInt64 DEFAULT \`n.x\` + rowNumberInBlock(), g UInt64 DEFAULT v"
+    "k UInt64, v UInt64, \`n.x\` UInt64 DEFAULT 1000000000, \`n.y\` UInt64 DEFAULT if(\`n.x\` < 1000000000, rowNumberInBlock(), 42), g UInt64 DEFAULT v"
 )
 QUERY_READING_ALL="SELECT k, count(), sum(v), sum(g), min(tuple(*)) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS ${SETTINGS}"
 echo "-- file, defaults that read subcolumns"
