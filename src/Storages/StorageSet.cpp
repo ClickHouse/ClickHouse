@@ -25,6 +25,7 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadHelpers.h>
@@ -200,6 +201,7 @@ void SetOrJoinSink::onException(std::exception_ptr)
 
 void SetOrJoinSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::consume");
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     /// Stage blocks in a temporary backup file and keep them out of the live state until the whole
@@ -227,6 +229,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
 
 void SetOrJoinSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::onFinish");
     if (backup_buf)
     {
         FailPointInjection::pauseFailPoint(FailPoints::set_or_join_sink_pause_before_publish);
@@ -532,6 +535,7 @@ std::optional<UInt64> StorageSet::totalBytes(ContextPtr) const
 
 void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSet::truncate");
     if (disk->existsDirectory(path))
         disk->removeRecursive(path);
     else
@@ -563,6 +567,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
 void StorageSetOrJoinBase::restore()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
     if (!disk->existsDirectory(fs::path(path) / "tmp"))
     {
         disk->createDirectories(fs::path(path) / "tmp");
