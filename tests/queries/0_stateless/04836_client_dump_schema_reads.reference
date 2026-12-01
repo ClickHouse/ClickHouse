@@ -14,6 +14,8 @@ CREATE DICTIONARY d_s.aai_condition
 CREATE DICTIONARY d_s.aaj_nested
 CREATE DICTIONARY d_s.aak_expression
 CREATE DICTIONARY d_s.aal_expression
+CREATE DICTIONARY d_s.aam_filter_eval
+CREATE DICTIONARY d_s.aan_eval_filter
 CREATE DICTIONARY d_s.zzz_model
 CREATE MATERIALIZED VIEW d_s.zzz_mv
 CREATE VIEW d_s.zzz_view

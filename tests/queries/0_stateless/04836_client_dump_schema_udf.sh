@@ -24,6 +24,7 @@ CREATE TABLE ${D}_a.t (x UInt64 CODEC(GCD, LZ4), INDEX i x TYPE minmax) ENGINE =
 CREATE VIEW ${D}_a.v AS SELECT zero FROM zeros(3);
 CREATE TABLE ${D}_a.mr (x UInt64) ENGINE = Merge(REGEXP('^${D}_a\$'), '^t\$');
 CREATE VIEW ${D}_a.vr AS SELECT x FROM merge(REGEXP('^${D}_a\$'), '^t\$');
+CREATE VIEW ${D}_a.vrr (x UInt64) AS SELECT x FROM remote('127.0.0.2', merge(REGEXP('^${D}_a\$'), '^t\$'));
 CREATE FUNCTION GenerateRandom AS () -> 1;
 CREATE FUNCTION GCD AS (x) -> x;
 CREATE FUNCTION minmax AS (a, b, c, d, e, f, g) -> 1;

@@ -2,6 +2,7 @@ dump rc=0
 Warning: d_a.default_query may depend on default.d_only_default, which is outside the dumped database(s).
 Warning: d_a.reads_b may depend on d_b.t, which is outside the dumped database(s).
 Warning: d_a.dangling references d_a.missing, which this session cannot see or which does not exist.
+Warning: d_a.dangling_with references d_a.missing, which this session cannot see or which does not exist.
 Warning: d_a.dict uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.eng uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.tf uses named collection d_nc, which the dump does not create; create it before replaying.

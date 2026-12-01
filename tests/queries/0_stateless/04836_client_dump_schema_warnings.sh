@@ -29,6 +29,7 @@ CREATE VIEW ${D}_a.reads_b AS SELECT x FROM ${D}_b.t;
 CREATE VIEW ${D}_a.definer DEFINER = ${D}_user SQL SECURITY DEFINER AS SELECT 1 AS x;
 CREATE DICTIONARY ${D}_a.udf_dict (x UInt64, y UInt64 EXPRESSION ${D}_udf(x)) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS x')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE VIEW ${D}_a.dangling (x UInt8) AS SELECT x FROM ${D}_a.missing;
+CREATE VIEW ${D}_a.dangling_with (x UInt8) AS WITH missing AS (SELECT toUInt8(1) AS x) SELECT x FROM ${D}_a.missing;
 CREATE TABLE ${D}_a.remote_pw (x UInt64) AS remote('127.0.0.2', '${D}_b', 't', 'default', 'secret_x');
 CREATE VIEW ${D}_a.over_cluster (x UInt64) AS SELECT x FROM clusterAllReplicas('default', '${D}_b', 't');
 CREATE VIEW ${D}_a.remote_view (x UInt64) AS SELECT x FROM remote('127.0.0.2', view(SELECT x FROM ${D}_a.only_remote));

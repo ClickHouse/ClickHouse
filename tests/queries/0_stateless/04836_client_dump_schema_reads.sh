@@ -34,12 +34,20 @@ CREATE MATERIALIZED VIEW zzz_mv ENGINE = Memory AS SELECT id FROM base;
 CREATE MATERIALIZED VIEW aah_inner ENGINE = Memory AS SELECT s.id AS id FROM base AS s INNER JOIN merge('${D}_s', '^[.]inner_id[.]') AS t ON s.id = t.id;
 CREATE DICTIONARY aai_condition (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM merge(''${D}_s'', ''^zzz_src\$'') WHERE {condition}')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
 "
-# A string in a string in a string is not read: `aaj_nested` comes after `zzz_src` but before `zzz_view`. An attribute
-# expression binds a name without a database to `default`, so `aak_expression` comes before `zzz_view`, and
-# `aal_expression` gets no warning.
+# A string 9 strings deep is not read: `aaj_nested` comes after `zzz_src`, read 8 strings deep, but before `zzz_view`.
+# The eager `aam_filter_eval` (a filter that calls `eval`) and `aan_eval_filter` (an `eval` with a filter) read `zzz_src` 3 strings deep.
+nested="SELECT id, v FROM ${D}_s.zzz_src WHERE id IN (SELECT id FROM eval(\$t9\$SELECT id FROM ${D}_s.zzz_view\$t9\$))"
+for i in 8 7 6 5 4 3 2; do nested="SELECT * FROM eval(\$t$i\$$nested\$t$i\$)"; done
 run "
 USE ${D}_s;
-CREATE DICTIONARY aaj_nested (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT * FROM eval(''SELECT id, v FROM ${D}_s.zzz_src WHERE id IN (SELECT id FROM eval(''''SELECT id FROM ${D}_s.zzz_view''''))'')')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY aaj_nested (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY '$nested')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY aam_filter_eval (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT 0 AS id, 0 AS v SETTINGS enable_eval_table_function = 1, filter = ''id IN (SELECT id FROM eval(''''SELECT id FROM ${D}_s.zzz_src''''))''')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+CREATE DICTIONARY aan_eval_filter (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM eval(''SELECT 0 AS id, 0 AS v SETTINGS filter = ''''id IN (SELECT id FROM ${D}_s.zzz_src)'''''') SETTINGS enable_eval_table_function = 1')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+"
+# An attribute expression binds a name without a database to `default`, so `aak_expression` comes before `zzz_view`,
+# and `aal_expression` gets no warning.
+run "
+USE ${D}_s;
 CREATE DICTIONARY aak_expression (id UInt64, v UInt64 EXPRESSION (SELECT max(id) FROM zzz_view)) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'base')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY aal_expression (id UInt64, v UInt64 EXPRESSION (SELECT max(id) FROM zzz_missing)) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'base')) LAYOUT(FLAT()) LIFETIME(0);
 "
