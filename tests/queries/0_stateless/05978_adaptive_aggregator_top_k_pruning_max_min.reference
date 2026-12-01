@@ -1,8 +1,9 @@
 v	Sparse
 max, table-held	1	1
-max, staged, combined	1	1
+max, staged, replaced	1	1
 max and count, staged, decreasing	1	1
 max, staged, no combining	1	1
+max, staged on four threads	1	1
 min, Int64	1	1
 max, Int32	1	1
 max, UInt64 near 2^64	1	1
@@ -15,6 +16,7 @@ max, Decimal32	1	1
 max, Enum8	1	1
 max, IPv4	1	1
 max, Nullable key	1	1
+max, NULL key below the top	1	1
 max, LowCardinality(Nullable) key	1	1
 max DateTime, Nullable key, classic	1	1
 max DateTime, LowCardinality(Nullable) key, classic	1	1
@@ -48,9 +50,10 @@ EXPLAIN IPv6	Bucket top-K by result: 10 descending
 EXPLAIN Int128	Bucket top-K by result: 10 descending
 EXPLAIN Decimal128	Bucket top-K by result: 10 descending
 max, table-held	1	1	1	0	0	0
-max, staged, combined	1	1	1	0	1	0
+max, staged, replaced	1	1	1	0	1	0
 max and count, staged, decreasing	1	1	1	0	1	0
 max, staged, no combining	1	1	1	0	0	0
+max, staged on four threads	1	1	1	0	1	0
 min, Int64	1	1	1	0	0	0
 max, Int32	1	1	1	0	0	0
 max, UInt64 near 2^64	1	1	1	0	0	0
@@ -63,6 +66,7 @@ max, Decimal32	1	1	1	0	0	0
 max, Enum8	1	1	1	0	0	0
 max, IPv4	1	1	1	0	0	0
 max, Nullable key	1	1	1	0	0	0
+max, NULL key below the top	1	1	1	0	0	0
 max, LowCardinality(Nullable) key	0	0	1	0	0	0
 max DateTime, Nullable key, classic	0	0	0	1	0	0
 max DateTime, LowCardinality(Nullable) key, classic	0	0	1	0	0	0
