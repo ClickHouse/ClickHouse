@@ -325,7 +325,7 @@ std::map<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() c
 Creates a [row policy](/concepts/features/security/access-rights#row-policy-management), i.e. a filter used to determine which rows a user can read from a table.
 
 <Tip>
-Row policies make sense only for users with global readonly access. If a user can create/insert to any table, or copy partitions between any tables, then they can bypass all row policies on all tables they can read.
+Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
 </Tip>
 
 Syntax:
