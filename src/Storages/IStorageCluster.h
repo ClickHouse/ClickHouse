@@ -145,8 +145,10 @@ private:
     LoggerPtr log;
 
     std::optional<RemoteQueryExecutor::Extension> extension;
+    /// The pushed down filter and the filter of the query, when the step has both.
+    std::shared_ptr<const ActionsDAG> task_iterator_filter_dag;
 
-    void createExtension(const ActionsDAG::Node * predicate);
+    void createExtension(const ActionsDAG * filter);
     ContextPtr updateSettings(const Settings & settings);
 };
 
