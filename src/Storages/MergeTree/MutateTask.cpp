@@ -4141,11 +4141,12 @@ private:
 
         MergeTreeIndexGranularityPtr index_granularity_ptr;
         /// Reuse source part granularity if mutation does not change number of rows.
-        /// The granules of a parquet part are its row groups, which are sized differently, so the granularity
-        /// is not reused when the mutation changes the part type to or from parquet.
-        bool same_kind_of_granularity = (ctx->source_part->getType() == MergeTreeDataPartType::Parquet)
-            == (ctx->new_data_part->getType() == MergeTreeDataPartType::Parquet);
-        if (!affects_all_columns && ctx->execute_ttl_type == ExecuteTTLType::NONE && same_kind_of_granularity)
+        /// The granules of a parquet part are its row groups, which are sized by the rows and the bytes of the data
+        /// that is written. A mutation can change the size of the values, and all the data of such a part is rewritten
+        /// anyway, so the granularity is not reused if the source part or the new part is in parquet format.
+        bool has_row_groups = ctx->source_part->getType() == MergeTreeDataPartType::Parquet
+            || ctx->new_data_part->getType() == MergeTreeDataPartType::Parquet;
+        if (!affects_all_columns && ctx->execute_ttl_type == ExecuteTTLType::NONE && !has_row_groups)
         {
             index_granularity_ptr = ctx->source_part->index_granularity;
         }
