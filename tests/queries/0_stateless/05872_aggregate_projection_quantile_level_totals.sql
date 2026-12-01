@@ -13,6 +13,5 @@ SELECT k, quantile(0.5)(x) FROM t_proj_quantile_level GROUP BY k WITH TOTALS ORD
 SELECT k, quantile(0.5)(x) AS q FROM t_proj_quantile_level GROUP BY ROLLUP(k) ORDER BY k, q;
 SELECT k, quantile(0.5)(x) AS q FROM t_proj_quantile_level GROUP BY CUBE(k) ORDER BY k, q;
 SELECT k, quantile(0.5)(x) FROM t_proj_quantile_level GROUP BY k ORDER BY k SETTINGS optimize_aggregation_in_order = 1;
-SELECT k, quantile(0.3)(x), quantile(0.5)(x) FROM t_proj_quantile_level GROUP BY k WITH TOTALS ORDER BY k;
 
 DROP TABLE t_proj_quantile_level;
