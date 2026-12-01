@@ -646,7 +646,8 @@ def main():
         # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         # The plan-based parallel replicas jobs too: a change to the job script can break how they
-        # install and start the server with the plan-based profile.
+        # install and start the server with the plan-based profile. The clock offset jobs too: a change
+        # to the job script can break how they choose the offset and run with the shifted clocks.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
             Targeting.is_ci_job_script(f) for f in changed_files or []
@@ -658,6 +659,7 @@ def main():
                 j.name
                 for j in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
                 + JobConfigs.functional_tests_arm_binary_plan_based_parallel_replicas_jobs
+                + JobConfigs.functional_tests_arm_binary_clock_offset_jobs
             ]
         if changed_files:
             # A changed test data submodule is owned by the tests that read it:
