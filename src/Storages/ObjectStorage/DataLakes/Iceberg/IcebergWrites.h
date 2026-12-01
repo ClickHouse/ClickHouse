@@ -31,6 +31,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/DataFileStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MultipleFileWriter.h>
 
 #include <Common/randomSeed.h>
@@ -124,10 +125,9 @@ private:
     void removeDataFiles(PartitionWriter & partition_writer);
     /// Best-effort removal of the data files, manifests, and statistics; never throws.
     void removeDataFilesAndManifests();
-    /// Appends an empty manifest to `written_manifests`.
-    Iceberg::Manifest & createManifest();
-    /// Writes `manifest` for `snapshot`.
-    void writeManifest(Iceberg::Manifest & manifest, const Poco::JSON::Object::Ptr & snapshot);
+    Iceberg::Manifest createManifest();
+    /// Writes `manifest` for `snapshot` and appends its manifest-list entry to `written_manifests`.
+    void writeManifest(Iceberg::Manifest manifest, const Poco::JSON::Object::Ptr & snapshot);
     /// Reads the latest committed metadata: when the session begins to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
@@ -157,8 +157,9 @@ private:
     Strings manifest_entries_in_storage;
     /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
     std::optional<String> statistics_file_path;
-    /// The manifests are written once and reused on commit retries.
-    std::vector<Iceberg::Manifest> written_manifests;
+    /// The manifests are written once and reused on commit retries. Only their manifest-list entries are kept, not the
+    /// entries of their data files.
+    std::vector<Iceberg::ManifestListEntry> written_manifests;
 
     std::shared_ptr<DataLake::ICatalog> catalog;
     StorageID table_id;

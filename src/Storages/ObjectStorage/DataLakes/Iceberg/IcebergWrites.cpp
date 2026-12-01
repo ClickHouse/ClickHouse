@@ -823,9 +823,9 @@ void IcebergWriteSession::removeDataFilesAndManifests()
     }
 }
 
-Iceberg::Manifest & IcebergWriteSession::createManifest()
+Iceberg::Manifest IcebergWriteSession::createManifest()
 {
-    return written_manifests.emplace_back(
+    return Iceberg::Manifest(
         filename_generator.generateManifestEntryName(),
         Iceberg::FileContentType::DATA,
         Iceberg::ManifestPartitioning{
@@ -838,11 +838,12 @@ Iceberg::Manifest & IcebergWriteSession::createManifest()
         /*with_partition_summary=*/ partitioner.has_value());
 }
 
-void IcebergWriteSession::writeManifest(Iceberg::Manifest & manifest, const Poco::JSON::Object::Ptr & snapshot)
+void IcebergWriteSession::writeManifest(Iceberg::Manifest manifest, const Poco::JSON::Object::Ptr & snapshot)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     manifest_entries_in_storage.push_back(resolver.resolve(manifest.getPath()));
     manifest.writeToObjectStorage(object_storage, resolver, metadata, snapshot, context->getWriteSettings());
+    written_manifests.emplace_back(manifest);
 }
 
 bool IcebergWriteSession::initializeMetadata()
@@ -921,20 +922,20 @@ bool IcebergWriteSession::initializeMetadata()
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
             if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions])
             {
-                auto & manifest = createManifest();
+                auto manifest = createManifest();
                 for (const auto & [partition_key, writers] : writers_per_partition)
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
-                writeManifest(manifest, new_snapshot);
+                writeManifest(std::move(manifest), new_snapshot);
             }
             else
             {
                 for (const auto & [partition_key, writers] : writers_per_partition)
                 {
-                    auto & manifest = createManifest();
+                    auto manifest = createManifest();
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
-                    writeManifest(manifest, new_snapshot);
+                    writeManifest(std::move(manifest), new_snapshot);
                 }
             }
         }
