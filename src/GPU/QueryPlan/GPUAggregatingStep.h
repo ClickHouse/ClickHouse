@@ -6,6 +6,7 @@
 
 #include <GPU/GPUTypes.cuh>
 
+#include <Interpreters/HashTablesStatistics.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
 #include <optional>
@@ -18,8 +19,12 @@ namespace DB
   * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
   * it is one row also where no row came.
   *
-  * Each of a few lanes groups the rows of the chunks it takes into groups of its own, split into parts by a hash of the
-  * keys, and each part of the groups of every lane is merged on its own, as the buckets of a two-level aggregation are.
+  * Keys of integers, at most 8 bytes together, with aggregates `CucoGroupBy` takes, go into one hash table on the device,
+  * which a few lanes add the rows of the chunks they take to at once; it is finalized once they are done.
+  *
+  * Otherwise each of a few lanes groups the rows of the chunks it takes into groups of its own, split into parts by a hash
+  * of the keys, and each part of the groups of every lane is merged on its own, as the buckets of a two-level aggregation
+  * are.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -38,7 +43,8 @@ public:
         SharedHeader output_header_,
         Names keys_,
         std::vector<Aggregate> aggregates_,
-        std::optional<Columns> result_over_no_rows_);
+        std::optional<Columns> result_over_no_rows_,
+        StatsCollectingParams stats_collecting_params_ = {});
 
     String getName() const override { return "GPUAggregating"; }
 
@@ -67,6 +73,8 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
+    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupByEntry`.
+    const StatsCollectingParams stats_collecting_params;
     Layout layout;
 };
 

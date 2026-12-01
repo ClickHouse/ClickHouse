@@ -971,7 +971,12 @@ bool optimizeAggregationFromGPUCompressedColumns(
         keys.push_back(key.name);
     top = add_node(
         std::make_unique<GPUAggregatingStep>(
-            top->step->getOutputHeader(), aggregating->getOutputHeader(), std::move(keys), std::move(columns->aggregates), std::move(result_over_no_rows)),
+            top->step->getOutputHeader(),
+            aggregating->getOutputHeader(),
+            std::move(keys),
+            std::move(columns->aggregates),
+            std::move(result_over_no_rows),
+            params.stats_collecting_params),
         top,
         "GROUP BY on the device, one row per group");
 
