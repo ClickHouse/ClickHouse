@@ -15,3 +15,7 @@ $$) ORDER BY b;
 SELECT b FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(8) NOT NULL);
 INSERT INTO `t` VALUES (_binary 'ABCDEFGHI');
 $$); -- { serverError INCORRECT_DATA }
+
+SELECT b, n FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(8) NOT NULL, `n` BIT(64) NOT NULL);
+INSERT INTO `t` VALUES (_binary '\Z',_binary '\0\0\0\0\0\0\0\Z');
+$$);

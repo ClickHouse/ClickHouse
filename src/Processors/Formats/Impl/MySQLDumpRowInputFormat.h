@@ -27,6 +27,7 @@ private:
     String table_name;
     DataTypes types;
     BlockNameMap column_indexes_by_names;
+    std::vector<bool> is_bit_column;
     const FormatSettings format_settings;
 };
 
