@@ -149,6 +149,9 @@ void SetOrJoinSink::discardStagedBackup() noexcept
     if (!backup_buf)
         return;
 
+    /// Called from `onException` and from the destructor, which are not covered by the guards of `consume` and `onFinish`.
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::discardStagedBackup");
+
     cancelBuffers();
 
     /// The buffers are cancelled above, so nothing writes to the file after this point. Cancelling

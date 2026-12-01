@@ -273,6 +273,7 @@ bool StorageJoin::optimize(
     bool cleanup,
     ContextPtr context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::optimize");
 
     if (partition)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Partition cannot be specified when optimizing table of type Join");
