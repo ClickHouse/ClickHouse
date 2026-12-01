@@ -28,10 +28,11 @@ class CachedCompressedReadBuffer;
 struct RuntimeDataflowStatisticsBlock;
 
 /// The ranges of the files the readers of a read load, counted into its statistics, each range once however many readers
-/// load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it grows; past
-/// it, the bytes of the ranges of every registry of the statistics are counted and the ranges are freed, and the counting
-/// goes on from nothing: a block loaded both before and after is counted twice. The bytes of the ranges left are counted
-/// when the registry is destroyed, before the statistics are, since it holds them.
+/// load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it grows, and
+/// given back when they are freed. The ranges grow only while the charge is within the limit; past it, the bytes of the
+/// ranges of every registry of the statistics are counted and the ranges are freed first, so a block loaded both before
+/// and after is counted twice. The bytes of the ranges left are counted when the registry is destroyed, before the
+/// statistics are, since it holds them.
 class ReadRangesRegistry
 {
 public:
@@ -46,15 +47,15 @@ public:
     };
     using Ranges = VectorWithMemoryTracking<Range>;
 
-    /// What a stream of a reader loaded from its file since the reader last registered.
-    struct StreamRanges
+    /// What a reader loaded from a file since it last registered. The reader reads each file by a stream of its own,
+    /// whose buffer appends the ranges here, see `CompressedReadBufferBase::setRangesReadSink`.
+    struct FileRanges
     {
-        /// The buffer of the stream appends to them, see `CompressedReadBufferBase::setRangesReadSink`.
         CompressedBlockRanges ranges;
         /// The file, see `getFileKey`. Set by the reader when it attaches the sink, before anything is read.
         UInt64 file = 0;
-        /// The position in the ranges of the shard of the range this stream added or extended last. The next ranges of
-        /// a stream mostly continue that one, so they extend it in place instead of being appended. It is only a hint:
+        /// The position in the ranges of the shard of the range of this file added or extended last. The next ranges
+        /// of a file mostly continue that one, so they extend it in place instead of being appended. It is only a hint:
         /// a merge or a sweep moves the ranges, so before using it the registry checks that the position is among the
         /// ranges appended since the last merge, and that the range there is of this file and touches the new one.
         size_t last_range = std::numeric_limits<size_t>::max();
@@ -67,9 +68,9 @@ public:
     /// The key of the file `file_name` of the part whose path has the hash `part`.
     static UInt64 getFileKey(UInt64 part, std::string_view file_name);
 
-    /// Adds what the streams of a reader loaded from the files of a part since its last call to the counted ranges,
-    /// all at once, and clears it. `part` is a hash of the path of the part.
-    void registerRanges(UInt64 part, std::span<StreamRanges * const> streams);
+    /// Adds what a reader loaded from the files of a part since its last call to the counted ranges, and clears it.
+    /// `part` is a hash of the path of the part.
+    void registerRanges(UInt64 part, std::span<FileRanges * const> files);
 
 private:
     /// The counted ranges of the parts of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes
@@ -88,12 +89,12 @@ private:
     /// Merges the ranges appended after `merged` into the merged ones.
     static void merge(Ranges & ranges, size_t & merged) noexcept;
 
-    /// Charges the memory of `num_ranges` more ranges to the limit; past it, counts and frees the ranges of all the
-    /// registries.
+    /// Charges the memory of `num_ranges` more ranges to the limit.
     void charge(size_t num_ranges);
+    bool overLimit() const;
 
-    /// Counts the bytes of the ranges of every registry of the statistics and frees them: also those of a registry whose
-    /// reads are done, which would not register again.
+    /// Past the limit, counts the bytes of the ranges of every registry of the statistics and frees them: also those of
+    /// a registry whose reads are done, which would not register again.
     void countAllAndFree();
     /// Counts the bytes of the ranges of this registry into the statistics and frees them.
     void countAndFree();

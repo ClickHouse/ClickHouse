@@ -99,7 +99,7 @@ private:
         /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
         /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
         /// the stream, and registered once the tasks are joined. A released stream leaves its ranges to be registered.
-        using RangesRead = ReadRangesRegistry::StreamRanges;
+        using RangesRead = ReadRangesRegistry::FileRanges;
         /// Gives the streams, and those created later, a sink for the ranges they read from the files of the part whose
         /// path has the hash `part_hash`.
         void attachRangesSinks(UInt64 part_hash);

@@ -7,7 +7,18 @@ DROP TABLE IF EXISTS t_autopr_input_ranges;
 
 CREATE TABLE t_autopr_input_ranges (key UInt64, value String) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(100000);
+-- Ten parts of two files each: the read keeps a range of each file, which is more than the limit of the runs below.
+SYSTEM STOP MERGES t_autopr_input_ranges;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(10000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(20000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(30000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(40000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(50000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(60000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(70000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(80000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+INSERT INTO t_autopr_input_ranges SELECT number, toString(number) FROM numbers(90000, 10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -16,7 +27,6 @@ SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 -- The runs must select the same granules, see `05332_autopr_min_bytes_per_replica_events`.
 SET use_query_condition_cache = 0;
 
--- Every registration of a reader takes more than the limit.
 SELECT key % 10 AS k, max(value) FROM t_autopr_input_ranges GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 1, log_comment = 'autopr_input_ranges_1_limited_collect';
 SELECT key % 10 AS k, max(value) FROM t_autopr_input_ranges GROUP BY k FORMAT Null
