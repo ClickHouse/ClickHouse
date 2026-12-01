@@ -136,7 +136,6 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
-    extern const ServerSettingsBool validate_tcp_client_information;
     extern const ServerSettingsBool interserver_tables_status_require_auth;
     extern const ServerSettingsBool process_query_plan_packet;
     extern const ServerSettingsUInt64 tcp_close_connection_after_queries_num;
@@ -150,6 +149,7 @@ namespace FailPoints
 extern const char parallel_replicas_delay_announcement[];
 extern const char parallel_replicas_reading_response_timeout[];
 extern const char tcp_handler_fail_connection_setup[];
+extern const char tcp_handler_pause_before_query_plan_deserialization[];
 }
 }
 
@@ -180,7 +180,6 @@ namespace DB::ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int CLIENT_HAS_CONNECTED_TO_WRONG_PORT;
-    extern const int CLIENT_INFO_DOES_NOT_MATCH;
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -210,68 +209,6 @@ namespace DB::ErrorCodes
 
 namespace
 {
-// This function corrects the wrong client_name from the old client.
-// Old clients 28.7 and some intermediate versions of 28.7 were sending different ClientInfo.client_name
-// "ClickHouse client" was sent with the hello message.
-// "ClickHouse" or "ClickHouse " was sent with the query message.
-void correctQueryClientInfo(const ClientInfo & session_client_info, ClientInfo & client_info)
-{
-    if (VersionNumber(client_info.client_version_major, client_info.client_version_minor, client_info.client_version_patch)
-            <= VersionNumber(23, 8, 1)
-        && session_client_info.client_name == "ClickHouse client"
-        && (client_info.client_name == "ClickHouse" || client_info.client_name == "ClickHouse "))
-    {
-        client_info.client_name = "ClickHouse client";
-    }
-}
-
-void validateClientInfo(const ClientInfo & session_client_info, const ClientInfo & client_info)
-{
-    // Secondary query may contain different client_info.
-    // In the case of select from distributed table or 'select * from remote' from non-tcp handler. Server sends the initial client_info data.
-    //
-    // Example 1: curl -q -s --max-time 60 -sS "http://127.0.0.1:8123/?" -d "SELECT 1 FROM remote('127.0.0.1', system.one)"
-    // HTTP handler initiates TCP connection with remote 127.0.0.1 (session on remote 127.0.0.1 use TCP interface)
-    // HTTP handler sends client_info with HTTP interface and HTTP data by TCP protocol in Protocol::Client::Query message.
-    //
-    // Example 2: select * from <distributed_table>  --host shard_1 // distributed table has 2 shards: shard_1, shard_2
-    // shard_1 receives a message with 'ClickHouse client' client_name
-    // shard_1 initiates TCP connection with shard_2 with 'ClickHouse server' client_name.
-    // shard_1 sends 'ClickHouse client' client_name in Protocol::Client::Query message to shard_2.
-    if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        || session_client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
-        return;
-
-    if (session_client_info.interface != client_info.interface)
-    {
-        throw Exception(
-            DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-            "Client info's interface does not match: {} not equal to {}",
-            toString(session_client_info.interface),
-            toString(client_info.interface));
-    }
-
-    if (session_client_info.interface == ClientInfo::Interface::TCP)
-    {
-        if (session_client_info.client_name != client_info.client_name)
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's client_name does not match: {} not equal to {}",
-                session_client_info.client_name,
-                client_info.client_name);
-
-        // TCP handler got patch version 0 always for backward compatibility.
-        if (!session_client_info.clientVersionEquals(client_info, false))
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's version does not match: {} not equal to {}",
-                session_client_info.getVersionStr(),
-                client_info.getVersionStr());
-
-        // os_user, quota_key, client_trace_context can be different.
-    }
-}
-
 /// Reject a packet that cannot appear at this point of the protocol without reading its payload.
 /// `UNEXPECTED_PACKET_FROM_CLIENT` closes the connection, so the payload is never needed - and
 /// deserializing it would expose a large amount of code (data types, serializations and aggregate
@@ -1838,7 +1775,23 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
                     // Block might be empty in case of timeout, i.e. there is no data to process
                     if (!block.empty() && !state.io.null_format && !discard_query_data)
+                    {
+                        /// An older initiator cannot receive the number of rows of a block with no columns, so the
+                        /// rows of this part of the result would be lost there. Fail rather than return a wrong result.
+                        /// No data was sent yet, so an initiator with `skip_unavailable_shards_mode` set to
+                        /// `unavailable_or_exception_before_processing` skips this shard, which is what that mode asks for.
+                        if (block.columns() == 0 && client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
+                            throw Exception(
+                                ErrorCodes::NOT_IMPLEMENTED,
+                                "Cannot send {} rows that carry no columns: the client speaks protocol revision {}, "
+                                "and sending the number of rows of a block with no columns requires revision {}. "
+                                "Upgrade the server that initiates the query",
+                                block.rows(),
+                                client_tcp_protocol_version,
+                                DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
+
                         sendData(state, block);
+                    }
 
                     out->sync();
                 }
@@ -2783,11 +2736,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
                 "Unexpected query kind in Query packet: {}",
                 static_cast<int>(client_info.query_kind));
 
-        correctQueryClientInfo(session->getClientInfo(), client_info);
-        const auto & config_ref = Context::getGlobalContextInstance()->getServerSettings();
-        if (config_ref[ServerSetting::validate_tcp_client_information])
-            validateClientInfo(session->getClientInfo(), client_info);
-
         /// An older peer can forward a server-initiated query whose context was never filled with
         /// a version, so `client_info.read` above overwrote the session seed with 0.0.0. Take the
         /// peer's version from the connection hello instead: otherwise the version-gated
@@ -2961,6 +2909,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         throw exception; /// NOLINT
 #endif
     }
+    /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
+    /// only a connection that uses the cluster secret is interserver.
+    else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
+        client_info.interface = ClientInfo::Interface::TCP;
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
@@ -3061,6 +3013,13 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         state->query_context->setSetting("group_by_two_level_threshold_bytes", Field(0));
     }
 
+    /// The clamp above drops a passed `group_by_overflow_mode` that is equal to the value of this server, so the
+    /// explicit mode of the user would look like a default (see `explicitGroupByOverflowModeIsLost`). Mark it as
+    /// changed again. The value stays the same, so this does not get around the constraints.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
+        state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins
     /// over a `database` setting that may have arrived with the passed settings; `setCurrentDatabase`
@@ -3112,6 +3071,8 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
         throwUnexpectedPacket(Protocol::Client::QueryPlan);
 
     const auto & context = state.query_context;
+
+    FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));

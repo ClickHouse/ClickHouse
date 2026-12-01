@@ -52,7 +52,9 @@ ColumnsDescription TableFunctionView::getActualTableStructure(ContextPtr context
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], context);
+    /// The query argument is a part of the calling query, unless the call creates a table.
+    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
+        create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
 
     return ColumnsDescription(sample_block->getNamesAndTypesList());
 }
@@ -67,7 +69,9 @@ StoragePtr TableFunctionView::executeImpl(
     /// that reads the table, and converts its result to these columns.
     const bool has_cached_columns = !cached_columns.empty();
     auto columns = has_cached_columns ? std::move(cached_columns) : getActualTableStructure(context, is_insert_query);
-    auto res = std::make_shared<StorageView>(StorageID(getDatabaseName(), table_name), create, columns, "");
+    auto res = std::make_shared<StorageView>(
+        StorageID(getDatabaseName(), table_name), create, columns, "", /* is_parameterized_view_ = */ false,
+        /* query_is_table_function_argument_ = */ !creates_table);
     /// The query result is converted to these columns, as `StorageTableFunctionProxy` did for the columns of the query.
     if (has_cached_columns)
     {

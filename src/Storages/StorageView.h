@@ -19,12 +19,15 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool query_is_table_function_argument_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
     bool supportsTruncate() const override { return false; }
     bool isParameterizedView() const { return is_parameterized_view; }
+    /// The query is a part of the calling query (a table function such as `view`), not a stored definition.
+    bool isQueryTableFunctionArgument() const { return query_is_table_function_argument; }
 
     /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
       * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
@@ -87,6 +90,7 @@ public:
 
 protected:
     bool is_parameterized_view;
+    const bool query_is_table_function_argument;
     bool converts_query_result_to_columns = false;
 };
 
