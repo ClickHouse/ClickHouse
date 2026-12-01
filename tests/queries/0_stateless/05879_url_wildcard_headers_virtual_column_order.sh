@@ -89,7 +89,7 @@ done
 GLOB_URL="http://127.0.0.1:${HTTP_PORT}/data/*.tsv"
 
 $CLICKHOUSE_CLIENT -q "
-SET allow_url_wildcard_from_index_pages = 1;
+SET allow_experimental_url_wildcard_from_index_pages = 1;
 SET http_max_tries = 1;
 
 SELECT '-- _headers before another virtual column';

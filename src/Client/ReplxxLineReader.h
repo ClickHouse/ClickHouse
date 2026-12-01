@@ -1,6 +1,5 @@
 #pragma once
 
-#include <functional>
 #include <span>
 
 #include <Client/LineReader.h>
@@ -29,20 +28,6 @@ public:
         bool interactive_history_legacy_keymap = false;
         /// Show as-you-type autocompletion hints (ghost text). Requires color (highlighting).
         bool enable_hints = true;
-        /// Use the asynchronously loaded suggestion dictionary for as-you-type hints. Client
-        /// slash commands are static and remain available when this is disabled.
-        bool enable_suggestion_hints = true;
-        /// Offer the `/`-commands of the client (`/help`, `/clear`, ...) at the beginning of the
-        /// input, as hints and as Tab completions. Off by default: `keeper-client` and
-        /// `clickhouse-disks` reuse this reader and have commands of their own, so a leading `/`
-        /// means something else there (the beginning of a path).
-        bool enable_slash_commands = false;
-        /// Enter the AI-chat mode on a leading `?` and recall the `? `-prefixed history entries into
-        /// it. Off by default: the line of the mode reaches the caller without its `?`, so only a
-        /// caller that checks `inAIMode` and dispatches the line to the AI agent may enable it -
-        /// `keeper-client` and `clickhouse-disks` would run `? rm /path` as the command `rm /path`.
-        bool enable_ai_chat = false;
-        bool vim = false;
         Patterns extenders;
         Patterns delimiters;
         std::span<char> word_break_characters;
@@ -60,76 +45,25 @@ public:
     void enableBracketedPaste() override;
     void disableBracketedPaste() override;
 
-    [[nodiscard]] bool inAIMode() const override { return ai_mode; }
-
-    void addQueryToHistory(const String & query) override;
-
+    /// Set text to be prepopulated in the next readLine call
+    void setInitialText(const String & text) override;
 private:
     InputStatus readOneLine(const String & prompt) override;
+    void addToHistory(const String & line) override;
+    int executeEditor(const std::string & path);
+    void openEditor(bool format_query);
 
-    /// The prompt shown while in AI-chat mode: the display name plus a magenta `:?`.
-    [[nodiscard]] std::string aiModePrompt() const;
-
-    /// Run a history-recall action (navigation, search, restore) while keeping AI-chat mode in
-    /// sync with the entries. Entries for AI questions are stored with a `? ` prefix; the
-    /// editable line shows the question without it. Before the action, the prefix is restored on
-    /// the current line so replxx saves the entry in its stored form; after it, the recalled
-    /// entry sets the mode (AI vs SQL) and the prefix is stripped from the editable line again.
-    /// The hint suppression is armed around the action as well (see `suppress_hints_once`): the
-    /// entry it recalls is a line displayed programmatically and must not pop hints by itself.
+    /// Run a history-navigation action with the hint suppression armed (see
+    /// `suppress_hints_once`): the entry it recalls must not pop hints by itself.
     replxx::Replxx::ACTION_RESULT historyNavigate(replxx::Replxx::ACTION action, char32_t code);
-    void restoreHistoryPrefix();
-    void syncModeFromHistory();
+
+    /// Run a history-search action with the hint suppression armed (see
+    /// `suppress_hints_once`): a selected entry must not pop hints by itself.
+    replxx::Replxx::ACTION_RESULT historySearch(replxx::Replxx::ACTION action, char32_t code);
 
     /// After a line was displayed programmatically, pin its text so that any hint regeneration
     /// for it shows nothing (see `suppress_hints_for_text`).
     void suppressHintsForDisplayedLine();
-    void addToHistory(const String & line) override;
-
-    /// Add one entry to the history in the form it is stored in (`? `-prefixed for an AI question)
-    /// and persist it. `is_sql` also feeds the identifiers of the entry to the completion.
-    void appendHistoryEntry(const String & entry, bool is_sql);
-
-    int executeEditor(const std::string & path);
-    void openEditor(bool format_query);
-
-    /// Run a history-search action: a selected entry needs exactly the treatment a recalled one
-    /// gets, so this goes through `historyNavigate`. C-R, C-S, Meta-R and the ClickHouse regular
-    /// history-search binding all use this wrapper.
-    replxx::Replxx::ACTION_RESULT historySearch(replxx::Replxx::ACTION action, char32_t code);
-
-    /// Bind the vim-style normal/operator/motion keymap. Defined in VimMode.cpp.
-    void setupVimKeybindings(bool allow_editor);
-    /// Run `func` on the cursor position and text of the input, both in code points.
-    void withVimState(const std::function<void(int &, std::u32string &)> & func);
-    /// Clear any pending vim command and start the next input in insert mode.
-    void resetVimForNewInput();
-    void vimCharwise(int & pos, std::u32string & text, int oldpos, bool allow_empty = false);
-    void vimLinewise(int & pos, std::u32string & text, int oldpos);
-    /// If a characterwise delete of `[start, end)` becomes linewise, like in vim, delete the lines and return true.
-    bool vimDeleteLinewise(int & pos, std::u32string & text, int start, int end);
-    /// `dvd` and `cvc`.
-    void vimForcedDoubledOperator(int & pos, std::u32string & text);
-    /// `cc`, also used by `S`.
-    void vimChangeLines(int & pos, std::u32string & text);
-    /// The `$` motion, also used by `D` and `C`.
-    void vimDollar(int & pos, std::u32string & text);
-    void fixTrailingNewline(int * pos, std::u32string * text);
-    void resetVim(int * pos = nullptr, std::u32string * text = nullptr);
-    template <typename T>
-    replxx::Replxx::key_press_handler_t vimHandler(T && func);
-    template <typename T>
-    void bindKey(char32_t key, T && func, int mode);
-    /// Bind `func` to every key without its own binding in `mode`.
-    template <typename T>
-    void bindDefaultKey(T && func, int mode);
-    void recomputeCurswant(int pos, std::u32string & text);
-    int vimReps() const;
-    void vimWordMotion(int & pos, std::u32string & text, char motion);
-    void vimWordObject(int & pos, std::u32string & text, bool bigword);
-    void vimBracketObject(int & pos, std::u32string & text, char32_t open_char, char32_t close_char);
-    void vimForcedBracketObject(int & pos, std::u32string & text, int open, int close, bool around);
-    void find(std::u32string & text, int & pos, char direction, char32_t c, bool repeat);
 
     /// Whether the text cursor is at the very end of the input (where as-you-type hints render).
     bool isCursorAtEndOfInput();
@@ -157,26 +91,12 @@ private:
 
     const char * word_break_characters;
 
-    /// Whether the `/`-commands of the client are offered as hints and completions (see Options).
-    const bool enable_slash_commands;
-    /// Whether the AI-chat mode is available (see Options).
-    const bool enable_ai_chat;
-    /// Whether ordinary as-you-type hints may query the asynchronously loaded suggestion dictionary.
-    const bool enable_suggestion_hints;
-
     // used to call flock() to synchronize multiple clients using same history file
     int history_file_fd = -1;
     bool bracketed_paste_enabled = false;
 
     std::string editor;
     bool overwrite_mode = false;
-
-    /// AI-chat mode state. Entered by typing a leading `?` on an empty line (which switches the
-    /// prompt to `:?` instead of inserting the character) and left by pressing Backspace on the
-    /// empty `:?` line. Persists across readLine() calls until left. `sql_prompt` remembers the
-    /// normal prompt so it can be restored when leaving the mode.
-    bool ai_mode = false;
-    std::string sql_prompt;
 
     /// As-you-type hint state (input-thread only). `hints_visible` is whether a hint with
     /// something to complete is currently shown. `hint_count` is how many hints are shown and
@@ -211,46 +131,6 @@ private:
     replxx::Replxx::completions_t hint_completions;
     std::string hint_completions_context;
     int hint_completions_context_size = 0;
-
-    /// Vim keymap state. `vimbuffer` accumulates the count typed before an operator (e.g. the 3 in
-    /// `3w`), `vimbufferinner` the count typed after an operator (the 2 in `d2w`); the effective
-    /// repeat is their product. The editing mode itself is stored in replxx (see set_editing_mode)
-    /// and encodes the pending operator and motion prefix as a bitfield of the flags below.
-    enum
-    {
-        MODE_INSERT,
-        MODE_NORMAL,
-        MODE_FIND,
-        MODE_REPLACE,
-        MODE_G,
-        MODE_END,
-    };
-
-    enum
-    {
-        OPERATOR_C = 1,
-        OPERATOR_D,
-    };
-
-    enum
-    {
-        FLAG_INSIDE = 0x1,
-        FLAG_AROUND = 0x2,
-    };
-
-    uint64_t vimbuffer = 0;
-    uint64_t vimbufferinner = 0;
-    int32_t flag = 0;
-    char find_direction = 0;
-    int32_t op = 0;
-    int curswant = 0;
-    /* The sought-for column after `$`: the end of any line. Small enough that adding a position does not overflow. */
-    static constexpr int CURSWANT_LINE_END = 1 << 29;
-    int inclusivity_flip = 0;
-
-    bool vim = false;
-    char32_t last_find_char = 0;
-    char last_find_direction = 0;
 };
 
 }
