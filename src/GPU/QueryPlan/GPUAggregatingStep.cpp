@@ -46,28 +46,14 @@ namespace
 /// device leaves it to the others, and few, as each keeps groups of its own.
 constexpr size_t max_lanes = 8;
 
-/// What the processors of the step share: the columns of the input it groups by and aggregates, as the device takes them.
-struct AggregationState
-{
-    std::vector<size_t> key_positions;
-    std::vector<GPU::GPUElementType> key_types;
-    /// Each column an aggregate is of, once.
-    std::vector<size_t> value_positions;
-    std::vector<GPU::GPUElementType> value_types;
-    std::vector<GPU::GPUGroupByAggregate> aggregates;
-    /// The parts the groups of the lanes are split into by the keys, each merged on its own.
-    size_t num_parts = 1;
-    std::optional<Columns> result_over_no_rows;
-};
+using Layout = GPUAggregatingStep::Layout;
 
-using AggregationStatePtr = std::shared_ptr<const AggregationState>;
-
-/// The groups of a `GROUP BY` on a stream of their own, which outlives them.
+/// The groups of a `GROUP BY` on a stream of their own, which outlives them, split into `num_parts` parts by the keys.
 struct GPUGroups
 {
-    GPUGroups(const AggregationState & state, size_t num_parts)
+    GPUGroups(const Layout & layout, size_t num_parts)
         : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-        , group_by(state.key_types, state.value_types, state.aggregates, num_parts, cuda::stream_ref{stream->get()})
+        , group_by(layout.key_types, layout.value_types, layout.aggregates, num_parts, cuda::stream_ref{stream->get()})
     {
     }
 
@@ -112,10 +98,10 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
 class GPUGroupingTransform : public IAccumulatingTransform
 {
 public:
-    explicit GPUGroupingTransform(AggregationStatePtr state_)
+    GPUGroupingTransform(Layout layout_, size_t num_parts)
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
-        , state(std::move(state_))
-        , lane(std::make_shared<GPUGroups>(*state, state->num_parts))
+        , layout(std::move(layout_))
+        , lane(std::make_shared<GPUGroups>(layout, num_parts))
     {
     }
 
@@ -128,7 +114,8 @@ protected:
         device_batch->switchStream(lane->stream);
 
         Stopwatch watch;
-        lane->group_by.addBatch(columnsAt(*device_batch, state->key_positions), columnsAt(*device_batch, state->value_positions), device_batch->filterMask());
+        lane->group_by.addBatch(
+            columnsAt(*device_batch, layout.key_positions), columnsAt(*device_batch, layout.value_positions), device_batch->filterMask());
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
@@ -146,7 +133,7 @@ protected:
     }
 
 private:
-    const AggregationStatePtr state;
+    const Layout layout;
     const GPUGroupsPtr lane;
     bool generated = false;
 };
@@ -156,9 +143,9 @@ private:
 class GPUSplitLanesTransform : public IAccumulatingTransform
 {
 public:
-    explicit GPUSplitLanesTransform(AggregationStatePtr state_)
+    explicit GPUSplitLanesTransform(size_t num_parts_)
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
-        , state(std::move(state_))
+        , num_parts(num_parts_)
     {
     }
 
@@ -171,7 +158,7 @@ protected:
     {
         if (!all_lanes)
             all_lanes = std::make_shared<const std::vector<GPUGroupsPtr>>(std::move(lanes));
-        if (next_part == state->num_parts)
+        if (next_part == num_parts)
             return {};
 
         Chunk chunk(Columns{}, 1);
@@ -180,7 +167,7 @@ protected:
     }
 
 private:
-    const AggregationStatePtr state;
+    const size_t num_parts;
     std::vector<GPUGroupsPtr> lanes;
     std::shared_ptr<const std::vector<GPUGroupsPtr>> all_lanes;
     size_t next_part = 0;
@@ -227,9 +214,10 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
 class GPUMergePartTransform : public ISimpleTransform
 {
 public:
-    explicit GPUMergePartTransform(AggregationStatePtr state_)
+    GPUMergePartTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
-        , state(std::move(state_))
+        , layout(std::move(layout_))
+        , result_over_no_rows(std::move(result_over_no_rows_))
     {
     }
 
@@ -242,7 +230,7 @@ protected:
         chunk.clear();
 
         Stopwatch watch;
-        const auto merged = std::make_shared<GPUGroups>(*state, 1);
+        const auto merged = std::make_shared<GPUGroups>(layout, 1);
         for (const auto & lane : *info->lanes)
             merged->group_by.absorbPart(lane->group_by, info->part);
         const size_t num_groups = merged->group_by.finalize();
@@ -251,27 +239,28 @@ protected:
         if (num_groups == 0)
         {
             /// An aggregation without keys, of one part, emits its results over no rows.
-            if (state->result_over_no_rows)
+            if (result_over_no_rows)
             {
                 std::vector<GPU::GPUElementType> types;
-                for (const auto & aggregate : state->aggregates)
+                for (const auto & aggregate : layout.aggregates)
                     types.push_back(aggregate.result_type);
-                chunk = toChunk(rowOverNoRows(*state->result_over_no_rows, types, merged->stream));
+                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, merged->stream));
             }
             return;
         }
 
         auto device_batch = std::make_shared<GPUChunk>(merged->stream, num_groups);
-        for (size_t i = 0; i < state->key_positions.size(); ++i)
+        for (size_t i = 0; i < layout.key_positions.size(); ++i)
             device_batch->addColumn(merged->group_by.key(i));
-        for (size_t i = 0; i < state->aggregates.size(); ++i)
+        for (size_t i = 0; i < layout.aggregates.size(); ++i)
             device_batch->addColumn(merged->group_by.value(i));
         device_batch->holdMemory(merged);
         chunk = toChunk(std::move(device_batch));
     }
 
 private:
-    const AggregationStatePtr state;
+    const Layout layout;
+    const std::optional<Columns> result_over_no_rows;
 };
 
 }
@@ -322,18 +311,12 @@ GPUAggregatingStep::GPUAggregatingStep(
             keys.size(),
             aggregates.size(),
             result_over_no_rows->size());
-}
 
-void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
-{
-    const Block & input = *input_headers.front();
-    auto state = std::make_shared<AggregationState>();
-
-    state->key_positions = positionsIn(input, keys, getName());
+    layout.key_positions = positionsIn(input, keys, getName());
     DataTypes key_types;
-    for (const size_t position : state->key_positions)
+    for (const size_t position : layout.key_positions)
         key_types.push_back(input.getByPosition(position).type);
-    state->key_types = GPU::groupByKeysOrThrow(key_types);
+    layout.key_types = GPU::groupByKeysOrThrow(key_types);
 
     std::unordered_map<String, uint32_t> value_by_name;
     for (size_t i = 0; i < aggregates.size(); ++i)
@@ -342,33 +325,35 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         uint32_t column = GPU::GPUGroupByAggregate::no_column;
         if (aggregate.argument)
         {
-            const auto [value, inserted] = value_by_name.emplace(*aggregate.argument, static_cast<uint32_t>(state->value_positions.size()));
+            const auto [value, inserted] = value_by_name.emplace(*aggregate.argument, static_cast<uint32_t>(layout.value_positions.size()));
             if (inserted)
             {
                 const size_t position = positionsIn(input, {*aggregate.argument}, getName()).front();
-                state->value_positions.push_back(position);
-                state->value_types.push_back(GPU::uploadTypeOrThrow(*input.getByPosition(position).type));
+                layout.value_positions.push_back(position);
+                layout.value_types.push_back(GPU::uploadTypeOrThrow(*input.getByPosition(position).type));
             }
             column = value->second;
         }
-        state->aggregates.push_back({
+        layout.aggregates.push_back({
             .aggregation = aggregate.aggregation,
             .column = column,
             .result_type = GPU::columnTypeOrThrow(*output_header->getByPosition(keys.size() + i).type),
         });
     }
-    state->result_over_no_rows = result_over_no_rows;
+}
 
+void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+{
     const size_t num_lanes = std::min(pipeline.getNumStreams(), max_lanes);
     /// With keys, the lanes split their groups into as many parts as there are lanes; without, the one group is one part.
-    state->num_parts = keys.empty() ? 1 : num_lanes;
+    const size_t num_parts = keys.empty() ? 1 : num_lanes;
 
     pipeline.resize(num_lanes);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(state); });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(layout, num_parts); });
     pipeline.resize(1);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUSplitLanesTransform>(state); });
-    pipeline.resize(state->num_parts);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergePartTransform>(state); });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUSplitLanesTransform>(num_parts); });
+    pipeline.resize(num_parts);
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergePartTransform>(layout, result_over_no_rows); });
 }
 
 void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
