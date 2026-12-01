@@ -47,6 +47,8 @@ TEST(ThreadPoolCallbackRunnerFast, IdleThreadRetiresUnderPeriodicSignals)
     ASSERT_EQ(sigaction(SIGALRM, &sa, &old_sa), 0);
     SCOPE_EXIT({ sigaction(SIGALRM, &old_sa, nullptr); });
 
+    std::promise<timer_t> timer_promise;
+
     ThreadPool pool(
         CurrentMetrics::LocalThread,
         CurrentMetrics::LocalThreadActive,
@@ -58,7 +60,6 @@ TEST(ThreadPoolCallbackRunnerFast, IdleThreadRetiresUnderPeriodicSignals)
     SCOPE_EXIT({ runner.shutdown(); });
 
     /// Armed on the runner thread before it goes idle, so the signals cover its whole idle period.
-    std::promise<timer_t> timer_promise;
     runner([&]
     {
         struct sigevent sev {};
