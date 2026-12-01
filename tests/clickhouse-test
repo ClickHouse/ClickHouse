@@ -2940,8 +2940,9 @@ class TestCase:
             overrides["make_distributed_plan"] = 0
         return overrides
 
+    # A value of 1 or 2, or a shell variable, as in `allow_experimental_parallel_reading_from_replicas=${enable_parallel_replicas}`.
     PARALLEL_REPLICAS_ENABLED_RE = re.compile(
-        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas)['\"\s=:]*[12]\b"
+        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas)['\"\s=:]*([12]\b|\$)"
     )
 
     def enables_parallel_replicas(self) -> bool:
@@ -2949,9 +2950,6 @@ class TestCase:
             with open(self.case_file, "rb") as file:
                 self._enables_parallel_replicas = bool(self.PARALLEL_REPLICAS_ENABLED_RE.search(file.read()))
         return self._enables_parallel_replicas
-
-    def feature_tag_overrides(self) -> str:
-        return self.cli_format_settings(self.feature_tag_override_settings())
 
     def choose_protocol(self, args) -> str:
         """The protocol to run this `.sql` test over, at random from `--protocols`."""
@@ -3059,9 +3057,13 @@ class TestCase:
         # Last, so that it beats an externally supplied --client-option that enabled the
         # feature: with --allow_repeated_settings the last occurrence takes effect. A SET
         # or SETTINGS clause inside the test still wins over any command line value.
-        overrides = self.feature_tag_overrides()
-        if overrides:
-            os.environ["CLICKHOUSE_CLIENT_OPT"] += f" {overrides}"
+        # The same for HTTP requests, which take the settings from `CLICKHOUSE_URL_PARAMS`.
+        override_settings = self.feature_tag_override_settings()
+        if override_settings:
+            os.environ["CLICKHOUSE_CLIENT_OPT"] += f" {self.cli_format_settings(override_settings)}"
+            url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
+            http_overrides = self.http_format_settings(override_settings)
+            os.environ["CLICKHOUSE_URL_PARAMS"] = f"{url_params}&{http_overrides}" if url_params else http_overrides
 
         # The options above were rebuilt from `base_client_options` or `client_options`,
         # which do not contain the sticky routing set up by `configure_testcase_args`.
