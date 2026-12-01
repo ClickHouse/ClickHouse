@@ -43,6 +43,10 @@ minmax expr bare	Parts: 1 | Granules: 4
 minmax expr = 1	Parts: 1 | Granules: 4
 expr values	4	4	4	4
 modulo partition values	[-6,4]	[-10,0]
+timezone partition bare	['1970-01-01 00:00:00','1970-01-01 09:00:00']
+timezone partition not	['1970-01-01 00:00:00','1970-01-01 09:00:00']
+timezone minmax bare	['1970-01-01 00:00:00','1970-01-01 09:00:00']
+timezone minmax not	['1970-01-01 00:00:00','1970-01-01 09:00:00']
 bloom_filter expr bare	Parts: 1 | Granules: 4
 bloom_filter expr = 1	Parts: 1 | Granules: 4
 bloom_filter expr IN (true)	Parts: 1 | Granules: 4

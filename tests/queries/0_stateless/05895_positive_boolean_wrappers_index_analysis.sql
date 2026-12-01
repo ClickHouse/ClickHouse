@@ -13,6 +13,8 @@ DROP TABLE IF EXISTS e_mm;
 DROP TABLE IF EXISTS e_bf;
 DROP TABLE IF EXISTS e_and;
 DROP TABLE IF EXISTS e_mod;
+DROP TABLE IF EXISTS e_tz;
+DROP TABLE IF EXISTS e_tz_mm;
 
 CREATE TABLE t
 (
@@ -118,10 +120,20 @@ SELECT 'partition expr = 1', trimBoth(replaceAll(explain, '│', '')) FROM (EXPL
 SELECT 'minmax expr bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT arr FROM e_mm WHERE has(arr, 'x')) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'minmax expr = 1', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT arr FROM e_mm WHERE has(arr, 'x') = 1) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'expr values', (SELECT count() FROM e_pk WHERE startsWith(url, 'https')), (SELECT count() FROM e_pk2 WHERE startsWith(url, 'https')), (SELECT count() FROM e_part WHERE has(arr, 'x')), (SELECT count() FROM e_mm WHERE has(arr, 'x'));
--- A partition key stores `modulo` as `moduloLegacy`, which differs for negative operands, so it does not answer a bare `modulo`.
+-- A bare key function that is not 0/1 is not read as `key != 0`: a partition key stores `modulo` as `moduloLegacy`, which
+-- differs for negative operands, and the key values of `toUnixTimestamp(s)` were computed in the `session_timezone` of the insert.
 CREATE TABLE e_mod (a Int32, b UInt32) ENGINE = MergeTree PARTITION BY modulo(a, b) ORDER BY tuple();
 INSERT INTO e_mod VALUES (-6, 10), (-10, 10), (4, 10), (0, 10);
 SELECT 'modulo partition values', (SELECT arraySort(groupArray(a)) FROM e_mod WHERE modulo(a, b)), (SELECT arraySort(groupArray(a)) FROM e_mod WHERE NOT modulo(a, b));
+CREATE TABLE e_tz (s String) ENGINE = MergeTree PARTITION BY toUnixTimestamp(s) ORDER BY tuple();
+CREATE TABLE e_tz_mm (s String, INDEX i_mm toUnixTimestamp(s) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO e_tz SETTINGS session_timezone = 'UTC' VALUES ('1970-01-01 00:00:00'), ('1970-01-01 09:00:00');
+INSERT INTO e_tz_mm SETTINGS session_timezone = 'UTC' VALUES ('1970-01-01 00:00:00'), ('1970-01-01 09:00:00');
+SELECT 'timezone partition bare', arraySort(groupArray(s)) FROM e_tz WHERE toUnixTimestamp(s) SETTINGS session_timezone = 'America/New_York';
+SELECT 'timezone partition not', arraySort(groupArray(s)) FROM e_tz WHERE NOT toUnixTimestamp(s) SETTINGS session_timezone = 'Asia/Tokyo';
+SELECT 'timezone minmax bare', arraySort(groupArray(s)) FROM e_tz_mm WHERE toUnixTimestamp(s) SETTINGS session_timezone = 'America/New_York';
+SELECT 'timezone minmax not', arraySort(groupArray(s)) FROM e_tz_mm WHERE NOT toUnixTimestamp(s) SETTINGS session_timezone = 'Asia/Tokyo';
 -- A 0/1 function that is a `bloom_filter` index expression; `toUInt8(length(arr))` (1 or 2) is not read as `= 1`.
 CREATE TABLE e_bf (arr Array(String), INDEX i_bf has(arr, 'x') TYPE bloom_filter GRANULARITY 1, INDEX i_len toUInt8(length(arr)) TYPE bloom_filter GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
@@ -171,3 +183,5 @@ DROP TABLE e_mm;
 DROP TABLE e_bf;
 DROP TABLE e_and;
 DROP TABLE e_mod;
+DROP TABLE e_tz;
+DROP TABLE e_tz_mm;
