@@ -215,7 +215,7 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             String type_name_upper = Poco::toUpper(data_type_node->name);
 
             if (bit_columns && type_name_upper == "BIT")
-                bit_columns->insert(declare_column->name);
+                bit_columns->insert(Poco::toLower(declare_column->name));
 
             if (is_unsigned)
             {
@@ -439,6 +439,9 @@ static String readQuotedBytes(ReadBuffer & in)
     assertChar('\'', in);
     while (!in.eof())
     {
+        if (bytes.size() > sizeof(UInt64))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
+
         char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
         bytes.append(in.position(), pos - in.position());
         in.position() = pos;
@@ -562,7 +565,7 @@ void MySQLDumpRowInputFormat::readPrefix()
     for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size() && file_column < column_names.size(); ++file_column)
     {
         const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
-        if (column_index && bit_columns.contains(column_names[file_column])
+        if (column_index && bit_columns.contains(Poco::toLower(column_names[file_column]))
             && isUInt64(removeLowCardinalityAndNullable(types[*column_index])))
             is_bit_column[*column_index] = true;
     }
