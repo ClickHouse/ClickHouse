@@ -109,7 +109,7 @@ struct IcebergMetadataFilesCacheCell : private boost::noncopyable
     {
     }
 
-    const Poco::JSON::Object::Ptr & getMetadataObject() const { return std::get<Poco::JSON::Object::Ptr>(cached_element); }
+    [[nodiscard]] const Poco::JSON::Object::Ptr & getMetadataObject() const { return std::get<Poco::JSON::Object::Ptr>(cached_element); }
 
 private:
     static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 200; /// we always underestimate the size of an object;
