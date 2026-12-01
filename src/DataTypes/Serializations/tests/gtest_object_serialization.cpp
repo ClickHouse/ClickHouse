@@ -970,8 +970,8 @@ TEST(ObjectSerialization, LongPathNameObservesCancellation)
 }
 
 /// A path name whose DECLARED length is far larger than the bytes the stream actually holds. What this
-/// pins is that the name's VALUE-INITIALIZATION is chunked as well as its read (the buffer is allocated
-/// whole, by `reserve`): `std::string::resize` value-initializes, so resizing once to the declared
+/// pins is that the name's VALUE-INITIALIZATION is chunked as well as its read (its allocation is pinned
+/// by the next cell): `std::string::resize` value-initializes, so resizing once to the declared
 /// length writes all of it before the loop's first checkpoint can run, and the declared length is a `VarUInt` the stream chose (capped only at
 /// `DEFAULT_MAX_STRING_SIZE` = 1 GiB). Measured on this tree, that single `resize` costs 26 ms at
 /// 64 MiB and 400 ms at 1 GiB, against the checkpoint's 10 ms period.
@@ -1096,6 +1096,33 @@ TEST(ObjectSerialization, LargeDeclaredPathNameIsNotValueInitializedWhole)
             << "in one step instead of being filled in chunks";
     });
 #endif
+}
+
+/// The same truncated name read by each helper directly, so the string outlives the throw and its capacity
+/// shows the allocation: a declared length the stream chose must not be allocated before its bytes arrive,
+/// as `readStringBinary` does not.
+TEST(ObjectSerialization, LargeDeclaredNameIsNotAllocatedWhole)
+{
+    runInFreshThread([]
+    {
+        ThreadStatus thread_status;
+
+        static constexpr size_t declared_name_size = 64 * 1024 * 1024;
+        static constexpr size_t supplied_name_size = 3 * 64 * 1024;
+
+        WriteBufferFromOwnString truncated_name;
+        writeVarUInt(declared_name_size, truncated_name);
+        truncated_name.write(std::string(supplied_name_size, 'x').data(), supplied_name_size);
+
+        for (auto * read_name : {&readStringBinaryCancellable, &readStringBinaryGrowingCancellable})
+        {
+            ReadBufferFromString buf(truncated_name.str());
+            PrefixReadCancellationChecker checker;
+            String name;
+            EXPECT_THROW(read_name(name, buf, checker), Exception);
+            EXPECT_LT(name.capacity(), 4 * supplied_name_size);
+        }
+    });
 }
 
 /// A path name of exactly one `read_chunk_size` (64 KiB), which is the case that pins WHEN the
