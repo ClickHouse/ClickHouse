@@ -42,15 +42,17 @@ SELECT 'thaws', coalesce(sum(value), 0) FROM system.events WHERE event = 'Adapti
 check "Staged keys" "SELECT count() FROM (SELECT number AS k FROM numbers(100000) GROUP BY k)" staged
 
 # The stream thaws its producer and then switches to new keys, which the thawed table inserts. It starts
-# with 6000 keys, which the table holds or stages, then repeats 10 keys until the thaw, then brings 5000
-# new keys. The thawed table holds at most 9106 keys, under the limit, while the producer saw 11010. So
-# only the counter, which takes the keys that a table inserts, throws before the merge. The cells cover a
-# table without aggregates, with a lone `count` and with another aggregate, whose inserts take separate
-# paths.
-keys="multiIf(number < 6000, 1000000 + number, number < 106000, 2000000 + number % 10, 3000000 + number % 5000)"
+# with 6000 keys, which the table holds or stages, then repeats 2000 keys until the thaw, then brings 3000
+# new keys. The thawed table holds at most 9096 keys, under the limit, while the producer saw 11000. So
+# only the counter, which takes the keys that a table inserts, throws before the merge. The repeated keys
+# are many, so that two misses of one key rarely meet in the tail of their partition: the producer would
+# combine them into one staged record and never thaw. The cells cover a table without aggregates, with a
+# lone `count` and with another aggregate, whose inserts take separate paths. The outer queries read the
+# aggregates, because the inner query drops the ones that nothing reads.
+keys="multiIf(number < 6000, 1000000 + number, number < 106000, 2000000 + number % 2000, 3000000 + number % 3000)"
 check "Keys of a thawed table, no aggregates" "SELECT count() FROM (SELECT $keys AS k FROM numbers(126000) GROUP BY k)" keys
-check "Keys of a thawed table, count" "SELECT count() FROM (SELECT $keys AS k, count() FROM numbers(126000) GROUP BY k)" count
-check "Keys of a thawed table, sum" "SELECT count() FROM (SELECT $keys AS k, sum(number) FROM numbers(126000) GROUP BY k)" sum
+check "Keys of a thawed table, count" "SELECT count(), sum(c) FROM (SELECT $keys AS k, count() AS c FROM numbers(126000) GROUP BY k)" count
+check "Keys of a thawed table, sum" "SELECT count(), sum(s) FROM (SELECT $keys AS k, sum(number) AS s FROM numbers(126000) GROUP BY k)" sum
 
 # The counter takes the key of an inserted row from the hashing state again. An array key takes a method
 # that serializes the key into the arena and rolls the copy back. Two keys of more than 128 bytes per row
