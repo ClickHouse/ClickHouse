@@ -1,7 +1,11 @@
 --- TableMetadataV1Valid
-exception
+x	Int64
+y	Int64
+z	Int64
 --- TableMetadataV2Valid
-exception
+x	Int64
+y	Int64
+z	Int64
 --- TableMetadataV2ValidMinimal
 x	Int64
 y	Int64

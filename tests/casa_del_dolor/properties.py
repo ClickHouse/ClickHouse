@@ -452,7 +452,7 @@ possible_properties = {
     "max_prefixes_deserialization_thread_pool_free_size": threshold_generator(
         0.2, 0.2, 0, 1000
     ),
-    "max_prefixes_deserialization_thread_pool_size": threads_lambda,
+    "max_prefixes_deserialization_thread_pool_size": no_zero_threads_lambda,
     # 0 disables ReaderExecutor connection reuse
     "max_remote_read_connections": threshold_generator(0.2, 0.2, 0, 1000),
     "max_remote_read_network_bandwidth_for_server": threshold_generator(
@@ -715,7 +715,6 @@ possible_properties = {
     "use_separate_cache_arena": true_false_lambda,
     "use_shared_merge_tree_log_pipeline": true_false_lambda,  # Cloud setting
     "user_profile_events_per_cpu": true_false_lambda,
-    "validate_tcp_client_information": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -2748,6 +2747,24 @@ def modify_user_settings(
         # `allnodes`), only pick one when it is missing or names a dropped cluster.
         if (cluster_for_parallel_replicas_xml.text or "").strip() not in cluster_names:
             cluster_for_parallel_replicas_xml.text = random.choice(cluster_names)
+
+    # Allocation failures inside merges and mutations, whose thread groups take the `background` profile, built
+    # only at startup. Without that profile they use the default one, so a new profile inherits it.
+    if random.randint(1, 3) == 1:
+        modified = True
+        profiles_xml = root.find("profiles")
+        if profiles_xml is None:
+            profiles_xml = ET.SubElement(root, "profiles")
+        background_xml = profiles_xml.find("background")
+        if background_xml is None:
+            background_xml = ET.SubElement(profiles_xml, "background")
+            ET.SubElement(background_xml, "profile").text = "default"
+        fault_xml = background_xml.find("memory_tracker_fault_probability")
+        if fault_xml is None:
+            fault_xml = ET.SubElement(
+                background_xml, "memory_tracker_fault_probability"
+            )
+        fault_xml.text = "0.001"
 
     if modified:
         ET.indent(tree, space="    ", level=0)  # indent tree
