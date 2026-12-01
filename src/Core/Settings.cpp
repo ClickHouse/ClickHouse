@@ -392,6 +392,22 @@ The writing side is parallelized only when it is safe to do so; otherwise it sta
 Higher values will lead to higher memory usage.
 )", 0, \
         {"26.8", 1, 0, "Changed the default from 1 (no parallel execution) to auto (0), which resolves to the number of CPU cores available to the server, reduced under memory pressure via `max_insert_threads_min_free_memory_per_thread`. This parallelizes `INSERT SELECT` by default. Set to 1 to restore the previous single-threaded behavior."}) \
+    DECLARE(MaxThreads, max_generic_compression_threads, 0, R"(
+The maximum number of threads used to compress generic stream-compressed output (currently `gzip`) when writing to output formats, files or storage, and when compressing HTTP query responses - both with `Content-Encoding: gzip` and with the response body codec selected by the `compression` setting.
+
+The output stays in the standard `gzip` format and can be read by any decompressor; only the writing side is parallelized. Independent blocks are compressed in parallel on the shared IO thread pool. The setting is named generically so that other stream-compression methods can adopt it in the future.
+
+Possible values:
+
+- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine.
+- 1 - single-threaded compression.
+- Positive integer greater than 1 - compress on up to this many threads.
+
+Each compressing stream buffers up to this many blocks of 256 KiB (at most 256): it starts with one block and grows with its output, so higher values lead to higher memory usage for large outputs. `gzip` levels above `9` are always compressed on one thread.
+
+For HTTP query responses, the compressing buffer is set up before the query is executed, like the other HTTP response-shaping settings (`enable_http_compression`, `http_zlib_compression_level`, `compression`). There the setting must be supplied via the HTTP URL parameter or a user profile; an in-query `SETTINGS` clause does not affect the compression of the HTTP response itself (it still applies to files and storage written by the query, e.g. `INSERT INTO FUNCTION file(...)` or `SELECT ... INTO OUTFILE`).
+)", 0, \
+        {"26.12", 1, 0, "New setting to compress gzip output streams on multiple threads, `auto` (the number of CPU cores) by default. Earlier versions compressed on one thread."}) \
     DECLARE(UInt64, max_insert_delayed_streams_for_parallel_write, 0, R"(
 The maximum number of streams (columns) to delay final part flush. Default - auto (100 in case of underlying storage supports parallel write, for example S3 and disabled otherwise)
 
@@ -464,6 +480,12 @@ The fair share is taken once per query, when its plan is built, so that all part
 It only applies if `max_threads` is `auto` (not set explicitly) and `use_concurrency_control` is enabled.
 )", 0, \
         {"26.10", false, true, "New setting to choose the parallelism of a query from the fair share of CPU slots of the concurrency control"}) \
+    DECLARE(Bool, use_concurrency_control_for_indexes, true, R"(
+Take CPU slots of the server's concurrency control, or of the workload scheduler if a CPU resource is defined, for the threads that analyze the indexes of `MergeTree` tables (see `max_threads_for_indexes`). A thread is started only for a granted CPU slot, so the analysis uses fewer threads when the server is overloaded. If disabled, the analysis always uses all its threads.
+
+It only applies if `use_concurrency_control` is enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to take CPU slots for the threads that analyze indexes. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(MaxThreads, max_download_threads, 4, R"(
 The maximum number of threads to download data (e.g. for URL engine).
 )", 0) \
@@ -3724,7 +3746,13 @@ Additionally, exact equality predicates of the form `nullIf(key, sentinel) = con
 )", 0, \
         {"26.5", false, true, "New setting to rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into a disjunction before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are also handled."}) \
     DECLARE(Bool, joined_subquery_requires_alias, true, R"(
-Force joined subqueries and table functions to have aliases for correct name qualification.
+Require an alias for a subquery or table function used in a JOIN when the alias is needed for name qualification.
+
+The alias is required only when a name is actually ambiguous: an identifier resolves to different columns of several joined table expressions, or `*` produces several columns with the same name, and one of these columns belongs to a subquery or table function without an alias. Such a column cannot be qualified, so the query fails with `ALIAS_REQUIRED` instead of being resolved silently or failing with `AMBIGUOUS_IDENTIFIER`. Unambiguous queries do not need the alias.
+
+Before v26.12, the old query analysis (`enable_analyzer = 0`) required an alias for every subquery or table function in a JOIN of several table expressions.
+
+Set to `0` to disable the restriction.
 )", 0) \
     DECLARE(Bool, empty_result_for_aggregation_by_empty_set, false, R"(
 Return empty result when aggregating without keys on empty set.
@@ -4568,8 +4596,7 @@ and
 [`max_bytes_ratio_before_external_join`](#max_bytes_ratio_before_external_join).
 Because it is a cap rather than a trigger, setting it at or below the spill
 threshold normally makes the query fail before the join can spill at all —
-unless the join is spill-capable and `enable_adaptive_memory_spill_scheduler`
-forces a spill first, or
+unless
 `legacy_join_size_limits_trigger_spilling` turns this limit back into a spill
 trigger for the part of a join that already runs on disk.
 
@@ -4732,7 +4759,7 @@ Selecting `grace_hash` explicitly is intended primarily for diagnostic use. To e
         {"26.12", "direct,hash,ie_join", "direct,hash,inequality", "Renamed `ie_join` to `inequality`. The former name `ie_join` is still accepted as an alias."}, \
         {"26.11", "direct,parallel_hash,hash,ie_join", "direct,hash,ie_join", "`parallel_hash` is an obsolete alias of `hash` and was dropped from the default list; it is still accepted. Listing `hash` or `parallel_hash` does not control how parallel the join is."}, \
         {"26.8", "direct,parallel_hash,hash", "direct,parallel_hash,hash,ie_join", "Appended `ie_join` (now named `inequality`) to the default list, so a join whose `ON` section has only inequality conditions is executed with the inequality join algorithm instead of a `CROSS JOIN` with a filter. Being last, it is used only when the other algorithms do not apply."}, \
-        {"24.12", "default", "direct,parallel_hash,hash", "'default' was deprecated in favor of explicitly specified join algorithms, also parallel_hash is now preferred over hash"}) \
+        {"24.12", "default", "direct,parallel_hash,hash", "'default' was deprecated in favor of explicitly specified join algorithms, also parallel_hash is now preferred over hash. `compatibility` does not restore 'default': with a version before 24.12 it gives 'direct,parallel_hash,hash'.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, allow_block_nested_loop_join, true, R"(
 Allow executing a `JOIN` with an arbitrary `ON` condition, one with no equality between the joined tables, as a [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition).
 
@@ -6262,6 +6289,10 @@ Enables filtering out rows deleted with lightweight DELETE. If disabled, a query
 Rewrite aggregate functions that semantically equals to count() as count().
 )", 0, \
         {"21.3", false, true, "Rewrite aggregate functions that semantically equals to count() as count() by default"}) \
+    DECLARE(Bool, optimize_redundant_distinct_in_aggregate_functions, true, R"(
+Remove `DISTINCT` from aggregate functions whose result does not depend on duplicates, for example `min(DISTINCT x)` is rewritten as `min(x)`. Applies to `min`, `max`, `any`, the `uniq` family (except `uniqUpTo`), `groupUniqArray`, `groupBitOr`, `groupBitAnd` and `groupBitmap`. It is not applied to `LowCardinality` arguments and to secondary queries of distributed queries.
+)", 0, \
+        {"26.12", false, true, "New setting to remove DISTINCT from aggregate functions that ignore identical values, without building a set of distinct values."}) \
     DECLARE(Bool, optimize_injective_functions_inside_uniq, true, R"(
 Delete injective functions of one argument inside uniq*() functions.
 )", 0) \
@@ -6375,15 +6406,16 @@ Replace if(cond1, then1, if(cond2, ...)) chains to multiIf. Currently it's not b
     DECLARE(Bool, optimize_multiif_to_if, true, R"(
 Replace 'multiIf' with only one condition to 'if'.
 )", 0) \
-    DECLARE(Bool, optimize_if_transform_const_strings_to_lowcardinality, false, R"(
+    DECLARE(Bool, optimize_if_transform_const_strings_to_lowcardinality, true, R"(
 If enabled, the `if`, `multiIf`, and `transform` functions with constant string result branches (and defaults) will return `LowCardinality(String)` instead of `String`.
-Disabled by default because constructing a `LowCardinality` dictionary per block can be slower than a plain `String` result when the dictionary is not reused downstream.
+The result is built as indexes into a dictionary of the constant values, which is faster than producing a `String` column, and speeds up the following operations, such as `GROUP BY`.
 The optimization is not applied when the whole expression is constant (constant condition or input as well): a constant gains nothing from `LowCardinality`, and functions expecting constant `String` arguments (e.g. `arrayReduce`, `joinGet`, `tupleElement`) keep working.
 
 All the result branches have to be constants, so a nested `if` chain such as `if(cond1, 'a', if(cond2, 'b', 'c'))` keeps plain `String`: the else-branch of the outer `if` is another `if`, not a constant. Write it as `multiIf(cond1, 'a', cond2, 'b', 'c')` to get `LowCardinality(String)`.
 
 This setting has no effect while `optimize_if_transform_strings_to_enum` is enabled: the `Enum` rewrite takes precedence, and the result stays `String` (or `Nullable(String)`) even for the explicit `multiIf` form above.
 )", 0, \
+        {"26.12", false, true, "Enabled by default: the result is built as indexes into a dictionary of the constant values, which is faster than producing a `String` column."}, \
         {"26.11", false, false, "New setting to allow optimizing results of const branches from `if`/`multiIf`/`transform` into `LowCardinality`. Disabled by default."}) \
     DECLARE(Bool, optimize_if_transform_strings_to_enum, false, R"(
 Replaces string-type arguments in If and Transform to enum. Disabled by default cause it could make inconsistent change in distributed query that would lead to its fail.
@@ -7247,7 +7279,7 @@ If true, mutations (UPDATEs and DELETEs) which are not materialized in data part
 Allows lightweight updates, which write only the updated values to patch parts instead of rewriting whole data parts as a mutation does.
 
 If disabled, the `UPDATE` statement throws an exception, and `ALTER TABLE ... UPDATE` and lightweight `DELETE` do not use lightweight updates even if `alter_update_mode` or `lightweight_delete_mode` request them (with `lightweight_force` or `lightweight_update_force` they throw an exception).
-)", 0, allow_experimental_lightweight_update, \
+)", BETA, allow_experimental_lightweight_update, \
         {"25.8", false, true, "Lightweight updates were moved to Beta. Added an alias for setting 'allow_experimental_lightweight_update'."}, \
         {"25.5", false, false, "A new setting. At the time the setting was named `allow_experimental_lightweight_update`, which is now an alias of it."}) \
     DECLARE(Bool, apply_patch_parts, true, R"(
@@ -7644,6 +7676,19 @@ Possible values:
 - N - Delay in milliseconds
 )", 0, \
         {"25.6", 0, 0, "A new setting to debug storage snapshot consistency in query"}) \
+    DECLARE(Bool, force_primary_key_reverse_order, false, R"(
+Automatically force all ORDER BY columns in CREATE TABLE to DESC for testing purposes.
+When enabled, every column in ORDER BY will be set to DESC regardless of original direction.
+This is useful for stress-testing the reverse key functionality across all functional tests.
+The rewrite is skipped for `CREATE TABLE ... CLONE AS ...` and for restoring from a backup, because
+those attach existing data parts that are physically sorted in the original order.
+Tables created with the deprecated `MergeTree` syntax, where the sorting key is an engine argument
+(e.g. `MergeTree(date, key, 8192)`), are not affected, because that syntax does not support `DESC` keys.
+The inner tables of the hidden `TimeSeries` table behind a materialized view with `ENGINE = TimeSeries` always keep
+the original key, because their definitions are not persisted in the definition of the view and are regenerated
+on restore from a backup.
+)", 0, \
+        {"26.12", false, false, "New testing setting that forces all ORDER BY columns to DESC for stress-testing reverse key functionality"}) \
     DECLARE(Bool, optimize_rewrite_sum_if_to_count_if, true, R"(
 Rewrite sumIf() and sum(if()) function countIf() function when logically equivalent
 )", 0, \
@@ -7832,6 +7877,17 @@ Maximal number of partitions in table to apply independent `DISTINCT` per partit
 Maximal number of partitions in table to apply independent evaluation of window functions per partition. Part of the cost heuristic of [allow_window_partitions_independently](#allow_window_partitions_independently).
 )", 0, \
         {"26.8", 128, 128, "New setting: maximal number of partitions to apply independent per-partition evaluation of window functions."}) \
+    DECLARE(UInt64, window_sliding_aggregation_min_frame_rows, 1000, R"(
+The smallest window frame, in rows, for which an aggregate function over a frame with a moving start, for example `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`, is calculated from merged partial aggregation states instead of adding all rows of the frame again for every row. With it the cost per row does not grow with the frame size.
+
+It is used for aggregate functions with a small state of a fixed size, such as `sum`, `avg`, `min`, `max` or `stddevPop` of numbers. Other functions, frames that start at `UNBOUNDED PRECEDING` and shorter frames are calculated as before. The results of functions over floating-point values can differ in the last digits, as between `GROUP BY` on one thread and on several threads.
+
+Possible values:
+
+- 0 — Disabled.
+- A positive integer — The smallest frame, in rows, that is calculated from partial aggregation states.
+)", 0, \
+        {"26.12", 0, 1000, "New setting. Aggregate functions over long sliding window frames are calculated from merged partial aggregation states."}) \
     DECLARE(Float, min_hit_rate_to_use_consecutive_keys_optimization, 0.5, R"(
 Minimal hit rate of a cache which is used for consecutive keys optimization in aggregation to keep it enabled
 )", 0) \
@@ -8205,9 +8261,9 @@ Possible values:
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
 Toggles a query-plan-level optimization which, when a final aggregation feeds `ORDER BY` over the aggregation's outputs with `LIMIT n` and the plan proves the per-bucket selection exact, keeps only each two-level bucket's best n groups during the aggregation's final merge or conversion. The result is exact: a group outside its own bucket's best n has at least n groups ahead of it globally, so it cannot be in the global top n.
 
-For ordering by `count`, the optimization can select the best groups during the final conversion. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
+For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
 
-A group outside its bucket's best n is neither merged nor finalized, so this is not only a performance toggle: the other aggregates of the query stop being merged and finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
+A group outside its bucket's best n is not finalized, except for the rank aggregate when the selection is by its finalized result, and the threshold merge does not merge it either. So this is not only a performance toggle: the other aggregates of the query can stop being merged or finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
 
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
@@ -9606,6 +9662,11 @@ SELECT * FROM test_table
 Avoid repeated inverse dictionary lookup by doing faster lookups into a precomputed set of possible key values.
 )", 0, \
         {"25.12", false, true, "New setting"}) \
+    DECLARE(Bool, throw_on_unknown_storage_setting, true, R"(
+Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. If disabled, such a name is ignored with a warning in the server log, as before version 26.10. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
+)", 0, \
+        {"26.12", true, true, "New setting to restore the behavior before 26.10 with the `compatibility` setting."}, \
+        {"26.10", false, true, "Reject a name in the `SETTINGS` clause of `File`, `URL`, `S3` and `Log`-family tables that is not a setting at all"}) \
     DECLARE(Bool, throw_if_no_data_to_insert, true, R"(
 Allows or forbids empty INSERTs, enabled by default (throws an error on an empty insert). Only applies to INSERTs using [`clickhouse-client`](/concepts/features/interfaces/client) or using the [gRPC interface](/concepts/features/interfaces/grpc).
 )", 0) \
@@ -10378,25 +10439,79 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'iceberg'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_iceberg, \
+)", 0, allow_experimental_database_iceberg, \
+        {"26.12", false, true, "DataLakeCatalog with Iceberg catalogs is now GA. This also applies to the alias `allow_experimental_database_iceberg`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_iceberg`"}, \
         {"24.12", false, false, "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, false, R"(
-Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
+    DECLARE(Bool, enable_table_namespaces, false, R"(
+Allow namespace-aware resolution of dotted table identifiers.
 
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_unity_catalog, \
+When the setting is enabled, a dotted table path such as `db.ns.table` in a table expression names table `ns.table`
+of database `db`, the same as the quoted name ``db.`ns.table` ``. Without the setting a query that reads from such
+a table expression is rejected with `INVALID_IDENTIFIER` and the quoted name has to be used. The check is made by
+the analyzer on the table expression as written. Statements that name their target table directly (`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE` and similar) accept the path regardless of the setting. Statements that
+the server rewrites before analysis, such as `SHOW ... WHERE` or a mutation, may accept the path as well.
+A definition that is stored (the query of a view or a materialized view, a constraint, a SQL function) is checked
+like a query, each time it is analysed and with the settings in effect there: those of the user who reads the view,
+inserts into the table or calls the function. A table `TTL` is analysed with the server settings, and a refreshable
+materialized view is not refreshed with the settings of the session that created it, so a session setting does not
+apply to them. To make a definition independent of these settings, use the quoted name or add
+`SETTINGS enable_table_namespaces = 1` to the query inside it; the clause is ignored for a user
+with `readonly = 1`, the quoted name works for everyone. A definition is stored with the quoted name, so once it
+is loaded from the stored text (after a restart or `ATTACH`) a path in a table expression of it no longer needs
+the setting.
+When the setting is enabled, the analyzer additionally:
+- resolves a two-part name `a.b` in a table expression as table `b` of database `a`, and also as table `a.b`
+  of the current database if that database supports table namespaces (a data lake catalog) and `a` is not
+  `system`. It fails with `AMBIGUOUS_IDENTIFIER` when both exist and the user can access both;
+  if the user can access only one of them, that one is used. Database `a` must exist;
+  when it does not, the query fails with `UNKNOWN_DATABASE` even if the table `a.b` exists.
+  The current-database reading is not applied to SQL stored in definitions (view and materialized view
+  bodies, row policy conditions, mutations, column `DEFAULT` / `MATERIALIZED` / `ALIAS` expressions,
+  `ClickHouse` dictionary source queries executed on the same server, SQL function bodies, the input
+  queries of an `Executable` or `ExecutablePool` table, the query argument of the table function when
+  a table is created with `CREATE TABLE ... AS f(...)` and when it is read), where `a.b` is always
+  table `b` of database `a`,
+  except in the query argument of table functions `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain` and `executable` that such SQL calls. Nor is it applied to a table that an engine reads
+  by its stored name: a table of a `Merge` table or of the `merge` table function, the table that
+  the `loop` table function reads by its name, and the table that
+  a `Distributed` table or the `remote` / `cluster` table functions read from a shard that the initiator
+  plans itself (its local replica with `prefer_localhost_replica`, or a shard that gets a serialized
+  query plan). A shard that receives the query as text reads it with its own current database. A filter
+  from `additional_table_filters` applied to such a table is read as written too. For `loop`, so is
+  a filter from `additional_result_filter`. A `Buffer` table over
+  such a table (for example, over a `Distributed` table) reads the rows it still holds through a query
+  generated from the calling one, and table names in that query are read as written too.
+  A cluster table function (`s3Cluster`, `fileCluster`, `urlCluster` and the like) computes its header
+  from a query generated from the calling one, and table names in that query are read as written too.
+  The temporary table of a `GLOBAL IN` subquery sent to the shards with a pushed-down filter takes its structure
+  from a query generated from the calling one, and table names in that query are read as written too.
+  When `parallel_distributed_insert_select` runs an `INSERT ... SELECT` from a `Distributed` table (or from
+  `remote` / `cluster` naming a table) into a `Distributed` table on the shards, the table of the shard is read
+  through a rewritten query. On the local replica (with `prefer_localhost_replica`) the table names of that
+  query, including those in its subqueries, are read as written too.
+  Parts of the calling query that are resolved inside
+  a SQL function body are read as written too: a lambda passed as an argument, a `WITH` lambda that the body
+  calls, and a CTE that the body or such a lambda refers to. Such a CTE stays read as written for its later
+  uses in the same query;
+- lets a column qualifier span the parts of such a table name, so `ns.table.column` and
+  `db.ns.table.column` refer to a column of table `ns.table`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting for namespace-aware resolution of dotted table identifiers."}) \
+    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, true, R"(
+Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
+)", 0, allow_experimental_database_unity_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Unity catalog is now GA. This also applies to the alias `allow_experimental_database_unity_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_unity_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'glue'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_glue_catalog, \
+)", 0, allow_experimental_database_glue_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Glue catalog is now GA. This also applies to the alias `allow_experimental_database_glue_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_glue_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}) \
     DECLARE_WITH_ALIAS(Bool, allow_experimental_analyzer, true, R"(
@@ -10865,7 +10980,7 @@ Lets the parallel merge of single-level aggregation hash tables (see `enable_par
 )", 0, \
         {"26.11", false, true, "New setting to let the parallel merge read only the cells of each partition from the adaptive aggregator's single-level hash tables through the indexes of their cells, instead of scanning every cell of every table for each partition."}) \
     DECLARE(UInt64, min_outstreams_per_resize_after_split, 24, R"(
-Specifies the minimum number of output streams of a `Resize` or `StrictResize` processor after the split is performed during pipeline generation. If the resulting number of streams is less than this value, the split operation will not occur.
+Specifies the minimum number of output streams of a `Resize`, `StrictResize` or `StickyResize` processor after the split is performed during pipeline generation. If the resulting number of streams is less than this value, the split operation will not occur. `StickyResize` follows `file`, `url` and object storage reads with at least as many streams as threads; after its split, a stream takes chunks only of the streams of its group.
 
 ### What is a Resize Node
 A `Resize` node is a processor in the query pipeline that adjusts the number of data streams flowing through the pipeline. It can either increase or decrease the number of streams to balance the workload across multiple threads or processors. For example, if a query requires more parallelism, the `Resize` node can split a single stream into multiple streams. Conversely, it can merge multiple streams into fewer streams to consolidate data processing.
@@ -10890,7 +11005,7 @@ In some cases, where the inputs/outputs are indivisible by the number of split `
 The `min_outstreams_per_resize_after_split` setting ensures that the splitting of `Resize` nodes is meaningful and avoids creating too few streams, which could lead to inefficient parallel processing. By enforcing a minimum number of output streams, this setting helps maintain a balance between parallelism and overhead, optimizing query execution in scenarios involving stream splitting and merging.
 
 ### Disabling the Setting
-To disable the split of `Resize` nodes, set this setting to 0. This will prevent the splitting of `Resize` nodes during pipeline generation, allowing them to retain their original structure without division into smaller nodes.
+To disable the split of `Resize`, `StrictResize` and `StickyResize` nodes, set this setting to 0. This will prevent the splitting of these nodes during pipeline generation, allowing them to retain their original structure without division into smaller nodes.
 )", 0, \
         {"25.6", 0, 24, "New setting."}) \
     DECLARE(Bool, enable_add_distinct_to_in_subqueries, false, R"(
@@ -11056,7 +11171,7 @@ Max retries for parts update when using `select_sequential_consistency` with `Sh
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
-If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. Once a non-zero threshold makes a join spill-capable, `enable_adaptive_memory_spill_scheduler` can force it to spill under memory pressure before the threshold is reached. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills, so the scheduler has nothing to trigger. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
+If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
         {"26.4", 0, 0, "New setting to control automatic spilling of hash joins to disk. Non-zero value enables spilling and sets the byte threshold."}) \
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
@@ -11591,11 +11706,6 @@ An explicit `SETTINGS` clause in the query still takes precedence.
 )", BETA, \
         {"26.10", false, false, "The `trino` dialect was moved to Beta."}, \
         {"26.9", false, false, "New setting to enable the `trino` value of the `dialect` setting, which translates Trino SQL syntax and maps Trino function names to ClickHouse equivalents."}) \
-    DECLARE(Bool, enable_adaptive_memory_spill_scheduler, false, R"(
-Adaptively spill eligible aggregation, sorting, `DISTINCT`, and hash-join processors to external storage under query memory pressure.
-Supported hash joins include `grace_hash` and the adaptive `hash` / `parallel_hash` path.
-)", EXPERIMENTAL, \
-        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
     DECLARE(Bool, allow_delta_lake_create_table, false, R"(
 Allow creating a new DeltaLake table using delta-kernel-rs or registering an existing one into a catalog. Creating a partitioned table (`PARTITION BY`) is not supported yet. In a `DataLakeCatalog` database the table is registered with its Delta schema, so declared ClickHouse types that map to a wider Delta type (e.g. `UInt8` -> `short`, `FixedString(N)` -> `string`) are read back as the Delta-mapped type rather than the declared one.
 )", EXPERIMENTAL, \
@@ -11858,7 +11968,7 @@ For a read from object storage, the setting also allows skipping the Parquet row
 
 Works with parallel replicas (`enable_parallel_replicas = 1`): each replica prunes the granules it reads with the filter it built itself. That filter can be partial - for a `RIGHT` join the build side is the one split among the replicas, so each replica's filter covers only its own share of it - but the result stays correct, because exactly one side of the join is split, every matching pair of rows meets on exactly one replica, and each replica emits a disjoint share of the result.
 
-The granule pruning does not happen with a distributed query plan (`make_distributed_plan = 1`). There the setting is a no-op: the query returns the same result and the JOIN runtime filter itself behaves exactly as it does with this setting disabled, only the granule pruning is lost.
+With a distributed query plan (`make_distributed_plan = 1`), the granule pruning happens only if the runtime filter reaches the stage that reads the probe side: that stage also executes the JOIN (as with a broadcast join), or `distributed_plan_join_runtime_filters` sends the filter there. Otherwise the setting is a no-op: the query returns the same result and the JOIN runtime filter itself behaves exactly as it does with this setting disabled, only the granule pruning is lost. A probe side read that finishes before its filter is ready is not pruned either.
 
 With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`.
 
@@ -12282,7 +12392,10 @@ Enable table function `eval`.
         {"26.11", 4, 16, "Obsolete setting, formerly an alias of `iceberg_manifest_decode_concurrency`."}) \
     MAKE_OBSOLETE(M, NonZeroUInt64, iceberg_file_entries_queue_size, 100, \
         {"26.11", 100, 100, "Obsolete setting: there is no queue between Iceberg manifest parsing and the query any more."}, \
-        {"26.9", 100, 100, "New setting for the previously hardcoded capacity of the queue between the Iceberg data manifest decode tasks and the query."})
+        {"26.9", 100, 100, "New setting for the previously hardcoded capacity of the queue between the Iceberg data manifest decode tasks and the query."}) \
+    MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
+        {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
+        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 

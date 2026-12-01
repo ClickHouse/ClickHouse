@@ -150,6 +150,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -1191,7 +1192,9 @@ try
                     compression_method,
                     static_cast<int>(compression_level),
                     /*zstd_window_log=*/ 0,
-                    client_context->getSettingsRef()[Setting::snappy_mode]
+                    client_context->getSettingsRef()[Setting::snappy_mode],
+                    DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+                    client_context->getSettingsRef()[Setting::max_generic_compression_threads]
                 );
 
                 if (query_with_output->isIntoOutfileWithStdout())
@@ -1259,7 +1262,9 @@ try
 
         if (!out_file_buf && default_output_compression_method != CompressionMethod::None)
             out_file_buf = wrapWriteBufferWithCompressionMethod(
-                out_buf, default_output_compression_method, 3, 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+                out_buf, default_output_compression_method, 3, 0, client_context->getSettingsRef()[Setting::snappy_mode],
+                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+                client_context->getSettingsRef()[Setting::max_generic_compression_threads]);
 
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
@@ -2068,10 +2073,13 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
 
     // TODO: get the poll_interval from commandline.
     const auto receive_timeout = connection_parameters.timeouts.receive_timeout;
+    /// A zero `receive_timeout` disables the receive deadline, as it does for the socket.
+    const bool has_receive_deadline = receive_timeout.totalMicroseconds() > 0;
     constexpr size_t default_poll_interval = 1000000; /// in microseconds
     constexpr size_t min_poll_interval = 5000; /// in microseconds
-    const size_t poll_interval
-        = std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval));
+    const size_t poll_interval = has_receive_deadline
+        ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
+        : default_poll_interval;
 
     bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
@@ -2104,7 +2112,8 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                 else
                 {
                     double elapsed = receive_watch.elapsedSeconds();
-                    if (break_on_timeout && elapsed > receive_timeout.totalSeconds())
+                    if (break_on_timeout && has_receive_deadline
+                        && receive_watch.elapsedMicroseconds() > static_cast<UInt64>(receive_timeout.totalMicroseconds()))
                     {
                         PreformattedMessage error_message = PreformattedMessage::create
                         (
