@@ -1,6 +1,7 @@
--- Tags: no-fasttest, no-replicated-database
+-- Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
 -- Tag no-fasttest: Depends on Parquet
 -- Tag no-replicated-database: the replication queue of only one replica is stopped
+-- Tag no-shared-merge-tree: the test relies on the replication queue of `ReplicatedMergeTree`
 
 -- The format of the result of a merge is chosen when the merge is assigned. For a replicated table it is recorded
 -- in the entry of the replication log, which can be executed much later. If an encryption codec appears in between,
