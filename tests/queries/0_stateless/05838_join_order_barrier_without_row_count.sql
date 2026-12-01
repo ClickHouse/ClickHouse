@@ -33,6 +33,12 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT count() FROM (SELECT * FROM customer WHERE c_nationkey = 7 LIMIT 100) AS c JOIN orders ON c_custkey = o_custkey)
 WHERE explain LIKE '%Join: %';
 
+SELECT 'a limit with ties is not a bound: the assumed row count stays, and the sides are as written';
+SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT count() FROM (SELECT * FROM customer WHERE c_nationkey = 7 ORDER BY c_nationkey LIMIT 100 WITH TIES) AS c
+    JOIN orders ON c_custkey = o_custkey)
+WHERE explain LIKE '%Join: %';
+
 SELECT 'the assumed share is a setting';
 SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT count() FROM orders JOIN customer ON c_custkey = o_custkey JOIN nation ON c_nationkey = n_nationkey WHERE o_custkey < 15000
@@ -47,6 +53,8 @@ WHERE explain LIKE '%Join: %';
 
 EXPLAIN SELECT count() FROM orders JOIN customer ON c_custkey = o_custkey WHERE o_custkey < 15000
     SETTINGS query_plan_join_order_default_filter_selectivity = 1.5; -- { serverError INVALID_SETTING_VALUE }
+-- A query without such a filter fails too.
+SELECT 1 SETTINGS query_plan_join_order_default_filter_selectivity = 1.5; -- { serverError INVALID_SETTING_VALUE }
 
 -- A filtered `arrayJoin` has no row count.
 SELECT 'a relation without a row count: the joins below it are reordered, the joins above it are as written';

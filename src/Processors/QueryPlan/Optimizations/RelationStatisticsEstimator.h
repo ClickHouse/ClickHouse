@@ -27,4 +27,8 @@ struct RelationStatsOptions
 /// rooted at `node`, keyed by the subtree's output column names.
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options = {});
 
+/// `estimateReadRowsCount` without the row count assumed for a filter that nothing estimates
+/// (`RowEstimateSource::AssumedSelectivity`). That row count serves the join order only.
+RelationStats estimateRowsWithoutAssumedSelectivity(QueryPlan::Node & node);
+
 }

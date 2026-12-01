@@ -1416,7 +1416,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 
-        if (isMissingStatisticsSource(rel.source))
+        /// A sub-join reported its tables when it was optimized.
+        if (isMissingStatisticsSource(rel.source) && !rel.composite)
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
         else if (rel.source == RowEstimateSource::DataLakeMetadata && rel.imprecise_estimate && rel.column_stats.empty())
             relations_estimated_from_data_lake_metadata.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
@@ -1796,9 +1797,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     imprecise_estimate |= leaf_imprecise[i];
 
             join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
+            /// A row count computed from an assumed one is assumed too.
             relation_infos[entry->relations] = RelationEstimateInfo{
                 .name = join_step->getReadableRelationName(),
                 .estimated_rows = entry->estimated_rows,
+                .source = join_step->hasAssumedInputRows() ? RowEstimateSource::AssumedSelectivity : RowEstimateSource::NoSource,
                 .imprecise_estimate = imprecise_estimate,
                 .composite = true,
                 .column_stats = entry->column_stats};
