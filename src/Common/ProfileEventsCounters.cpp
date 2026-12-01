@@ -181,7 +181,7 @@ void Counters::fetchAdd(Event event, Count amount, int32_t cpu)
         /// cases, fall back to row 0 — still atomic, still correct, just with less cache locality.
         const size_t row_offset_bytes
             = (cpu >= 0 && static_cast<uint32_t>(cpu) < rows) ? static_cast<size_t>(cpu) * per_cpu_stride_bytes : 0;
-        Count * row = reinterpret_cast<Count *>(reinterpret_cast<char *>(counters) + row_offset_bytes);
+        Count * row = reinterpret_cast<Count *>(reinterpret_cast<uintptr_t>(counters) + row_offset_bytes);
         std::atomic_ref<Count>(row[event]).fetch_add(amount, std::memory_order_relaxed);
     }
     else
