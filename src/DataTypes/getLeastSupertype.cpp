@@ -86,7 +86,7 @@ bool isEmptyArray(const DataTypeArray & array)
 }
 
 /// `[]` converts to any array and `[[]]` to an array with as many dimensions, so they do not change the common type.
-/// Skipping them keeps the custom name of the other type: `LineString` and `[]` give `LineString`, not `Array(Point)`.
+/// Skipping them keeps the custom names of the other types, such as `LineString`.
 DataTypes removeEmptyArrays(const DataTypes & arrays)
 {
     size_t max_dimensions = 0;
