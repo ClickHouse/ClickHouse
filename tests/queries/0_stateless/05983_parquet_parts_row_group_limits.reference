@@ -11,6 +11,12 @@ mutation
 Parquet
 1	1000
 1000	1024000
+dictionary
+1	4
+1000	1000
+Parquet	4
+[2,2,0]
+4	1200000
 binary
 Parquet	10000	1	1	1
 10000	49995000

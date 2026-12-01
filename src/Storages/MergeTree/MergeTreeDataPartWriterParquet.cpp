@@ -51,24 +51,34 @@ namespace ErrorCodes
 namespace
 {
 
-/// The size of a `LowCardinality` column with the values that its rows refer to, whether it owns the dictionary or not.
-/// `byteSize` does not count a shared dictionary at all and counts the whole of an owned dictionary even for a `cut`.
-size_t lowCardinalityBytes(const ColumnLowCardinality & column)
+/// The sizes of the values of a `LowCardinality` column: of the values of the dictionary that its rows refer to
+/// (every value once), and of the values of all its rows (every value as many times as the rows refer to it).
+std::pair<size_t, size_t> lowCardinalityValuesBytes(const ColumnLowCardinality & column)
 {
     const auto & indexes = column.getIndexes();
     const auto & dictionary = *column.getDictionary().getNestedColumn();
     PODArray<UInt8> used(dictionary.size(), 0);
-    size_t bytes = indexes.byteSize();
+    size_t used_values_bytes = 0;
+    size_t full_values_bytes = 0;
     for (size_t row = 0; row < indexes.size(); ++row)
     {
         const UInt64 key = indexes.getUInt(row);
+        const size_t value_bytes = dictionary.byteSizeAt(key);
+        full_values_bytes += value_bytes;
         if (!used[key])
         {
             used[key] = 1;
-            bytes += dictionary.byteSizeAt(key);
+            used_values_bytes += value_bytes;
         }
     }
-    return bytes;
+    return {used_values_bytes, full_values_bytes};
+}
+
+/// The size of a `LowCardinality` column with the values that its rows refer to, whether it owns the dictionary or not.
+/// `byteSize` does not count a shared dictionary at all and counts the whole of an owned dictionary even for a `cut`.
+size_t lowCardinalityBytes(const ColumnLowCardinality & column)
+{
+    return column.getIndexes().byteSize() + lowCardinalityValuesBytes(column).first;
 }
 
 /// The uncompressed size of a column in a part, which does not depend on the ownership of the dictionaries of
@@ -92,48 +102,57 @@ size_t columnUncompressedBytes(const IColumn & column)
 /// representations of columns (see `removeSpecialRepresentations`). It is calculated without converting the column:
 /// the full values of all the rows of a block can take many times more memory than the block does, while they are
 /// written a row group at a time.
-size_t nativeColumnBytesForRowGroups(const IColumn & column)
+///
+/// The size is added to `bytes`, except for the values of `LowCardinality` columns: the sizes of the values of
+/// their dictionaries and of the values of all their rows (see `lowCardinalityValuesBytes`) are added to `dictionaries`.
+void addNativeColumnBytesForRowGroups(const IColumn & column, size_t & bytes, std::vector<std::pair<size_t, size_t>> & dictionaries)
 {
     if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
     {
         /// The first of the values is the default one, the others are the values of the rows that are not default.
         const auto & values = sparse->getValuesColumn();
         const size_t default_bytes = values.byteSizeAt(0);
-        return nativeColumnBytesForRowGroups(values) - default_bytes + sparse->getNumberOfDefaultRows() * default_bytes;
+        size_t values_bytes = 0;
+        addNativeColumnBytesForRowGroups(values, values_bytes, dictionaries);
+        bytes += values_bytes - default_bytes + sparse->getNumberOfDefaultRows() * default_bytes;
     }
-
-    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
-        return lowCardinalityBytes(*low_cardinality);
-
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
-        return column_const->size() * nativeColumnBytesForRowGroups(column_const->getDataColumn());
-
-    if (typeid_cast<const ColumnReplicated *>(&column))
+    else if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
     {
-        size_t bytes = 0;
+        bytes += low_cardinality->getIndexes().byteSize();
+        dictionaries.push_back(lowCardinalityValuesBytes(*low_cardinality));
+    }
+    else if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
+    {
+        bytes += column_const->size() * column_const->getDataColumn().byteSizeAt(0);
+    }
+    else if (typeid_cast<const ColumnReplicated *>(&column))
+    {
         for (size_t row = 0; row < column.size(); ++row)
             bytes += column.byteSizeAt(row);
-        return bytes;
     }
-
-    if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
+    else if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
     {
-        size_t bytes = 0;
         for (const auto & element : tuple->getColumns())
-            bytes += nativeColumnBytesForRowGroups(*element);
-        return bytes;
+            addNativeColumnBytesForRowGroups(*element, bytes, dictionaries);
     }
-
-    if (const auto * array = typeid_cast<const ColumnArray *>(&column))
-        return array->getOffsetsColumn().byteSize() + nativeColumnBytesForRowGroups(array->getData());
-
-    if (const auto * map = typeid_cast<const ColumnMap *>(&column))
-        return nativeColumnBytesForRowGroups(map->getNestedColumn());
-
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return nullable->getNullMapColumn().byteSize() + nativeColumnBytesForRowGroups(nullable->getNestedColumn());
-
-    return column.byteSize();
+    else if (const auto * array = typeid_cast<const ColumnArray *>(&column))
+    {
+        bytes += array->getOffsetsColumn().byteSize();
+        addNativeColumnBytesForRowGroups(array->getData(), bytes, dictionaries);
+    }
+    else if (const auto * map = typeid_cast<const ColumnMap *>(&column))
+    {
+        addNativeColumnBytesForRowGroups(map->getNestedColumn(), bytes, dictionaries);
+    }
+    else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        bytes += nullable->getNullMapColumn().byteSize();
+        addNativeColumnBytesForRowGroups(nullable->getNestedColumn(), bytes, dictionaries);
+    }
+    else
+    {
+        bytes += column.byteSize();
+    }
 }
 
 /// The same for a column that is stored in the binary format: the size of the serialized values. The values are
@@ -551,47 +570,109 @@ Granules getGranulesToWrite(const MergeTreeIndexGranularity & index_granularity,
 
 }
 
-size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroupGranularity(const Block & block) const
+size_t MergeTreeDataPartWriterParquet::BlockSizeForRowGroups::getBytes(size_t rows) const
+{
+    double bytes = bytes_per_row * static_cast<double>(rows);
+    for (const auto & dictionary : dictionaries)
+        bytes += std::min(static_cast<double>(dictionary.bytes), dictionary.full_values_bytes_per_row * static_cast<double>(rows));
+    return static_cast<size_t>(bytes);
+}
+
+size_t MergeTreeDataPartWriterParquet::BlockSizeForRowGroups::getRowsThatFit(size_t max_bytes, size_t max_rows) const
+{
+    /// The size does not decrease with the number of rows.
+    size_t fit = 0;
+    size_t not_fit = max_rows + 1;
+    while (fit + 1 < not_fit)
+    {
+        const size_t rows = fit + (not_fit - fit) / 2;
+        if (getBytes(rows) <= max_bytes)
+            fit = rows;
+        else
+            not_fit = rows;
+    }
+    return fit;
+}
+
+MergeTreeDataPartWriterParquet::BlockSizeForRowGroups MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups(const Block & block) const
 {
     /// The limit is on the size of the values that a row group stores, which is what `writeColumnChunks` writes and
     /// counts as the uncompressed size of the part, and not on the size of the block in memory. The latter can be
     /// many times smaller: a sparse column has only the values that are not default, and a `LowCardinality` column
     /// that shares its dictionary, as a column read from a `Wide` part does, does not count the dictionary at all.
-    size_t res = 0;
+    const auto rows = static_cast<double>(block.rows());
+    size_t bytes = 0;
+    std::vector<std::pair<size_t, size_t>> dictionaries;
     for (const auto & column_to_write : columns_to_write)
     {
         const auto & [name, type] = column_to_write.name_and_type;
         const auto & column = block.getByName(name).column;
-        res += column_to_write.binary ? binaryColumnBytesForRowGroups(column, *type) : nativeColumnBytesForRowGroups(*column);
+        if (column_to_write.binary)
+            bytes += binaryColumnBytesForRowGroups(column, *type);
+        else
+            addNativeColumnBytesForRowGroups(*column, bytes, dictionaries);
     }
+
+    BlockSizeForRowGroups res;
+    res.bytes_per_row = static_cast<double>(bytes) / rows;
+    for (const auto & [dictionary_bytes, full_values_bytes] : dictionaries)
+        res.dictionaries.push_back({.bytes = dictionary_bytes, .full_values_bytes_per_row = static_cast<double>(full_values_bytes) / rows});
     return res;
 }
 
-size_t MergeTreeDataPartWriterParquet::computeRowGroupGranularity(const Block & block) const
+void MergeTreeDataPartWriterParquet::fillRowGroups(const Block & block)
 {
-    size_t granularity = index_granularity_info.fixed_index_granularity;
+    const size_t rows_in_block = block.rows();
 
     /// A zero limit for bytes means that the size of row groups is restricted only by rows.
-    const size_t row_group_bytes = index_granularity_info.index_granularity_bytes;
-    if (settings.can_use_adaptive_granularity && row_group_bytes != 0)
-    {
-        /// The same as in `computeIndexGranularity`.
-        if (settings.blocks_are_granules_size)
-            return std::max<size_t>(block.rows(), 1);
+    const size_t max_bytes = index_granularity_info.index_granularity_bytes;
+    const bool limited_by_bytes = settings.can_use_adaptive_granularity && max_bytes != 0;
 
-        /// As many rows of the average size of the rows of the block as fit into the limit for bytes: a row group
-        /// can take the rows of several blocks. `computeIndexGranularity` splits a large block into a whole number
-        /// of equal granules instead, and they can be almost twice larger than the limit.
-        const size_t block_bytes = getBlockSizeForRowGroupGranularity(block);
-        if (block_bytes != 0)
+    /// The same as in `computeIndexGranularity`: every block is a granule.
+    if (limited_by_bytes && settings.blocks_are_granules_size)
+    {
+        fillIndexGranularity(rows_in_block, rows_in_block);
+        return;
+    }
+
+    const size_t max_rows = index_granularity_info.fixed_index_granularity;
+
+    /// The number of rows of a row group is calculated from the average sizes of the values of the rows of the block.
+    BlockSizeForRowGroups block_size;
+    if (limited_by_bytes)
+        block_size = getBlockSizeForRowGroups(block);
+
+    auto get_rows_that_fit = [&](size_t free_bytes, size_t free_rows)
+    {
+        return limited_by_bytes ? block_size.getRowsThatFit(free_bytes, free_rows) : free_rows;
+    };
+
+    /// The last row group is not full, if its rows wait in the buffer. It takes the first rows of the block: as many
+    /// of them as fit into what is left of the limits after the rows that wait. The rows of this block can have
+    /// another size than those rows, so the number of rows of the row group is calculated again.
+    size_t rows_for_last_row_group = 0;
+    if (index_granularity->getMarksCount() > getCurrentMark())
+    {
+        chassert(buffered_rows != 0);
+        const size_t free_rows = max_rows > buffered_rows ? max_rows - buffered_rows : 0;
+        const size_t free_bytes = max_bytes > buffered_bytes ? max_bytes - buffered_bytes : 0;
+        rows_for_last_row_group = get_rows_that_fit(free_bytes, free_rows);
+        index_granularity->adjustLastMark(buffered_rows + rows_for_last_row_group);
+
+        /// All the rows of the block wait in the buffer too.
+        if (rows_in_block < rows_for_last_row_group)
         {
-            const double rows_in_limit = static_cast<double>(block.rows()) * static_cast<double>(row_group_bytes) / static_cast<double>(block_bytes);
-            granularity = std::min(granularity, static_cast<size_t>(rows_in_limit));
+            buffered_bytes += block_size.getBytes(rows_in_block);
+            return;
         }
     }
 
-    /// A row that is larger than the limit is a row group by itself.
-    return std::max<size_t>(granularity, 1);
+    /// At least one row: a row that is larger than the limit is a row group by itself.
+    const size_t rows_in_row_group = std::max<size_t>(get_rows_that_fit(max_bytes, max_rows), 1);
+    fillIndexGranularity(rows_in_row_group, rows_in_block);
+
+    /// The rows after the last full row group wait in the buffer.
+    buffered_bytes = block_size.getBytes((rows_in_block - rows_for_last_row_group) % rows_in_row_group);
 }
 
 void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPermutation * permutation, Block * /*permuted_columns_cache*/)
@@ -604,11 +685,7 @@ void MergeTreeDataPartWriterParquet::write(const Block & block, const IColumnPer
     /// if it's unknown (in case of insert data or horizontal merge,
     /// but not in case of vertical merge)
     if (compute_granularity)
-    {
-        size_t index_granularity_for_block = computeRowGroupGranularity(block);
-        chassert(index_granularity_for_block >= 1);
-        fillIndexGranularity(index_granularity_for_block, rows);
-    }
+        fillRowGroups(block);
 
     Block result_block = permuteBlockIfNeeded(block, permutation, nullptr);
 
@@ -908,21 +985,10 @@ std::optional<std::unordered_map<String, ColumnSize>> MergeTreeDataPartWriterPar
 
 void MergeTreeDataPartWriterParquet::fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block)
 {
-    /// The number of the first rows of the block that go to the last row group, if it is not full: its rows wait in the buffer.
+    /// The first rows of the block go to the last row group, if it is not full: its rows wait in the buffer.
     size_t index_offset = 0;
     if (index_granularity->getMarksCount() > getCurrentMark())
-    {
-        /// That row group was sized by the rows of the previous blocks, and the rows of this block can have another
-        /// size. So the part of the row group that is not filled yet is sized by this block: e.g. if a third of the
-        /// rows that were calculated for the row group wait in the buffer, the row group takes two thirds of
-        /// the rows that are calculated for a row group of this block.
-        const size_t mark_rows = index_granularity->getMarkRows(getCurrentMark());
-        chassert(buffered_rows < mark_rows);
-        const size_t free_rows = mark_rows - buffered_rows;
-        index_offset = static_cast<size_t>(
-            static_cast<double>(free_rows) * static_cast<double>(index_granularity_for_block) / static_cast<double>(mark_rows));
-        index_granularity->adjustLastMark(buffered_rows + index_offset);
-    }
+        index_offset = index_granularity->getMarkRows(getCurrentMark()) - buffered_rows;
 
     /// A row group that the block does not fill is completed by the next blocks, so unlike the granules of the parts
     /// in other formats, a row group never has more rows than it was calculated for it, and only the last row group
