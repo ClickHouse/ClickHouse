@@ -14,8 +14,6 @@
 #include <sys/mman.h>
 #include <Common/CoroutineStack.h>
 
-#include <cstdint>
-
 #if defined(BOOST_USE_VALGRIND)
 #include <valgrind/valgrind.h>
 #endif
@@ -28,37 +26,9 @@
 namespace
 {
 
-/// A guard page below the stack turns an overflow of the stack into a fault at the instruction that overflows it.
-/// Without the guard page the frames continue into the memory below the stack, and what fails afterwards
-/// (another query, another thread, with a stack trace that is unrelated or cannot be obtained) does not point to the cause.
-enum class GuardPage : uint8_t
-{
-    None,
-    /// One more page, allocated below the stack.
-    Additional,
-    /// The lowest page of the stack.
-    Lowest,
-};
-
+/// A stack of fewer pages does not give a page away: where the pages are of 64 KiB,
+/// the guard page would take a fifth of the default stack.
 constexpr size_t min_pages_to_take_guard_page_from = 16;
-
-GuardPage guardPage()
-{
-#ifdef DEBUG_OR_SANITIZER_BUILD
-    /// The size of the stack is selected to be just enough for the tests in these builds, so the stack keeps all of it.
-    return GuardPage::Additional;
-#else
-    /// A guard page installed with `mprotect` splits the mapping. Every coroutine adds two mappings, up to
-    /// the limit `vm.max_map_count`, and takes the lock of the address space for writing twice, which was measured
-    /// as a quarter of the throughput of a query to 32 shards. So release builds have the guard page only when
-    /// it is installed with `MADV_GUARD_INSTALL`, which does neither (about 1% of the CPU time of such a query).
-    ///
-    /// It is the lowest page of the stack instead of one more page (see `min_pages_to_take_guard_page_from`), so that
-    /// the allocation stays in the same size class of the allocator: with one more page, a stack of 320 KiB takes
-    /// (and is charged to the query as) 384 KiB.
-    return memoryGuardIsLightweight() ? GuardPage::Lowest : GuardPage::None;
-#endif
-}
 
 }
 
@@ -82,9 +52,32 @@ namespace CurrentMetrics
 }
 
 
+CoroutineStack::GuardPage CoroutineStack::defaultGuardPage()
+{
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// The size of the stack is selected to be just enough for the tests in these builds, so the stack keeps all of it.
+    return GuardPage::Additional;
+#else
+    /// A guard page installed with `mprotect` splits the mapping. Every coroutine adds two mappings, up to
+    /// the limit `vm.max_map_count`, and takes the lock of the address space for writing twice, which was measured
+    /// as a quarter of the throughput of a query to 32 shards. So release builds have the guard page only when
+    /// it is installed with `MADV_GUARD_INSTALL`, which does neither (about 1% of the CPU time of such a query).
+    ///
+    /// It is the lowest page of the stack instead of one more page, so that the allocation stays in the same
+    /// size class of the allocator: with one more page, a stack of 320 KiB takes (and is charged to the query as) 384 KiB.
+    return memoryGuardIsLightweight() ? GuardPage::Lowest : GuardPage::None;
+#endif
+}
+
 CoroutineStack::CoroutineStack(size_t stack_size_)
+    : CoroutineStack(stack_size_, defaultGuardPage())
+{
+}
+
+CoroutineStack::CoroutineStack(size_t stack_size_, GuardPage guard_page_)
     : stack_size(stack_size_)
     , page_size(getPageSize())
+    , guard_page(guard_page_)
 {
 }
 
@@ -95,13 +88,10 @@ boost::context::stack_context CoroutineStack::allocate()
     size_t num_pages = 1 + (stack_size - 1) / page_size;
     size_t guard_bytes = 0;
 
-    const GuardPage guard_page = guardPage();
     if (guard_page != GuardPage::None)
     {
         guard_bytes = page_size;
 
-        /// A stack of a few pages does not give a page away: where the pages are of 64 KiB,
-        /// the guard page would take a fifth of the default stack.
         if (guard_page == GuardPage::Additional || num_pages < min_pages_to_take_guard_page_from)
             num_pages += 1;
     }
@@ -154,7 +144,7 @@ void CoroutineStack::deallocate(boost::context::stack_context & sctx) const
 #endif
     void * data = static_cast< char * >(sctx.sp) - sctx.size;
 
-    if (guardPage() != GuardPage::None)
+    if (guard_page != GuardPage::None)
         memoryGuardRemove(data, page_size);
 
     ::free(data);
