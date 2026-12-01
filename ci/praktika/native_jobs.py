@@ -75,9 +75,12 @@ _final_job = Job.Config(
 
 
 # This marker is intentionally part of the aggregate merge-status description.
-# The review-thread reconciliation workflow can clear this exact failure after
-# the dedicated override label is added, while leaving every other post-hook
-# and job failure untouched.
+# It tells `retry_infra_failures.yml` that a red `Finish Workflow` is the
+# review-thread verdict and not an infrastructure failure to retry. The
+# review-thread reconciliation workflow re-runs `Finish Workflow` once the
+# threads are resolved or the dedicated override label is added; when it
+# cannot re-run the job any more, it clears this exact failure itself, while
+# leaving every other post-hook and job failure untouched.
 _REVIEW_THREADS_POST_HOOK = (
     "ci/jobs/scripts/workflow_hooks/can_be_merged.py --review-threads"
 )
@@ -88,8 +91,8 @@ _REVIEW_THREADS_ONLY_POST_HOOK_FAILURE = "Failed: review threads only"
 # only - keep the two in sync. The hook fails for infrastructure reasons too
 # (the thread/label queries and the commit-status write all raise), and such a
 # failure must not be rewritten into the marker below: the reconciliation
-# workflow clears that marker once the threads are resolved, which would hide
-# a hook failure that had nothing to do with review threads.
+# workflow can clear that marker once the threads are resolved, which would
+# hide a hook failure that had nothing to do with review threads.
 _REVIEW_THREADS_POLICY_FAILURE_MARKER = (
     "REVIEW_THREADS_GATE: blocked by unresolved review threads"
 )
