@@ -1217,10 +1217,13 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                     if (bins || max_count_per_bucket || table_threshold)
                     {
                         const UInt64 count = bucketTopKRank(mapped, scratch.get(), arena);
-                        if (extremum_bins)
-                            bins->addExtreme(hash_of(), count);
-                        else if (bins)
-                            bins->add(hash_of(), count);
+                        if (bins)
+                        {
+                            if (extremum_bins)
+                                bins->addExtreme(hash_of(), count);
+                            else
+                                bins->add(hash_of(), count);
+                        }
                         if (max_count_per_bucket)
                         {
                             UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(hash_of()) / adaptive_count_bins_per_bucket];
