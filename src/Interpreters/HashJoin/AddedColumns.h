@@ -55,7 +55,6 @@ const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinM
 enum class ProbeOutput : UInt8
 {
     Default,
-    FilteredOffsets, /// Left rows are selected via 0/1 `offsets_to_replicate` rather than `matched_rows`.
     Selected, /// Left row indexes and right refs are paired in completion order.
 };
 

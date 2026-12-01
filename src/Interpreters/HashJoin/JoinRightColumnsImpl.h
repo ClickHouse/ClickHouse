@@ -12,6 +12,7 @@
 #include <Interpreters/HashJoin/PrepareKeys.h>
 
 #include <limits>
+#include <numeric>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
 /// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
@@ -135,7 +136,7 @@ enum class MatchLayout : uint8_t
 {
     InOrder,    /// The lookup visits left rows in order.
     Fixed,      /// Every input has one output slot, including left outer misses.
-    Selected,   /// One left index for each emitted pair or group.
+    Selected,   /// A join without replication: the left rows it keeps, in the order in which the lookup finished them.
     Indexed,    /// The post pass consumes a match word at each left index.
     MarkOnly,
 };
@@ -150,6 +151,7 @@ class MatchAdder
     static constexpr bool selected = layout == MatchLayout::Selected;
     static constexpr bool writes_matched = selected || (ordered && Handling::filters_always);
     static constexpr bool can_write_filter = (ordered || layout == MatchLayout::Fixed) && !Handling::filters_always;
+    static_assert(!selected || !Handling::need_replication);
 
 public:
     ALWAYS_INLINE explicit MatchAdder(JoinRightColumnsData & data_)
@@ -190,8 +192,6 @@ public:
             offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added.leftAsofKey();
-        if constexpr (selected)
-            output.probe_output = ProbeOutput::Selected;
     }
 
     template <typename Result>
@@ -233,8 +233,15 @@ public:
 
         if constexpr (writes_matched)
             added.matched_rows.resize_assume_reserved(matched_count);
-        if constexpr (selected && Handling::need_replication)
-            added.offsets_to_replicate.resize_assume_reserved(matched_count);
+        if constexpr (selected)
+        {
+            /// `HashJoinResult` copies the left rows in this order. When every row is kept, the rows go back in row order
+            /// instead, and `ScatteredBlock::filter` keeps the left block as is.
+            if (matched_count == data.batch_rows)
+                putRowsInOrder();
+            else
+                added.lazy_output.probe_output = ProbeOutput::Selected;
+        }
         if constexpr (layout == MatchLayout::Fixed)
             kept = data.batch_rows;
         if (record_row_refs)
@@ -304,11 +311,31 @@ private:
                     if constexpr (hit && Handling::add_missing)
                         matches += copies;
                 }
-                if constexpr (selected && Handling::need_replication)
-                    offsets[matched_count - 1] = total;
             }
             if constexpr (ordered && Handling::need_replication)
                 offsets[i] = total;
+        }
+    }
+
+    /// Requires `matched` to hold every row once. Puts each word in the slot of its row and leaves `matched` as 0, 1, 2, ...
+    void putRowsInOrder()
+    {
+        /// A kept `LEFT ANTI` row has the zero word, so the words need no new order.
+        if (!record_row_refs || Handling::keeps_rows_without_match)
+        {
+            std::iota(matched, matched + matched_count, 0);
+            return;
+        }
+        /// Swaps along the cycles of the permutation, with no buffer. The lookup finishes rows close to their order, so the
+        /// cycles are short.
+        for (size_t j = 0; j < matched_count; ++j)
+        {
+            while (matched[j] != j)
+            {
+                const size_t row = matched[j];
+                std::swap(words[j], words[row]);
+                std::swap(matched[j], matched[row]);
+            }
         }
     }
 
@@ -772,19 +799,14 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
                 ? selectFindKeysAndAddMatches<Handling, layout, AmacLookup<true, prefetch_used_flags>>(key_type, fast_path)
                 : selectFindKeysAndAddMatches<Handling, layout, AmacLookup<false, prefetch_used_flags>>(key_type, fast_path);
             if constexpr (layout == MatchLayout::Indexed)
-            {
-                if constexpr (Features::inner && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::LeftRowOnly))
-                    functions.amac_post_pass = &compactOrderedAmacRows;
-                else
-                    functions.amac_post_pass = selectAmacPostPass(
-                        Handling::need_replication, Handling::add_missing, Handling::keeps_rows_without_match);
-            }
+                functions.amac_post_pass = selectAmacPostPass(
+                    Handling::need_replication, Handling::add_missing, Handling::keeps_rows_without_match);
         };
         if constexpr (mark_only)
             use_layout.template operator()<MatchLayout::MarkOnly>();
         else if constexpr (fixed)
             use_layout.template operator()<MatchLayout::Fixed>();
-        else if constexpr (Features::is_all_join)
+        else if constexpr (Handling::need_replication)
             use_layout.template operator()<MatchLayout::Indexed>();
         else if (added.allow_reordering)
             use_layout.template operator()<MatchLayout::Selected>();

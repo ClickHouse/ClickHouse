@@ -34,7 +34,6 @@ struct JoinRightColumnsData;
 using AddMatchesFn = size_t (*)(JoinRightColumnsData &);
 
 AddMatchesFn selectAmacPostPass(bool need_replication, bool add_missing, bool keeps_rows_without_match);
-size_t compactOrderedAmacRows(JoinRightColumnsData & data);
 
 /// Appends the right rows of `mapped` that `known_rows` does not hold, and unless `is_last_disjunct` adds them to it. With
 /// `claim_flags`, it appends only the rows whose used flag this call sets first, so that one left row emits each of them.
