@@ -5967,14 +5967,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
             f"Query '{query}': expected snapshot to be initialized exactly once, got {initializations}"
         )
 
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {TABLE_NAME}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {TABLE_NAME}",
         expected_result=4950,
@@ -5985,14 +5977,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
         f"deltaLakeCluster(cluster, 'http://{started_cluster.minio_ip}:{started_cluster.minio_port}/{bucket}/{TABLE_NAME}/', "
         f"'minio', '{minio_secret_key}')"
     )
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {cluster_table_function}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_cluster_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {cluster_table_function}",
         expected_result=4950,

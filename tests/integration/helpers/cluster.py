@@ -1190,22 +1190,6 @@ class ClickHouseCluster:
             shutil.rmtree(self.instances_dir, ignore_errors=True)
             logging.debug(f"Removed :{self.instances_dir}")
 
-        if with_spark:
-            pass
-
-            # (
-            #     pyspark.sql.SparkSession.builder.appName("spark_test")
-            #     # The jars are now linked to "$SPARK_HOME/jars" and we don't
-            #     # need packages to be downloaded once and once again
-            #     # .config(
-            #     #     "spark.jars.packages",
-            #     #     "org.apache.hudi:hudi-spark3.3-bundle_2.12:0.13.0,io.delta:delta-core_2.12:2.2.0,org.apache.iceberg:iceberg-spark-runtime-3.3_2.12:1.1.0",
-            #     # )
-            #     .master("local")
-            #     .getOrCreate()
-            #     .stop()
-            # )
-
         self.port_pool = PortPoolManager()
         # For La Casa Del Dolor to run upgrades
         self.server_binaries = server_binaries

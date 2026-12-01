@@ -1734,11 +1734,6 @@ class DiskPropertiesGroup(PropertiesGroup):
                     lma_xml = tmp_disk_xml.find("load_metadata_asynchronously")
                     if lma_xml is not None:
                         tmp_disk_xml.remove(lma_xml)
-            # elif number_policies > 0 and next_opt <= 70: the disks must be local
-            #    tmp_policy_xml = ET.SubElement(root, "tmp_policy")
-            #    tmp_policy_xml.text = (
-            #        f"policy{random.choice(range(0, number_policies))}"
-            #    )
             else:
                 tmp_path_xml = ET.SubElement(top_root, "tmp_path")
                 tmp_path_xml.text = "/var/lib/clickhouse/tmp/"

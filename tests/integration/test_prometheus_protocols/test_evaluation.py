@@ -3514,14 +3514,6 @@ def test_multiple_series_in_same_resultset():
         "Multiple series have the same tags {'http_code': '404'}",
     )
 
-    # FIXME: Function count_over_time() is not implemented yet.
-    # do_query_test_expect_error(
-    #     "count_over_time({http_code='404'}[10])[100:10]",
-    #     200,
-    #     "vector cannot contain metrics with the same labelset",
-    #     "Multiple series have the same tags {'http_code': '404'}",
-    # )
-
 
 def test_alignment_with_subquery_step():
     do_query_test(
@@ -5411,15 +5403,6 @@ def test_aggregation_operators():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "-Inf"], [120, "-Inf"], [130, "-Inf"], [140, "-Inf"], [150, "-Inf"]]}]}',
         [["[]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:20.000',-inf),('1970-01-01 00:02:30.000',-inf)]"]],
     )
-
-    # FIXME: quantile with phi depending on timestamp is not implemented yet.
-    # phi = scalar(time()) / 200 varies per subquery step: 0.55, 0.60, 0.65, 0.70, 0.75.
-    # do_query_test(
-    #     "quantile(time() / 200, last_over_time(bar[10]))[50:10]",
-    #     150,
-    #     '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "8.65"], [120, "30.4"], [130, "76"], [140, "700"], [150, "757.5"]]}]}',
-    #     [["[]", "[('1970-01-01 00:01:50.000',8.65),('1970-01-01 00:02:00.000',30.4),('1970-01-01 00:02:10.000',76),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',757.5)]"]],
-    # )
 
     # topk keeps all tags.
     do_query_test(
