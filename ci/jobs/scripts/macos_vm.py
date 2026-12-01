@@ -143,8 +143,10 @@ class VM:
             ["ssh", *self._ssh_args(), f"{GUEST_USER}@{self.ip}", "bash -s"], input=script, text=True, check=check
         ).returncode
 
-    def rsync(self, src, dst, to_guest=True, excludes=()):
-        cmd = ["rsync", "-a", "--delete", "-e", shlex.join(["ssh", *self._ssh_args()])]
+    def rsync(self, src, dst, to_guest=True, excludes=(), includes=(), sudo=False):
+        cmd = ["sudo"] if sudo else []
+        cmd += ["rsync", "-a", "--delete", "-e", shlex.join(["ssh", *self._ssh_args()])]
+        cmd += [f"--include={i}" for i in includes]
         cmd += [f"--exclude={e}" for e in excludes]
         cmd += [src, f"{GUEST_USER}@{self.ip}:{dst}"] if to_guest else [f"{GUEST_USER}@{self.ip}:{src}", dst]
         subprocess.run(cmd, check=True)
