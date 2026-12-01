@@ -71,7 +71,6 @@ private:
         std::vector<String> partition_columns;
         DataTypes partition_types;
         std::vector<UInt64> truncate_widths;
-        std::vector<UInt64> target_truncate_widths;
     };
 
     struct TargetManifest

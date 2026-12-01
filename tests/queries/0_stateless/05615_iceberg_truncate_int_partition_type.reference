@@ -63,6 +63,8 @@ NOT_IMPLEMENTED
 --- DROP PARTITION of the key of -2147483648 after promoting the int column to long
 [2]
 [1]
+[2]
+[1,2]
 --- legacy tables after promoting the int column to long
 legacy_promoted	[1,2]
 legacy_v3_del	[2,3]
@@ -87,3 +89,5 @@ py_upd_promoted	[0,2,3,4,5,6,100]
 [100]
 NOT_IMPLEMENTED
 [0,1]
+[0,1]
+[]

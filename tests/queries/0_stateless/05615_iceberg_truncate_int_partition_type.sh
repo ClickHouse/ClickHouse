@@ -162,7 +162,17 @@ ${CH} --query "
     CREATE TABLE t_drop_no_key (id Int32, x Int32) ENGINE = IcebergLocal('${LAKE}/t_drop_no_key', 'Parquet') PARTITION BY icebergTruncate(10, x);
     INSERT INTO t_drop_no_key VALUES (1, 5);
     ALTER TABLE t_drop_no_key DROP PARTITION 4294967296;
-    SELECT groupArray(id) FROM (SELECT id FROM t_drop_no_key ORDER BY id)"
+    SELECT groupArray(id) FROM (SELECT id FROM t_drop_no_key ORDER BY id);
+    CREATE TABLE t_drop_promoted_key (id Int32, x Int32) ENGINE = IcebergLocal('${LAKE}/t_drop_promoted_key', 'Parquet') PARTITION BY icebergTruncate(10, x);
+    INSERT INTO t_drop_promoted_key VALUES (1, -2147483648), (2, 5);
+    ALTER TABLE t_drop_promoted_key MODIFY COLUMN x Int64;
+    INSERT INTO t_drop_promoted_key VALUES (3, -2147483648), (4, -2147483641);
+    ALTER TABLE t_drop_promoted_key DROP PARTITION 2147483646;
+    SELECT groupArray(id) FROM (SELECT id FROM t_drop_promoted_key ORDER BY id);
+    CREATE TABLE t_drop_long (id Int32, x Int64) ENGINE = IcebergLocal('${LAKE}/t_drop_long', 'Parquet') PARTITION BY icebergTruncate(10, x);
+    INSERT INTO t_drop_long VALUES (1, -2147483648), (2, 5);
+    ALTER TABLE t_drop_long DROP PARTITION 2147483646;
+    SELECT groupArray(id) FROM (SELECT id FROM t_drop_long ORDER BY id)"
 
 echo '--- legacy tables after promoting the int column to long'
 cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy_promoted"
@@ -251,11 +261,18 @@ ${CH} --use_iceberg_partition_pruning=1 --query "
 # Java's truncate[1073741825] key of an `int` column: refused, rows unchanged.
 ${CH} --query "DELETE FROM java_wide WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
+# Its key 2147483646 also holds x = 1073741824 of partition 0, so `DROP PARTITION` takes only that recorded key.
+${CH} --query "
+    ALTER TABLE java_wide DROP PARTITION -2147483650;
+    SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id);
+    ALTER TABLE java_wide DROP PARTITION 2147483646;
+    SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
 
 ${CH} --query "
     DROP TABLE t_int; DROP TABLE t_nullable; DROP TABLE t_int16; DROP TABLE t_wide; DROP TABLE t_too_wide;
     DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE t_drop; DROP TABLE legacy_drop;
-    DROP TABLE t_drop_promoted; DROP TABLE t_drop_no_key; DROP TABLE legacy_promoted;
+    DROP TABLE t_drop_promoted; DROP TABLE t_drop_no_key; DROP TABLE t_drop_promoted_key; DROP TABLE t_drop_long;
+    DROP TABLE legacy_promoted;
     DROP TABLE legacy_v3_del; DROP TABLE legacy_v3_upd; DROP TABLE t_ml;
     DROP TABLE t_promoted; DROP TABLE t_promoted_ok; DROP TABLE py_del_control; DROP TABLE py_del_wrapped;
     DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide;"
