@@ -8,6 +8,8 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
+#include <Analyzer/Passes/IfConstantConditionPass.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
@@ -1968,6 +1970,9 @@ public:
     /// Shared nodes (identifier resolve cache) are rewritten once, after their arguments, and every reference reuses the result.
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> visited_nodes;
 
+    /// Per enclosing query: whether its rewrites would merge keys of different grouping sets, so redundant comparisons are kept.
+    std::vector<bool> skip_redundant_equals;
+
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
@@ -2059,6 +2064,11 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+            skip_redundant_equals.push_back(foldingMergesGroupingKeys(
+                node->as<QueryNode &>(),
+                [this](QueryTreeNodePtr & key) { LogicalExpressionOptimizerVisitor(getContext(), mode).visit(key); }));
+
         if (auto * join_node = node->as<JoinNode>())
         {
             /// Operator <=> is not supported outside of JOIN ON section
@@ -2097,11 +2107,15 @@ public:
             return;
         }
 
-        tryOptimizeOutRedundantEquals(node);
+        if (skip_redundant_equals.empty() || !skip_redundant_equals.back())
+            tryOptimizeOutRedundantEquals(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
+        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+            skip_redundant_equals.pop_back();
+
         /// A node with a single reference is not reached again, so it needs no entry.
         QueryTreeNodePtr original_node;
         if (node.use_count() > 1)

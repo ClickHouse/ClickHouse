@@ -133,6 +133,16 @@ SELECT 'and expr GLOBAL IN (true)', trimBoth(replaceAll(explain, '│', '')) FRO
 SELECT 'and expr null_in', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr != true', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_and WHERE (a AND b) != true) WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'and expr values', (SELECT count() FROM e_and WHERE (a AND b) GLOBAL IN (true)), (SELECT count() FROM e_and WHERE (a AND b) IN (true) SETTINGS transform_null_in = 1), (SELECT count() FROM e_and WHERE (a AND b) != true), (SELECT count() FROM e_and WHERE (a AND b) IS TRUE);
+-- A key and its wrapped spelling in different grouping sets stay two keys; in the same grouping sets the wrapper is removed.
+SELECT 'grouping sets', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'grouping sets no nulls', startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'grouping sets = 1', number = 1 AS a, (number = 1) = 1 AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'grouping sets or chain', number = 1 OR number = 2 OR number = 3 AS a, (number = 1 OR number = 2 OR number = 3) IS TRUE AS b, count() FROM numbers(4) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'grouping sets and chain', number != 1 AND number != 2 AND number != 3 AS a, (number != 1 AND number != 2 AND number != 3) IS TRUE AS b, count() FROM numbers(4) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL SETTINGS group_by_use_nulls = 0;
+SELECT 'rollup', number = 1 AS a, (number = 1) != false AS b, count() FROM numbers(2) GROUP BY ROLLUP(a, b) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'cube', number = 1 AS a, (number = 1) IN (true) AS b, count() FROM numbers(2) GROUP BY CUBE(a, b) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'same grouping set', number = 1 AS a, (number = 1) IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a, b), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT 'same grouping set wrappers', count() FROM (EXPLAIN QUERY TREE SELECT number = 1 AS a, (number = 1) IS TRUE AS b, count() FROM numbers(2) GROUP BY GROUPING SETS ((a, b), ())) WHERE explain LIKE '%isNotDistinctFrom%';
 
 DROP TABLE t;
 DROP TABLE m;

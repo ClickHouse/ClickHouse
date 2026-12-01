@@ -134,7 +134,7 @@ private:
 
 /// ROLLUP, CUBE and GROUPING SETS take their grouping sets from the distinct keys, so folding may make two keys
 /// equal only if they are in the same grouping sets; a ROLLUP or CUBE key is told apart by its position.
-bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, const ContextPtr & context)
+bool foldingMergesGroupingKeys(const QueryNode & query_node, const std::function<void(QueryTreeNodePtr &)> & fold)
 {
     if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets())
         return false;
@@ -165,13 +165,18 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
     for (const auto & [key, grouping_sets] : key_grouping_sets)
     {
         auto folded_key = key.node->clone();
-        IfConstantConditionVisitor(context).visit(folded_key);
+        fold(folded_key);
         auto [it, inserted] = folded_key_grouping_sets.emplace(std::move(folded_key), &grouping_sets);
         if (!inserted && *it->second != grouping_sets)
             return true;
     }
 
     return false;
+}
+
+bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, const ContextPtr & context)
+{
+    return foldingMergesGroupingKeys(query_node, [&](QueryTreeNodePtr & key) { IfConstantConditionVisitor(context).visit(key); });
 }
 
 void IfConstantConditionPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)

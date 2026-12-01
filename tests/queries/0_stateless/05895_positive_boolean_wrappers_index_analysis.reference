@@ -50,3 +50,39 @@ and expr GLOBAL IN (true)	Parts: 1 | Granules: 5
 and expr null_in	Parts: 1 | Granules: 5
 and expr != true	Parts: 1 | Granules: 12
 and expr values	4	4	12	4
+grouping sets	0	\N	1
+grouping sets	1	\N	1
+grouping sets	\N	0	1
+grouping sets	\N	1	1
+grouping sets no nulls	0	0	1
+grouping sets no nulls	0	0	1
+grouping sets no nulls	0	1	1
+grouping sets no nulls	1	0	1
+grouping sets = 1	0	\N	1
+grouping sets = 1	1	\N	1
+grouping sets = 1	\N	0	1
+grouping sets = 1	\N	1	1
+grouping sets or chain	0	\N	1
+grouping sets or chain	1	\N	3
+grouping sets or chain	\N	0	1
+grouping sets or chain	\N	1	3
+grouping sets and chain	0	0	3
+grouping sets and chain	0	0	3
+grouping sets and chain	0	1	1
+grouping sets and chain	1	0	1
+rollup	0	0	1
+rollup	0	\N	1
+rollup	1	1	1
+rollup	1	\N	1
+rollup	\N	\N	2
+cube	0	0	1
+cube	0	\N	1
+cube	1	1	1
+cube	1	\N	1
+cube	\N	0	1
+cube	\N	1	1
+cube	\N	\N	2
+same grouping set	0	0	1
+same grouping set	1	1	1
+same grouping set	\N	\N	2
+same grouping set wrappers	0
