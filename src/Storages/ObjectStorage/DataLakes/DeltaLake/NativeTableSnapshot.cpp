@@ -11,6 +11,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/PartitionPruner.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/PartitionValues.h>
@@ -270,7 +271,9 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
             LogFile file;
             file.type = LogFile::Type::UUIDCheckpoint;
             file.version = segment->checkpoint_version.value_or(0);
-            file.path = segment->log_path + SIDECARS_DIRECTORY + std::string(path);
+            /// The path of a sidecar is the name of a file in the directory of the sidecars. It is read from the log,
+            /// so it is not trusted: a path with `..` must not lead to a file outside of this directory.
+            file.path = DB::resolvePathInsideTable(segment->log_path + SIDECARS_DIRECTORY, std::string(path));
             sidecars.push_back(std::move(file));
         }
     }

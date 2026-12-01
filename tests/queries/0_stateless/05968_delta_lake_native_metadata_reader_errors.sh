@@ -112,4 +112,14 @@ check_log 'a metadata without partition columns' 'metadata_without_partition_col
 check_log 'a metadata with NULL instead of partition columns' 'metadata_with_null_partition_columns' '' 'INCORRECT_DATA'
 check_log 'a metadata without a configuration' 'metadata_without_configuration' '' 'INCORRECT_DATA'
 
+# The path of a sidecar of a V2 checkpoint is read from the log: it must not lead outside of the directory of the sidecars.
+# Here it leads to the commit of another table.
+V2_PROTOCOL='{"protocol":{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["v2Checkpoint"],"writerFeatures":["v2Checkpoint"]}}'
+V2_METADATA="$(metadata ",\"id\":\"t\",\"schemaString\":\"$SCHEMA\",\"partitionColumns\":[],\"configuration\":{}")"
+write_actions sidecar_outside_of_table "$V2_PROTOCOL" "$V2_METADATA"
+printf '%s\n' '{"checkpointMetadata":{"version":0}}' "$V2_PROTOCOL" "$V2_METADATA" \
+    '{"sidecar":{"path":"../../../add_without_path/_delta_log/00000000000000000000.json","sizeInBytes":1,"modificationTime":0}}' \
+    > "$BASE/sidecar_outside_of_table/_delta_log/00000000000000000000.checkpoint.80a083e8-7026-4e79-81be-64bd76c43a11.json"
+check_log 'a sidecar of a checkpoint outside of the table' 'sidecar_outside_of_table' '' 'PATH_ACCESS_DENIED'
+
 rm -rf "$BASE"
