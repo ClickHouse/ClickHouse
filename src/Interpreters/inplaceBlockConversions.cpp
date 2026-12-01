@@ -143,18 +143,13 @@ void addDefaultRequiredExpressionsRecursively(
         /// This column is required, but doesn't have default expression, so lets use "default default"
         const auto & column = columns.get(required_column_name);
         auto default_value = column.type->getDefault();
-        ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
+        /// The literal alone does not carry the type of the column: the default of `FixedString(3)` is an empty `String`,
+        /// of `Array(UInt32)` is `Array(Nothing)`, of `Nullable(String)` is `Nullable(Nothing)`. Cast it to the declared type,
+        /// otherwise the default expressions that depend on this column are evaluated over a different type,
+        /// and the result of `ifNull` below can be of a different type too.
+        ASTPtr expr = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(default_value), make_intrusive<ASTLiteral>(column.type->getName()));
         if (is_column_in_query && convert_null_to_default)
-        {
-            /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
-            auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
-        }
-        else if (isNullableOrLowCardinalityNullable(column.type))
-        {
-            /// Preserve the nested type of NULL defaults used by dependent expressions.
-            expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(column.type->getName()));
-        }
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }

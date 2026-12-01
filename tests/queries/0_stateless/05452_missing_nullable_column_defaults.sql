@@ -25,3 +25,28 @@ SELECT id, json_value = JSONExtract(assumeNotNull(CAST(NULL AS Nullable(String))
 FROM missing_nullable_defaults WHERE id = 4;
 
 DROP TABLE missing_nullable_defaults;
+
+-- The same for the types that are not `Nullable`: the row of the old part and the newly inserted row must agree.
+DROP TABLE IF EXISTS missing_typed_defaults;
+CREATE TABLE missing_typed_defaults (id UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO missing_typed_defaults VALUES (1);
+
+ALTER TABLE missing_typed_defaults
+    ADD COLUMN fs FixedString(3),
+    ADD COLUMN fs_len UInt64 DEFAULT length(fs),
+    ADD COLUMN arr Array(UInt32),
+    ADD COLUMN arr_type String DEFAULT toTypeName(arr),
+    ADD COLUMN d Date,
+    ADD COLUMN d_str String DEFAULT toString(d),
+    ADD COLUMN dt DateTime64(3, 'UTC'),
+    ADD COLUMN dt_str String DEFAULT toString(dt),
+    ADD COLUMN e Enum8('a' = 1, 'b' = 2),
+    ADD COLUMN e_str String DEFAULT toString(e),
+    ADD COLUMN m Map(String, UInt8),
+    ADD COLUMN m_type String DEFAULT toTypeName(m);
+
+INSERT INTO missing_typed_defaults (id) VALUES (2);
+
+SELECT id, fs_len, arr_type, d_str, dt_str, e_str, m_type FROM missing_typed_defaults ORDER BY id;
+
+DROP TABLE missing_typed_defaults;
