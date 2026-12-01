@@ -1233,7 +1233,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
 
                 const auto & settings = getContext()->getSettingsRef();
-                if (index_desc.type == TEXT_INDEX_NAME && !settings[Setting::enable_full_text_index])
+                if (index_desc.type == TEXT_INDEX_NAME && !settings[Setting::enable_full_text_index]
+                    && !getContext()->isRecoveryFromStoredMetadata())
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The text index feature is disabled. Enable the setting 'enable_full_text_index' to use it");
 
                 properties.indices.push_back(index_desc);
@@ -2577,7 +2578,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is validated like a replay of
+    /// one: its column defaults, codecs and projections were accepted when it was created. `mode` itself stays `CREATE`
+    /// for the storage, which creates the table.
+    const LoadingStrictnessLevel properties_mode = getContext()->isRecoveryFromStoredMetadata()
+        ? std::max(mode, LoadingStrictnessLevel::SECONDARY_CREATE) : mode;
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, properties_mode);
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.

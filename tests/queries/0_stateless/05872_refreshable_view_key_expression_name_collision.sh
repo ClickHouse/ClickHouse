@@ -140,6 +140,25 @@ $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_tt; SYSTEM WAIT VIEW rmv_tt;"
 $CLICKHOUSE_CLIENT -q "SELECT 'tt', count() FROM tgt_tt"
 $CLICKHOUSE_CLIENT -q "SELECT default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'tgt_tt' AND name = 'tm'"
 
+# Checks of the column list and the indices against the view's settings: a default that needs
+# `allow_nonconst_timezone_arguments`, and a text index under `enable_full_text_index = 0`.
+for name in def text; do
+    declare "uuid_$name=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")"
+done
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_def UUID '$uuid_def' (tz String, val DateTime DEFAULT now(tz)) ENGINE = MergeTree ORDER BY tuple()"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_text UUID '$uuid_text' (k UInt32, s String, INDEX ix s TYPE text(tokenizer = 'splitByNonAlpha')) ENGINE = MergeTree ORDER BY k"
+$CLICKHOUSE_CLIENT -q "
+    CREATE MATERIALIZED VIEW rmv_def REFRESH EVERY 1 YEAR TO tgt_def EMPTY AS
+        SELECT 'UTC' AS tz, toDateTime('2024-01-02 00:00:00', 'UTC') AS val SETTINGS allow_nonconst_timezone_arguments = 0;
+    CREATE MATERIALIZED VIEW rmv_text REFRESH EVERY 1 YEAR TO tgt_text EMPTY AS
+        SELECT toUInt32(7) AS k, 'next' AS s SETTINGS enable_full_text_index = 0;
+"
+for name in def text; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_$name; SYSTEM WAIT VIEW rmv_$name;"
+    $CLICKHOUSE_CLIENT -q "SELECT '$name', count() FROM tgt_$name"
+done
+$CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_def', 'rmv_text') ORDER BY view"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -163,6 +182,10 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_nk;
     DROP TABLE rmv_po;
     DROP TABLE tgt_po;
+    DROP TABLE rmv_def;
+    DROP TABLE tgt_def;
+    DROP TABLE rmv_text;
+    DROP TABLE tgt_text;
     DROP TABLE rmv_nested;
     DROP TABLE tgt_nested;
     DROP TABLE rmv_nn;

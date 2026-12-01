@@ -35,3 +35,7 @@ rmv_nested
 rmv_nn	
 tt	1
 toTime(toDateTime(\'2024-01-01 01:02:03\', \'UTC\'))
+def	1
+text	1
+rmv_def	
+rmv_text	
