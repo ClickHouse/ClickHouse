@@ -1207,14 +1207,12 @@ private:
                 simd_kernel = nullptr;
 #endif
 
-        /// The bit planes of every stride group, group-major as in `planes`.
         VectorWithMemoryTracking<const UInt8 *> plane_data(num_groups * precision);
         for (size_t i = 0; i < plane_data.size(); ++i)
             plane_data[i] = reinterpret_cast<const UInt8 *>(assert_cast<const ColumnFixedString &>(*planes[i].column).getChars().data());
 
 #if USE_X86_64_MULTITARGET_CODE
         const auto untranspose_kernel = SerializationQBit::resolveUntransposeBitPlane<Word>();
-        /// With AVX-512, a word wider than a byte is untransposed faster one plane at a time below 8 planes or with a partial chunk.
         const bool per_plane_kernel_is_fast
             = sizeof(Word) > 1 && isArchSupported(TargetArch::x86_64_v4) && (bytes_per_group % 16 != 0 || precision < 8);
 #else
@@ -1457,7 +1455,6 @@ private:
         SimdKernel<Float32> simd_kernel = resolveSimdKernel<Float32>();
 #endif
 
-        /// The bit planes of every stride group, group-major as in `planes`.
         VectorWithMemoryTracking<const UInt8 *> plane_data(num_groups * precision);
         for (size_t i = 0; i < plane_data.size(); ++i)
             plane_data[i] = reinterpret_cast<const UInt8 *>(assert_cast<const ColumnFixedString &>(*planes[i].column).getChars().data());
