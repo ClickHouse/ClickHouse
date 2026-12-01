@@ -29,8 +29,9 @@ namespace
 /// Reads the WKT of a geometry of the type `T`.
 /// "POINT EMPTY" is valid WKT, but a ClickHouse Point is a fixed Tuple(Float64, Float64)
 /// with no empty representation, so it is rejected.
+/// (The name differs from `Geo::readWKT` on purpose: an unqualified call would find that one by its argument.)
 template <typename T>
-void readWKT(std::string_view str, T & out)
+void readGeometry(std::string_view str, T & out)
 {
     if constexpr (std::is_same_v<T, Geo::Point>)
     {
@@ -76,7 +77,7 @@ public:
         Geometry geometry;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            readWKT(column_string.getDataAt(i), geometry);
+            readGeometry(column_string.getDataAt(i), geometry);
             serializer.add(geometry);
         }
 
@@ -171,7 +172,7 @@ public:
             if (has_prefix(str, "point"))
             {
                 Geo::Point point;
-                readWKT(str, point);
+                readGeometry(str, point);
                 point_serializer.add(point);
                 add_type(WKTTypes::Point);
                 continue;
@@ -179,7 +180,7 @@ public:
 
             if (has_prefix(str, "linestring"))
             {
-                readWKT(str, linestring);
+                readGeometry(str, linestring);
                 linestring_serializer.add(linestring);
                 add_type(WKTTypes::LineString);
                 continue;
@@ -187,7 +188,7 @@ public:
 
             if (has_prefix(str, "polygon"))
             {
-                readWKT(str, polygon);
+                readGeometry(str, polygon);
                 polygon_serializer.add(polygon);
                 add_type(WKTTypes::Polygon);
                 continue;
@@ -195,7 +196,7 @@ public:
 
             if (has_prefix(str, "multilinestring"))
             {
-                readWKT(str, multilinestring);
+                readGeometry(str, multilinestring);
                 multilinestring_serializer.add(multilinestring);
                 add_type(WKTTypes::MultiLineString);
                 continue;
@@ -203,7 +204,7 @@ public:
 
             if (has_prefix(str, "multipolygon"))
             {
-                readWKT(str, multipolygon);
+                readGeometry(str, multipolygon);
                 multipolygon_serializer.add(multipolygon);
                 add_type(WKTTypes::MultiPolygon);
                 continue;
@@ -211,7 +212,7 @@ public:
 
             if (has_prefix(str, "ring"))
             {
-                readWKT(str, ring);
+                readGeometry(str, ring);
                 ring_serializer.add(ring);
                 add_type(WKTTypes::Ring);
                 continue;
@@ -219,7 +220,7 @@ public:
 
             if (has_prefix(str, "multipoint"))
             {
-                readWKT(str, multipoint);
+                readGeometry(str, multipoint);
                 multipoint_serializer.add(multipoint);
                 add_type(WKTTypes::MultiPoint);
                 continue;

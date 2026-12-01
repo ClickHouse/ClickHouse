@@ -4,6 +4,8 @@
 #include <Common/Geometry/Sections.h>
 #include <Common/Geometry/SegmentEnvelope.h>
 #include <Common/Geometry/SegmentIntersection.h>
+#include <Common/Geometry/SphericalSegmentEnvelope.h>
+#include <Common/Geometry/SphericalSegmentIntersection.h>
 #include <Common/Geometry/TurnInfo.h>
 
 namespace DB::Geo
@@ -269,5 +271,12 @@ template void getTurns<Cartesian>(const ArealGeometry &, Int32, bool, const Area
 template void getTurns<Cartesian>(const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &);
 template bool getSelfTurns<Cartesian>(const ArealGeometry &, bool, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
 template void getSelfTurns<Cartesian>(const ArealGeometry &, bool, Int32, Turns &);
+
+template bool getTurns<Spherical>(
+    const ArealGeometry &, Int32, bool, const ArealGeometry &, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
+template void getTurns<Spherical>(const ArealGeometry &, Int32, bool, const ArealGeometry &, Int32, bool, Turns &);
+template void getTurns<Spherical>(const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &);
+template bool getSelfTurns<Spherical>(const ArealGeometry &, bool, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
+template void getSelfTurns<Spherical>(const ArealGeometry &, bool, Int32, Turns &);
 
 }

@@ -269,6 +269,15 @@ struct GeometryView
     GeometryType type = GeometryType::MultiPolygon;
 };
 
+/// The number of points of a geometry that is given as a view.
+inline size_t pointCount(const GeometryView & geometry)
+{
+    size_t count = 0;
+    for (const Part & part : geometry.parts)
+        count += part.size;
+    return count;
+}
+
 /// Makes `GeometryView` of an owning type. It holds the list of parts, so it must outlive the view;
 /// the geometry it was made from must not be changed or destroyed in the meantime.
 class GeometryParts

@@ -136,4 +136,19 @@ private:
     Vector<Detail::SphericalTrigEntry> heap_entries;
 };
 
+/// The same for an algorithm that is written once for all coordinate systems: `SphericalTrigCache` on the sphere,
+/// nothing otherwise.
+template <typename CS>
+struct TrigCacheFor
+{
+    explicit TrigCacheFor(size_t /*point_count*/) {}
+};
+
+template <>
+struct TrigCacheFor<Spherical>
+{
+    explicit TrigCacheFor(size_t point_count) : cache(point_count) {}
+    SphericalTrigCache cache;
+};
+
 }

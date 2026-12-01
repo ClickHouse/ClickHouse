@@ -1,7 +1,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Relate.h>
+#include <Common/Geometry/Distance.h>
 
 
 #include <Common/logger_useful.h>

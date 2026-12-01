@@ -27,9 +27,4 @@ bool coveredBy(const GeometryView & a, const GeometryView & b);
 template <typename CS>
 bool equals(const GeometryView & a, const GeometryView & b);
 
-/// The distance between the geometries: zero if they intersect.
-/// Geometries of any types but `Point`. Throws if one of them has no points.
-template <typename CS>
-Float64 distance(const GeometryView & a, const GeometryView & b);
-
 }

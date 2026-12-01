@@ -17,6 +17,11 @@
   *
   * The polygons, their rings and the points of the rings are written in the same order as Boost.Geometry writes them:
   * exterior rings clockwise, interior rings counterclockwise, all closed.
+  *
+  * There is one kind of input for which Boost.Geometry has no result to reproduce: where more than 16 boundaries
+  * (23 with libc++) leave one point to the same side, and their comparison is not an ordering, its behaviour
+  * is undefined (see `SortLikeStd.h`). It happens only with polygons that are not valid. The result is deterministic
+  * for such inputs, and nothing else is promised about it.
   */
 
 namespace DB::Geo
@@ -63,12 +68,19 @@ bool overlayWithEmptyInput(OverlayType type, const ArealGeometry & geometry1, co
 namespace Detail
 {
 
+/// What the traversal tells about its run: for tests.
+struct TraverseDiagnostics
+{
+    /// How many times the boundaries of one point were ordered in a way that Boost.Geometry does not define.
+    size_t undefined_orders = 0;
+};
+
 /// The first half of `traverseAndAssemble`: only walks the rings of the result from turn to turn.
 /// The rings are appended to `rings` in the order of making, clockwise and closed. A ring of a negative area is a hole.
 template <typename CS>
 void traverseRings(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
     bool reverse1, bool reverse2, Turns & turns, const TurnClusters & clusters, FlatMultiLineString & rings,
-    OverlayInputKinds kinds = {});
+    OverlayInputKinds kinds = {}, TraverseDiagnostics * diagnostics = nullptr);
 
 }
 

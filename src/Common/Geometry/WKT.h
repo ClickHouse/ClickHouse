@@ -38,7 +38,7 @@ namespace DB::Geo
 {
 
 /// Returns false if the text is an empty point (`POINT EMPTY`); the point is not changed in this case.
-bool readWKT(std::string_view wkt, Point & point);
+[[nodiscard]] bool readWKT(std::string_view wkt, Point & point);
 
 void readWKT(std::string_view wkt, MultiPoint & multi_point);
 void readWKT(std::string_view wkt, LineString & line_string);

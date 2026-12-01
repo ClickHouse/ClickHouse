@@ -3,13 +3,18 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/SphericalTraverseStrategies.h>
+#include <Common/Geometry/SphericalTrig.h>
+#include <Common/Geometry/TraverseStrategies.h>
 #include <Common/Geometry/Types.h>
 
+#include <cmath>
 #include <span>
 
 /// The decisions of the enrichment of turns (see `Enrich.h`) that depend on the coordinate system, in addition to
-/// `Side` and `PointEquals`. Each one is made in the same way as Boost.Geometry makes it by default
-/// for the coordinate system, so that the enrichment gives the same result.
+/// `Side` (`Side.h`), `DirectionCode` (`TraverseStrategies.h`) and `PointInRing` (`PointInGeometry.h`).
+/// Each one is made in the same way as Boost.Geometry makes it by default for the coordinate system,
+/// so that the enrichment gives the same result.
 
 namespace DB::Geo
 {
@@ -19,15 +24,10 @@ namespace DB::Geo
 template <typename CS>
 struct ComparableDistance;
 
-/// `DirectionCode<CS>::apply(a, b, p)` for a point `p` on the line of the segment from `a` to `b`:
-/// -1 if `p` is before `b` (on the side of `a`), 1 if it is after `b`, 0 if it coincides with `b`
-/// or the segment is degenerate. Whether `p` is on the line is not checked.
-template <typename CS>
-struct DirectionCode;
-
 /// `DistanceMeasure<CS>::apply(p1, p2, p)`: a signed value that is positive if `p` is on the left of the line
 /// from `p1` to `p2`, negative if it is on the right, and zero only if it is exactly on the line: no tolerance at all,
 /// as opposed to `Side`. It is used to notice that two segments which `Side` calls collinear do diverge.
+/// It is not called if `p` is exactly `p1` or `p2`.
 template <typename CS>
 struct DistanceMeasure;
 
@@ -36,17 +36,23 @@ struct DistanceMeasure;
 template <typename CS>
 struct ClusterColocation;
 
-/// The winding number of a ring around a point, accumulated segment by segment:
-/// `Winding<CS>::apply(point, s1, s2, state)` for every segment of the ring in order, until it returns false
-/// (the point is on the boundary, so the result is known); then `Winding<CS>::result(state)` is
-/// 1 if the point is inside the ring, 0 if it is on the boundary, -1 if it is outside.
-/// The result does not depend on the order of the segments.
+/// The winding number of a ring around a point, accumulated segment by segment, for a coordinate system where
+/// it can be accumulated from a part of the segments (`Winding<CS>::only_segments_at_x_matter`):
+/// `Winding<CS>::apply(point, s1, s2, state)` for segments of the ring, until it returns false (the point is on
+/// the boundary, so the result is known); then `Winding<CS>::result(state)` is 1 if the point is inside the ring,
+/// 0 if it is on the boundary, -1 if it is outside: the same as `PointInRing<CS>::apply(point, ring)`.
 ///
-/// `Winding<CS>::only_segments_at_x_matter`: `apply` changes the state only if `point.x` is within the range of `x`
-/// of the segment, or is equal (in the sense of `Math::equals`) to the `x` of one of its ends. Then the segments
-/// to apply can be found by `x`, when there are many points to look up in one geometry.
+/// `only_segments_at_x_matter` tells that `apply` changes the state only if `point.x` is within the range of `x`
+/// of the segment, or is equal (in the sense of `Math::equals`) to the `x` of one of its ends, and that the result
+/// does not depend on the order of the segments. Then, when there are many points to look up in one geometry,
+/// the segments to apply are found by `x`. Otherwise (it is so on the sphere, where a segment matters for the points
+/// on its meridians and on the opposite ones, and a ring can go around a pole) every point is looked up
+/// with `PointInRing`, ring by ring.
 template <typename CS>
-struct Winding;
+struct Winding
+{
+    static constexpr bool only_segments_at_x_matter = false;
+};
 
 
 template <>
@@ -58,25 +64,6 @@ struct ComparableDistance<Cartesian>
         const Float64 dx = a.x - b.x;
         const Float64 dy = a.y - b.y;
         return dx * dx + dy * dy;
-    }
-};
-
-template <>
-struct DirectionCode<Cartesian>
-{
-    static int apply(const Point & a, const Point & b, const Point & p)
-    {
-        /// The line through `b` that is perpendicular to the segment, in the form `la * x + lb * y + lc = 0`:
-        /// `a` is on its negative side.
-        const Float64 la = b.x - a.x;
-        const Float64 lb = -(a.y - b.y);
-        const Float64 lc = -la * b.x - lb * b.y;
-
-        if (Math::equals(la, 0.0) && Math::equals(lb, 0.0))
-            return 0;
-
-        const Float64 value = la * p.x + lb * p.y + lc;
-        return value == 0 ? 0 : (value > 0 ? 1 : -1);
     }
 };
 
@@ -96,8 +83,7 @@ struct DistanceMeasure<Cartesian>
 template <>
 struct ClusterColocation<Cartesian>
 {
-    /// The centroid of the points of the turns. (In the other coordinate systems the point of the first turn
-    /// is taken instead, because a cluster can lie across the antimeridian.)
+    /// The centroid of the points of the turns.
     static void apply(std::span<const Int64> turn_indices, Turns & turns)
     {
         Float64 x = 0;
@@ -175,6 +161,49 @@ struct Winding<Cartesian>
     static int result(const State & state)
     {
         return state.touches ? 0 : (state.count == 0 ? -1 : 1);
+    }
+};
+
+
+/// The unit sphere; the coordinates are the longitude and the latitude in degrees.
+
+template <>
+struct ComparableDistance<Spherical>
+{
+    /// The haversine of the angle between the points.
+    static Float64 apply(const Point & a, const Point & b)
+    {
+        const Float64 lon1 = a.x * degrees_to_radians;
+        const Float64 lat1 = a.y * degrees_to_radians;
+        const Float64 lon2 = b.x * degrees_to_radians;
+        const Float64 lat2 = b.y * degrees_to_radians;
+        return haversine(lat2 - lat1) + sphericalTrig(a).cos_lat * sphericalTrig(b).cos_lat * haversine(lon2 - lon1);
+    }
+
+private:
+    static Float64 haversine(Float64 angle)
+    {
+        const Float64 sine = std::sin(0.5 * angle);
+        return sine * sine;
+    }
+};
+
+template <>
+struct DistanceMeasure<Spherical>
+{
+    /// No difference is measured on the sphere: segments that `Side` calls collinear are collinear.
+    static Float64 apply(const Point &, const Point &, const Point &) { return 0; }
+};
+
+template <>
+struct ClusterColocation<Spherical>
+{
+    /// The point of the first turn: the mean of longitudes would be wrong for a cluster on the antimeridian.
+    static void apply(std::span<const Int64> turn_indices, Turns & turns)
+    {
+        const Point point = turns[turn_indices.front()].point;
+        for (Int64 index : turn_indices.subspan(1))
+            turns[index].point = point;
     }
 };
 

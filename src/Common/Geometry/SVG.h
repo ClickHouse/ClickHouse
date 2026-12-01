@@ -34,4 +34,8 @@ void writeSVG(const Ring & ring, std::string_view style, String & out);
 void writeSVG(const Polygon & polygon, std::string_view style, String & out);
 void writeSVG(const MultiPolygon & multi_polygon, std::string_view style, String & out);
 
+/// Appends the number in the form an output stream gives it by default (the `%g` format of `printf` with 6 significant digits).
+/// This is the form of the coordinates above, and of the points in the messages of the validity check.
+void writeNumberAsStream(Float64 value, String & out);
+
 }

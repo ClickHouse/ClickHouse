@@ -3,6 +3,7 @@
 #include <Common/Geometry/EnrichStrategies.h>
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/SortLikeStd.h>
 
 #include <Common/Exception.h>
 #include <base/defines.h>
@@ -88,209 +89,12 @@ private:
 };
 
 
-/** Sorting.
-  *
-  * Boost.Geometry sorts with `std::sort` in three places of this stage, and in each of them the result depends on
-  * the algorithm of `std::sort`, not only on the comparison:
-  * - the comparison has ties (the turns are sorted by `y` alone; connections of a cluster along the same line
-  *   are equivalent), and what is done next depends on the order of the equivalent elements;
-  * - the comparison is not always an ordering: it is made of equalities with a tolerance and of sides of points
-  *   relative to segments, which are not transitive in degenerate configurations (of invalid polygons mostly).
-  *
-  * So the same result needs the same algorithm, and `std::sort` is called here in the same way: for the same initial
-  * order and the same answers of the comparison it makes the same permutation (its algorithm depends neither on
-  * the type of the elements nor on the type of the iterator, if the comparison is not `std::less` of numbers).
-  * It means that the result is the one of Boost.Geometry built with the same standard library: libc++ and libstdc++
-  * order equivalent elements differently, if there are more than 16 elements.
-  *
-  * But `std::sort` requires an ordering. With a comparison that is not one, its behaviour is undefined:
-  * the implementations leave the range (and the hardened libc++ terminates the program). So it is called only if
-  * - the comparison is known to be an ordering of the range, or
-  * - the range is so short that every implementation sorts it by insertion or by a network of comparisons, which stay
-  *   in the range whatever the comparison answers; the iterators are checked in this case, so that it does not
-  *   depend on the implementation.
-  * Otherwise (a long range and a comparison that is not an ordering of it) the result of Boost.Geometry is not
-  * defined, and the range is sorted here in a way that needs nothing from the comparison.
-  */
-
-/// A stable sort that needs nothing from the comparison: it stays within the range whatever the comparison answers.
-/// It gives what `std::sort` gives for ranges of up to `max_size_for_insertion_sort` elements, if the comparison
-/// is an ordering (possibly with ties).
-template <typename T, typename Less>
-void insertionSort(T * begin, T * end, Less && less)
-{
-    for (T * current = begin + 1; current < end; ++current)
-    {
-        if (!less(*current, *(current - 1)))
-            continue;
-
-        T value = *current;
-        T * position = current;
-        do
-        {
-            *position = *(position - 1);
-            --position;
-        } while (position > begin && less(value, *(position - 1)));
-        *position = value;
-    }
-}
-
-/// Ranges up to this size are sorted by insertion (or by a network of comparisons) in `std::sort`,
-/// and the result is the stable order: up to 23 elements in libc++, up to 16 in libstdc++.
-#if defined(_LIBCPP_VERSION)
-constexpr size_t max_size_for_insertion_sort = 23;
-#else
-constexpr size_t max_size_for_insertion_sort = 16;
-#endif
-
-/// The same for long ranges: a merge sort. `buffer` has the size of the range.
-constexpr size_t min_size_for_merge_sort = 17;
-
-template <typename T, typename Less>
-void mergeSort(T * begin, T * end, T * buffer, Less && less)
-{
-    const size_t size = end - begin;
-    if (size < min_size_for_merge_sort)
-    {
-        insertionSort(begin, end, less);
-        return;
-    }
-
-    T * middle = begin + size / 2;
-    mergeSort(begin, middle, buffer, less);
-    mergeSort(middle, end, buffer, less);
-
-    T * left = begin;
-    T * right = middle;
-    T * out = buffer;
-    while (left < middle && right < end)
-    {
-        if (less(*right, *left))
-            *out++ = *right++;
-        else
-            *out++ = *left++;
-    }
-    out = std::copy(left, middle, out);
-    out = std::copy(right, end, out);
-    std::copy(buffer, out, begin);
-}
-
-/// A sort for comparisons that are orderings without ties: every algorithm gives the same result.
-template <typename T, typename Less>
-void sortUnique(T * begin, T * end, Less && less)
-{
-    if (static_cast<size_t>(end - begin) <= max_size_for_insertion_sort)
-        insertionSort(begin, end, less);
-    else
-        std::sort(begin, end, less);
-}
-
-/// `std::sort` has left the range or does not stop.
-struct StdSortFailure
-{
-};
-
-/// An iterator over an array that does not let an algorithm read or write outside of it.
-template <typename T>
-class CheckedIterator
-{
-public:
-    using iterator_category = std::random_access_iterator_tag;
-    using value_type = T;
-    using difference_type = std::ptrdiff_t;
-    using pointer = T *;
-    using reference = T &;
-
-    CheckedIterator() = default;
-    CheckedIterator(T * data_, difference_type size_, difference_type position_) : data(data_), size(size_), position(position_) {}
-
-    reference operator*() const
-    {
-        if (position < 0 || position >= size)
-            throw StdSortFailure();
-        return data[position];
-    }
-
-    pointer operator->() const { return &**this; }
-    reference operator[](difference_type offset) const { return *(*this + offset); }
-
-    CheckedIterator & operator++()
-    {
-        ++position;
-        return *this;
-    }
-
-    CheckedIterator operator++(int)
-    {
-        CheckedIterator res = *this;
-        ++position;
-        return res;
-    }
-
-    CheckedIterator & operator--()
-    {
-        --position;
-        return *this;
-    }
-
-    CheckedIterator operator--(int)
-    {
-        CheckedIterator res = *this;
-        --position;
-        return res;
-    }
-
-    CheckedIterator & operator+=(difference_type offset)
-    {
-        position += offset;
-        return *this;
-    }
-
-    CheckedIterator & operator-=(difference_type offset)
-    {
-        position -= offset;
-        return *this;
-    }
-
-    friend CheckedIterator operator+(CheckedIterator it, difference_type offset) { return it += offset; }
-    friend CheckedIterator operator+(difference_type offset, CheckedIterator it) { return it += offset; }
-    friend CheckedIterator operator-(CheckedIterator it, difference_type offset) { return it -= offset; }
-    friend difference_type operator-(const CheckedIterator & left, const CheckedIterator & right) { return left.position - right.position; }
-    friend bool operator==(const CheckedIterator & left, const CheckedIterator & right) { return left.position == right.position; }
-    friend auto operator<=>(const CheckedIterator & left, const CheckedIterator & right) { return left.position <=> right.position; }
-
-private:
-    T * data = nullptr;
-    difference_type size = 0;
-    difference_type position = 0;
-};
-
-/// `std::sort` of a short range with a comparison that is possibly not an ordering.
-/// Returns false if it has gone wrong; the contents of the range are unspecified then.
-template <typename T, typename Less>
-bool tryStdSortOfShortRange(T * data, size_t size, Less && less)
-{
-    chassert(size <= max_size_for_insertion_sort);
-
-    /// An insertion sort makes less than `size * size / 2` comparisons.
-    size_t comparisons_left = max_size_for_insertion_sort * max_size_for_insertion_sort;
-    try
-    {
-        const auto difference = static_cast<std::ptrdiff_t>(size);
-        std::sort(CheckedIterator<T>(data, difference, 0), CheckedIterator<T>(data, difference, difference), [&](const T & left, const T & right)
-        {
-            if (comparisons_left == 0)
-                throw StdSortFailure();
-            --comparisons_left;
-            return less(left, right);
-        });
-        return true;
-    }
-    catch (const StdSortFailure &)
-    {
-        return false;
-    }
-}
+/// See `SortLikeStd.h` about sorting in this stage.
+using Detail::insertionSort;
+using Detail::max_size_for_insertion_sort;
+using Detail::mergeSort;
+using Detail::min_size_for_merge_sort;
+using Detail::tryStdSortOfShortRange;
 
 
 /// Whether two points are at the same location for the overlay: the difference of the coordinates is within
@@ -530,7 +334,7 @@ Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, co
 /// the numbers of the clusters in the order of their creation, so they depend on the order of turns with the same `y`
 /// as well. Boost.Geometry orders the turns with `std::sort` by `y` alone, so the order of the turns with the same `y`
 /// is whatever the algorithm of `std::sort` makes of the initial order (the order of turn indices). The same call
-/// is made here (see the comment about sorting).
+/// is made here (see `SortLikeStd.h`).
 ///
 /// Boost.Geometry compares every turn to all turns that are less than 0.01 below it, and looks for the cluster
 /// among all clusters. Here a turn is compared only to the turns that can be equal to it, which gives the same.
@@ -572,11 +376,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
     }
     else
     {
-        auto above = [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; };
-        if (size <= max_size_for_insertion_sort)
-            insertionSort(points.begin(), points.end(), above);
-        else
-            std::sort(points.begin(), points.end(), above);
+        sortLikeStdWithOrdering(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; });
     }
 
     /// Turns that are further apart in `y` than this are not compared, whatever the tolerance of the equality is.
@@ -806,7 +606,7 @@ void discardDuplicateStartTurns(const Sources & sources, Turns & turns, const Ri
             start_operations.push_back(StartOperation{operations[i * 2 + j].segment_key, static_cast<UInt32>(i)});
     }
 
-    sortUnique(start_operations.begin(), start_operations.end(), [](const StartOperation & left, const StartOperation & right)
+    sortLikeStdWithOrdering(start_operations.begin(), start_operations.end(), [](const StartOperation & left, const StartOperation & right)
     {
         return left.segment_key != right.segment_key ? left.segment_key < right.segment_key : left.turn_index < right.turn_index;
     });
@@ -1412,7 +1212,7 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
     constexpr size_t min_size_for_radix_sort = 256;
     if (size < min_size_for_radix_sort)
     {
-        sortUnique(operations, operations + size, [](const RingOperation & left, const RingOperation & right)
+        sortLikeStdWithOrdering(operations, operations + size, [](const RingOperation & left, const RingOperation & right)
         {
             return left.segment_key != right.segment_key ? left.segment_key < right.segment_key : left.order < right.order;
         });
@@ -1458,7 +1258,7 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
         while (end < size && operations[end].segment_key == operations[begin].segment_key)
             ++end;
         if (end - begin > 1)
-            sortUnique(operations + begin, operations + end, [](const RingOperation & left, const RingOperation & right) { return left.order < right.order; });
+            sortLikeStdWithOrdering(operations + begin, operations + end, [](const RingOperation & left, const RingOperation & right) { return left.order < right.order; });
         begin = end;
     }
 }
@@ -1476,7 +1276,7 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
 /// The comparison is not always an ordering: at the same position a crossing is compared with another crossing
 /// by the sides of the segments, and with a turn of another kind by the indices of the turns, and the equality of
 /// positions has a tolerance. Then the result of Boost.Geometry is whatever `std::sort` makes of it, and the same
-/// is done here if `std::sort` can be called (see the comment about sorting).
+/// is done here if `std::sort` can be called (see `SortLikeStd.h`).
 template <typename CS>
 void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation * operations)
 {
@@ -1698,71 +1498,7 @@ struct OrderAroundCluster
         return static_cast<int>(right.outgoing) - static_cast<int>(left.outgoing);
     }
 
-    bool operator()(const Connection & left, const Connection & right) const { return compare(left, right) < 0; }
 };
-
-/// The comparison is an ordering of the connections (a strict weak ordering), so `std::sort` may be called with it.
-/// `sorted` are the connections sorted by a sort that needs nothing from the comparison.
-template <typename CS>
-bool isOrdering(const Connection * sorted, size_t size, const OrderAroundCluster<CS> & order)
-{
-    /// The classes of equivalent connections are found by comparing the neighbours;
-    /// then every pair must compare as their classes do.
-    ScratchVector<UInt8, 64> starts_class;
-    starts_class.resize(size);
-    starts_class[0] = true;
-    for (size_t i = 1; i < size; ++i)
-    {
-        const int result = order.compare(sorted[i - 1], sorted[i]);
-        if (result > 0)
-            return false;
-        starts_class[i] = result < 0;
-    }
-
-    for (size_t i = 0; i + 2 < size; ++i)
-    {
-        bool same_class = !starts_class[i + 1];
-        for (size_t j = i + 2; j < size; ++j)
-        {
-            same_class = same_class && !starts_class[j];
-            if (order.compare(sorted[i], sorted[j]) != (same_class ? 0 : -1))
-                return false;
-        }
-    }
-    return true;
-}
-
-/// Sorts the connections of a cluster as Boost.Geometry does: with `std::sort`. What is done next depends on the order
-/// of the equivalent ones (the connections along the same line), which is specific to the algorithm of `std::sort`
-/// (see the comment about sorting).
-template <typename CS>
-void sortConnections(ScratchVector<Connection, 32> & connections, const OrderAroundCluster<CS> & order)
-{
-    const size_t size = connections.size();
-    if (size <= max_size_for_insertion_sort)
-    {
-        Connection sorted[max_size_for_insertion_sort];
-        std::copy(connections.begin(), connections.end(), sorted);
-        if (tryStdSortOfShortRange(sorted, size, order))
-            std::copy(sorted, sorted + size, connections.begin());
-        else
-            insertionSort(connections.begin(), connections.end(), order);
-        return;
-    }
-
-    /// To know that the comparison is an ordering, all pairs of connections are compared: it is done only for
-    /// the numbers of connections that polygons of real data make in one point. Above that, the stable order
-    /// is taken: it can differ from the one of `std::sort` in the order of equivalent connections.
-    constexpr size_t max_size_to_check = 256;
-
-    Vector<Connection> sorted(connections.begin(), connections.end());
-    Vector<Connection> buffer(size);
-    mergeSort(sorted.data(), sorted.data() + size, buffer.data(), order);
-    if (size <= max_size_to_check && isOrdering(sorted.data(), size, order))
-        std::sort(connections.begin(), connections.end(), order);
-    else
-        std::copy(sorted.begin(), sorted.end(), connections.begin());
-}
 
 /// What the operations on a segment get from the outgoing connection of the segment.
 struct SegmentCounts
@@ -1800,11 +1536,7 @@ void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & c
     const ConnectionPoints first_points = getConnectionPoints(sources, first_seg_id, point_turn);
     const Point point_origin = first_points.from;
 
-    auto less_by_segment = [](const ClusterOperation & left, const ClusterOperation & right) { return left.seg_id < right.seg_id; };
-    if (operations.size() <= max_size_for_insertion_sort)
-        insertionSort(operations.begin(), operations.end(), less_by_segment);
-    else
-        std::sort(operations.begin(), operations.end(), less_by_segment);
+    sortLikeStdWithOrdering(operations.begin(), operations.end(), [](const ClusterOperation & left, const ClusterOperation & right) { return left.seg_id < right.seg_id; });
 
     auto & connections = scratch.connections;
     connections.clear();
@@ -1840,7 +1572,10 @@ void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & c
         ++segment_count;
     }
 
-    sortConnections(connections, OrderAroundCluster<CS>{point_turn});
+    /// Boost.Geometry sorts the connections with `std::sort`, and what is done next depends on the order of the equivalent
+    /// ones (the connections along the same line), which is specific to the algorithm of `std::sort`.
+    const OrderAroundCluster<CS> order{point_turn};
+    sortLikeStdThreeWay(connections.begin(), connections.end(), [&](const Connection & left, const Connection & right) { return order.compare(left, right); });
     const size_t size = connections.size();
 
     /// Ranks: connections along the same line have the same rank.

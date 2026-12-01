@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/Enrich.h>
 #include <Common/Geometry/OverlayTypes.h>
+#include <Common/Geometry/SphericalTrig.h>
 #include <Common/Geometry/Traverse.h>
 #include <Common/Geometry/Turns.h>
 
@@ -39,6 +40,9 @@ template <typename CS>
 void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, bool reverse2, FlatMultiPolygon & result)
 {
     const bool reverse1 = false;
+
+    /// Every stage needs the sines and cosines of the same points, on the sphere.
+    const TrigCacheFor<CS> trig_cache(pointCount(a) + pointCount(b));
 
     const ArealGeometry geometry1(a);
     const ArealGeometry geometry2(b);
@@ -104,6 +108,9 @@ template <typename CS>
 void symDifferenceOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result)
 {
     /// The union of the two differences. They touch each other where the boundaries of `a` and `b` cross.
+    /// The three overlays look at the same points (and at the points where the boundaries cross).
+    const TrigCacheFor<CS> trig_cache(2 * (pointCount(a) + pointCount(b)));
+
     FlatMultiPolygon a_without_b;
     FlatMultiPolygon b_without_a;
     overlay<CS>(OverlayType::Difference, a, b, true, a_without_b);

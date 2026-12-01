@@ -218,6 +218,11 @@ void writePath(PointsView points, String & out)
 }
 
 
+void writeNumberAsStream(Float64 value, String & out)
+{
+    writeNumber(value, out);
+}
+
 void writeSVG(const Point & point, std::string_view style, String & out)
 {
     out += "<circle cx=\"";

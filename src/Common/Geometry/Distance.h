@@ -50,6 +50,13 @@ inline bool distanceStartsWithIntersectionTest(GeometryType a, GeometryType b)
     return (is_areal(a) && (is_areal(b) || is_linear(b))) || (is_areal(b) && is_linear(a));
 }
 
+/// The distance between two geometries: zero if they intersect (see `distanceStartsWithIntersectionTest`).
+/// The types of the geometries are `MultiPoint`, `LineString`, `MultiLineString`, `Ring`, `Polygon` or `MultiPolygon`;
+/// rings are expected to be closed and oriented (by `correct`).
+/// Throws an exception with the code `BAD_ARGUMENTS` if one of the geometries has no points.
+template <typename CS>
+Float64 distance(const GeometryView & a, const GeometryView & b);
+
 /// The distance between two geometries, given that they do not intersect if `distanceStartsWithIntersectionTest`
 /// (otherwise nothing is assumed). The types of the geometries are `MultiPoint`, `LineString`, `MultiLineString`,
 /// `Ring`, `Polygon` or `MultiPolygon`; rings are expected to be closed and oriented (by `correct`), as for Boost.Geometry.

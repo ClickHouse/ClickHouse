@@ -58,10 +58,46 @@ class SphericalWinding
 public:
     static int pointInRing(const Point & point, PointsView ring)
     {
+        /// Most arcs do not come near to the meridian of the point, nor to the opposite one, and count for nothing.
+        /// It is so if both ends of an arc are to the east of the point, or both to the west, by more than `margin`
+        /// and less than `180 - margin` degrees, and are not near to a pole:
+        /// - the ends are not on the meridian of the point or on the opposite one within the tolerance,
+        ///   the arc is not between opposite meridians, and no rule about the poles applies;
+        /// - an arc is counted if its start is to the west of the point by less than the arc goes to the east
+        ///   (or the same for the east and the west). Here the difference of the longitudes of the ends is the difference
+        ///   of their distances from the point, less than the distance of the start: the arc ends before the meridian.
+        ///   The same for the opposite meridian, from which the ends are `180 - distance` away.
+        /// All these numbers are calculated with rounding errors of less than 1e-9 while the longitude of the point is
+        /// not larger than a million degrees, so the margin makes every comparison certain.
+        /// (A coordinate that is not a number is in no zone.)
+        constexpr Float64 margin = 1e-3;
+        const Float64 longitude = point.x;
+        const bool has_zones = std::fabs(longitude) <= 1e6;
+
+        /// 1: certainly to the west of the point; -1: certainly to the east; 0: the arcs of the vertex are examined.
+        auto zone_of = [&](const Point & vertex) -> int
+        {
+            if (!has_zones || !(std::fabs(vertex.y) < 89.9))
+                return 0;
+            const Float64 distance = longitude - vertex.x;
+            if (distance > margin && distance < 180.0 - margin)
+                return 1;
+            if (distance < -margin && distance > -(180.0 - margin))
+                return -1;
+            return 0;
+        };
+
         State state;
-        for (size_t i = 1; i < ring.size(); ++i)
-            if (!apply(point, ring[i - 1], ring[i], state))
-                break;
+        const size_t size = ring.size();
+        int zone = size ? zone_of(ring[0]) : 0;
+        for (size_t i = 1; i < size; ++i)
+        {
+            const int next_zone = zone_of(ring[i]);
+            if (zone == 0 || zone != next_zone)
+                if (!apply(point, ring[i - 1], ring[i], state))
+                    break;
+            zone = next_zone;
+        }
         return state.code();
     }
 

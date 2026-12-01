@@ -2,6 +2,8 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/PolygonUtils.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <Functions/FunctionHelpers.h>
 
 

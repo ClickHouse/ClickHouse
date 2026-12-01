@@ -71,6 +71,32 @@ struct SegmentIntersectionResult
     SegmentRatio fractions_b[2];
 };
 
+namespace Detail
+{
+
+/// The parts of the result that are made the same way in every coordinate system, from what the intersection
+/// of the coordinate system finds (the policies `segments_intersection_points` and `segments_direction` of Boost.Geometry).
+
+/// Both segments are points at the same place.
+void setIntersectionOfPoints(SegmentIntersectionResult & result, const Point & point);
+
+/// One segment is a point (`a` or `b`), and it lies on the other segment at `ratio`.
+void setIntersectionWithPoint(SegmentIntersectionResult & result, const Point & point, const SegmentRatio & ratio, bool a_is_point);
+
+/// One common point of segments that are not collinear; `sides` are as in the result.
+void setIntersectionPoint(
+    SegmentIntersectionResult & result, const Point & point, const SegmentRatio & ratio_a, const SegmentRatio & ratio_b, const int sides[2][2]);
+
+/// Collinear segments with a common part. The positions say where an end of one segment is relative to the other
+/// segment: 0 - before it, 1 - at its start, 2 - inside, 3 - at its end, 4 - after it; the ratios, where exactly.
+void setCollinearIntersection(
+    SegmentIntersectionResult & result,
+    const Point & a1, const Point & a2, const Point & b1, const Point & b2, bool opposite,
+    int a1_wrt_b, int a2_wrt_b, int b1_wrt_a, int b2_wrt_a,
+    const SegmentRatio & ra_from, const SegmentRatio & ra_to, const SegmentRatio & rb_from, const SegmentRatio & rb_to);
+
+}
+
 /** `SegmentIntersection<CS>`:
   * - `apply(p1, p2, q1, q2, result)`: intersects the segments. Returns false if they are disjoint: `result` is not
   *   changed then. Otherwise fills every field of `result`;

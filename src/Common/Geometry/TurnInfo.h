@@ -35,6 +35,13 @@ struct TurnDistanceMeasure<Cartesian>
     }
 };
 
+/// On the sphere there is no such measure: points that `Side` considers to be on one great circle are taken as such.
+template <>
+struct TurnDistanceMeasure<Spherical>
+{
+    static Float64 apply(const Point &, const Point &, const Point &) { return 0; }
+};
+
 namespace Detail
 {
 

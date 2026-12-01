@@ -8,7 +8,8 @@
   * The turns are the same, and in the same order, as Boost.Geometry finds them:
   * the later stages depend on every bit of them and on their order.
   *
-  * The functions are defined for the coordinate system `Cartesian`.
+  * The functions are defined for the coordinate systems `Cartesian` and `Spherical`.
+  * On the sphere they look at the same points many times: create a `SphericalTrigCache` around the calls.
   */
 
 namespace DB::Geo

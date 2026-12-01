@@ -585,9 +585,9 @@ PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & 
                 CoordinateType t = (bound - coordinate(from)) / (coordinate(to) - coordinate(from));
                 Point crossing(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y));
                 if (axis == 0)
-                    crossing.x(bound);
+                    crossing.x = bound;
                 else
-                    crossing.y(bound);
+                    crossing.y = bound;
                 clipped.push_back(crossing);
             }
         }

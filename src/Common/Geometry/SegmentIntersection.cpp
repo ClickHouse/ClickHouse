@@ -323,6 +323,44 @@ bool relateCollinear(
 
     const bool opposite = Math::sign(length_a) != Math::sign(length_b);
 
+    Detail::setCollinearIntersection(
+        result, a1, a2, b1, b2, opposite, a1_wrt_b, a2_wrt_b, b1_wrt_a, b2_wrt_a, ra_from, ra_to, rb_from, rb_to);
+    return true;
+}
+
+}
+
+namespace Detail
+{
+
+void setIntersectionOfPoints(SegmentIntersectionResult & result, const Point & point)
+{
+    setOnePoint(result, point, SegmentRatio(), SegmentRatio());
+    setDirectionWithoutSides(result, SegmentRelation::Degenerate, false);
+}
+
+void setIntersectionWithPoint(SegmentIntersectionResult & result, const Point & point, const SegmentRatio & ratio, bool a_is_point)
+{
+    if (a_is_point)
+        setOnePoint(result, point, SegmentRatio::zero(), ratio);
+    else
+        setOnePoint(result, point, ratio, SegmentRatio::zero());
+    setDirectionWithoutSides(result, SegmentRelation::Degenerate, false);
+}
+
+void setIntersectionPoint(
+    SegmentIntersectionResult & result, const Point & point, const SegmentRatio & ratio_a, const SegmentRatio & ratio_b, const int sides[2][2])
+{
+    setOnePoint(result, point, ratio_a, ratio_b);
+    setDirectionOfCrossing(result, sides);
+}
+
+void setCollinearIntersection(
+    SegmentIntersectionResult & result,
+    const Point & a1, const Point & a2, const Point & b1, const Point & b2, bool opposite,
+    int a1_wrt_b, int a2_wrt_b, int b1_wrt_a, int b2_wrt_a,
+    const SegmentRatio & ra_from, const SegmentRatio & ra_to, const SegmentRatio & rb_from, const SegmentRatio & rb_to)
+{
     /// The intersection points: the ends of a segment that are on the other segment, in the order of `a`.
     size_t index = 0;
     if (a1_wrt_b >= 1 && a1_wrt_b <= 3 && index < 2)
@@ -368,8 +406,6 @@ bool relateCollinear(
     }
     else if (a_on_end_count == 2 && b_on_end_count == 2)
         result.how = SegmentRelation::Equal;
-
-    return true;
 }
 
 }

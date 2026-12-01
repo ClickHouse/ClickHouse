@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <Common/WKB.h>
 #include <Core/Field.h>
 #include <Common/logger_useful.h>
@@ -130,7 +132,7 @@ inline bool isMultiPolygonArray(const Array & array)
 
 /// Append the points of `array` (a ring, per `isRingArray`) to `out_ring`. Returns false if any
 /// element is not a well-formed 2D point.
-inline bool appendRing(const Array & array, Geo::Polygon::ring_type & out_ring)
+inline bool appendRing(const Array & array, Geo::Ring & out_ring)
 {
     for (const auto & elem : array)
     {

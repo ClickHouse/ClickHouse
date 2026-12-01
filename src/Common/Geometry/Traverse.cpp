@@ -4,13 +4,12 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/RingAssembly.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/SortLikeStd.h>
 #include <Common/Geometry/SphericalTraverseStrategies.h>
 #include <Common/Geometry/TraverseScratch.h>
 #include <Common/Geometry/TraverseStrategies.h>
 
 #include <algorithm>
-#include <compare>
-#include <iterator>
 #include <limits>
 #include <tuple>
 
@@ -67,91 +66,6 @@ struct EdgeCandidate
     Point point;
 };
 
-/// A random access iterator over an array that throws instead of reading out of the array.
-///
-/// Boost.Geometry orders the edges of one node with `std::sort` and comparisons that are not strict weak orders.
-/// The result of such a call is not specified, but it is what the result of the overlay depends on,
-/// so the same call is made here: the same comparisons of the same elements give the same permutation.
-/// What `std::sort` cannot promise for such comparisons is to stay inside the array:
-/// with this iterator it does, and gives up with an exception.
-template <typename T>
-class CheckedIterator
-{
-public:
-    using iterator_category = std::random_access_iterator_tag;
-    using value_type = T;
-    using difference_type = std::ptrdiff_t;
-    using pointer = T *;
-    using reference = T &;
-
-    CheckedIterator() = default;
-    CheckedIterator(T * data_, difference_type size_, difference_type index_) : data(data_), size(size_), index(index_) {}
-
-    reference operator*() const { return at(index); }
-    pointer operator->() const { return &at(index); }
-    reference operator[](difference_type offset) const { return at(index + offset); }
-
-    CheckedIterator & operator++()
-    {
-        ++index;
-        return *this;
-    }
-    CheckedIterator operator++(int)
-    {
-        CheckedIterator res = *this;
-        ++index;
-        return res;
-    }
-    CheckedIterator & operator--()
-    {
-        --index;
-        return *this;
-    }
-    CheckedIterator operator--(int)
-    {
-        CheckedIterator res = *this;
-        --index;
-        return res;
-    }
-    CheckedIterator & operator+=(difference_type offset)
-    {
-        index += offset;
-        return *this;
-    }
-    CheckedIterator & operator-=(difference_type offset)
-    {
-        index -= offset;
-        return *this;
-    }
-
-    friend CheckedIterator operator+(CheckedIterator it, difference_type offset) { return it += offset; }
-    friend CheckedIterator operator+(difference_type offset, CheckedIterator it) { return it += offset; }
-    friend CheckedIterator operator-(CheckedIterator it, difference_type offset) { return it -= offset; }
-    friend difference_type operator-(const CheckedIterator & left, const CheckedIterator & right) { return left.index - right.index; }
-    friend bool operator==(const CheckedIterator & left, const CheckedIterator & right) { return left.index == right.index; }
-    friend std::strong_ordering operator<=>(const CheckedIterator & left, const CheckedIterator & right) { return left.index <=> right.index; }
-
-private:
-    T * data = nullptr;
-    difference_type size = 0;
-    difference_type index = 0;
-
-    reference at(difference_type position) const
-    {
-        if (position < 0 || position >= size)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot order the boundaries that meet in one point of two geometries: too many of them are collinear");
-        return data[position];
-    }
-};
-
-template <typename T, typename Compare>
-void sortChecked(T * data, size_t size, Compare && compare)
-{
-    const auto count = static_cast<std::ptrdiff_t>(size);
-    std::sort(CheckedIterator<T>(data, count, 0), CheckedIterator<T>(data, count, count), compare);
-}
-
 /// Sorts a few numbers and removes the duplicates. Returns the new size.
 size_t sortUnique(Int64 * data, size_t size)
 {
@@ -192,7 +106,8 @@ public:
         const TurnClusters & clusters_,
         OverlayInputKinds kinds_,
         Vector<Point> & points_,
-        Scratch & scratch_)
+        Scratch & scratch_,
+        Detail::TraverseDiagnostics * diagnostics_ = nullptr)
         : is_union(type == OverlayType::Union)
         , allow_closed(type != OverlayType::Union)
         , kinds(kinds_)
@@ -205,6 +120,7 @@ public:
         , turn_count(turns_.size())
         , points(points_)
         , scratch(scratch_)
+        , diagnostics(diagnostics_)
     {
     }
 
@@ -243,6 +159,7 @@ private:
     const size_t turn_count;
     Vector<Point> & points;
     Scratch & scratch;
+    Detail::TraverseDiagnostics * diagnostics;
 
     /// For every operation.
     OperationInfo * operations = nullptr;
@@ -1204,19 +1121,27 @@ private:
         while (same_side_count < count && candidates[same_side_count].side == candidates[0].side)
             ++same_side_count;
 
+        /// Boost.Geometry orders these edges with `std::sort` and a comparison that is not always an ordering:
+        /// the first edge of what `std::sort` makes of them is taken, see `SortLikeStd.h`. Where its behaviour is undefined
+        /// (many edges and a comparison that is not an ordering of them), the choice is still deterministic.
+        SortLikeStdResult result;
         if (candidates[0].side == 0)
         {
-            sortChecked(candidates, same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
+            result = sortLikeStd(candidates, candidates + same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
             {
                 return isCollinearEdgeBefore(left, right);
             });
-            return candidates[0].code;
+        }
+        else
+        {
+            result = sortLikeStd(candidates, candidates + same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
+            {
+                return Side<CS>::apply(p2, left.point, right.point) == 1;
+            });
         }
 
-        sortChecked(candidates, same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
-        {
-            return Side<CS>::apply(p2, left.point, right.point) == 1;
-        });
+        if (result != SortLikeStdResult::LikeStd && diagnostics)
+            ++diagnostics->undefined_orders;
         return candidates[0].code;
     }
 
@@ -1603,7 +1528,7 @@ void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, cons
 template <typename CS>
 void Detail::traverseRings(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
     bool reverse1, bool reverse2, Turns & turns, const TurnClusters & clusters, FlatMultiLineString & rings,
-    OverlayInputKinds kinds)
+    OverlayInputKinds kinds, TraverseDiagnostics * diagnostics)
 {
     if (turns.empty())
         return;
@@ -1612,7 +1537,7 @@ void Detail::traverseRings(OverlayType type, const ArealGeometry & geometry1, co
     const size_t old_size = rings.points.size();
     try
     {
-        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, rings.points, scratch);
+        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, rings.points, scratch, diagnostics);
         traverser.run();
         markTraversed(turns, traverser.finishedOperations());
         for (size_t ring_end : traverser.ringEnds())
@@ -1649,13 +1574,15 @@ template void traverseAndAssemble<Cartesian>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
 template bool overlayWithEmptyInput<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
 template void Detail::traverseRings<Cartesian>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds,
+    Detail::TraverseDiagnostics *);
 
 template void traverseAndAssemble<Spherical>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
 template bool overlayWithEmptyInput<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
 template void Detail::traverseRings<Spherical>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds,
+    Detail::TraverseDiagnostics *);
 
 }
 

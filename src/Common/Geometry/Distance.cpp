@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Math.h>
+#include <Common/Geometry/Relate.h>
 #include <Common/Geometry/Side.h>
 
 #include <algorithm>
@@ -5130,6 +5131,32 @@ Float64 distanceBetweenBoundaries(const GeometryView & a, const GeometryView & b
     return distanceOfDisjointImpl<CS>(a, b);
 }
 
+template <typename CS>
+Float64 distance(const GeometryView & a, const GeometryView & b)
+{
+    /// Boost.Geometry refuses empty geometries before anything else.
+    if (isEmpty(a) || isEmpty(b))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot calculate the distance to an empty geometry");
+
+    if (distanceStartsWithIntersectionTest(a.type, b.type))
+    {
+        /// The order of the arguments of the test: a linear geometry before an areal one,
+        /// two areal geometries in the order of their types.
+        const Dimension dimension_a = dimensionOf(a.type);
+        const Dimension dimension_b = dimensionOf(b.type);
+        const bool swap = dimension_a == dimension_b
+            ? typeOrder(a.type) > typeOrder(b.type)
+            : dimension_b == Dimension::Linear;
+
+        if (swap ? intersects<CS>(b, a) : intersects<CS>(a, b))
+            return 0;
+    }
+
+    return distanceOfDisjointImpl<CS>(a, b);
+}
+
+template Float64 distance<Cartesian>(const GeometryView & a, const GeometryView & b);
+template Float64 distance<Spherical>(const GeometryView & a, const GeometryView & b);
 template Float64 distanceOfDisjoint<Cartesian>(const GeometryView & a, const GeometryView & b);
 template Float64 distanceOfDisjoint<Spherical>(const GeometryView & a, const GeometryView & b);
 template Float64 distanceBetweenBoundaries<Cartesian>(const GeometryView & a, const GeometryView & b);

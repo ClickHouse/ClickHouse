@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace DB::Geo
@@ -35,8 +36,10 @@ public:
         ids.resize(count);
         std::iota(ids.begin(), ids.end(), 0);
 
-        auto center_x = [&](UInt32 id) { return boxes[id].min_corner.x + boxes[id].max_corner.x; };
-        auto center_y = [&](UInt32 id) { return boxes[id].min_corner.y + boxes[id].max_corner.y; };
+        /// A box with a NaN contains no point, so its place does not matter, but the comparison must be an ordering.
+        auto key = [](Float64 doubled_center) { return std::isnan(doubled_center) ? 0.0 : doubled_center; };
+        auto center_x = [&](UInt32 id) { return key(boxes[id].min_corner.x + boxes[id].max_corner.x); };
+        auto center_y = [&](UInt32 id) { return key(boxes[id].min_corner.y + boxes[id].max_corner.y); };
 
         const size_t leaf_count = (count + node_size - 1) / node_size;
         const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(leaf_count))));
@@ -66,8 +69,11 @@ public:
             {
                 const size_t child_begin = level_begin + i * node_size;
                 const size_t child_end = std::min(level_begin + level_count, child_begin + node_size);
-                Box bound = nodes[child_begin];
-                for (size_t child = child_begin + 1; child < child_end; ++child)
+                /// Starts from the box that contains nothing, so that a NaN of a child never gets into the bound
+                /// (`std::min` and `std::max` return the first argument if the second one is a NaN).
+                constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
+                Box bound{Point{infinity, infinity}, Point{-infinity, -infinity}};
+                for (size_t child = child_begin; child < child_end; ++child)
                 {
                     bound.min_corner.x = std::min(bound.min_corner.x, nodes[child].min_corner.x);
                     bound.min_corner.y = std::min(bound.min_corner.y, nodes[child].min_corner.y);
