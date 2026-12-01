@@ -1,0 +1,11 @@
+--- a refresh in four snapshots
+300	300
+200	500
+300	800
+200	1000
+1
+1000	499500
+--- an incremental refresh in one snapshot, with its cursor
+1000	1000	1
+1000	2000	1
+2000	1999000
