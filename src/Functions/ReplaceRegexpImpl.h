@@ -4,6 +4,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/Regexps.h>
 #include <Functions/ReplaceStringImpl.h>
 #include <Interpreters/JIT/CompileRegexp.h>
@@ -262,9 +263,11 @@ struct ReplaceRegexpImpl
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
     /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    /// The first match is searched at or after `search_from`, which is known to precede it (see `RegexpPrefilter`).
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
+        size_t search_from,
         ColumnString::Chars & res_data,
         ColumnString::Offset & res_offset,
         const RegexpJITMatcher & matcher,
@@ -277,7 +280,7 @@ struct ReplaceRegexpImpl
         const auto * end = begin + haystack_length;
 
         size_t copy_pos = 0;
-        size_t match_pos = 0;
+        size_t match_pos = search_from;
 
         while (match_pos <= haystack_length)
         {
@@ -425,6 +428,35 @@ struct ReplaceRegexpImpl
             capture_ends.resize(n);
         }
 
+        if (matcher)
+        {
+            /// Call the matcher only on the rows that contain the required substring.
+            RegexpPrefilter</* case_insensitive */ false> prefilter(needle, haystack_data, haystack_offsets);
+            prefilter.forEachRow(
+                [&](size_t i, const UInt8 * search_from) ALWAYS_INLINE
+                {
+                    budget.charge();
+                    const UInt8 * row_begin = haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                    const char * hs_data = reinterpret_cast<const char *>(row_begin);
+                    const size_t hs_length = haystack_data.data() + haystack_offsets[i] - row_begin;
+                    processStringJIT(hs_data, hs_length, search_from - row_begin, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
+                    res_offsets[i] = res_offset;
+                },
+                [&](size_t i) ALWAYS_INLINE
+                {
+                    /// The row cannot match, so it is copied as is.
+                    budget.charge();
+                    const UInt8 * row_begin = haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                    const size_t hs_length = haystack_data.data() + haystack_offsets[i] - row_begin;
+                    res_data.resize(res_data.size() + hs_length);
+                    memcpySmallAllowReadWriteOverflow15(&res_data[res_offset], row_begin, hs_length);
+                    res_offset += hs_length;
+                    budget.charge(hs_length);
+                    res_offsets[i] = res_offset;
+                });
+            return;
+        }
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             budget.charge();
@@ -434,10 +466,7 @@ struct ReplaceRegexpImpl
             const char * hs_data = reinterpret_cast<const char *>(haystack_data.data() + from);
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
-            if (matcher)
-                processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
-            else
-                processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
+            processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
         }
     }

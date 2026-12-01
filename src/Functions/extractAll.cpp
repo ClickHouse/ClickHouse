@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionTokens.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
@@ -51,6 +52,11 @@ private:
     RegexpJITMatcher matcher;
     VectorWithMemoryTracking<const uint8_t *> capture_starts;
     VectorWithMemoryTracking<const uint8_t *> capture_ends;
+    /// The substring every match contains (see `OptimizedRegularExpression::analyze`), checked before the matcher.
+    bool has_required_substring = false;
+    bool required_substring_is_prefix = false;
+    size_t rows_checked = 0;
+    size_t rows_with_substring = 0;
 
     Pos begin{};
     Pos pos{};
@@ -99,6 +105,11 @@ public:
         {
             capture_starts.resize(matcher.num_captures);
             capture_ends.resize(matcher.num_captures);
+
+            std::string required_substring;
+            bool is_trivial = false;
+            re->getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
+            has_required_substring = !required_substring.empty();
         }
     }
 
@@ -108,6 +119,27 @@ public:
         begin = pos_;
         pos = pos_;
         end = end_;
+
+        /// A string without the required substring cannot match, and a match that starts with it cannot start before
+        /// its leftmost occurrence. The RE2 path checks this inside `OptimizedRegularExpression::match`.
+        if (matcher && has_required_substring)
+        {
+            const auto * found = reinterpret_cast<Pos>(re->searchRequiredSubstring(reinterpret_cast<const UInt8 *>(begin), end - begin));
+            if (found == end)
+            {
+                pos = nullptr;
+            }
+            else
+            {
+                ++rows_with_substring;
+                if (required_substring_is_prefix)
+                    pos = found;
+            }
+
+            ++rows_checked;
+            if (rows_checked == regexp_prefilter_rows_to_check && regexpPrefilterSkipsTooFewRows(rows_with_substring, rows_checked))
+                has_required_substring = false;
+        }
     }
 
     /// Get the next token, if any, or return false.
