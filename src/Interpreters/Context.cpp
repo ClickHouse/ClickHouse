@@ -4765,6 +4765,12 @@ UInt64 Context::getBernoulliSampleSeed() const
     return *bernoulli_sample_seed;
 }
 
+bool Context::hasBernoulliSampleSeed() const
+{
+    std::lock_guard lock(mutex);
+    return bernoulli_sample_seed.has_value();
+}
+
 bool Context::isInternalSubquery() const
 {
     auto ptr = query_context.lock();

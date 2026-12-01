@@ -316,8 +316,13 @@ static bool astContainsNonDeterministicFunctions(ASTPtr ast, ContextPtr context)
 {
     HasNonDeterministicFunctionsMatcher::Data finder_data{context};
     HasNonDeterministicFunctionsVisitor(finder_data).visit(ast);
-    return finder_data.has_non_deterministic_functions
-        || hasSettingsDependentNonDeterminism(ast, context);
+    if (finder_data.has_non_deterministic_functions || hasSettingsDependentNonDeterminism(ast, context))
+        return true;
+
+    /// The AST sees only a `SAMPLE` written in the query itself, not one in the body of a stored view, which is resolved only
+    /// when the plan is built. A read that sampled with a fresh random seed (Bernoulli sampling with `bernoulli_sample_seed = 0`)
+    /// leaves the seed in the query context, and the top-level check runs after the plan and pipeline were built, so ask it too.
+    return context->hasQueryContext() && context->getQueryContext()->hasBernoulliSampleSeed();
 }
 
 /// Does AST contain system tables like "system.processes"?

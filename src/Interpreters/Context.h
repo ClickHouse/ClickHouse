@@ -1632,6 +1632,8 @@ public:
     bool isInternalSubquery() const;
 
     UInt64 getBernoulliSampleSeed() const;
+    /// Whether `getBernoulliSampleSeed` has already drawn the seed, i.e. some read of this query sampled with a fresh random seed.
+    bool hasBernoulliSampleSeed() const;
 
     ContextMutablePtr getSessionContext() const;
     bool hasSessionContext() const { return !session_context.expired(); }
