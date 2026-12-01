@@ -2,7 +2,8 @@
     <profiles>
         <default>
             <make_distributed_plan>1</make_distributed_plan>
-            <!-- A plan that cannot be distributed runs locally (`distributed_plan_fallback_to_local_execution`, on by default). -->
+            <!-- A plan that cannot be distributed runs locally. Explicit, so a `compatibility` before 26.9 keeps it. -->
+            <distributed_plan_fallback_to_local_execution>1</distributed_plan_fallback_to_local_execution>
             <!-- Any GROUP BY limit stops the distributed plan. Overrides `limits.yaml`, see `install.sh`. -->
             <max_rows_to_group_by>0</max_rows_to_group_by>
         </default>

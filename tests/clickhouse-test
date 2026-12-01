@@ -2935,7 +2935,20 @@ class TestCase:
         # and a constraint on the setting (as in the cloud) would skip the test.
         if not self.testcase_args.no_distributed_plan:
             overrides.pop("make_distributed_plan", None)
+        elif self.enables_parallel_replicas():
+            # `make_distributed_plan` turns parallel replicas off, so the test would not test them.
+            overrides["make_distributed_plan"] = 0
         return overrides
+
+    PARALLEL_REPLICAS_ENABLED_RE = re.compile(
+        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas)['\"\s=:]*[12]\b"
+    )
+
+    def enables_parallel_replicas(self) -> bool:
+        if self._enables_parallel_replicas is None:
+            with open(self.case_file, "rb") as file:
+                self._enables_parallel_replicas = bool(self.PARALLEL_REPLICAS_ENABLED_RE.search(file.read()))
+        return self._enables_parallel_replicas
 
     def feature_tag_overrides(self) -> str:
         return self.cli_format_settings(self.feature_tag_override_settings())
@@ -3446,6 +3459,7 @@ class TestCase:
             self.tags.add(tag.strip())
 
         self.case_file: str = os.path.join(suite.suite_path, case)
+        self._enables_parallel_replicas: Optional[bool] = None
         (self.name, self.ext) = os.path.splitext(case)
 
         file_suffix = f".{os.getpid()}" if is_concurrent else ""

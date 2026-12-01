@@ -1,1 +1,5 @@
     Tests that fail with `make_distributed_plan` enabled (tests/config/users.d/distributed_plan.xml), one name per line.
+
+    `EXPLAIN` of a plan that can be distributed shows the exchange steps and partial aggregation
+03733_has_function_key_condition_explain
+04058_explain_pretty_aggregation_sorting
