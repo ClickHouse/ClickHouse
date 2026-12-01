@@ -3,6 +3,7 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/Geometry/PointInGeometry.h>
+#include <Common/Geometry/SphericalTraverseStrategies.h>
 #include <Common/Geometry/TraverseStrategies.h>
 
 #include <cmath>
@@ -32,6 +33,11 @@ struct RingEntry
     Int32 parent;
     /// The absolute area of the parent, if it was found by the search.
     Float64 parent_area;
+    /// A ring of the other geometry that has the first point of this ring inside (1) or on it (0): the exterior ring
+    /// of the polygon that decided if this ring is inside the other geometry. Remembered, because the same question
+    /// is asked again if that ring can be the parent of this one.
+    PointsView containing_ring;
+    Int8 containing_ring_result;
 
     /// The area of the ring as it is written to the result. (If the ring is reversed, the area of the points
     /// in the reverse order can differ from it in the last bits: only the sign and the magnitude are used.)
@@ -40,70 +46,103 @@ struct RingEntry
 
 constexpr Int32 no_parent = -1;
 
+template <typename CS>
+void initEntry(RingEntry & entry, PointsView points, UInt32 source, size_t position, bool reversed)
+{
+    entry.points = points;
+    entry.area = ringArea<CS>(points);
+    entry.source = source;
+    entry.position = static_cast<UInt32>(position);
+    entry.reversed = reversed;
+    entry.parent = no_parent;
+    entry.parent_area = -1;
+    entry.containing_ring = PointsView();
+    entry.containing_ring_result = -1;
+}
 
-/// `pointInGeometry` for many points and the same geometry: remembers the bounds of the rings
-/// that were asked about more than once.
+
+/// `pointInGeometry` for the same geometry and many points (if `many_points` is set): the bounds of all rings are found
+/// at the first question, so that most rings are passed without looking at their points.
 template <typename CS>
 class PointInPolygons
 {
 public:
-    PointInPolygons(const ArealGeometry & geometry_, Scratch & scratch_)
-        : geometry(geometry_), scratch(scratch_)
+    PointInPolygons(const ArealGeometry & geometry_, Scratch & scratch_, bool many_points)
+        : geometry(geometry_), scratch(scratch_), use_bounds(many_points)
     {
     }
 
     int apply(const Point & point)
     {
-        return pointInPolygons(
-            geometry.ringCount(),
-            [&](size_t position) { return geometry.ring(position).ring_index < 0; },
-            [&](size_t position) { return pointInRing(point, position); });
+        last_exterior_ring = PointsView();
+
+        const size_t ring_count = geometry.ringCount();
+        Probe probe{};
+        if (use_bounds)
+        {
+            probe = PointInRing<CS>::probe(point);
+            if (!bounds)
+            {
+                bounds = scratch.allocate<Bounds>(ring_count);
+                for (size_t position = 0; position < ring_count; ++position)
+                    bounds[position] = PointInRing<CS>::bounds(geometry.ring(position).points);
+            }
+        }
+
+        /// The same as `pointInPolygons`.
+        size_t position = 0;
+        while (position < ring_count)
+        {
+            const ArealRing & exterior = geometry.ring(position);
+            const size_t next_polygon = position + 1 + geometry.interiorRingCount(exterior.multi_index);
+
+            int code = pointInRing(point, probe, position);
+            if (code != -1)
+            {
+                last_exterior_ring = exterior.points;
+                last_exterior_ring_result = code;
+            }
+
+            if (code == 1)
+            {
+                for (size_t hole = position + 1; hole < next_polygon; ++hole)
+                {
+                    const int hole_code = pointInRing(point, probe, hole);
+                    if (hole_code != -1)
+                    {
+                        code = -hole_code;
+                        break;
+                    }
+                }
+            }
+
+            if (code >= 0)
+                return code;
+            position = next_polygon;
+        }
+        return -1;
     }
+
+    /// The exterior ring of the polygon that decided the last answer (it has the point inside or on it), or nothing;
+    /// and the position of the point relative to this ring.
+    PointsView last_exterior_ring;
+    int last_exterior_ring_result = -1;
 
 private:
     using Bounds = typename PointInRing<CS>::Bounds;
-
-    enum State : UInt8
-    {
-        NotAsked,
-        AskedOnce,
-        HasBounds,
-    };
+    using Probe = typename PointInRing<CS>::Probe;
 
     const ArealGeometry & geometry;
     Scratch & scratch;
+    /// The bounds cost a pass over the rings, like one answer: they are worth it from the second question on.
+    const bool use_bounds;
     Bounds * bounds = nullptr;
-    UInt8 * states = nullptr;
 
-    int pointInRing(const Point & point, size_t position)
+    int pointInRing(const Point & point, const Probe & probe, size_t position) const
     {
-        PointsView ring = geometry.ring(position).points;
-        if (ring.size() < 4)
+        if (use_bounds && PointInRing<CS>::certainlyOutside(bounds[position], probe))
             return -1;
-
-        if (!states)
-        {
-            states = scratch.allocateFilled<UInt8>(geometry.ringCount(), NotAsked);
-            bounds = scratch.allocate<Bounds>(geometry.ringCount());
-        }
-
-        /// The bounds cost a pass over the ring, like the answer itself: they are worth it from the second question on.
-        if (states[position] == NotAsked)
-        {
-            states[position] = AskedOnce;
-        }
-        else
-        {
-            if (states[position] == AskedOnce)
-            {
-                bounds[position] = PointInRing<CS>::bounds(ring);
-                states[position] = HasBounds;
-            }
-            if (PointInRing<CS>::certainlyOutside(bounds[position], point))
-                return -1;
-        }
-
-        return PointInRing<CS>::apply(point, ring);
+        return PointInRing<CS>::apply(point, geometry.ring(position).points);
     }
 };
 
@@ -112,9 +151,12 @@ private:
 /// of the whole geometry that the ring belongs to, from its second point on, not the points of the ring:
 /// Boost.Geometry does so, and the results depend on it.
 template <typename CS>
-int ringInGeometry(const Point & first_point, const ArealGeometry & own_geometry, PointInPolygons<CS> & other_geometry)
+int ringInGeometry(const Point & first_point, const ArealGeometry & own_geometry, PointInPolygons<CS> & other_geometry,
+    PointsView & containing_ring, int & containing_ring_result)
 {
     int result = other_geometry.apply(first_point);
+    containing_ring = other_geometry.last_exterior_ring;
+    containing_ring_result = other_geometry.last_exterior_ring_result;
     if (result != 0)
         return result;
 
@@ -156,7 +198,9 @@ void selectRings(
         if (ring_flags && ring_flags[position])
             continue;
 
-        const bool within_other = ringInGeometry<CS>(ring[0], own_geometry, other_geometry) > 0;
+        PointsView containing_ring;
+        int containing_ring_result = -1;
+        const bool within_other = ringInGeometry<CS>(ring[0], own_geometry, other_geometry, containing_ring, containing_ring_result) > 0;
 
         bool include;
         bool reversed = false;
@@ -180,13 +224,9 @@ void selectRings(
             continue;
 
         RingEntry & entry = entries[entry_count++];
-        entry.points = ring;
-        entry.area = ringArea<CS>(ring);
-        entry.source = source;
-        entry.position = static_cast<UInt32>(position);
-        entry.reversed = reversed;
-        entry.parent = no_parent;
-        entry.parent_area = -1;
+        initEntry<CS>(entry, ring, source, position, reversed);
+        entry.containing_ring = containing_ring;
+        entry.containing_ring_result = static_cast<Int8>(containing_ring_result);
     }
 }
 
@@ -205,13 +245,12 @@ public:
         real_areas = scratch.allocate<Float64>(entry_count);
         absolute_areas = scratch.allocate<Float64>(entry_count);
         envelopes = scratch.allocate<Box>(entry_count);
+        has_envelope = scratch.allocateFilled<UInt8>(entry_count, 0);
 
         for (size_t i = 0; i < entry_count; ++i)
         {
             real_areas[i] = entries[i].realArea();
             absolute_areas[i] = std::fabs(real_areas[i]);
-            envelopes[i] = EnvelopeStrategy<CS>::envelope(entries[i].points);
-            expandByEpsilon(envelopes[i]);
         }
     }
 
@@ -229,7 +268,7 @@ public:
         Box total = inverseBox();
         for (UInt32 i = 0; i < entry_count; ++i)
         {
-            EnvelopeStrategy<CS>::expand(total, envelopes[i]);
+            EnvelopeStrategy<CS>::expand(total, envelopeOf(i));
             all[i] = i;
         }
         partitionOne(0, total, all, 0);
@@ -245,7 +284,20 @@ private:
     size_t entry_count;
     Float64 * real_areas;
     Float64 * absolute_areas;
+    /// The boxes of the rings: among a few rings, only the boxes of the rings that can be parents are needed.
     Box * envelopes;
+    UInt8 * has_envelope;
+
+    const Box & envelopeOf(size_t index)
+    {
+        if (!has_envelope[index])
+        {
+            envelopes[index] = EnvelopeStrategy<CS>::envelope(entries[index].points);
+            expandByEpsilon(envelopes[index]);
+            has_envelope[index] = 1;
+        }
+        return envelopes[index];
+    }
 
     static Box inverseBox()
     {
@@ -267,9 +319,11 @@ private:
 
     /// The first point of the inner ring is inside the outer ring or on it. If it is on the ring,
     /// the next points of the inner ring are tried until one is not on the outer ring.
-    static bool isRingCoveredByRing(PointsView inner, PointsView outer)
+    static bool isRingCoveredByRing(const RingEntry & inner_entry, PointsView outer)
     {
-        int result = PointInRing<CS>::apply(inner[0], outer);
+        PointsView inner = inner_entry.points;
+        const bool is_known = inner_entry.containing_ring.data() == outer.data() && inner_entry.containing_ring.size() == outer.size();
+        int result = is_known ? inner_entry.containing_ring_result : PointInRing<CS>::apply(inner[0], outer);
         for (size_t i = 1; result == 0 && i < inner.size(); ++i)
             result = PointInRing<CS>::apply(inner[i], outer);
         return result >= 0;
@@ -285,9 +339,9 @@ private:
             return;
 
         RingEntry & inner_entry = entries[inner];
-        if (!EnvelopeStrategy<CS>::covers(envelopes[outer], inner_entry.points[0]))
+        if (!EnvelopeStrategy<CS>::covers(envelopeOf(outer), inner_entry.points[0]))
             return;
-        if (!isRingCoveredByRing(inner_entry.points, entries[outer].points))
+        if (!isRingCoveredByRing(inner_entry, entries[outer].points))
             return;
 
         /// The smallest of the rings that have the hole inside is its parent.
@@ -331,6 +385,7 @@ private:
     }
 
     /// A ring whose box has common points with both halves goes to `exceeding`.
+    /// (All boxes are known here: `run` asks for them before it divides.)
     void divideIntoSubsets(const Box & lower_box, const Box & upper_box, const Indices & input, Indices & lower, Indices & upper, Indices & exceeding) const
     {
         for (UInt32 index : input)
@@ -525,8 +580,17 @@ void assembleRings(
     size_t entry_count = 0;
 
     {
-        PointInPolygons<CS> in_geometry1(geometry1, scratch);
-        PointInPolygons<CS> in_geometry2(geometry2, scratch);
+        /// A geometry is asked about every ring of the other geometry that has no flags.
+        auto count_candidates = [](const ArealGeometry & geometry, const UInt8 * ring_flags)
+        {
+            size_t count = 0;
+            for (size_t position = 0; position < geometry.ringCount(); ++position)
+                count += !geometry.ring(position).points.empty() && !(ring_flags && ring_flags[position]);
+            return count;
+        };
+
+        PointInPolygons<CS> in_geometry1(geometry1, scratch, count_candidates(geometry2, ring_flags2) > 1);
+        PointInPolygons<CS> in_geometry2(geometry2, scratch, count_candidates(geometry1, ring_flags1) > 1);
         selectRings<CS>(type, 0, geometry1, ring_flags1, in_geometry2, entries, entry_count);
         selectRings<CS>(type, 1, geometry2, ring_flags2, in_geometry1, entries, entry_count);
     }
@@ -537,13 +601,7 @@ void assembleRings(
         for (size_t i = 0; i < traversed_ring_ends.size(); ++i)
         {
             RingEntry & entry = entries[entry_count++];
-            entry.points = PointsView(output.points.data() + ring_begin, traversed_ring_ends[i] - ring_begin);
-            entry.area = ringArea<CS>(entry.points);
-            entry.source = 2;
-            entry.position = static_cast<UInt32>(i);
-            entry.reversed = false;
-            entry.parent = no_parent;
-            entry.parent_area = -1;
+            initEntry<CS>(entry, PointsView(output.points.data() + ring_begin, traversed_ring_ends[i] - ring_begin), 2, i, false);
             ring_begin = traversed_ring_ends[i];
         }
     }
@@ -613,6 +671,8 @@ void assembleRings(
             result_rings[result_ring_count++] = ResultRing{static_cast<UInt32>(child), false};
         }
 
+        /// The area of the polygon as it is written must be larger than zero and not equal to it within the tolerance.
+        /// The areas of the holes are added to each other first, then to the area of the exterior ring.
         bool has_area = false;
         if (point_count >= 4)
         {
@@ -696,6 +756,8 @@ void assembleRings(
 }
 
 template void assembleRings<Cartesian>(
+    OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &);
+template void assembleRings<Spherical>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &);
 
 }

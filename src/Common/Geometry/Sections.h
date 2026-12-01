@@ -48,6 +48,7 @@ struct SectionStrategy<Cartesian>
 namespace Detail
 {
 
+/// It takes exactly one cache line.
 struct Section
 {
     /// Slightly enlarged, see `enlargeSectionBox`.
@@ -56,18 +57,25 @@ struct Section
     const Point * points;
     /// The number of points of the ring.
     UInt32 range_count;
-    /// The section is the segments from `begin_index` to `end_index - 1` (a segment has the index of its first point).
+    /// The section is the segments from `begin_index` to `endIndex() - 1` (a segment has the index of its first point).
     UInt32 begin_index;
-    UInt32 end_index;
-    /// The number of segments.
-    UInt32 count;
+    /// The number of the segments of the ring before the section, not counting the segments of zero length.
+    /// Segments with consecutive numbers of this kind are adjacent, even if there are zero-length segments between them.
+    UInt32 non_duplicate_index;
     Int32 multi_index;
     Int32 ring_index;
     /// The directions of the segments in both dimensions. A special value for a section of zero-length segments.
     Int8 directions[2];
+    /// The number of segments (see `max_segments_in_section`).
+    UInt8 segment_count;
     /// All segments of the section have zero length.
     bool duplicate;
+
+    UInt32 segmentCount() const { return segment_count; }
+    UInt32 endIndex() const { return begin_index + segment_count; }
 };
+
+static_assert(sizeof(Section) == 64);
 
 /// The limit of segments in a section: a longer monotonic chain is cut in pieces (a section is closed when it has more
 /// segments than this, so the pieces have one segment more).
@@ -98,7 +106,7 @@ public:
     SectionList(const SectionList &) = delete;
     SectionList & operator=(const SectionList &) = delete;
 
-    /// Appends a section and returns it to be filled: its fields are not initialized.
+    /// Appends a section and returns it to be filled.
     Section & emplace()
     {
         if (likely(heap_items.empty()))
@@ -132,19 +140,22 @@ private:
 };
 
 /// Where the segment goes, as the sections tell it: the directions in both dimensions,
-/// or the special value in both for a segment of zero length.
+/// or the special value in both for a segment of zero length. The two values are packed in one number.
 template <typename CS>
-inline void sectionDirections(const Point & previous, const Point & current, Int8 directions[2])
+inline UInt32 sectionDirections(const Point & previous, const Point & current)
 {
+    Int8 directions[2];
     SectionStrategy<CS>::directions(previous, current, directions);
 
     /// Segments of zero length get into sections of their own.
     /// The coordinates are compared here as numbers in every coordinate system.
-    if (directions[0] == 0 && Math::equals(previous.x, current.x) && Math::equals(previous.y, current.y))
+    if (unlikely(directions[0] == 0) && Math::equals(previous.x, current.x) && Math::equals(previous.y, current.y))
     {
         directions[0] = duplicate_section_direction;
         directions[1] = duplicate_section_direction;
     }
+
+    return static_cast<UInt32>(static_cast<UInt8>(directions[0])) | (static_cast<UInt32>(static_cast<UInt8>(directions[1])) << 8);
 }
 
 /// Appends the sections of a ring.
@@ -162,20 +173,19 @@ void sectionalizeRing(PointsView ring, Int32 multi_index, Int32 ring_index, Sect
     const UInt32 last_index = static_cast<UInt32>(point_count - 1);
 
     UInt32 begin_index = 0;
-    while (begin_index < last_index)
+    UInt32 non_duplicate_index = 0;
+    UInt32 directions = sectionDirections<CS>(points[0], points[1]);
+    while (true)
     {
-        Int8 directions[2];
-        sectionDirections<CS>(points[begin_index], points[begin_index + 1], directions);
-
         /// The section is extended while the next segments go the same way, up to the limit of segments.
         /// (A section is closed by the segment that comes when it has more segments than the limit.)
         const UInt32 limit = last_index - begin_index > max_segments_in_section + 1 ? begin_index + max_segments_in_section + 1 : last_index;
         UInt32 end_index = begin_index + 1;
+        UInt32 next_directions = directions;
         while (end_index < limit)
         {
-            Int8 next_directions[2];
-            sectionDirections<CS>(points[end_index], points[end_index + 1], next_directions);
-            if (next_directions[0] != directions[0] || next_directions[1] != directions[1])
+            next_directions = sectionDirections<CS>(points[end_index], points[end_index + 1]);
+            if (next_directions != directions)
                 break;
             ++end_index;
         }
@@ -184,16 +194,26 @@ void sectionalizeRing(PointsView ring, Int32 multi_index, Int32 ring_index, Sect
         section.points = points;
         section.range_count = static_cast<UInt32>(point_count);
         section.begin_index = begin_index;
-        section.end_index = end_index;
-        section.count = end_index - begin_index;
+        section.non_duplicate_index = non_duplicate_index;
         section.multi_index = multi_index;
         section.ring_index = ring_index;
-        section.directions[0] = directions[0];
-        section.directions[1] = directions[1];
-        section.duplicate = directions[0] == duplicate_section_direction;
-        SegmentEnvelope<CS>::assignChain(section.bounding_box, points + begin_index, end_index - begin_index + 1, directions);
+        section.directions[0] = static_cast<Int8>(directions & 0xFF);
+        section.directions[1] = static_cast<Int8>(directions >> 8);
+        section.segment_count = static_cast<UInt8>(end_index - begin_index);
+        section.duplicate = section.directions[0] == duplicate_section_direction;
+        SegmentEnvelope<CS>::assignChain(section.bounding_box, points + begin_index, end_index - begin_index + 1, section.directions);
         enlargeSectionBox(section.bounding_box);
 
+        if (!section.duplicate)
+            non_duplicate_index += end_index - begin_index;
+
+        if (end_index == last_index)
+            break;
+
+        /// If the section is closed by the limit, the next segment has not been looked at yet.
+        if (next_directions == directions)
+            next_directions = sectionDirections<CS>(points[end_index], points[end_index + 1]);
+        directions = next_directions;
         begin_index = end_index;
     }
 }

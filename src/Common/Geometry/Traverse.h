@@ -28,8 +28,8 @@ namespace DB::Geo
 /// a ring or a polygon by its type. The turns of the kernel always number the polygons from 0.
 /// The difference shows in one place: when the traversal of a union has to choose between two boundaries that leave
 /// a cluster of turns in the same direction and arrive to the same turn, it matches them with the boundaries
-/// of that turn by the numbers of their polygons alone, whatever geometries they belong to. So the union
-/// of a polygon and a multi-polygon can differ from the union of two multi-polygons with the same rings.
+/// of that turn by the numbers of their polygons alone, whatever geometries they belong to. So the traversal
+/// of the union of a polygon and a multi-polygon can take other boundaries than for two multi-polygons of the same rings.
 struct OverlayInputKinds
 {
     /// The first geometry is a ring or a polygon, not a multi-polygon (of any number of polygons).

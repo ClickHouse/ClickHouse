@@ -131,7 +131,6 @@ SELECT polygonsWithinCartesian([[[(2., 2.), (2., 3.), (3., 3.), (3., 2.)]]], [[[
 
     FunctionDocumentation::Description description_spherical = R"(
 Returns true or false depending on whether or not one polygon lies completely inside another polygon.
-[Reference](https://www.boost.org/doc/libs/1_62_0/libs/geometry/doc/html/geometry/reference/algorithms/within/within_2.html)
     )";
     FunctionDocumentation::Syntax syntax_spherical = "polygonsWithinSpherical(polygon1, polygon2)";
     FunctionDocumentation::Arguments arguments_spherical = {

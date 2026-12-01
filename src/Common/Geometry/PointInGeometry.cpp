@@ -10,36 +10,6 @@
 namespace DB::Geo
 {
 
-namespace
-{
-
-/// The coordinates `x` on the two sides of `px` that are certainly not equal to it within the tolerance of `Math::equals`:
-/// `x < lower` gives `x < px && !Math::equals(x, px)`, and `x > upper` gives `x > px && !Math::equals(x, px)`.
-///
-/// The tolerance of `Math::equals(x, px)` is the machine epsilon multiplied by the largest of `|x|`, `|px|` and 1.
-/// For `x` whose magnitude is not larger than `max(|px|, 1)`, a distance of more than one such epsilon is enough.
-/// For `x` of a larger magnitude on the far side of zero the distance is at least `|x|`,
-/// and on the same side as `px` the distance of 7 epsilons of `|px|` is more than one epsilon of `|x|`.
-/// The margin is 8 epsilons: one is for the rounding of the bounds themselves.
-/// If `px` is not finite the bounds are not ordered and no `x` is beyond them.
-struct ToleranceBand
-{
-    Float64 lower;
-    Float64 upper;
-
-    explicit ToleranceBand(Float64 px)
-    {
-        const Float64 margin = 8 * std::numeric_limits<Float64>::epsilon() * std::max(std::fabs(px), 1.0);
-        lower = px - margin;
-        upper = px + margin;
-    }
-
-    /// -1: certainly on the left of the point; 1: certainly on the right; 0: has to be compared with the tolerance.
-    int zone(Float64 x) const { return x < lower ? -1 : (x > upper ? 1 : 0); }
-};
-
-}
-
 int PointInRing<Cartesian>::apply(const Point & point, PointsView ring)
 {
     const size_t size = ring.size();
@@ -48,7 +18,7 @@ int PointInRing<Cartesian>::apply(const Point & point, PointsView ring)
 
     const Float64 px = point.x;
     const Float64 py = point.y;
-    const ToleranceBand band(px);
+    const Probe band = probe(point);
     const Point * const data = ring.data();
 
     /// The winding number is counted in halves: a segment that passes the vertical line of the point adds 2 or -2,
@@ -162,14 +132,6 @@ PointInRing<Cartesian>::Bounds PointInRing<Cartesian>::bounds(PointsView ring)
         res.max_x = std::max(res.max_x, point.x);
     }
     return res;
-}
-
-bool PointInRing<Cartesian>::certainlyOutside(const Bounds & bounds, const Point & point)
-{
-    /// All points of the ring are on one side of the vertical line of the point, and none is on the line
-    /// within the tolerance: no segment is counted and the point is on no segment.
-    const ToleranceBand band(point.x);
-    return bounds.max_x < band.lower || bounds.min_x > band.upper;
 }
 
 }

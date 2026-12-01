@@ -1,5 +1,6 @@
 #include <Common/Geometry/Measures.h>
 #include <Common/Geometry/Math.h>
+#include <base/defines.h>
 
 #include <algorithm>
 #include <bit>
@@ -232,18 +233,8 @@ Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 
 /// The lengths of segments are calculated in blocks and then added to a sum in order:
 /// the calculation of a block does not wait for the additions, and it can be vectorized.
+/// The additions are inlined into the loops over the blocks, so that the sums stay in registers.
 constexpr size_t lengths_block_size = 32;
-
-struct LongDoubleSum
-{
-    long double value = 0;
-
-    void add(const Float64 * lengths, size_t count)
-    {
-        for (size_t i = 0; i < count; ++i)
-            value += static_cast<long double>(lengths[i]);
-    }
-};
 
 /// The error of the rounded sum `sum` of `a` and `b`: `a + b - sum`, exactly.
 inline Float64 errorOfSum(Float64 a, Float64 b, Float64 sum)
@@ -268,7 +259,7 @@ struct ExactSum
     Float64 min_length = std::numeric_limits<Float64>::infinity();
 
     /// No more than `lengths_block_size` lengths at once.
-    void add(const Float64 * lengths, size_t count)
+    ALWAYS_INLINE void add(const Float64 * lengths, size_t count)
     {
         for (size_t i = 0; i < count; ++i)
         {
@@ -289,8 +280,9 @@ struct ExactSum
         hi = sum;
     }
 
-    /// Whether `result` is what the sum of the same lengths in `long double` is after its conversion to `Float64`.
-    /// It is, if the sum is not greater than `2^46` times the smallest non-zero length. Proof.
+    /// Whether the sum of the same lengths in `long double`, in any order and grouping, is exact as well: then it is
+    /// equal to this sum, and `result` is what it is after the conversion to `Float64`.
+    /// It is so if the sum is not greater than `2^46` times the smallest non-zero length. Proof.
     ///
     /// Every length is a multiple of `u`, the unit in the last place of the smallest non-zero one;
     /// and so are all values here and all partial sums in `long double`, rounded or not.
@@ -302,7 +294,7 @@ struct ExactSum
     /// So if the final `hi + lo` is less than that, every addition to `lo` was exact, and `hi + lo` is the sum.
     ///
     /// A partial sum in `long double` is not greater than the total, and it is a multiple of `u`, which is greater
-    /// than `2^-53` of the smallest length: it has less than 100 significant bits, so it is not rounded.
+    /// than `2^-53` of the smallest length: it has no more than 100 significant bits, so it is not rounded.
     ///
     /// A NaN or infinite length and an overflow make the total not finite. A negative length is impossible.
     bool matchesLongDouble() const
@@ -312,9 +304,44 @@ struct ExactSum
     }
 
     Float64 result() const { return hi + lo; }
+
+    /// The same sum in `long double`, if it matches: the conversion is exact.
+    long double resultInLongDouble() const { return static_cast<long double>(hi) + static_cast<long double>(lo); }
 };
 
 constexpr bool long_double_is_quadruple = std::numeric_limits<long double>::digits == 113;
+
+/// The sum of the lengths of the segments of one line in `long double`.
+///
+/// Where `long double` is the quadruple precision format, it is calculated in `long double` only from the block
+/// of lengths with which the exact sum stops matching it. The exact sum of the lengths before that block is what
+/// the sum in `long double` is at that point, so the summation continues from it, and no length is calculated twice.
+struct LineSum
+{
+    ExactSum exact;
+    bool is_exact = long_double_is_quadruple;
+    long double value = 0;
+
+    ALWAYS_INLINE void add(const Float64 * lengths, size_t count)
+    {
+        if (is_exact)
+        {
+            ExactSum before = exact;
+            exact.add(lengths, count);
+            if (exact.matchesLongDouble())
+                return;
+
+            value = before.resultInLongDouble();
+            is_exact = false;
+        }
+
+        for (size_t i = 0; i < count; ++i)
+            value += static_cast<long double>(lengths[i]);
+    }
+
+    long double result() const { return is_exact ? exact.resultInLongDouble() : value; }
+    Float64 resultInFloat64() const { return is_exact ? exact.result() : static_cast<Float64>(value); }
+};
 
 /// Adds the lengths of the segments of the line to the sum, in order.
 
@@ -400,11 +427,11 @@ inline void addSegmentLengths(PointsView line, Sum & sum, Spherical)
 }
 
 template <typename CS>
-inline long double lineLengthInLongDouble(PointsView line)
+inline LineSum sumOfLine(PointsView line)
 {
-    LongDoubleSum sum;
+    LineSum sum;
     addSegmentLengths(line, sum, CS());
-    return sum.value;
+    return sum;
 }
 
 template <typename CS>
@@ -423,6 +450,32 @@ void correctRing(Ring & ring, bool is_exterior)
         std::reverse(ring.begin(), ring.end());
 }
 
+/// The same for a polygon whose exterior ring must be counterclockwise.
+/// The closing is the same. The area that decides the orientation is calculated over the points of the closed ring
+/// in reverse order (it is positive for a counterclockwise ring): its rounding can differ from the rounding
+/// of the area in direct order, so the sign of a tiny area can differ too.
+template <typename CS>
+void correctRing(Ring & ring, bool is_exterior, RingOrder order)
+{
+    if (order == RingOrder::Clockwise)
+    {
+        correctRing<CS>(ring, is_exterior);
+        return;
+    }
+
+    if (ring.size() > 2 && !samePoint(ring.front(), ring.back(), CS()))
+    {
+        /// A copy: `push_back` may reallocate.
+        Point first = ring.front();
+        ring.push_back(first);
+    }
+
+    Ring reversed(ring.rbegin(), ring.rend());
+    Float64 ring_area = closedRingArea(PointsView(reversed.data(), reversed.size()), false, CS());
+    if (is_exterior ? ring_area < 0 : ring_area > 0)
+        ring = std::move(reversed);
+}
+
 }
 
 
@@ -437,6 +490,10 @@ Float64 area(const GeometryView & geometry)
 {
     if (geometry.dimension != Dimension::Areal)
         return 0;
+
+    /// The area of a ring is not added to anything, so it keeps the sign of a zero.
+    if (geometry.type == GeometryType::Ring && geometry.parts.size() == 1)
+        return closedRingArea(geometry.parts.front().points(), false, CS());
 
     /// The order of the additions is the one of Boost.Geometry:
     /// a polygon is `exterior + (0 + interior_1 + ...)`, a multi-polygon is `0 + polygon_1 + ...`.
@@ -474,6 +531,12 @@ Float64 perimeter(const GeometryView & geometry)
     if (geometry.dimension != Dimension::Areal)
         return 0;
 
+    /// The perimeter of one ring is the length of the line through its points.
+    if (geometry.parts.size() == 1)
+        return lineLength<CS>(geometry.parts[0].points());
+
+    /// The exact sum of all lengths at once needs no `long double` at all.
+    /// If it does not match, the lengths are added ring by ring, as Boost.Geometry does.
     if constexpr (long_double_is_quadruple)
     {
         ExactSum sum;
@@ -490,7 +553,7 @@ Float64 perimeter(const GeometryView & geometry)
 
     for (const Part & part : geometry.parts)
     {
-        long double ring_length = lineLengthInLongDouble<CS>(part.points());
+        long double ring_length = sumOfLine<CS>(part.points()).result();
         if (part.starts_polygon)
         {
             if (has_polygon)
@@ -517,6 +580,9 @@ Float64 length(const GeometryView & geometry)
     if (geometry.dimension != Dimension::Linear)
         return 0;
 
+    if (geometry.parts.size() == 1)
+        return lineLength<CS>(geometry.parts[0].points());
+
     if constexpr (long_double_is_quadruple)
     {
         ExactSum sum;
@@ -528,7 +594,7 @@ Float64 length(const GeometryView & geometry)
 
     long double total = 0;
     for (const Part & part : geometry.parts)
-        total += lineLengthInLongDouble<CS>(part.points());
+        total += sumOfLine<CS>(part.points()).result();
 
     return static_cast<Float64>(total);
 }
@@ -536,15 +602,7 @@ Float64 length(const GeometryView & geometry)
 template <typename CS>
 Float64 lineLength(PointsView line)
 {
-    if constexpr (long_double_is_quadruple)
-    {
-        ExactSum sum;
-        addSegmentLengths(line, sum, CS());
-        if (sum.matchesLongDouble())
-            return sum.result();
-    }
-
-    return static_cast<Float64>(lineLengthInLongDouble<CS>(line));
+    return sumOfLine<CS>(line).resultInFloat64();
 }
 
 template <typename CS>
@@ -583,6 +641,27 @@ void correct(MultiPolygon & multi_polygon)
         correct<CS>(polygon);
 }
 
+template <typename CS>
+void correct(Ring & ring, RingOrder order)
+{
+    correctRing<CS>(ring, true, order);
+}
+
+template <typename CS>
+void correct(Polygon & polygon, RingOrder order)
+{
+    correctRing<CS>(polygon.outer, true, order);
+    for (Ring & ring : polygon.inners)
+        correctRing<CS>(ring, false, order);
+}
+
+template <typename CS>
+void correct(MultiPolygon & multi_polygon, RingOrder order)
+{
+    for (Polygon & polygon : multi_polygon)
+        correct<CS>(polygon, order);
+}
+
 
 template Float64 ringArea<Cartesian>(PointsView);
 template Float64 ringArea<Spherical>(PointsView);
@@ -610,5 +689,14 @@ template void correct<Spherical>(Polygon &);
 
 template void correct<Cartesian>(MultiPolygon &);
 template void correct<Spherical>(MultiPolygon &);
+
+template void correct<Cartesian>(Ring &, RingOrder);
+template void correct<Spherical>(Ring &, RingOrder);
+
+template void correct<Cartesian>(Polygon &, RingOrder);
+template void correct<Spherical>(Polygon &, RingOrder);
+
+template void correct<Cartesian>(MultiPolygon &, RingOrder);
+template void correct<Spherical>(MultiPolygon &, RingOrder);
 
 }

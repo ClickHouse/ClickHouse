@@ -41,4 +41,86 @@ void getTurns(
 template <typename CS>
 void getSelfTurns(const ArealGeometry & geometry, bool reverse, Int32 source_index, Turns & turns);
 
+
+/** The general forms of the functions above, for the algorithms other than the overlay
+  * (the predicates and the check of validity): with a choice of which intersections make turns,
+  * and with a way to stop the search early.
+  */
+
+/// Which intersections of two segments make turns, in addition to the ones that always do (the segments cross,
+/// or one or both of them end at the common point, or they overlap and have the same direction).
+/// The flags are the ones of the "assign policies" of Boost.Geometry.
+struct TurnPolicy
+{
+    /// One segment ends where the other one starts, or both start at the common point, or (if `include_start_turn`
+    /// is not set) one starts in the interior of the other: a turn with the method `None` and both operations `Continue`.
+    bool include_no_turn = false;
+    /// A segment of zero length lies on the other segment: the same kind of turn.
+    bool include_degenerate = false;
+    /// The segments overlap and have opposite directions: turns with the operations `Opposite` for the common points
+    /// that otherwise make no turns (with the method `None` if the segments are equal, and `Collinear` if not).
+    bool include_opposite = false;
+    /// One segment starts in the interior of the other: a turn with the method `Start`.
+    bool include_start_turn = false;
+};
+
+/// The policy of the overlay: `assign_policy_only_start_turns`. The functions above use it.
+inline constexpr TurnPolicy turn_policy_overlay{.include_start_turn = true};
+/// `assign_null_policy`: the check of validity looks for the self turns with it.
+inline constexpr TurnPolicy turn_policy_null{};
+/// What `relate` uses for two areal geometries (`detail::relate::turns::assign_policy<false>`): the same flags.
+inline constexpr TurnPolicy turn_policy_relate{};
+/// `assign_disjoint_policy`: every common point of two segments makes a turn.
+inline constexpr TurnPolicy turn_policy_disjoint{.include_no_turn = true, .include_degenerate = true, .include_opposite = true};
+
+/// A callback that can stop the search. It is called after the turns of a pair of segments are appended:
+/// the new turns are `turns[first_new_turn]` and the ones after it. It returns true to stop the search.
+///
+/// It is not called for the pairs of segments that make no turns. (Boost.Geometry calls its "interrupt policies"
+/// with an empty range of turns then; the ones it has do nothing in this case, and return what they returned before.)
+struct TurnInterrupt
+{
+    using Function = bool (*)(void * context, const Turns & turns, size_t first_new_turn);
+
+    /// No callback: the search is never stopped.
+    Function function = nullptr;
+    void * context = nullptr;
+
+    /// Makes the callback of an object with `bool operator()(const Turns & turns, size_t first_new_turn)`.
+    /// The object must live until the search ends.
+    template <typename Callable>
+    static TurnInterrupt of(Callable & callable)
+    {
+        return TurnInterrupt{
+            [](void * callable_, const Turns & turns, size_t first_new_turn)
+            {
+                return (*static_cast<Callable *>(callable_))(turns, first_new_turn);
+            },
+            &callable};
+    }
+};
+
+/// As `getTurns` with explicit sources. Returns false if the search was stopped by `interrupt`:
+/// `turns` has the turns that were found before it, the last of them are the ones the callback was called for.
+///
+/// `boost::geometry::get_turns` swaps geometries of different kinds, as described above. But `disjoint` and `relate`
+/// call the implementation directly (`dispatch::get_turns`), without the swap, for any kinds of geometries.
+template <typename CS>
+bool getTurns(
+    const ArealGeometry & geometry1, Int32 source_index1, bool reverse1,
+    const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+
+/// As `getSelfTurns`. With `skip_adjacent`, the pairs of adjacent segments of a ring are not looked at: the segments
+/// that follow each other (also with zero-length segments in between), and the first segment with the last one.
+/// Returns false if the search was stopped by `interrupt`.
+///
+/// The check of validity of Boost.Geometry finds the self turns as `self_turns<false, assign_null_policy>(geometry,
+/// strategy, turns, interrupt_policy, 0, true)`, which is `getSelfTurns<CS>(geometry, false, 0, true, turn_policy_null,
+/// interrupt, turns)`.
+template <typename CS>
+bool getSelfTurns(
+    const ArealGeometry & geometry, bool reverse, Int32 source_index, bool skip_adjacent,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+
 }

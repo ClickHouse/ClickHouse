@@ -82,13 +82,13 @@ public:
         level_offsets.push_back(nodes.size());
     }
 
-    bool empty() const { return ids.empty(); }
-    size_t size() const { return ids.size(); }
+    [[nodiscard]] bool empty() const { return ids.empty(); }
+    [[nodiscard]] size_t size() const { return ids.size(); }
 
     /// Calls `callback(id)` for every box that has the point strictly inside (not on its border),
     /// until a call returns true. Returns whether a call returned true.
     template <typename Callback>
-    bool anyOfBoxesContaining(Float64 x, Float64 y, Callback && callback) const
+    [[nodiscard]] bool anyOfBoxesContaining(Float64 x, Float64 y, Callback && callback) const
     {
         if (ids.empty())
             return false;
@@ -97,7 +97,7 @@ public:
         return visit(top_level, 0, x, y, callback);
     }
 
-    size_t allocatedBytes() const
+    [[nodiscard]] size_t allocatedBytes() const
     {
         return nodes.capacity() * sizeof(Box) + ids.capacity() * sizeof(UInt32) + level_offsets.capacity() * sizeof(size_t);
     }
@@ -115,7 +115,7 @@ private:
 
     /// Visits the children of the node `index` of `level` (or the node itself on the top level).
     template <typename Callback>
-    bool visit(size_t level, size_t index, Float64 x, Float64 y, Callback & callback) const
+    [[nodiscard]] bool visit(size_t level, size_t index, Float64 x, Float64 y, Callback & callback) const
     {
         const size_t level_begin = level_offsets[level];
         const size_t level_count = level_offsets[level + 1] - level_begin;

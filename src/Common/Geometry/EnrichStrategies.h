@@ -41,6 +41,10 @@ struct ClusterColocation;
 /// (the point is on the boundary, so the result is known); then `Winding<CS>::result(state)` is
 /// 1 if the point is inside the ring, 0 if it is on the boundary, -1 if it is outside.
 /// The result does not depend on the order of the segments.
+///
+/// `Winding<CS>::only_segments_at_x_matter`: `apply` changes the state only if `point.x` is within the range of `x`
+/// of the segment, or is equal (in the sense of `Math::equals`) to the `x` of one of its ends. Then the segments
+/// to apply can be found by `x`, when there are many points to look up in one geometry.
 template <typename CS>
 struct Winding;
 
@@ -118,6 +122,8 @@ struct Winding<Cartesian>
         int count = 0;
         bool touches = false;
     };
+
+    static constexpr bool only_segments_at_x_matter = true;
 
     static bool apply(const Point & point, const Point & s1, const Point & s2, State & state)
     {

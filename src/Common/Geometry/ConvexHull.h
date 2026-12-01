@@ -14,7 +14,9 @@ namespace DB::Geo
 /// and no points inside its edges. If all points are on one line (or there is one point), the ring has four points:
 /// the leftmost one, the rightmost one, and the leftmost one two more times. Without points the ring is empty.
 ///
-/// The points are compared exactly: there is no tolerance.
+/// The points are compared exactly, there is no tolerance, and the side of a point relative to a line is found exactly
+/// (see `sideExact`) unless the coordinates are so large or so small that their products overflow or underflow:
+/// then the ring is still the same as of Boost.Geometry, also for infinite coordinates.
 /// A NaN coordinate has no place in the order of points, so if there is one, the ring is left empty.
 ///
 /// `hull` is also the working memory, so it must not be the storage of the points of `geometry`;

@@ -17,7 +17,7 @@ namespace DB::Geo::Math
 /// The order of the comparisons matters when there are NaNs.
 inline Float64 toleranceFactor(Float64 v0, Float64 v1, Float64 v2, Float64 v3)
 {
-    return std::max(std::max(std::max(std::max(std::fabs(v0), std::fabs(v1)), std::fabs(v2)), std::fabs(v3)), 1.0);
+    return std::max({std::fabs(v0), std::fabs(v1), std::fabs(v2), std::fabs(v3), 1.0});
 }
 
 /// `a` and `b` differ by at most the machine epsilon multiplied by `factor`.
@@ -36,7 +36,7 @@ inline bool equals(Float64 a, Float64 b)
     if (a == b)
         return true;
     if (std::isfinite(a) && std::isfinite(b))
-        return std::fabs(a - b) <= std::numeric_limits<Float64>::epsilon() * std::max(std::max(std::fabs(a), std::fabs(b)), 1.0);
+        return std::fabs(a - b) <= std::numeric_limits<Float64>::epsilon() * std::max({std::fabs(a), std::fabs(b), 1.0});
     return false;
 }
 

@@ -56,6 +56,15 @@ void correct(Polygon & polygon);
 template <typename CS>
 void correct(MultiPolygon & multi_polygon);
 
+/// The same with the direction of the exterior rings given: with `RingOrder::Counterclockwise` the exterior rings
+/// become counterclockwise and the interior rings clockwise.
+template <typename CS>
+void correct(Ring & ring, RingOrder order);
+template <typename CS>
+void correct(Polygon & polygon, RingOrder order);
+template <typename CS>
+void correct(MultiPolygon & multi_polygon, RingOrder order);
+
 /// What `correct` would do to a ring, without changing it: used by algorithms that read rings in corrected order
 /// without copying them. `is_exterior` selects the target orientation.
 /// The corrected ring is the ring with its first point appended (if `append_first`), then reversed (if `reverse`).

@@ -34,9 +34,9 @@ template <typename CS>
 size_t firstSegmentNearBox(const Section & section, const Box & other_box)
 {
     const int direction = section.directions[0];
+    const size_t end_index = section.endIndex();
     size_t index = section.begin_index;
-    while (index < section.end_index
-        && SectionStrategy<CS>::preceding(direction, section.points[index + 1], section.bounding_box, other_box))
+    while (index < end_index && SectionStrategy<CS>::preceding(direction, section.points[index + 1], section.bounding_box, other_box))
         ++index;
     return index;
 }
@@ -48,29 +48,54 @@ bool segmentIsAfterBox(const Section & section, size_t index, const Box & other_
     return SectionStrategy<CS>::preceding(-section.directions[0], section.points[index], section.bounding_box, other_box);
 }
 
-/// Appends the turns of the segments of two sections whose boxes overlap.
-/// `intersection` is a scratch object: its previous content does not matter.
+/// What a search for turns is made with.
+struct TurnSearch
+{
+    Int32 source_index1;
+    Int32 source_index2;
+    TurnPolicy policy;
+    TurnInterrupt interrupt;
+    /// Do not look at the pairs of adjacent segments of one ring.
+    bool skip_adjacent;
+    Turns & turns;
+    /// A scratch object.
+    SegmentIntersectionResult intersection;
+};
+
+/// Appends the turns of the segments of two sections whose boxes are not disjoint.
+/// Returns false if the search has been stopped by the callback.
 template <typename CS>
-void turnsInSections(
-    Int32 source_index1, const Section & section1, Int32 source_index2, const Section & section2,
-    SegmentIntersectionResult & intersection, Turns & turns)
+bool turnsInSections(const Section & section1, const Section & section2, TurnSearch & search)
 {
     /// A section of zero-length segments is skipped: what it touches is found with the adjacent sections.
     /// Unless it is the only section of its ring.
-    if ((section1.duplicate && section1.count + 1 < section1.range_count) || (section2.duplicate && section2.count + 1 < section2.range_count))
-        return;
+    if ((section1.duplicate && section1.segmentCount() + 1 < section1.range_count)
+        || (section2.duplicate && section2.segmentCount() + 1 < section2.range_count))
+        return true;
 
     /// The segments of the second section to look at are the same for every segment of the first one.
+    const size_t section_end1 = section1.endIndex();
+    const size_t section_end2 = section2.endIndex();
     const size_t begin2 = firstSegmentNearBox<CS>(section2, section1.bounding_box);
     size_t end2 = begin2;
-    while (end2 < section2.end_index && !segmentIsAfterBox<CS>(section2, end2, section1.bounding_box))
+    while (end2 < section_end2 && !segmentIsAfterBox<CS>(section2, end2, section1.bounding_box))
         ++end2;
     if (begin2 == end2)
-        return;
+        return true;
 
     const size_t begin1 = firstSegmentNearBox<CS>(section1, section2.bounding_box);
-    if (begin1 == section1.end_index || segmentIsAfterBox<CS>(section1, begin1, section2.bounding_box))
-        return;
+    if (begin1 == section_end1 || segmentIsAfterBox<CS>(section1, begin1, section2.bounding_box))
+        return true;
+
+    /// Adjacent segments are the ones that follow each other in a ring (zero-length segments in between do not count),
+    /// and the first segment of a ring with its last one. Only the pairs where the second segment follows the first
+    /// are recognized, as Boost.Geometry does: the opposite order makes no turns with the policies that are used with it.
+    const bool check_adjacent = search.skip_adjacent && search.source_index1 == search.source_index2
+        && section1.multi_index == section2.multi_index && section1.ring_index == section2.ring_index;
+    const size_t last_segment = section1.range_count - 2;
+
+    SegmentIntersectionResult & intersection = search.intersection;
+    Turns & turns = search.turns;
 
     const Point * points1 = section1.points;
     const Point * points2 = section2.points;
@@ -113,7 +138,7 @@ void turnsInSections(
 
         if (window_moves_forward)
         {
-            /// A segment of the second section that the current segment is past of is of no use for the next ones as well.
+            /// If the current segment is past a segment of the second section, the next segments are past it too.
             while (window_begin < end2 && Intersection::isPast(prepared2[window_begin - begin2], prepared1, direction2))
                 ++window_begin;
             if (window_end < window_begin)
@@ -134,25 +159,64 @@ void turnsInSections(
 
         for (size_t index2 = window_begin; index2 < window_end; ++index2)
         {
+            if (unlikely(check_adjacent))
+            {
+                const size_t non_duplicate_index1 = section1.non_duplicate_index + (index1 - section1.begin_index);
+                const size_t non_duplicate_index2 = section2.non_duplicate_index + (index2 - section2.begin_index);
+                if (non_duplicate_index2 == non_duplicate_index1 + 1 || (index1 == 0 && index2 >= last_segment))
+                    continue;
+            }
+
             if (!Intersection::apply(pi, pj, prepared1, points2[index2], points2[index2 + 1], prepared2[index2 - begin2], intersection))
                 continue;
 
             /// The search for the next distinct point of the second ring does not skip the first point of the ring
-            /// when it wraps around its end, unlike the search in the first ring. The first point repeats the last one,
-            /// so the found point is the same; only the limit of steps for rings of repeated points is hit differently.
+            /// when it wraps around its end, unlike the search in the first ring. In a closed ring the first point
+            /// repeats the last one, so the found point is the same; but the limit of steps is reached differently
+            /// in rings of repeated points, and rings that are not closed exactly differ too.
             const Detail::TurnSubRange<CS> range_q(points2, section2.range_count, index2, false);
 
+            const size_t size_before = turns.size();
             Detail::TurnInfo<CS>::apply(
                 range_p, range_q, intersection,
-                SegmentId{source_index1, section1.multi_index, section1.ring_index, static_cast<Int32>(index1)},
-                SegmentId{source_index2, section2.multi_index, section2.ring_index, static_cast<Int32>(index2)},
-                turns);
+                SegmentId{search.source_index1, section1.multi_index, section1.ring_index, static_cast<Int32>(index1)},
+                SegmentId{search.source_index2, section2.multi_index, section2.ring_index, static_cast<Int32>(index2)},
+                search.policy, turns);
+
+            if (search.interrupt.function && turns.size() != size_before
+                && search.interrupt.function(search.interrupt.context, turns, size_before))
+                return false;
         }
 
         ++index1;
-    } while (index1 < section1.end_index && !segmentIsAfterBox<CS>(section1, index1, section2.bounding_box));
+    } while (index1 < section_end1 && !segmentIsAfterBox<CS>(section1, index1, section2.bounding_box));
+
+    return true;
 }
 
+}
+
+template <typename CS>
+bool getTurns(
+    const ArealGeometry & geometry1, Int32 source_index1, bool reverse1,
+    const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
+{
+    SectionList sections1;
+    SectionList sections2;
+    sectionalize<CS>(geometry1, reverse1, sections1);
+    sectionalize<CS>(geometry2, reverse2, sections2);
+
+    TurnSearch search{source_index1, source_index2, policy, interrupt, false, turns, {}};
+    auto visitor = [&](const Section & section1, const Section & section2)
+    {
+        return turnsInSections<CS>(section1, section2, search);
+    };
+
+    Detail::PartitionScratch scratch;
+    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
+    return partition.apply(
+        std::span<const Section>(sections1.data(), sections1.size()), std::span<const Section>(sections2.data(), sections2.size()));
 }
 
 template <typename CS>
@@ -161,51 +225,49 @@ void getTurns(
     const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
     Turns & turns)
 {
-    SectionList sections1;
-    SectionList sections2;
-    sectionalize<CS>(geometry1, reverse1, sections1);
-    sectionalize<CS>(geometry2, reverse2, sections2);
-
-    SegmentIntersectionResult intersection;
-    auto visitor = [&](const Section & section1, const Section & section2)
-    {
-        if (!SegmentEnvelope<CS>::disjoint(section1.bounding_box, section2.bounding_box))
-            turnsInSections<CS>(source_index1, section1, source_index2, section2, intersection, turns);
-    };
-
-    Detail::PartitionScratch scratch;
-    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
-    partition.apply(std::span<const Section>(sections1.data(), sections1.size()), std::span<const Section>(sections2.data(), sections2.size()));
+    getTurns<CS>(geometry1, source_index1, reverse1, geometry2, source_index2, reverse2, turn_policy_overlay, TurnInterrupt{}, turns);
 }
 
 template <typename CS>
 void getTurns(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bool reverse1, bool reverse2, Turns & turns)
 {
-    getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turns);
+    getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turn_policy_overlay, TurnInterrupt{}, turns);
 }
 
 template <typename CS>
-void getSelfTurns(const ArealGeometry & geometry, bool reverse, Int32 source_index, Turns & turns)
+bool getSelfTurns(
+    const ArealGeometry & geometry, bool reverse, Int32 source_index, bool skip_adjacent,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
 {
     SectionList sections;
     sectionalize<CS>(geometry, reverse, sections);
 
     /// Every pair of different sections is visited once. The segments inside one section are not compared:
     /// a monotonic chain does not intersect itself.
-    SegmentIntersectionResult intersection;
+    TurnSearch search{source_index, source_index, policy, interrupt, skip_adjacent, turns, {}};
     auto visitor = [&](const Section & section1, const Section & section2)
     {
-        if (!SegmentEnvelope<CS>::disjoint(section1.bounding_box, section2.bounding_box) && !section1.duplicate && !section2.duplicate)
-            turnsInSections<CS>(source_index, section1, source_index, section2, intersection, turns);
+        if (section1.duplicate || section2.duplicate)
+            return true;
+        return turnsInSections<CS>(section1, section2, search);
     };
 
     Detail::PartitionScratch scratch;
     Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
-    partition.apply(std::span<const Section>(sections.data(), sections.size()));
+    return partition.apply(std::span<const Section>(sections.data(), sections.size()));
 }
 
+template <typename CS>
+void getSelfTurns(const ArealGeometry & geometry, bool reverse, Int32 source_index, Turns & turns)
+{
+    getSelfTurns<CS>(geometry, reverse, source_index, false, turn_policy_overlay, TurnInterrupt{}, turns);
+}
+
+template bool getTurns<Cartesian>(
+    const ArealGeometry &, Int32, bool, const ArealGeometry &, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
 template void getTurns<Cartesian>(const ArealGeometry &, Int32, bool, const ArealGeometry &, Int32, bool, Turns &);
 template void getTurns<Cartesian>(const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &);
+template bool getSelfTurns<Cartesian>(const ArealGeometry &, bool, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
 template void getSelfTurns<Cartesian>(const ArealGeometry &, bool, Int32, Turns &);
 
 }

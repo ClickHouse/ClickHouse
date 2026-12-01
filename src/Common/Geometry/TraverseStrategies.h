@@ -66,21 +66,25 @@ struct EnvelopeStrategy<Cartesian>
 {
     static Box envelope(PointsView ring)
     {
-        Box box;
-        box.min_corner = ring[0];
-        box.max_corner = ring[0];
+        /// A coordinate replaces a bound only if it is less (or greater): a coordinate that is not a number never does,
+        /// and if the first one is not a number, the bound stays so.
+        Float64 min_x = ring[0].x;
+        Float64 max_x = ring[0].x;
+        Float64 min_y = ring[0].y;
+        Float64 max_y = ring[0].y;
         for (size_t i = 1; i < ring.size(); ++i)
         {
-            const Point & point = ring[i];
-            if (point.x < box.min_corner.x)
-                box.min_corner.x = point.x;
-            if (point.x > box.max_corner.x)
-                box.max_corner.x = point.x;
-            if (point.y < box.min_corner.y)
-                box.min_corner.y = point.y;
-            if (point.y > box.max_corner.y)
-                box.max_corner.y = point.y;
+            const Float64 x = ring[i].x;
+            const Float64 y = ring[i].y;
+            min_x = x < min_x ? x : min_x;
+            max_x = x > max_x ? x : max_x;
+            min_y = y < min_y ? y : min_y;
+            max_y = y > max_y ? y : max_y;
         }
+
+        Box box;
+        box.min_corner = Point(min_x, min_y);
+        box.max_corner = Point(max_x, max_y);
         return box;
     }
 
@@ -156,8 +160,19 @@ struct SideFilter<Cartesian>
     /// Coordinates that are not numbers are skipped: the filter does not know anything about their points anyway.
     static Float64 magnitudeOf(PointsView points, Float64 magnitude)
     {
-        for (const Point & point : points)
-            magnitude = std::max(magnitude, std::max(std::fabs(point.x), std::fabs(point.y)));
+        /// Several maximums at once: a single one would wait for itself.
+        const Point * data = points.data();
+        size_t size = points.size();
+        if (size >= 8)
+        {
+            Float64 maximums[4] = {magnitude, magnitude, magnitude, magnitude};
+            for (; size >= 4; size -= 4, data += 4)
+                for (size_t i = 0; i < 4; ++i)
+                    maximums[i] = std::max(maximums[i], std::max(std::fabs(data[i].x), std::fabs(data[i].y)));
+            magnitude = std::max(std::max(maximums[0], maximums[1]), std::max(maximums[2], maximums[3]));
+        }
+        for (size_t i = 0; i < size; ++i)
+            magnitude = std::max(magnitude, std::max(std::fabs(data[i].x), std::fabs(data[i].y)));
         return magnitude;
     }
 };

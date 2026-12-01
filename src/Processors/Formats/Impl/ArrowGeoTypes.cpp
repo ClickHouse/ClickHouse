@@ -158,9 +158,9 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
     return geo_columns;
 }
 
-/// The whitespace class the WKT grammar (boost::geometry::read_wkt, used by readWKT) treats as
+/// The whitespace class the WKT grammar (of `readWKT`) treats as
 /// token separators: space, tab, newline, carriage return. Not isWhitespaceASCII, which also
-/// includes \f and \v that read_wkt rejects.
+/// includes \f and \v that `readWKT` rejects.
 inline bool isWKTSeparator(char ch)
 {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
@@ -235,7 +235,7 @@ inline Geo::Point parseWKTPoint(ReadBuffer & in_buffer, bool precise_float_parsi
 
 inline void readOpenBracket(ReadBuffer & in_buffer)
 {
-    /// Only separators may precede '('. readWKT (boost::geometry::read_wkt) rejects any other
+    /// Only separators may precede '('. `readWKT` rejects any other
     /// token here, e.g. "POINT x(1 2)".
     skipWKTSeparators(in_buffer);
     char ch = 0;
@@ -382,7 +382,7 @@ GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsin
 {
     /// The type keyword is a single WKT token: skip leading separators, then read the keyword up
     /// to the first separator or '('. readOpenBracket consumes any separators before '('. This
-    /// matches readWKT (boost::geometry::read_wkt), which treats ' \t\n\r' as token separators.
+    /// matches `readWKT`, which treats ' \t\n\r' as token separators.
     std::string type;
     skipWKTSeparators(in_buffer);
     while (true)
@@ -396,8 +396,8 @@ GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsin
         in_buffer.ignore();
     }
 
-    /// The keyword is matched case-insensitively with boost::iequals, like readWKT
-    /// (boost::geometry::read_wkt). Diagnostics keep the original spelling.
+    /// The keyword is matched case-insensitively with boost::iequals, like `readWKT`.
+    /// Diagnostics keep the original spelling.
     GeometricObject result;
     if (boost::iequals(type, "POINT"))
     {

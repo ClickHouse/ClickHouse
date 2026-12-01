@@ -78,22 +78,22 @@ struct SegmentRatio
         approximation = denominator == 0 ? 0.0 : numerator * scale / denominator;
     }
 
-    bool isZero() const { return Math::equals(numerator, 0.0); }
-    bool isOne() const { return Math::equals(numerator, denominator); }
-    bool onSegment() const { return numerator >= 0 && numerator <= denominator; }
-    bool inSegment() const { return numerator > 0 && numerator < denominator; }
-    bool onEnd() const { return isZero() || isOne(); }
-    bool left() const { return numerator < 0; }
-    bool right() const { return numerator > denominator; }
+    [[nodiscard]] bool isZero() const { return Math::equals(numerator, 0.0); }
+    [[nodiscard]] bool isOne() const { return Math::equals(numerator, denominator); }
+    [[nodiscard]] bool onSegment() const { return numerator >= 0 && numerator <= denominator; }
+    [[nodiscard]] bool inSegment() const { return numerator > 0 && numerator < denominator; }
+    [[nodiscard]] bool onEnd() const { return isZero() || isOne(); }
+    [[nodiscard]] bool left() const { return numerator < 0; }
+    [[nodiscard]] bool right() const { return numerator > denominator; }
 
     /// How close the point is to an end of the segment: 0 in the middle, 1 at the ends.
-    Float64 edgeValue() const
+    [[nodiscard]] Float64 edgeValue() const
     {
         const Float64 result = 2.0 * std::fabs(0.5 - approximation / scale);
         return result > 1.0 ? 1.0 : result;
     }
 
-    bool possiblyCollinear(Float64 threshold) const { return std::fabs(denominator) < threshold; }
+    [[nodiscard]] bool possiblyCollinear(Float64 threshold) const { return std::fabs(denominator) < threshold; }
 
     bool operator<(const SegmentRatio & other) const
     {
@@ -119,7 +119,7 @@ struct SegmentRatio
     static SegmentRatio one() { return SegmentRatio(1, 1); }
 
 private:
-    bool closeTo(const SegmentRatio & other) const { return std::fabs(approximation - other.approximation) < 50.0; }
+    [[nodiscard]] bool closeTo(const SegmentRatio & other) const { return std::fabs(approximation - other.approximation) < 50.0; }
 };
 
 /// A ring of one of the two geometries.
@@ -145,7 +145,7 @@ struct SegmentId
 
     auto operator<=>(const SegmentId &) const = default;
 
-    RingId ringId() const { return RingId{source_index, multi_index, ring_index}; }
+    [[nodiscard]] RingId ringId() const { return RingId{source_index, multi_index, ring_index}; }
 };
 
 /// What the enrichment stage adds to an operation.
@@ -190,18 +190,18 @@ struct Turn
     /// The first operation is on the first of the two segments, the second one on the second.
     TurnOperation operations[2];
 
-    bool both(TurnOperationType type) const { return operations[0].operation == type && operations[1].operation == type; }
-    bool has(TurnOperationType type) const { return operations[0].operation == type || operations[1].operation == type; }
-    bool combination(TurnOperationType type1, TurnOperationType type2) const
+    [[nodiscard]] bool both(TurnOperationType type) const { return operations[0].operation == type && operations[1].operation == type; }
+    [[nodiscard]] bool has(TurnOperationType type) const { return operations[0].operation == type || operations[1].operation == type; }
+    [[nodiscard]] bool combination(TurnOperationType type1, TurnOperationType type2) const
     {
         return (operations[0].operation == type1 && operations[1].operation == type2)
             || (operations[0].operation == type2 && operations[1].operation == type1);
     }
-    bool blocked() const { return both(TurnOperationType::Blocked); }
-    bool opposite() const { return both(TurnOperationType::Opposite); }
-    bool anyBlocked() const { return has(TurnOperationType::Blocked); }
-    bool isClustered() const { return cluster_id > 0; }
-    bool isSelf() const { return operations[0].seg_id.source_index == operations[1].seg_id.source_index; }
+    [[nodiscard]] bool blocked() const { return both(TurnOperationType::Blocked); }
+    [[nodiscard]] bool opposite() const { return both(TurnOperationType::Opposite); }
+    [[nodiscard]] bool anyBlocked() const { return has(TurnOperationType::Blocked); }
+    [[nodiscard]] bool isClustered() const { return cluster_id > 0; }
+    [[nodiscard]] bool isSelf() const { return operations[0].seg_id.source_index == operations[1].seg_id.source_index; }
 };
 
 using Turns = Vector<Turn>;
@@ -241,13 +241,13 @@ public:
     ArealGeometry(const ArealGeometry &) = delete;
     ArealGeometry & operator=(const ArealGeometry &) = delete;
 
-    size_t ringCount() const { return rings.size(); }
-    size_t polygonCount() const { return polygon_first_ring.size(); }
+    [[nodiscard]] size_t ringCount() const { return rings.size(); }
+    [[nodiscard]] size_t polygonCount() const { return polygon_first_ring.size(); }
 
-    const ArealRing & ring(size_t position) const { return rings[position]; }
+    [[nodiscard]] const ArealRing & ring(size_t position) const { return rings[position]; }
 
     /// The position of a ring in the list of rings, or -1 if there is no such ring.
-    Int64 ringPosition(Int32 multi_index, Int32 ring_index) const
+    [[nodiscard]] Int64 ringPosition(Int32 multi_index, Int32 ring_index) const
     {
         if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_first_ring.size())
             return -1;
@@ -258,7 +258,7 @@ public:
     }
 
     /// The number of interior rings of a polygon.
-    size_t interiorRingCount(Int32 multi_index) const
+    [[nodiscard]] size_t interiorRingCount(Int32 multi_index) const
     {
         size_t begin = polygon_first_ring[multi_index];
         size_t end = static_cast<size_t>(multi_index) + 1 < polygon_first_ring.size() ? polygon_first_ring[multi_index + 1] : rings.size();
@@ -267,15 +267,15 @@ public:
 
     /// The points of a ring; with `reversed`, in the opposite order (the copy is made on the first request).
     /// An empty view if there is no such ring.
-    PointsView ringPoints(Int32 multi_index, Int32 ring_index, bool reversed = false) const;
+    [[nodiscard]] PointsView ringPoints(Int32 multi_index, Int32 ring_index, bool reversed = false) const;
 
     /// There are no points at all.
-    bool empty() const { return total_points == 0; }
-    size_t pointCount() const { return total_points; }
+    [[nodiscard]] bool empty() const { return total_points == 0; }
+    [[nodiscard]] size_t pointCount() const { return total_points; }
 
     /// The rings of the geometry can touch each other, so turns of the geometry with itself have to be looked for:
     /// it has several polygons or a polygon with interior rings.
-    bool needsSelfTurns() const { return polygon_first_ring.size() > 1 || rings.size() > polygon_first_ring.size(); }
+    [[nodiscard]] bool needsSelfTurns() const { return polygon_first_ring.size() > 1 || rings.size() > polygon_first_ring.size(); }
 
 private:
     Vector<ArealRing> rings;

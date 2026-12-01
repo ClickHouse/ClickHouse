@@ -4,6 +4,7 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/RingAssembly.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/SphericalTraverseStrategies.h>
 #include <Common/Geometry/TraverseScratch.h>
 #include <Common/Geometry/TraverseStrategies.h>
 
@@ -213,12 +214,15 @@ public:
         prepare();
         if (components_matter)
             detectComponents();
-        iterate();
 
-        for (size_t code = 0; code < 2 * turn_count; ++code)
-            if (finished[code])
-                turns[code >> 1].operations[code & 1].enriched.is_traversed = true;
+        initial_size = points_size = points.size();
+        data = points.data();
+        iterate();
+        points.resize(points_size);
     }
+
+    /// For every operation (`2 * turn_index + operation_index`): a ring went along it.
+    const UInt8 * finishedOperations() const { return finished; }
 
     /// The ring `i` ends before the point `ringEnds()[i]` of `points`.
     std::span<const size_t> ringEnds() const { return std::span<const size_t>(ring_ends, ring_count); }
@@ -263,8 +267,14 @@ private:
     OperationCode * visited = nullptr;
     size_t visited_count = 0;
 
-    /// Not less than the absolute value of any coordinate of the geometries and of the turns, for `SideFilter`.
+    /// Not less than the absolute value of any coordinate of the points that were added to rings, for `SideFilter`.
     Float64 magnitude = 1;
+
+    /// While the rings are made, `points` is a buffer that is larger than its content (so that the points are written
+    /// to it directly): `points_size` is the size of the content, `data` is the buffer.
+    Point * data = nullptr;
+    size_t points_size = 0;
+    size_t initial_size = 0;
 
     /// The ring that is being made starts here in `points`.
     size_t ring_begin = 0;
@@ -597,16 +607,6 @@ private:
             /// A start is made by at least one operation of a turn of the cluster.
             cluster_starts = scratch.allocate<Start>(2 * listed_turn_count);
             cluster_start_heads = scratch.allocateFilled<Int32>(node_cluster_count, -1);
-        }
-
-        if (SideFilter<CS>::enabled)
-        {
-            /// The points of the rings are vertices of the geometries and points of turns.
-            for (const ArealGeometry * geometry : {&geometry1, &geometry2})
-                for (size_t position = 0; position < geometry->ringCount(); ++position)
-                    magnitude = SideFilter<CS>::magnitudeOf(geometry->ring(position).points, magnitude);
-            for (const Turn & turn : turns)
-                magnitude = SideFilter<CS>::magnitudeOf(PointsView(&turn.point, 1), magnitude);
         }
     }
 
@@ -947,18 +947,32 @@ private:
         return isCollinear(segment_a, segment_b, point) && DirectionCode<CS>::apply(segment_a, segment_b, point) < 1;
     }
 
+    /// Makes room for `count` more points. The buffer grows by as much as the rings have taken so far,
+    /// so that it is not filled with zeros more than twice the size of the rings.
+    void reserveMore(size_t count)
+    {
+        if (points_size + count > points.size())
+        {
+            points.resize(points_size + count + std::max<size_t>(16, points_size - initial_size));
+            data = points.data();
+        }
+    }
+
     /// Adds a point to the ring. The points before it that are on one line with it and with their previous point
     /// are removed: the ring has no vertex in the middle of a straight part, and no spikes.
     void appendNoCollinear(const Point & point)
     {
-        if (points.size() - ring_begin == 1 && PointEquals<CS>::apply(points[ring_begin], point))
+        if (points_size - ring_begin == 1 && PointEquals<CS>::apply(data[ring_begin], point))
             return;
 
-        points.push_back(point);
-        while (points.size() - ring_begin >= 3 && isCollinear(points[points.size() - 3], points[points.size() - 2], point))
+        magnitude = SideFilter<CS>::magnitudeOf(PointsView(&point, 1), magnitude);
+        reserveMore(1);
+        data[points_size++] = point;
+        while (points_size - ring_begin >= 3 && isCollinear(data[points_size - 3], data[points_size - 2], point))
         {
-            points.resize(points.size() - 2);
-            points.push_back(point);
+            /// Without the point before the last one.
+            data[points_size - 2] = point;
+            --points_size;
         }
     }
 
@@ -966,11 +980,11 @@ private:
     /// (spikes) and repeated points are removed: the vertices of the inputs on straight parts stay.
     void appendNoSpikes(const Point * source, size_t count)
     {
-        const size_t old_size = points.size();
-        points.resize(old_size + count);
+        magnitude = SideFilter<CS>::magnitudeOf(PointsView(source, count), magnitude);
+        reserveMore(count);
 
-        Point * const ring = points.data() + ring_begin;
-        Point * end = points.data() + old_size;
+        Point * const ring = data + ring_begin;
+        Point * end = data + points_size;
         for (size_t i = 0; i < count; ++i)
         {
             const Point & point = source[i];
@@ -980,11 +994,12 @@ private:
             *end++ = point;
             while (end - ring >= 3 && isSpikeOrEqual(end[-3], end[-2], point))
             {
-                end -= 2;
-                *end++ = point;
+                /// Without the point before the last one.
+                end[-2] = point;
+                --end;
             }
         }
-        points.resize(end - points.data());
+        points_size = end - data;
     }
 
     /// If the ring goes through its first point along a straight line, the point is not a vertex: the ring starts
@@ -992,28 +1007,32 @@ private:
     void removeSpikesAtClosure()
     {
         size_t begin = ring_begin;
-        while (points.size() - begin >= 4)
+        while (points_size - begin >= 4)
         {
-            if (!isCollinear(points[points.size() - 2], points[begin], points[begin + 1]))
+            if (!isCollinear(data[points_size - 2], data[begin], data[begin + 1]))
                 break;
 
             /// Without the first and the last point (which are the same point), and closed again.
             ++begin;
-            points.back() = points[begin];
+            data[points_size - 1] = data[begin];
         }
 
         if (begin != ring_begin)
         {
-            std::copy(points.begin() + begin, points.end(), points.begin() + ring_begin);
-            points.resize(points.size() - (begin - ring_begin));
+            std::copy(data + begin, data + points_size, data + ring_begin);
+            points_size -= begin - ring_begin;
         }
     }
 
+    /// The ring of a segment, in the order that the indices of the turns refer to. Empty if there is no such ring.
     PointsView ringOf(const SegmentId & seg_id) const
     {
-        return seg_id.source_index == 0
-            ? geometry1.ringPoints(seg_id.multi_index, seg_id.ring_index, reverse1)
-            : geometry2.ringPoints(seg_id.multi_index, seg_id.ring_index, reverse2);
+        const ArealGeometry & geometry = seg_id.source_index == 0 ? geometry1 : geometry2;
+        if (seg_id.source_index == 0 ? reverse1 : reverse2)
+            return geometry.ringPoints(seg_id.multi_index, seg_id.ring_index, true);
+
+        const Int64 position = geometry.ringPosition(seg_id.multi_index, seg_id.ring_index);
+        return position < 0 ? PointsView() : geometry.ring(static_cast<size_t>(position)).points;
     }
 
     /// Adds the vertices of an input ring from the end of a segment to the vertex `to_index`, around the ring if needed.
@@ -1296,7 +1315,7 @@ private:
             OperationCode code = node_operations[0];
             if (operation_count > 1)
             {
-                const Point last_point = points.back();
+                const Point last_point = data[points_size - 1];
                 code = selectTargetEdge(node_operations, operation_count, last_point, turn_point);
             }
 
@@ -1330,7 +1349,7 @@ private:
             return;
         const OperationCode code = node_operations[selected];
 
-        ring_begin = points.size();
+        ring_begin = points_size;
         appendNoCollinear(start_point);
 
         ++current_stamp;
@@ -1343,17 +1362,17 @@ private:
         const bool is_finished = is_round_trip || continueTraverse(component, start_node, target_node);
         if (!is_finished)
         {
-            points.resize(ring_begin);
+            points_size = ring_begin;
             return;
         }
 
         appendNoCollinear(start_point);
         removeSpikesAtClosure();
 
-        if (points.size() - ring_begin >= 4)
-            ring_ends[ring_count++] = points.size();
+        if (points_size - ring_begin >= 4)
+            ring_ends[ring_count++] = points_size;
         else
-            points.resize(ring_begin);
+            points_size = ring_begin;
 
         /// The edges are used even if the ring is too small to be kept.
         for (size_t i = 0; i < visited_count; ++i)
@@ -1427,9 +1446,20 @@ private:
 };
 
 
-/// What the turns tell about the rings of the inputs: which of them cannot be in the result as they are.
-void setRingTurnFlags(
-    OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2, const Turns & turns, UInt8 * flags1, UInt8 * flags2)
+/// Marks the operations that the rings of the traversal went along.
+void markTraversed(Turns & turns, const UInt8 * finished_operations)
+{
+    for (size_t i = 0; i < turns.size(); ++i)
+        for (int j = 0; j < 2; ++j)
+            if (finished_operations[2 * i + j])
+                turns[i].operations[j].enriched.is_traversed = true;
+}
+
+/// Marks the operations that the rings of the traversal went along, and finds what the turns tell about the rings
+/// of the inputs: which of them cannot be in the result as they are.
+void markTraversedAndSetRingFlags(
+    OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2, Turns & turns, const UInt8 * finished_operations,
+    UInt8 * flags1, UInt8 * flags2)
 {
     using Detail::RingHasBlockedTurn;
     using Detail::RingHasTraversedTurn;
@@ -1448,11 +1478,14 @@ void setRingTurnFlags(
         return seg_id.source_index == 0 ? flags1[position] : flags2[position];
     };
 
-    for (const Turn & turn : turns)
+    for (size_t turn_index = 0; turn_index < turns.size(); ++turn_index)
     {
+        Turn & turn = turns[turn_index];
         for (int i = 0; i < 2; ++i)
         {
-            const TurnOperation & op = turn.operations[i];
+            TurnOperation & op = turn.operations[i];
+            if (finished_operations[2 * turn_index + i])
+                op.enriched.is_traversed = true;
             if (!op.enriched.is_traversed)
                 continue;
 
@@ -1560,7 +1593,7 @@ void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, cons
 
         ring_flags1 = scratch.allocateFilled<UInt8>(geometry1.ringCount(), 0);
         ring_flags2 = scratch.allocateFilled<UInt8>(geometry2.ringCount(), 0);
-        setRingTurnFlags(type, geometry1, geometry2, turns, ring_flags1, ring_flags2);
+        markTraversedAndSetRingFlags(type, geometry1, geometry2, turns, traverser.finishedOperations(), ring_flags1, ring_flags2);
     }
 
     Detail::assembleRings<CS>(type, geometry1, geometry2, ring_flags1, ring_flags2, traversed_ring_ends, staging_begin, scratch, output);
@@ -1581,6 +1614,7 @@ void Detail::traverseRings(OverlayType type, const ArealGeometry & geometry1, co
     {
         Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, rings.points, scratch);
         traverser.run();
+        markTraversed(turns, traverser.finishedOperations());
         for (size_t ring_end : traverser.ringEnds())
             rings.line_ends.push_back(ring_end);
     }
@@ -1615,6 +1649,12 @@ template void traverseAndAssemble<Cartesian>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
 template bool overlayWithEmptyInput<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
 template void Detail::traverseRings<Cartesian>(
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds);
+
+template void traverseAndAssemble<Spherical>(
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
+template bool overlayWithEmptyInput<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
+template void Detail::traverseRings<Spherical>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds);
 
 }

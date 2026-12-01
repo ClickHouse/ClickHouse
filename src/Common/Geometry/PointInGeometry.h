@@ -3,6 +3,8 @@
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/Types.h>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 
 /** The position of a point relative to a ring, a polygon or several polygons: inside, on the boundary or outside.
@@ -20,8 +22,9 @@ namespace DB::Geo
 /// The ring is a sequence of points whose last point repeats the first one; its orientation does not matter.
 /// A ring of less than 4 points has no inside and no boundary: the answer is -1.
 ///
-/// `PointInRing<CS>::Bounds` is what `bounds` remembers about a ring to answer faster for many points:
-/// `certainlyOutside(bounds, point)` is true only if `apply` returns -1 for the point, and costs nothing.
+/// `PointInRing<CS>::Bounds` is what `bounds(ring)` remembers about a ring to answer faster for many points, and
+/// `PointInRing<CS>::Probe` is what `probe(point)` prepares of a point to ask about many rings:
+/// `certainlyOutside(bounds, probe)` is true only if `apply` returns -1 for the point and the ring, and costs nothing.
 template <typename CS>
 struct PointInRing;
 
@@ -38,7 +41,62 @@ struct PointInRing<Cartesian>
     };
 
     static Bounds bounds(PointsView ring);
-    static bool certainlyOutside(const Bounds & bounds, const Point & point);
+
+    /// The coordinates `x` on the two sides of the `x` of a point (`px`) that are certainly not equal to it within
+    /// the tolerance of `Math::equals`: `x < lower` gives `x < px && !Math::equals(x, px)`,
+    /// and `x > upper` gives `x > px && !Math::equals(x, px)`.
+    ///
+    /// The tolerance of `Math::equals(x, px)` is the machine epsilon multiplied by the largest of `|x|`, `|px|` and 1.
+    /// For `x` whose magnitude is not larger than `max(|px|, 1)`, a distance of more than one such epsilon is enough.
+    /// For `x` of a larger magnitude on the far side of zero the distance is at least `|x|`,
+    /// and on the same side as `px` the distance of 7 epsilons of `|px|` is more than one epsilon of `|x|`.
+    /// The margin is 8 epsilons: one is for the rounding of the bounds themselves.
+    /// If `px` is not finite the bounds are not ordered and no `x` is beyond them.
+    struct Probe
+    {
+        Float64 lower;
+        Float64 upper;
+
+        /// -1: certainly on the left of the point; 1: certainly on the right; 0: has to be compared with the tolerance.
+        int zone(Float64 x) const { return x < lower ? -1 : (x > upper ? 1 : 0); }
+    };
+
+    static Probe probe(const Point & point)
+    {
+        const Float64 margin = 8 * std::numeric_limits<Float64>::epsilon() * std::max(std::fabs(point.x), 1.0);
+        return Probe{point.x - margin, point.x + margin};
+    }
+
+    /// All points of the ring are on one side of the vertical line of the point, and none is on the line
+    /// within the tolerance: no segment is counted and the point is on no segment.
+    static bool certainlyOutside(const Bounds & bounds, const Probe & probe)
+    {
+        return bounds.max_x < probe.lower || bounds.min_x > probe.upper;
+    }
+
+    static bool certainlyOutside(const Bounds & bounds, const Point & point) { return certainlyOutside(bounds, probe(point)); }
+};
+
+/// On the sphere a ring is made of arcs of great circles, and the point is counted by its meridian.
+/// The longitudes can be given in any turn around the sphere (190 is the same as -170).
+template <>
+struct PointInRing<Spherical>
+{
+    static int apply(const Point & point, PointsView ring);
+
+    /// Nothing is known in advance about a ring that could tell that a point is outside:
+    /// a ring on the sphere can go around a pole or over the antimeridian.
+    struct Bounds
+    {
+    };
+
+    struct Probe
+    {
+    };
+
+    static Bounds bounds(PointsView) { return {}; }
+    static Probe probe(const Point &) { return {}; }
+    static bool certainlyOutside(const Bounds &, const Probe &) { return false; }
 };
 
 

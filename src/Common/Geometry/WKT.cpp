@@ -266,7 +266,7 @@ bool parseHexadecimal(std::string_view digits, bool negative, Float64 & value)
         return false;
     if (!has_point)
         point_position = significant_digits;
-    if (significant_digits < 8)
+    if (significant_digits > 0 && significant_digits < 8)
         head <<= 4 * (8 - significant_digits);
 
     Int64 exponent = 0;
@@ -607,8 +607,8 @@ private:
         if (pos == end || *pos == ',' || *pos == ')')
             return 0;
 
-        /// Decimal numbers (the rest is in `readOtherNumber`). The other characters after the number are a part of the token.
-        Float64 value;
+        /// The usual case: a decimal number that is the whole token. Everything else is in `readOtherNumber`.
+        Float64 value = 0;
         auto [number_end, error] = fast_float::from_chars(pos, end, value,
             fast_float::chars_format::general | fast_float::chars_format::allow_leading_plus | fast_float::chars_format::no_infnan);
 

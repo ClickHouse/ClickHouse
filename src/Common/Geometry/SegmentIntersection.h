@@ -79,10 +79,11 @@ struct SegmentIntersectionResult
   * - `isPast(a, b, direction)`: the segment `b` is entirely past the segment `a` in the first dimension, in `direction`
   *   (1: where the coordinate grows, -1: where it decreases). It lets skip the segments that cannot intersect,
   *   so it must guarantee that:
-  *   - the intersection of `a` and `b` makes no turn then (the segments are disjoint, or both of them are points);
-  *   - `b` is also past every segment that is before `a` in `direction`, and every segment that is after `b`
-  *     is also past `a`. Here "before" and "after" are in the order of the segments of a chain in which
-  *     every segment goes in `direction` (as `SectionStrategy<CS>::directions` tells).
+  *   - `apply` for `a` and `b` (in any order) returns false then, or its result is `Degenerate`;
+  *   - `b` is also past every segment that is before `a`, and every segment that is after `b` is also past `a`.
+  *     Here "before" and "after" are in the order of the segments of a chain in which every segment goes
+  *     in `direction` (as `SectionStrategy<CS>::directions` tells); in a chain that goes the opposite way,
+  *     it is the reverse of the order of its segments.
   *   It is always correct to return false.
   */
 template <typename CS>

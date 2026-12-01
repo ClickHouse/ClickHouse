@@ -9,12 +9,18 @@
   * Boost.Geometry does not calculate the minimum over all pairs of points of the two geometries. It takes the points or
   * the segments of one geometry (the one with less of them; the points if it is a multi-point), and for every point or
   * segment of the other geometry it searches the nearest of them with an R-tree; the smallest of the found distances
-  * is the result, and a distance that is zero within the tolerance is the result at once. On the sphere the bound that
-  * the search of the R-tree prunes with (the distance from a segment or a point to a box of longitudes and latitudes)
-  * is not always a lower bound, so the search can miss the nearest segment, and the result can be greater than the true
-  * distance. To give the same results, the same tree is built here and searched in the same order.
-  * In the plane, and for geometries of at most eight points or segments, the result is the minimum
-  * (but for the rule about distances that are zero within the tolerance).
+  * is the result, and a distance that is zero within the tolerance is the result at once.
+  *
+  * On the sphere the bound that the search of the R-tree prunes with (the distance from a segment or a point to a box
+  * of longitudes and latitudes) is not always a lower bound, so the search can miss the nearest segment, and the result
+  * can be greater than the true distance, if the geometry in the tree has more than eight points or segments (up to
+  * eight are compared one by one). To give the same results, the same tree is built here and searched in the same
+  * order. The order depends on `std::nth_element` and on the heap algorithms of the standard library,
+  * which are called here in the same way, so the results are the same with the same standard library.
+  *
+  * In the plane no case is known where the search misses the nearest segment, but it is not assumed: the minimum over
+  * all pairs is found in a faster way, and it is taken for the result only after the search for the segment that gives it
+  * has found it; otherwise the tree is searched for every segment as well.
   *
   * The result depends on the types of the geometries (`GeometryView::type`), not only on their points:
   * two geometries of different types are taken in the order of the types, two geometries of the same type

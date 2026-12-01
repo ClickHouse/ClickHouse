@@ -114,11 +114,11 @@ struct FlatMultiPolygon
         polygon_ends.clear();
     }
 
-    bool empty() const { return polygon_ends.empty(); }
-    size_t polygonCount() const { return polygon_ends.size(); }
-    size_t ringBegin(size_t polygon) const { return polygon == 0 ? 0 : polygon_ends[polygon - 1]; }
-    size_t ringEnd(size_t polygon) const { return polygon_ends[polygon]; }
-    PointsView ring(size_t ring_index) const
+    [[nodiscard]] bool empty() const { return polygon_ends.empty(); }
+    [[nodiscard]] size_t polygonCount() const { return polygon_ends.size(); }
+    [[nodiscard]] size_t ringBegin(size_t polygon) const { return polygon == 0 ? 0 : polygon_ends[polygon - 1]; }
+    [[nodiscard]] size_t ringEnd(size_t polygon) const { return polygon_ends[polygon]; }
+    [[nodiscard]] PointsView ring(size_t ring_index) const
     {
         size_t begin = ring_index == 0 ? 0 : ring_ends[ring_index - 1];
         return PointsView(points.data() + begin, ring_ends[ring_index] - begin);
@@ -137,9 +137,9 @@ struct FlatMultiLineString
         line_ends.clear();
     }
 
-    bool empty() const { return line_ends.empty(); }
-    size_t lineCount() const { return line_ends.size(); }
-    PointsView line(size_t line_index) const
+    [[nodiscard]] bool empty() const { return line_ends.empty(); }
+    [[nodiscard]] size_t lineCount() const { return line_ends.size(); }
+    [[nodiscard]] PointsView line(size_t line_index) const
     {
         size_t begin = line_index == 0 ? 0 : line_ends[line_index - 1];
         return PointsView(points.data() + begin, line_ends[line_index] - begin);
@@ -258,7 +258,7 @@ struct Part
     /// For a ring: it is the exterior ring of a polygon.
     bool starts_polygon = false;
 
-    PointsView points() const { return PointsView(data, size); }
+    [[nodiscard]] PointsView points() const { return PointsView(data, size); }
 };
 
 /// A geometry as a list of parts that refers to points stored elsewhere. It is cheap to copy.
@@ -288,7 +288,7 @@ public:
     GeometryParts(const GeometryParts &) = delete;
     GeometryParts & operator=(const GeometryParts &) = delete;
 
-    GeometryView view() const { return GeometryView{dimension, std::span<const Part>(parts.data(), parts.size()), type}; }
+    [[nodiscard]] GeometryView view() const { return GeometryView{dimension, std::span<const Part>(parts.data(), parts.size()), type}; }
     operator GeometryView() const { return view(); } /// NOLINT(google-explicit-constructor)
 
 private:

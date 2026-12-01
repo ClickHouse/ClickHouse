@@ -14,40 +14,44 @@ namespace DB
 namespace
 {
 
-/// The length of one line.
-template <typename CoordinateSystem>
-Float64 lengthOfLine(Geo::PointsView line)
-{
-    return Geo::lineLength<CoordinateSystem>(line);
-}
-
-/// Longitude and latitude in degrees on the WGS84 spheroid (the model of the Earth used by GPS).
-/// Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points, including nearly antipodal ones,
-/// for which Vincenty's formulae may not converge.
-template <>
-Float64 lengthOfLine<Geo::Geographic>(Geo::PointsView line)
+/// The length in meters of lines on the WGS84 spheroid (the model of the Earth used by GPS); the points are longitude and
+/// latitude in degrees. Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points,
+/// including nearly antipodal ones, for which Vincenty's formulae may not converge.
+Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
 {
     /// A NaN or infinite coordinate, or a latitude outside [-90, 90], has no position on the spheroid, so the length is NaN,
     /// as in GeographicLib.
     bool all_valid = true;
     bool needs_wrap = false;
-    for (const Geo::Point & point : line)
+    size_t point_count = 0;
+    for (const Geo::Part & line : lines)
     {
-        all_valid = all_valid && std::isfinite(point.x) && std::abs(point.y) <= 90;
-        needs_wrap = needs_wrap || std::abs(point.x) > 180;
+        for (const Geo::Point & point : line.points())
+        {
+            all_valid = all_valid && std::isfinite(point.x) && std::abs(point.y) <= 90;
+            needs_wrap = needs_wrap || std::abs(point.x) > 180;
+        }
+        point_count += line.size;
     }
     if (!all_valid)
         return std::numeric_limits<Float64>::quiet_NaN();
 
     if (!needs_wrap)
-        return Geo::geodesicLength(line);
+        return Geo::geodesicLength(lines);
 
     /// The conversion of longitudes to radians and back loses precision for large values,
     /// so bring them to [-180, 180] first: `std::remainder` is exact.
-    Geo::Vector<Geo::Point> wrapped(line.begin(), line.end());
-    for (Geo::Point & point : wrapped)
-        point.x = std::remainder(point.x, 360.0);
-    return Geo::geodesicLength(wrapped);
+    Geo::Vector<Geo::Point> wrapped_points;
+    wrapped_points.reserve(point_count);
+    Geo::Vector<Geo::Part> wrapped_lines;
+    wrapped_lines.reserve(lines.size());
+    for (const Geo::Part & line : lines)
+    {
+        wrapped_lines.push_back(Geo::Part{wrapped_points.data() + wrapped_points.size(), line.size, false});
+        for (const Geo::Point & point : line.points())
+            wrapped_points.emplace_back(std::remainder(point.x, 360.0), point.y);
+    }
+    return Geo::geodesicLength(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
 }
 
 /// The length of the lines in a geometry, like `ST_Length`: points and areas have no length.
@@ -62,19 +66,11 @@ struct LengthCalculator
             return 0;
 
         if constexpr (std::is_same_v<CoordinateSystem, Geo::Geographic>)
-        {
-            /// If any line of the geometry has an invalid point, the length is NaN: a sum with a NaN gives that.
-            Float64 sum = 0;
-            for (const Geo::Part & part : geometry.parts)
-                sum += lengthOfLine<CoordinateSystem>(part.points());
-            return sum;
-        }
+            return lengthOnSpheroid(geometry.parts);
+        else if (kind == GeometryKind::Ring)
+            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
         else
-        {
-            if (kind == GeometryKind::Ring)
-                return geometry.parts.empty() ? 0 : lengthOfLine<CoordinateSystem>(geometry.parts.front().points());
             return Geo::length<CoordinateSystem>(geometry);
-        }
     }
 };
 

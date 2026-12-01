@@ -3,6 +3,7 @@
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/SegmentIntersection.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/Turns.h>
 
 /** Makes the turns of a pair of intersecting segments of two rings: decides, from the intersection of the segments
   * and from the directions in which both rings continue after it, which ring bounds the union and which one
@@ -43,9 +44,9 @@ template <typename CS>
 class TurnSubRange
 {
 public:
-    /// `segment_index` is the index of the first point of the segment in the ring of `point_count` points.
-    /// The ring is closed, so the search for `k` continues from its beginning; with `skip_first` the first point
-    /// (the same as the last one) is skipped on the way.
+    /// `segment_index` is the index of the first point of the segment in the ring of `point_count` points (at least two).
+    /// The search for `k` goes around the ring: after the last point it continues from the second point
+    /// with `skip_first` (in a closed ring the first point repeats the last one), and from the first point otherwise.
     TurnSubRange(const Point * points_, size_t point_count_, size_t segment_index, bool skip_first_)
         : points(points_)
         , point_count(point_count_)
@@ -84,15 +85,7 @@ private:
         {
             ++position;
             if (position == point_count)
-            {
-                position = 0;
-                if (skip_first)
-                {
-                    ++position;
-                    if (position == point_count)
-                        position = 0;
-                }
-            }
+                position = skip_first ? 1 : 0;
         }
         return points[position];
     }
@@ -107,7 +100,8 @@ public:
 
     /// Appends the turns (none, one or two) of the segments of `range_p` and `range_q`, whose intersection is `info`.
     static void apply(
-        const Range & range_p, const Range & range_q, const Info & info, const SegmentId & seg_id_p, const SegmentId & seg_id_q, Turns & turns)
+        const Range & range_p, const Range & range_q, const Info & info, const SegmentId & seg_id_p, const SegmentId & seg_id_q,
+        const TurnPolicy & policy, Turns & turns)
     {
         const Sides sides{range_p, range_q};
         const Appender append{turns, seg_id_p, seg_id_q};
@@ -115,15 +109,27 @@ public:
         switch (info.how)
         {
             case SegmentRelation::Disjoint:
+                break;
+
             case SegmentRelation::Angle:
             case SegmentRelation::From:
+                /// Usually no turn where one ring just passes the start of a segment of the other ring, or where
+                /// both segments start: the turn, if any, is made for the segments that end there.
+                if (policy.include_no_turn && info.count > 0)
+                    onlyConvert(append(), info);
+                break;
+
             case SegmentRelation::Degenerate:
-                /// No turn where one ring just passes the start of a segment of the other ring, or where both segments start:
-                /// the turn, if any, is made for the segments that end there. And no turns for segments of zero length.
+                /// And usually no turns for segments of zero length.
+                if (policy.include_degenerate && info.count > 0)
+                    onlyConvert(append(), info);
                 break;
 
             case SegmentRelation::Start:
-                start(append(), info, sides);
+                if (policy.include_start_turn)
+                    start(append(), info, sides);
+                else if (policy.include_no_turn && info.count > 0)
+                    onlyConvert(append(), info);
                 break;
 
             case SegmentRelation::Crosses:
@@ -159,7 +165,7 @@ public:
             case SegmentRelation::Collinear:
             {
                 if (info.opposite)
-                    collinearOpposite(append, info, sides);
+                    collinearOpposite(append, info, sides, policy.include_opposite);
                 else if (info.arrival[0] == 0 || collinearHandleAsEqual(info, range_p, range_q))
                 {
                     /// Both segments end at the second intersection point: the rules are those of equal segments.
@@ -173,9 +179,18 @@ public:
             }
 
             case SegmentRelation::Equal:
-                /// Equal segments of opposite directions make no turn.
                 if (!info.opposite)
                     equal(range_p, range_q, append(), info, sides);
+                else if (policy.include_opposite)
+                {
+                    /// Usually equal segments of opposite directions make no turn.
+                    for (size_t i = 0; i < info.count; ++i)
+                    {
+                        Turn & tp = append();
+                        both(tp, Operation::Opposite);
+                        assignPoint(tp, TurnMethod::None, info, i);
+                    }
+                }
                 break;
         }
     }
@@ -696,35 +711,63 @@ private:
 
     /// For collinear segments of opposite directions: the turn at the end of a segment that ends inside the other one.
     /// `index` is the index of the operation of the ending segment; `side_rk_r` is where its ring turns after it:
-    /// to the left (1) or to the right (-1). If it does not turn, both operations would be blocked: such a turn
-    /// is useless and is not made.
+    /// to the left (1), to the right (-1), or it goes straight (0): then both operations are `Opposite`
+    /// (such a turn is made only if the policy asks for it).
     static void collinearOppositeTurn(size_t index, int side_rk_r, Turn & tp, const Info & info)
     {
-        /// Turning left on the opposite collinear segment: intersection. Turning right: union.
-        tp.operations[index].operation = side_rk_r == 1 ? Operation::Intersection : Operation::Union;
-        /// The other direction is always blocked.
-        tp.operations[1 - index].operation = Operation::Blocked;
+        if (side_rk_r == 0)
+            both(tp, Operation::Opposite);
+        else
+        {
+            /// Turning left on the opposite collinear segment: intersection. Turning right: union.
+            tp.operations[index].operation = side_rk_r == 1 ? Operation::Intersection : Operation::Union;
+            /// The other direction is always blocked.
+            tp.operations[1 - index].operation = Operation::Blocked;
+        }
 
         /// The end of the first segment is the second intersection point, and the end of the second one is the first.
         assignPoint(tp, TurnMethod::Collinear, info, 1 - index);
     }
 
     /// Collinear segments of opposite directions: a turn at the end of each segment that ends inside the other one.
-    static void collinearOpposite(const Appender & append, const Info & info, const Sides & side)
+    /// If its ring goes straight on after it, both operations would be blocked: such a turn is useless and is not made,
+    /// unless `include_opposite` is set.
+    static void collinearOpposite(const Appender & append, const Info & info, const Sides & side, bool include_opposite)
     {
-        if (info.arrival[0] == 1)
+        const int arrival_p = info.arrival[0];
+        const int arrival_q = info.arrival[1];
+
+        if (arrival_p == 1)
         {
             const int side_pk_p = side.pkWrtP1();
-            if (side_pk_p != 0)
+            if (side_pk_p != 0 || include_opposite)
                 collinearOppositeTurn(0, side_pk_p, append(), info);
         }
 
-        if (info.arrival[1] == 1)
+        if (arrival_q == 1)
         {
             const int side_qk_q = side.qkWrtQ1();
-            if (side_qk_q != 0)
+            if (side_qk_q != 0 || include_opposite)
                 collinearOppositeTurn(1, side_qk_q, append(), info);
         }
+
+        /// One segment ends at an end of the other one and starts outside of it: no segment ends inside the other.
+        if (include_opposite && ((arrival_q == -1 && arrival_p == 0) || (arrival_p == -1 && arrival_q == 0)))
+        {
+            for (size_t i = 0; i < info.count; ++i)
+            {
+                Turn & tp = append();
+                both(tp, Operation::Opposite);
+                assignPoint(tp, TurnMethod::Collinear, info, i);
+            }
+        }
+    }
+
+    /// A turn that only tells that the segments have a common point.
+    static void onlyConvert(Turn & ti, const Info & info)
+    {
+        assignPoint(ti, TurnMethod::None, info, 0);
+        both(ti, Operation::Continue);
     }
 
     static void crosses(Turn & ti, const Info & info)
