@@ -574,6 +574,7 @@
     M(HashJoinAutoFingerprintRejected, "Number of automatic fingerprint candidates that retained the existing post-build lookup method.", ValueType::Number) \
     M(HashJoinAutoFingerprintDisabled, "Number of automatic fingerprint indexes disabled by the probe monitor; allocated metadata remains owned until destruction.", ValueType::Number) \
     M(HashJoinAutoFingerprintDisabledBuckets, "Number of hash join buckets in which the probe monitor stopped using fingerprints.", ValueType::Number) \
+    M(HashJoinAutoFingerprintRetiredFilterDispatches, "Number of additional ON filter probe dispatches that selected ordinary cells after retirement of the fingerprint index.", ValueType::Number) \
     M(HashJoinAutoFingerprintOrdinaryProbeDispatches, "Number of probe dispatches that chose the ordinary cell lookup for the current block while the hash join retained active fingerprint indexes.", ValueType::Number) \
     M(HashJoinAutoFingerprintSampleRows, "Number of actual probe rows sampled for automatic fingerprint decisions.", ValueType::Number) \
     M(HashJoinAutoFingerprintSampleHits, "Number of sampled probe keys present in the build table, without duplicate fanout.", ValueType::Number) \

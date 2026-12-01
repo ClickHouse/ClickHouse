@@ -5,7 +5,7 @@
 #include <Common/ProfileEvents.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
-#include <Interpreters/HashJoin/FindKeys.h>
+#include <Interpreters/HashJoin/InactiveFingerprintLookup.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
@@ -13,11 +13,6 @@
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
 #include <type_traits>
-
-namespace ProfileEvents
-{
-extern const Event HashJoinAutoFingerprintOrdinaryProbeDispatches;
-}
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
 /// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
@@ -886,59 +881,6 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
-/// Once a serial numeric map has permanently abandoned its tags, feed the original cells straight to the fused adder.
-struct InactiveSerialLookup
-{
-    static constexpr bool retires_rows_in_order = true;
-
-    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
-    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
-    {
-        static_assert(TYPE == HashJoin::Type::key32 || TYPE == HashJoin::Type::key64);
-        constexpr auto simd = TYPE == HashJoin::Type::key32 ? HashJoin::Type::fingerprint_key32 : HashJoin::Type::fingerprint_key64;
-        constexpr auto scalar = TYPE == HashJoin::Type::key32 ? HashJoin::Type::scalar_fingerprint_key32 : HashJoin::Type::scalar_fingerprint_key64;
-        const auto & cells = args.table.type() == simd ? args.table.mapOf<simd, Maps>().serialCells() : args.table.mapOf<scalar, Maps>().serialCells();
-        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
-    }
-};
-
-/// Indexed buckets have a different stride from an array of ordinary buckets. Probe the ordinary base of each real
-/// bucket and use the owning map's original global offsets for right-side match flags.
-template <typename Map, typename Bucket>
-struct InactivePartitionedCells
-{
-    using key_type = typename Map::key_type;
-    using value_type = typename Map::value_type;
-    using mapped_type = typename Map::mapped_type;
-
-    const Map & map;
-
-    [[nodiscard]] auto find(const key_type & key) const { return map.findInBase(key); }
-    [[nodiscard]] size_t offsetInternal(typename Map::ConstLookupResult cell) const { return map.offsetInternal(cell); }
-    [[nodiscard]] size_t getBufferSizeInBytes() const { return map.getBufferSizeInCells() * sizeof(typename Map::cell_type); }
-    void prefetch(const key_type & key) const
-    {
-        const size_t hash = map.hash(key);
-        const Bucket & bucket = map.impls[Map::getBucketFromHash(hash)];
-        bucket.prefetchByHash(hash);
-    }
-};
-
-struct InactivePartitionedLookup
-{
-    static constexpr bool retires_rows_in_order = true;
-
-    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
-    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
-    {
-        using enum HashJoin::Type;
-        constexpr auto ordinary = TYPE == two_level_fingerprint_key32 ? two_level_key32 : two_level_key64;
-        using Bucket = typename JoinMapOf<ordinary, Maps>::Impl;
-        const InactivePartitionedCells<JoinMapOf<TYPE, Maps>, Bucket> cells{args.table.mapOf<TYPE, Maps>()};
-        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
-    }
-};
-
 template <typename Handling, bool fast_path>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table, bool use_ordinary_fingerprint_lookup)
 {
@@ -954,23 +896,10 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoin
 #undef M
             if constexpr (!std::is_same_v<typename Handling::Maps, HashJoin::MapsAsof>)
             {
-                const size_t active_buckets = table.activeFingerprintBuckets();
-                if (use_ordinary_fingerprint_lookup || !active_buckets)
+                return selectFingerprintLookup(table, use_ordinary_fingerprint_lookup, []<HashJoin::Type TYPE, typename Lookup>()
                 {
-                    if (active_buckets)
-                        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintOrdinaryProbeDispatches);
-                    using enum HashJoin::Type;
-                    if (key_type == fingerprint_key32 || key_type == scalar_fingerprint_key32)
-                        return &findKeysAndAddMatches<key32, fast_path, Handling, InactiveSerialLookup>;
-                    if (key_type == fingerprint_key64 || key_type == scalar_fingerprint_key64)
-                        return &findKeysAndAddMatches<key64, fast_path, Handling, InactiveSerialLookup>;
-                    /// Only automatic SIMD selection retires individual buckets in a partitioned table.
-                    if (key_type == two_level_fingerprint_key32)
-                        return &findKeysAndAddMatches<two_level_fingerprint_key32, fast_path, Handling, InactivePartitionedLookup>;
-                    if (key_type == two_level_fingerprint_key64)
-                        return &findKeysAndAddMatches<two_level_fingerprint_key64, fast_path, Handling, InactivePartitionedLookup>;
-                }
-                return &findKeysAndAddMatches<HashJoin::shared_fingerprint_probe, fast_path, Handling, FingerprintLookup>;
+                    return &findKeysAndAddMatches<TYPE, fast_path, Handling, Lookup>;
+                });
             }
             UNREACHABLE();
     }
@@ -1012,8 +941,8 @@ Functions selectFunctions(
             /// only adds pairs.
             functions.records_key_offsets
                 = Features::need_flags && !Features::right && !Features::full && !Features::is_anti_join && num_disjuncts == 1;
-            functions.find_keys_first = select_find_keys(
-                functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
+            const auto mode = functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit;
+            functions.find_keys_first = selectFilterFindKeys(first_table, mode, fast_path, left_block_state.use_ordinary_fingerprint_lookup);
             functions.find_keys_later = select_find_keys(FindKeysMode::Words);
             /// The filter runs once per batch, so the batches have no cap of their own.
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
