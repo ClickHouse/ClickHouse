@@ -397,6 +397,29 @@ TEST(ZooKeeperTest, WaitForDisappearWithLateGetResponses)
         ASSERT_TRUE(zk->waitForDisappear("/node")) << "iteration " << i;
 }
 
+TEST(ZooKeeperTest, WaitForDisappearIsWokenByWatchOnEveryCall)
+{
+    auto zk = makeTestKeeperClient(/*session_timeout_ms=*/ 10000);
+    zk->create("/node", "", zkutil::CreateMode::Persistent);
+
+    /// Several waits for the same path in one session must each be woken by the watch.
+    for (size_t call = 0; call < 2; ++call)
+    {
+        /// The condition runs after the first `get` of the call. Recreating the node from here makes the next `get`
+        /// find the node again, so only the watch can report the removal.
+        size_t checks = 0;
+        const auto recreate_once = [&]
+        {
+            if (++checks > 1)
+                return true;
+            zk->remove("/node");
+            zk->create("/node", "", zkutil::CreateMode::Persistent);
+            return false;
+        };
+        EXPECT_TRUE(zk->waitForDisappear("/node", recreate_once)) << "call " << call;
+    }
+}
+
 TEST(ZooKeeperTest, AsyncTryGetIsAwaitedOnFirstAccess)
 {
     auto zk = makeTestKeeperClient(/*session_timeout_ms=*/ 200);
@@ -435,4 +458,24 @@ TEST(ZooKeeperTest, MultiReadResponsesInFlightThrowHardwareErrorOnAccess)
     EXPECT_THROW(responses[0], zkutil::KeeperException);
     EXPECT_THROW(responses[0], zkutil::KeeperException);
     EXPECT_THROW(responses.waitForResponses(), zkutil::KeeperException);
+}
+
+TEST(ZooKeeperTest, RemoveRootPathOfChrootNode)
+{
+    const String chroot = "/clickhouse";
+
+    ZooKeeperExistsRequest request;
+    request.path = "/";
+    request.addRootPath(chroot);
+    EXPECT_EQ(request.path, chroot);
+
+    ZooKeeperWatchResponse watch;
+    watch.path = request.path;
+    ASSERT_NO_THROW(watch.removeRootPath(chroot));
+    EXPECT_EQ(watch.path, "/");
+
+    ZooKeeperCreateResponse create;
+    create.path_created = chroot + "/node";
+    create.removeRootPath(chroot);
+    EXPECT_EQ(create.path_created, "/node");
 }

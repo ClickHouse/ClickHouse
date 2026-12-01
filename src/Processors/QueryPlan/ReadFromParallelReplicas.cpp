@@ -184,7 +184,8 @@ Pipes ReadFromParallelReplicasStep::addPipes(const SharedHeader & out_header)
             pools_to_use[i]->getAddress());
 
         const size_t parallel_marshalling_threads
-            = (context->getSettingsRef()[Setting::max_threads] + pools_to_use.size() - 1) / pools_to_use.size();
+            = context->getSettingsRef()[Setting::max_threads] / pools_to_use.size()
+            + (context->getSettingsRef()[Setting::max_threads] % pools_to_use.size() != 0);
         Pipe pipe = createPipeForSingeReplica(pools_to_use[i], replica_info, out_header, parallel_marshalling_threads);
         remote_sources.emplace(replica_info.number_of_current_replica, pipe.getProcessors().front());
         pipes.emplace_back(std::move(pipe));
@@ -251,6 +252,7 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
 
     chassert(output_header);
 
+    const size_t replica_number = replica_info.number_of_current_replica;
     auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
         pool,
         dumpQueryPlanShape(*query_plan),
@@ -266,6 +268,8 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
         connection_pool_with_failover,
         query_plan);
 
+    /// For the attributes of the fragment span, as `ReadFromParallelRemoteReplicasStep` does.
+    remote_query_executor->setShardScope({.cluster = cluster->getName(), .replica_num = replica_number});
     remote_query_executor->setLogger(log);
     remote_query_executor->setDistributedFanout(pools_to_use.size() - (exclude_pool_index.has_value() ? 1 : 0));
 
