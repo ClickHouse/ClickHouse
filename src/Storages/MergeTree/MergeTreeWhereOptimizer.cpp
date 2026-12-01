@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <Databases/enableAllExperimentalSettings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -18,6 +19,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/extractStringValueFilters.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -891,7 +893,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 double bytes_per_row = approximateBytesPerRow(cost_sizes, cost_rows, cond.table_columns);
                 if (decoded_cost)
                     bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes)
-                        + approximateBytesPerRowOfMissingDefaults(cost_sizes, cost_rows, cond.table_columns);
+                        + approximateBytesPerRowOfMissingDefaults(cost_sizes, cost_rows, cond.table_columns, where_optimizer_context.context);
                 cond.bytes_per_rejected_row = bytes_per_row * static_cast<double>(total_rows) / rejected_rows;
             }
 
@@ -1091,31 +1093,42 @@ double MergeTreeWhereOptimizer::approximateBytesPerRow(
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRowOfMissingDefaults(
-    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns, const ContextPtr & context) const
 {
-    /// A column that no part stores is computed from its default expression, which reads the columns it uses,
-    /// and those that no part stores either are computed from theirs.
-    NameSet charged = columns;
-    Names to_visit(columns.begin(), columns.end());
+    /// `sizes` has the columns that the defaults read too. A column without a default is stored, one with a default
+    /// only if a part reports its size.
+    const auto & columns_description = storage_metadata->getColumns();
+    Block stored;
+    for (const auto & [name, size] : sizes)
+        if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            column && (size != 0 || !columns_description.getDefault(column->getNameInStorage())))
+            stored.insert({column->type, name});
+
+    NamesAndTypesList missing;
+    for (const auto & name : columns)
+        if (!stored.has(name))
+            if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                column && columns_description.getDefault(column->getNameInStorage()))
+                missing.emplace_back(column->getNameInStorage(), column->getTypeInStorage());
+    if (missing.empty())
+        return 0;
+
+    /// Computed as the reader computes a column that no part stores, see `IMergeTreeReader::evaluateMissingDefaults`.
+    auto context_for_defaults = Context::createCopy(context);
+    enableAllExperimentalSettings(context_for_defaults);
+    auto dag = evaluateMissingDefaults(stored, missing, columns_description, context_for_defaults);
+    if (!dag)
+        return 0;
+    dag->removeUnusedActions(missing.getNames());
+
     double bytes_per_row = 0;
+    for (const auto * input : dag->getInputs())
+        if (!columns.contains(input->result_name))
+            bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, input->result_name);
 
-    while (!to_visit.empty())
-    {
-        const String column = std::move(to_visit.back());
-        to_visit.pop_back();
-        if (auto it = sizes.find(column); it != sizes.end() && it->second != 0)
-            continue;
-
-        for (const auto & input : getDefaultInputs(storage_metadata->getColumns(), column))
-        {
-            if (charged.insert(input).second)
-            {
-                bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, input);
-                to_visit.push_back(input);
-            }
-        }
-    }
-
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> visited;
+    for (const auto * output : dag->getOutputs())
+        addBytesPerRowOfFunctions(*output, visited, bytes_per_row);
     return bytes_per_row;
 }
 

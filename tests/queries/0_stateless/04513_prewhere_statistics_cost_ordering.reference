@@ -63,5 +63,8 @@ Wide	1	1000
 1
 -- but not for the default of a column that the parts store
 1
+-- and for the functions of the default, which read only a cheap column here
+1
+0
 0
 0

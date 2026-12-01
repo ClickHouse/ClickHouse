@@ -321,7 +321,17 @@ FROM (
     SETTINGS min_marks_per_part_to_load_statistics = 0
 ) WHERE explain LIKE '%Prewhere filter column%';
 
+ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN ucomputed UInt16 DEFAULT length(repeat(toString(bm), 512));
+
+SELECT '-- and for the functions of the default, which read only a cheap column here';
+SELECT position(explain, 'bitTest(__table1.a,') > 0 AND position(explain, 'bitTest(__table1.a,') < position(explain, 'equals(__table1.ucomputed,')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_prewhere_cost_missing_default WHERE ucomputed = 512 AND bitTest(a, 0)
+    SETTINGS min_marks_per_part_to_load_statistics = 0
+) WHERE explain LIKE '%Prewhere filter column%';
+
 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(unested, 0) AND bitTest(a, 0);
 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0);
+SELECT count() FROM t_prewhere_cost_missing_default WHERE ucomputed = 512 AND bitTest(a, 0);
 
 DROP TABLE t_prewhere_cost_missing_default;
