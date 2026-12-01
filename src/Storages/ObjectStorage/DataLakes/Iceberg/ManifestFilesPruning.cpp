@@ -336,6 +336,18 @@ bool isLegacyTruncateValue(const DB::Field & value, Int64 width)
     return stored < 0 && stored % width != 0;
 }
 
+std::optional<Int64> floorToMultiple(Int64 value, Int64 width)
+{
+    Int64 remainder = value % width;
+    if (remainder < 0)
+        remainder += width;
+
+    Int64 result = 0;
+    if (common::subOverflow(value, remainder, result))
+        return {};
+    return result;
+}
+
 namespace
 {
 
@@ -552,29 +564,19 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                 }
             }
 
-            std::vector<IntegerTruncateField> legacy_fields;
-            for (const auto & field : integer_truncate_fields)
-                if (isLegacyTruncateValue(partition_value[field.tuple_index], field.width))
-                    legacy_fields.push_back(field);
-
+            Hyperrectangle hyperrectangle(index_value.begin(), index_value.end());
             /// A row of an entry with a legacy truncate value has one of the two multiples of `W` around it as its key.
-            bool can_be_true = ambiguous_key || legacy_fields.size() > 4;
-            for (size_t candidate = 0; !can_be_true && candidate < (size_t{1} << legacy_fields.size()); ++candidate)
+            for (const auto & [tuple_index, width] : integer_truncate_fields)
             {
-                for (size_t i = 0; i < legacy_fields.size(); ++i)
-                {
-                    const auto [tuple_index, width] = legacy_fields[i];
-                    const Int64 stored = partition_value[tuple_index].safeGet<Int64>();
-                    /// Wraps near `INT64_MIN` as `icebergTruncate` does.
-                    UInt64 multiple = static_cast<UInt64>(stored) - static_cast<UInt64>(stored % width + width);
-                    if ((candidate >> i) & 1)
-                        multiple += static_cast<UInt64>(width);
-                    index_value[tuple_index] = Field(static_cast<Int64>(multiple));
-                }
-
-                can_be_true = key_condition.mayBeTrueInRange(
-                    partition_value.size(), index_value.data(), index_value.data(), key.data_types);
+                if (!isLegacyTruncateValue(partition_value[tuple_index], width))
+                    continue;
+                if (const auto multiple = floorToMultiple(partition_value[tuple_index].safeGet<Int64>(), width))
+                    hyperrectangle[tuple_index] = Range(*multiple, true, *multiple + width, true);
+                else
+                    hyperrectangle[tuple_index] = Range::createWholeUniverse();
             }
+
+            bool can_be_true = ambiguous_key || key_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
 
             if (!can_be_true)
             {

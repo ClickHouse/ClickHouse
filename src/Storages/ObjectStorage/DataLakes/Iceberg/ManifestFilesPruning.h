@@ -76,6 +76,9 @@ std::vector<IntegerTruncateField> getIntegerTruncateFields(
 /// (the subtraction wrapping near `INT64_MIN`) is positive.
 bool isLegacyTruncateValue(const DB::Field & value, Int64 width);
 
+/// Empty when the largest multiple of `width` not above `value` is below `INT64_MIN`.
+std::optional<Int64> floorToMultiple(Int64 value, Int64 width);
+
 /// NOTE: tricky part to support RENAME column.
 /// Takes ActionDAG representation of user's WHERE expression and
 /// renames columns to their original numeric ID's in iceberg.

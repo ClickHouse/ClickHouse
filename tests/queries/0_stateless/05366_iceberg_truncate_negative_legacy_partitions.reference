@@ -27,6 +27,9 @@ DATA	{-6}
 POSITION_DELETE	{-6}
 compacted i64 = -9223372036854775806	1	1	1
 compacted icebergTruncate(10, i64) = 9223372036854775806	1	1	1
+many a = -1	2	2	2
+1
+1
 {-10}
 {0}
 {9223372036854775806}

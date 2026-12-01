@@ -102,18 +102,6 @@ std::optional<std::pair<Field, Field>> boundsOfPartitionFieldSummary(
     return std::pair{std::move(*lower), std::move(*upper)};
 }
 
-std::optional<Int64> floorToMultiple(Int64 value, Int64 width)
-{
-    Int64 remainder = value % width;
-    if (remainder < 0)
-        remainder += width;
-
-    Int64 result = 0;
-    if (common::subOverflow(value, remainder, result))
-        return {};
-    return result;
-}
-
 }
 
 ManifestListPruner::ManifestListPruner(

@@ -122,6 +122,23 @@ SELECT 'compacted icebergTruncate(10, i64) = 9223372036854775806',
     (SELECT count() FROM t_compacted WHERE icebergTruncate(10, i64) = 9223372036854775806 SETTINGS use_iceberg_partition_pruning = 0);
 DROP TABLE t_compacted;
 
+-- The same writer with PARTITION BY (icebergTruncate(10, a), ..., icebergTruncate(10, e), icebergBucket(2, k)),
+-- rows a = b = c = d = e = -1 and k = 0 / 3: partitions {-6, -6, -6, -6, -6, 0} and {-6, -6, -6, -6, -6, 1}.
+-- However many legacy fields an entry has, its bucket field still skips it.
+DROP TABLE IF EXISTS t_many;
+CREATE TABLE t_many ENGINE = IcebergS3(s3_conn, filename = 'iceberg_truncate_negative_legacy_many');
+SELECT 'many a = -1',
+    (SELECT count() FROM t_many WHERE a = -1 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
+    (SELECT count() FROM t_many WHERE a = -1 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
+    (SELECT count() FROM t_many WHERE a = -1 SETTINGS use_iceberg_partition_pruning = 0);
+SELECT count() FROM t_many WHERE icebergBucket(2, k) = 1
+SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_many_fields_probe';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['IcebergPartitionPrunedFiles']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_many_fields_probe';
+DROP TABLE t_many;
+
 -- A current server stores truncate(10, INT64_MIN) as a positive value that is not a multiple of 10
 -- (the subtraction wraps). That is a spec value, so it must not be taken for a legacy one: the
 -- mutation below is allowed.
