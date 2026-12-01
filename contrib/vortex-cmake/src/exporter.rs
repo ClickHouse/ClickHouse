@@ -15,6 +15,7 @@ use vortex::array::arrays::listview::{
     ListViewArrayExt, ListViewArraySlotsExt, ListViewRebuildMode,
 };
 use vortex::array::arrays::struct_::StructArrayExt;
+use vortex::array::arrays::varbinview::BinaryView;
 use vortex::array::arrays::{
     BoolArray, DecimalArray, ExtensionArray, FixedSizeListArray, List, ListViewArray, MapArray,
     PrimitiveArray, StructArray, VarBinViewArray,
@@ -26,7 +27,7 @@ use vortex::dtype::{DType, Nullability, PType};
 use vortex::error::{vortex_ensure, vortex_err, VortexResult};
 use vortex::extension::datetime::{AnyTemporal, TemporalMetadata, TimeUnit};
 use vortex::extension::uuid::Uuid;
-use vortex::mask::Mask;
+use vortex::mask::{AllOr, Mask};
 
 /// A decoded column owned by the split.
 #[repr(C)]
@@ -387,9 +388,7 @@ impl FFI_VortexColumn {
                     && (validity.all_true() || matches!(self.values, Values::List { .. }))),
             "Invalid ClickHouse null map size"
         );
-        for (slot, valid) in nulls.iter_mut().zip(validity.iter()) {
-            slot.write(u8::from(!valid));
-        }
+        write_null_map(nulls, &validity);
 
         match &self.values {
             Values::Fixed {
@@ -398,31 +397,13 @@ impl FFI_VortexColumn {
                 dst_width,
             } => {
                 let bytes = &bytes[range.start * src_width..range.end * src_width];
-                if src_width == dst_width && visible.all_true() {
+                if src_width == dst_width {
                     data.write_copy_of_slice(bytes);
                 } else {
-                    for ((dst, src), valid) in data
-                        .chunks_exact_mut(*dst_width)
-                        .zip(bytes.chunks_exact(*src_width))
-                        .zip(visible.iter())
-                    {
-                        if valid {
-                            // Decimal storage can be narrower or wider than its declared precision.
-                            // Both engines store the signed integer in little-endian order.
-                            if dst_width > src_width {
-                                dst.fill(MaybeUninit::new(if src[src_width - 1] & 0x80 != 0 {
-                                    0xff
-                                } else {
-                                    0
-                                }));
-                            }
-                            let width = (*dst_width).min(*src_width);
-                            dst[..width].write_copy_of_slice(&src[..width]);
-                        } else {
-                            dst.fill(MaybeUninit::new(0));
-                        }
-                    }
+                    // Decimal storage can be narrower or wider than its declared precision.
+                    resize_integers(data, bytes, *src_width, *dst_width)?;
                 }
+                clear_hidden_values(data, *dst_width, &visible);
             }
             Values::Bool(bits) => {
                 for ((dst, bit), valid) in data
@@ -434,23 +415,53 @@ impl FFI_VortexColumn {
                 }
             }
             Values::Strings { array, .. } => {
+                // The data buffers are looked up once, not for every row.
+                let buffers: Vec<&[u8]> = (0..array.data_buffers().len())
+                    .map(|index| array.buffer(index).as_slice())
+                    .collect();
+                let views = &array.views()[range];
                 let mut pos = 0;
-                for ((off, view), valid) in offsets
-                    .iter_mut()
-                    .zip(&array.views()[range])
-                    .zip(visible.iter())
-                {
-                    if valid {
-                        let bytes = if view.is_inlined() {
-                            view.as_inlined().value()
-                        } else {
-                            let view = view.as_view();
-                            &array.buffer(view.buffer_index as usize)[view.as_range()]
-                        };
-                        data[pos..pos + bytes.len()].write_copy_of_slice(bytes);
-                        pos += bytes.len();
+                let mut copy = |view: &BinaryView, pos: &mut usize| {
+                    let bytes = if view.is_inlined() {
+                        // Copying all inlined bytes is cheaper than copying the exact length. The
+                        // bytes after the value belong to the next values, which are written later.
+                        let inlined = view.as_inlined();
+                        if *pos + inlined.data.len() <= data.len() {
+                            data[*pos..*pos + inlined.data.len()]
+                                .write_copy_of_slice(&inlined.data);
+                            *pos += inlined.size as usize;
+                            return;
+                        }
+                        inlined.value()
+                    } else {
+                        let view = view.as_view();
+                        &buffers[view.buffer_index as usize][view.as_range()]
+                    };
+                    data[*pos..*pos + bytes.len()].write_copy_of_slice(bytes);
+                    *pos += bytes.len();
+                };
+                match visible.bit_buffer() {
+                    AllOr::All => {
+                        for (off, view) in offsets.iter_mut().zip(views) {
+                            copy(view, &mut pos);
+                            off.write(pos as u64);
+                        }
                     }
-                    off.write(pos as u64);
+                    AllOr::None => offsets.fill(MaybeUninit::new(0)),
+                    AllOr::Some(bits) => {
+                        for ((offsets, views), word) in offsets
+                            .chunks_mut(64)
+                            .zip(views.chunks(64))
+                            .zip(bits.chunks().iter_padded())
+                        {
+                            for (bit, (off, view)) in offsets.iter_mut().zip(views).enumerate() {
+                                if (word >> bit) & 1 != 0 {
+                                    copy(view, &mut pos);
+                                }
+                                off.write(pos as u64);
+                            }
+                        }
+                    }
                 }
             }
             Values::DateMillis(millis) => {
@@ -496,6 +507,122 @@ impl FFI_VortexColumn {
             Values::Null => return Err(vortex_err!("Vortex field has no writable column buffers")),
         }
         Ok(())
+    }
+}
+
+/// Writes 1 for a null row and 0 otherwise, 64 rows at a time.
+fn write_null_map(nulls: &mut [MaybeUninit<u8>], validity: &Mask) {
+    if nulls.is_empty() {
+        return;
+    }
+    match validity.bit_buffer() {
+        AllOr::All => nulls.fill(MaybeUninit::new(0)),
+        AllOr::None => nulls.fill(MaybeUninit::new(1)),
+        AllOr::Some(bits) => {
+            for (slots, word) in nulls.chunks_mut(64).zip(bits.chunks().iter_padded()) {
+                for (bit, slot) in slots.iter_mut().enumerate() {
+                    slot.write(((!word >> bit) & 1) as u8);
+                }
+            }
+        }
+    }
+}
+
+/// Copies little-endian signed integers of `src_width` bytes into integers of `dst_width` bytes,
+/// extending the sign or dropping the high bytes. Each pair of widths gets its own loop, because
+/// a loop over widths known only at run time copies the values one by one.
+fn resize_integers(
+    data: &mut [MaybeUninit<u8>],
+    bytes: &[u8],
+    src_width: usize,
+    dst_width: usize,
+) -> VortexResult<()> {
+    fn resize<const S: usize, const D: usize>(data: &mut [MaybeUninit<u8>], bytes: &[u8]) {
+        for (dst, src) in data
+            .as_chunks_mut::<D>()
+            .0
+            .iter_mut()
+            .zip(bytes.as_chunks::<S>().0)
+        {
+            let sign = ((src[S - 1] as i8) >> 7) as u8;
+            for (k, slot) in dst.iter_mut().enumerate() {
+                slot.write(if k < S { src[k] } else { sign });
+            }
+        }
+    }
+    macro_rules! dispatch {
+        ($(($s:literal, $d:literal)),*) => {
+            match (src_width, dst_width) {
+                $(($s, $d) => resize::<$s, $d>(data, bytes),)*
+                _ => {
+                    return Err(vortex_err!(
+                        "Cannot write a {src_width}-byte Vortex decimal as {dst_width} bytes"
+                    ))
+                }
+            }
+        };
+    }
+    dispatch!(
+        (1, 4),
+        (2, 4),
+        (8, 4),
+        (16, 4),
+        (32, 4),
+        (1, 8),
+        (2, 8),
+        (4, 8),
+        (16, 8),
+        (32, 8),
+        (1, 16),
+        (2, 16),
+        (4, 16),
+        (8, 16),
+        (32, 16),
+        (1, 32),
+        (2, 32),
+        (4, 32),
+        (8, 32),
+        (16, 32)
+    );
+    Ok(())
+}
+
+/// Sets the values of the rows that `visible` hides to zero, the default value that ClickHouse
+/// expects under a null. Only the hidden rows are visited, and each width gets its own loop, so that
+/// a value is not cleared by a call of `memset`.
+fn clear_hidden_values(data: &mut [MaybeUninit<u8>], width: usize, visible: &Mask) {
+    fn clear<const W: usize>(data: &mut [MaybeUninit<u8>], bits: &BitBuffer) {
+        let values = data.as_chunks_mut::<W>().0;
+        for (index, word) in bits.chunks().iter_padded().enumerate() {
+            let mut hidden = !word;
+            while hidden != 0 {
+                let row = index * 64 + hidden.trailing_zeros() as usize;
+                if row >= values.len() {
+                    break;
+                }
+                values[row] = [MaybeUninit::new(0); W];
+                hidden &= hidden - 1;
+            }
+        }
+    }
+    match visible.bit_buffer() {
+        AllOr::All => {}
+        AllOr::None => data.fill(MaybeUninit::new(0)),
+        AllOr::Some(bits) => match width {
+            1 => clear::<1>(data, bits),
+            2 => clear::<2>(data, bits),
+            4 => clear::<4>(data, bits),
+            8 => clear::<8>(data, bits),
+            16 => clear::<16>(data, bits),
+            32 => clear::<32>(data, bits),
+            _ => {
+                for (row, chunk) in data.chunks_exact_mut(width).enumerate() {
+                    if !bits.value(row) {
+                        chunk.fill(MaybeUninit::new(0));
+                    }
+                }
+            }
+        },
     }
 }
 
