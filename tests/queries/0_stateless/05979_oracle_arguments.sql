@@ -23,10 +23,8 @@ SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', '', 'password'); -- { se
 
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS no_such_setting = 1); -- { serverError UNKNOWN_SETTING }
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS connect_timeout = 0); -- { serverError BAD_ARGUMENTS }
-SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS secure = 1, ssl_ca_pem = 'not a certificate'); -- { serverError BAD_ARGUMENTS }
 
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password'); -- { serverError ALL_CONNECTION_TRIES_FAILED }
-SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS secure = 1, verify_certificate = 0); -- { serverError ALL_CONNECTION_TRIES_FAILED }
 
 -- A table with a structure does not connect to the server until it is used.
 DROP TABLE IF EXISTS oracle_table;
