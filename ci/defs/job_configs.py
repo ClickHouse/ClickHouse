@@ -277,6 +277,9 @@ common_ft_job_config = Job.Config(
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
             "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/defs/functional_test_selection.py",
             # `find_tests.py` selects the targeted tests from CIDB and reads
             # `Info`, so both modules decide which tests this job runs.
@@ -362,6 +365,10 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
+            "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/praktika/cidb.py",
             "./ci/praktika/info.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_upload_hook.py",
