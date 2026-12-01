@@ -138,13 +138,6 @@ protected:
         getPriority(SegmentType::System).setMaintenance(maintenance_);
     }
 
-    void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings) override
-    {
-        IFileCachePriority::setBatchPriorityIncreaseSettings(settings);
-        getPriority(SegmentType::Data).setBatchPriorityIncreaseSettings(settings);
-        getPriority(SegmentType::System).setBatchPriorityIncreaseSettings(settings);
-    }
-
     void applyAllPendingPriorityIncreases() override
     {
         getPriority(SegmentType::Data).applyAllPendingPriorityIncreases();

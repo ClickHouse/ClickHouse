@@ -4,7 +4,6 @@
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
-#include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCachePrioritySettings.h>
@@ -408,20 +407,6 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    struct BatchPriorityIncreaseSettings
-    {
-        bool enabled = false;
-        size_t buffer_size = FILECACHE_DEFAULT_BATCH_PRIORITY_INCREASE_BUFFER_SIZE;
-        size_t max_batch_size = FILECACHE_DEFAULT_BATCH_PRIORITY_INCREASE_MAX_BATCH_SIZE;
-    };
-
-    /// Wrappers propagate it down.
-    virtual void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings)
-    {
-        batch_priority_increase_enabled.store(settings.enabled, std::memory_order_release);
-        batch_priority_increase_max_batch_size.store(settings.max_batch_size, std::memory_order_relaxed);
-    }
-
     /// Adds the jobs of this priority to `task`, which must outlive this priority. Called once, by `FileCache` on its
     /// top-level priority, before `task.start`.
     void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCacheSettings & settings);
@@ -572,10 +557,6 @@ protected:
     mutable CachePriorityGuard priority_guard;
 
     OnEvictCallback on_evict_callback;
-
-    /// Set with release after the buffers are allocated, so that a hit which loads it with acquire and sees it true sees them.
-    std::atomic<bool> batch_priority_increase_enabled = false;
-    std::atomic<size_t> batch_priority_increase_max_batch_size = BatchPriorityIncreaseSettings{}.max_batch_size;
 
     /// Null in a priority without a cache, as in a query priority or in a test.
     const Maintenance * maintenance = nullptr;

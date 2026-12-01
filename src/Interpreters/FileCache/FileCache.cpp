@@ -432,7 +432,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     LOG_DEBUG(log, "Using {} cache policy", settings[FileCacheSetting::cache_policy].value);
 
     supports_dynamic_resize = main_priority->supportsDynamicResize();
-    main_priority->setBatchPriorityIncreaseSettings(getBatchPriorityIncreaseSettings(settings));
 
     main_priority->setOnEvictCallback([this](const FileSegment & segment, size_t disk_accounted_size, const String & user_id)
     {
@@ -457,15 +456,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
             [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
 
     CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
-}
-
-IFileCachePriority::BatchPriorityIncreaseSettings FileCache::getBatchPriorityIncreaseSettings(const FileCacheSettings & settings)
-{
-    return {
-        .enabled = settings[FileCacheSetting::lru_batch_priority_increase],
-        .buffer_size = settings[FileCacheSetting::lru_batch_priority_increase_buffer_size],
-        .max_batch_size = settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size],
-    };
 }
 
 size_t FileCache::getPendingPriorityIncreasesApprox() const
@@ -2994,18 +2984,30 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
             idle_client_eviction_job.wake();
     }
 
-    if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
+    const bool cleanup_settings_changed
+        = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
         || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
-        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
-    {
+        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
+    const bool batch_settings_changed
+        = new_settings[FileCacheSetting::lru_batch_priority_increase] != actual_settings[FileCacheSetting::lru_batch_priority_increase]
+        || new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] != actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size];
+    if (cleanup_settings_changed)
         LOG_INFO(log, "Changed the cleanup of invalidated entries: threshold {}, interval_ms {}, remove_batch {}",
                  new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold].value,
                  new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value,
                  new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch].value);
+    if (cleanup_settings_changed || batch_settings_changed)
         main_priority->reloadSettings(new_settings);
+    if (cleanup_settings_changed)
+    {
         actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold];
         actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] = new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms];
         actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] = new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
+    }
+    if (batch_settings_changed)
+    {
+        actual_settings[FileCacheSetting::lru_batch_priority_increase] = new_settings[FileCacheSetting::lru_batch_priority_increase];
+        actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size];
     }
 
     if (new_settings[FileCacheSetting::expose_prometheus_eviction_metrics] != actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics])
@@ -3018,19 +3020,6 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     {
         expose_eviction_metrics_per_user.store(new_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user], std::memory_order_relaxed);
         actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user] = new_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user];
-    }
-
-    if (new_settings[FileCacheSetting::lru_batch_priority_increase] != actual_settings[FileCacheSetting::lru_batch_priority_increase]
-        || new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] != actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size])
-    {
-        /// `lru_batch_priority_increase_buffer_size` is not reloadable, so it keeps its value from `actual_settings`.
-        auto batch_settings = getBatchPriorityIncreaseSettings(actual_settings);
-        batch_settings.enabled = new_settings[FileCacheSetting::lru_batch_priority_increase];
-        batch_settings.max_batch_size = new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size];
-        main_priority->setBatchPriorityIncreaseSettings(batch_settings);
-
-        actual_settings[FileCacheSetting::lru_batch_priority_increase] = new_settings[FileCacheSetting::lru_batch_priority_increase];
-        actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size];
     }
 
     if (new_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] != actual_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size])

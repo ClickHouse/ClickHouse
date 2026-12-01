@@ -216,7 +216,9 @@ private:
 
     void logFailedToCollectCandidates(const EvictionInfo & eviction_info, const FileCacheReserveStat & stat) const;
 
-    void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings) override;
+    void setMaintenance(const Maintenance & maintenance_) override;
+
+    bool isBatchPriorityIncreaseEnabled() const;
 
     void applyAllPendingPriorityIncreases() override;
 

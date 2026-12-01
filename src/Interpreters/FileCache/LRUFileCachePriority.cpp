@@ -162,8 +162,8 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
     }
 
     /// Earlier hits should end up before the new entry. One batch bounds the time under the lock.
-    if (batch_priority_increase_enabled.load(std::memory_order_relaxed))
-        applyPendingPriorityIncreases(batch_priority_increase_max_batch_size.load(std::memory_order_relaxed), lock);
+    if (isBatchPriorityIncreaseEnabled())
+        applyPendingPriorityIncreases(maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed), lock);
 
 #ifndef NDEBUG
     for (const auto & queue_entry : queue)
@@ -356,13 +356,17 @@ size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
     return removed;
 }
 
-void LRUFileCachePriority::setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings)
+void LRUFileCachePriority::setMaintenance(const Maintenance & maintenance_)
 {
     /// Allocated here rather than by the first hit, so that a query neither pays for them nor gets an exception from a hit.
-    /// Kept when batching is disabled, as increases may still be pending in them.
-    if (settings.enabled)
-        pending_priority_increases.allocateBuffers(settings.buffer_size);
-    IFileCachePriority::setBatchPriorityIncreaseSettings(settings);
+    /// Allocated even if batching is disabled, so that a reload which enables it needs no allocation.
+    pending_priority_increases.allocateBuffers(maintenance_.settings.priority_increase_buffer_size);
+    IFileCachePriority::setMaintenance(maintenance_);
+}
+
+bool LRUFileCachePriority::isBatchPriorityIncreaseEnabled() const
+{
+    return maintenance && maintenance->settings.batch_priority_increase_enabled.load(std::memory_order_relaxed);
 }
 
 void LRUFileCachePriority::applyAllPendingPriorityIncreases()
@@ -375,7 +379,8 @@ void LRUFileCachePriority::applyAllPendingPriorityIncreases()
         return;
 
     assertNotSealed("applyAllPendingPriorityIncreases");
-    const size_t max_batch_size = batch_priority_increase_max_batch_size.load(std::memory_order_relaxed);
+    /// Only a priority with `maintenance` records increases.
+    const size_t max_batch_size = maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed);
     while (increases_to_apply_count)
     {
         auto lock = getPriorityGuard().writeLock();
@@ -844,7 +849,7 @@ bool LRUFileCachePriority::tryIncreasePriority(
     const auto & lru_iterator = dynamic_cast<const LRUFileCachePriority::LRUIterator &>(iterator);
     chassert(lru_iterator.cache_priority == this);
 
-    if (!batch_priority_increase_enabled.load(std::memory_order_acquire))
+    if (!isBatchPriorityIncreaseEnabled())
     {
         /// Best-effort: lose this increase rather than block if the guard is contended.
         auto lock = getPriorityGuard().tryWriteLock();
@@ -861,14 +866,12 @@ bool LRUFileCachePriority::tryIncreasePriority(
     }
 
     PendingPriorityIncrease increase{entry, lru_iterator.get()};
-    static const std::function<void()> no_wake;
-    if (pending_priority_increases.tryAdd(increase, maintenance ? maintenance->wake_priority_increases_job : no_wake))
+    if (pending_priority_increases.tryAdd(increase, maintenance->wake_priority_increases_job))
     {
         /// So that the task applies within its maximum delay even if no buffer becomes half full. Checked before exchanging,
         /// so that hits do not write a shared cache line. A hit which misses the reset is caught up by the next one.
         if (!maintenance_task_woken_since_last_apply.load(std::memory_order_relaxed)
-            && !maintenance_task_woken_since_last_apply.exchange(true, std::memory_order_relaxed)
-            && maintenance)
+            && !maintenance_task_woken_since_last_apply.exchange(true, std::memory_order_relaxed))
             maintenance->wake_priority_increases_job();
         return true;
     }
@@ -882,8 +885,7 @@ bool LRUFileCachePriority::tryIncreasePriority(
     {
         ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
         /// Only a buffer reaching half wakes the maintenance task, and a run of the task may leave this buffer above half.
-        if (maintenance)
-            maintenance->wake_priority_increases_job();
+        maintenance->wake_priority_increases_job();
         return false;
     }
     pending_priority_increases.popBufferOfCurrentThread(increases);

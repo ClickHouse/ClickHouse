@@ -10,11 +10,15 @@ namespace FileCacheSetting
     extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
     extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
     extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
+    extern const FileCacheSettingsBool lru_batch_priority_increase;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_batch_size;
     extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_delay_ms;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
 }
 
 FileCachePrioritySettings::FileCachePrioritySettings(const FileCacheSettings & settings)
     : priority_increase_max_delay(settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms].value)
+    , priority_increase_buffer_size(settings[FileCacheSetting::lru_batch_priority_increase_buffer_size])
 {
     set(settings);
 }
@@ -25,6 +29,9 @@ void FileCachePrioritySettings::set(const FileCacheSettings & settings)
     invalidated_entries_cleanup_interval.store(
         std::chrono::milliseconds(settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value), std::memory_order_relaxed);
     invalidated_entries_cleanup_max_batch.store(settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch], std::memory_order_relaxed);
+    batch_priority_increase_enabled.store(settings[FileCacheSetting::lru_batch_priority_increase], std::memory_order_relaxed);
+    batch_priority_increase_max_batch_size.store(
+        settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size], std::memory_order_relaxed);
 }
 
 }

@@ -136,13 +136,6 @@ protected:
         probationary_queue.setMaintenance(maintenance_);
     }
 
-    void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings) override
-    {
-        IFileCachePriority::setBatchPriorityIncreaseSettings(settings);
-        protected_queue.setBatchPriorityIncreaseSettings(settings);
-        probationary_queue.setBatchPriorityIncreaseSettings(settings);
-    }
-
     void applyAllPendingPriorityIncreases() override
     {
         protected_queue.applyAllPendingPriorityIncreases();

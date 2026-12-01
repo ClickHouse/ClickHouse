@@ -137,6 +137,8 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsBool lru_batch_priority_increase;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_batch_size;
 }
 
 void printRanges(const auto & segments)
@@ -4960,7 +4962,13 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreasesBuffer)
     /// A queue without a cache, so that no maintenance task applies the increases while the test checks them.
     ServerUUID::setRandomForUnitTests();
     LRUFileCachePriority priority(IFileCachePriority::QueueType::Main, /* max_size */100, /* max_elements */10);
-    priority.setBatchPriorityIncreaseSettings({.enabled = true, .buffer_size = 2, .max_batch_size = 64});
+    FileCacheSettings settings;
+    settings[FileCacheSetting::lru_batch_priority_increase] = true;
+    settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = 2;
+    settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = 64;
+    LRUFileCachePriority::Maintenance maintenance(settings);
+    maintenance.wake_priority_increases_job = [] {};
+    priority.setMaintenance(maintenance);
 
     std::string cache_path = std::filesystem::path(caches_dir) / "test_pending_priority_increases_buffer";
     CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);

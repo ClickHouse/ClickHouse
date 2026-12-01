@@ -362,8 +362,6 @@ private:
 
     std::mutex apply_settings_mutex;
 
-    static IFileCachePriority::BatchPriorityIncreaseSettings getBatchPriorityIncreaseSettings(const FileCacheSettings & settings);
-
     FileCachePriorityPtr main_priority;
 
     /// Must be declared after main_priority: metadata holds iterators that reference
