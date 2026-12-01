@@ -40,16 +40,18 @@ bool haveSamePeerGroupKeys(const Columns & lhs, size_t lhs_row, const Columns & 
     return true;
 }
 
-VectorWithMemoryTracking<int64_t> findPartitionStarts(const Columns & columns, size_t rows_count, const VectorWithMemoryTracking<size_t> & partition_by_indices, const std::optional<Columns> & previous_partition_key)
+VectorWithMemoryTracking<uint64_t> markPartitionStarts(const Columns & columns, size_t rows_count, const VectorWithMemoryTracking<size_t> & partition_by_indices, const std::optional<Columns> & previous_partition_key)
 {
-    VectorWithMemoryTracking<int64_t> starts;
+    VectorWithMemoryTracking<uint64_t> starts((rows_count + 63) / 64, 0);
+    const auto mark = [&](size_t row) { starts[row / 64] |= uint64_t{1} << (row % 64); };
+
     if (!previous_partition_key || !haveSamePartitionKeys(*previous_partition_key, 0, columns, 0, partition_by_indices))
-        starts.push_back(0);
+        mark(0);
 
     size_t next_start = getEqualRangeEndAssumeSorted(columns, partition_by_indices, 0, rows_count, /*nan_direction_hint=*/1);
     while (next_start < rows_count)
     {
-        starts.push_back(static_cast<int64_t>(next_start));
+        mark(next_start);
         next_start = getEqualRangeEndAssumeSorted(columns, partition_by_indices, next_start, rows_count, /*nan_direction_hint=*/1);
     }
 
@@ -60,7 +62,7 @@ VectorWithMemoryTracking<int64_t> assignPeerGroupIndexes(
     const Columns & columns,
     size_t rows_count,
     const WindowTransformParams & params,
-    const VectorWithMemoryTracking<int64_t> & partition_starts,
+    const SlidingIndex & index,
     const std::optional<Columns> & previous_order_key,
     int64_t last_peer_group_index)
 {
@@ -71,14 +73,13 @@ VectorWithMemoryTracking<int64_t> assignPeerGroupIndexes(
 
     const bool has_collation = std::ranges::any_of(params.window_description.order_by, [](const SortColumnDescription & key) { return key.collator != nullptr; });
     const bool first_row_continues_last_group = previous_order_key && haveSamePeerGroupKeys(*previous_order_key, 0, columns, 0, params);
-    const bool first_row_starts_partition = !partition_starts.empty() && partition_starts.front() == 0;
-    int64_t group = first_row_starts_partition ? 0 : (first_row_continues_last_group ? last_peer_group_index : last_peer_group_index + 1);
+    int64_t group = (index.partition_starts[0] & 1) ? 0 : (first_row_continues_last_group ? last_peer_group_index : last_peer_group_index + 1);
 
     SortedKeyRuns runs(order_by_indices.size());
     size_t partition_begin = 0;
-    for (size_t start_index = first_row_starts_partition ? 1 : 0; start_index <= partition_starts.size(); ++start_index)
+    while (partition_begin < rows_count)
     {
-        const size_t partition_end = start_index < partition_starts.size() ? static_cast<size_t>(partition_starts[start_index]) : rows_count;
+        const size_t partition_end = index.findPartitionStart(partition_begin + 1, rows_count);
         size_t run_begin = partition_begin;
         while (run_begin < partition_end)
         {
@@ -119,14 +120,14 @@ SlidingIndex SlidingIndexes::calculate(const Columns & materialized_columns, int
 
     /// Partition borders
     {
-        index.partition_starts = findPartitionStarts(materialized_columns, rows_count, params.partition_by_indices, last_partition_key);
+        index.partition_starts = markPartitionStarts(materialized_columns, rows_count, params.partition_by_indices, last_partition_key);
         last_partition_key = cutLastKey(materialized_columns, rows_count, params.partition_by_indices);
     }
 
     /// Peer group indexes
     if (params.needs_peer_group_indexes)
     {
-        index.peer_group_indexes = assignPeerGroupIndexes(materialized_columns, rows_count, params, index.partition_starts, last_order_key, last_peer_group_index);
+        index.peer_group_indexes = assignPeerGroupIndexes(materialized_columns, rows_count, params, index, last_order_key, last_peer_group_index);
         last_order_key = cutLastKey(materialized_columns, rows_count, params.order_by_indices);
         last_peer_group_index = index.peer_group_indexes.back();
     }

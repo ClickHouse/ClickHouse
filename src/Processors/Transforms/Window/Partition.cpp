@@ -24,26 +24,16 @@ void Partition::advance(const SlidingBlocks & blocks)
     while (!partition_bounds.end_visible && end < blocks.end())
     {
         const SlidingBlock & block = blocks.blockAt(end.block);
-        const VectorWithMemoryTracking<int64_t> & partition_starts = block.index.partition_starts;
+        const auto next_start = static_cast<int64_t>(block.index.findPartitionStart(static_cast<size_t>(end.row), static_cast<size_t>(block.rows_count)));
 
-        size_t index = next_start_block == end.block ? next_start_index : 0;
-        while (index < partition_starts.size() && partition_starts[index] < end.row)
-            ++index;
-
-        next_start_block = end.block;
-        next_start_index = index;
-
-        if (index < partition_starts.size())
+        partition_bounds.rows_count += next_start - end.row;
+        if (next_start < block.rows_count)
         {
-            partition_bounds.rows_count += partition_starts[index] - end.row;
-            end.row = partition_starts[index];
+            end.row = next_start;
             finish();
         }
         else
-        {
-            partition_bounds.rows_count += block.rows_count - end.row;
             end = RowNumber{end.block + 1, 0};
-        }
     }
 }
 

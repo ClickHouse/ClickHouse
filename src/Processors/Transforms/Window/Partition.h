@@ -28,10 +28,6 @@ public:
 
 private:
     PartitionBounds partition_bounds;
-
-    /// The next partition start is looked for from `partition_starts[next_start_index]` of block `next_start_block`.
-    int64_t next_start_block = -1;
-    size_t next_start_index = 0;
 };
 
 }
