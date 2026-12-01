@@ -14,9 +14,11 @@ iceberg_v3_row_lineage
 1	0	1
 2	1	2
 3	2	3
+3	1
 1	0	1
 2	1	2
 3	2	3
+3	3
 iceberg_v3_row_lineage_orc
 1
 2
@@ -24,6 +26,8 @@ iceberg_v3_row_lineage_orc
 1	0	1
 2	1	2
 3	2	3
+3	1
 1	0	1
 2	1	2
 3	2	3
+3	3
