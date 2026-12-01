@@ -10361,7 +10361,12 @@ ExpressionActionsPtr buildPartitionPredicateActions(
     Block sample = header;
     size_t num_rows = 0;
     actions->execute(sample, num_rows, /* dry_run = */ true, /* allow_duplicates_in_input = */ true);
-    [[maybe_unused]] FilterDescription filter_type_check(*sample.getByName(predicate_column_name).column->convertToFullColumnIfConst());
+    const auto & predicate_column = sample.getByName(predicate_column_name);
+    /// A predicate that is always `NULL`, such as `_partition_value.1 < NULL`, is false for every partition, as in a `SELECT`.
+    if (!isNothingOrNullableNothing(predicate_column.type))
+    {
+        [[maybe_unused]] FilterDescription filter_type_check(*predicate_column.column->convertToFullColumnIfConst());
+    }
 
     return actions;
 }
@@ -11645,7 +11650,11 @@ Strings MergeTreeData::getPartitionIDsByPredicate(
     size_t num_rows = partition_ids.size();
     actions->execute(block, num_rows, /* dry_run = */ false, /* allow_duplicates_in_input = */ true);
 
-    FilterDescription filter(*block.getByName(predicate_column_name).column->convertToFullColumnIfConst());
+    const auto & predicate_column = block.getByName(predicate_column_name);
+    if (isNothingOrNullableNothing(predicate_column.type))
+        return {};
+
+    FilterDescription filter(*predicate_column.column->convertToFullColumnIfConst());
     if (num_rows != partition_ids.size() || filter.data->size() != partition_ids.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "The predicate of PARTITION WHERE returned {} rows ({} filter values) for {} partitions",

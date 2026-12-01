@@ -49,6 +49,12 @@ SELECT 'str', groupArray(partition) FROM (SELECT DISTINCT partition FROM system.
 -- A predicate that matches nothing is a no-op.
 ALTER TABLE t_dpw_str DROP PARTITION WHERE _partition_value.1 = 'nothing';
 ALTER TABLE t_dpw_str DROP PARTITION WHERE 0;
+-- A predicate that is always `NULL` matches nothing, as in a `SELECT`.
+ALTER TABLE t_dpw_str DROP PARTITION WHERE NULL;
+ALTER TABLE t_dpw_str DETACH PARTITION WHERE NULL;
+ALTER TABLE t_dpw_str DROP PARTITION WHERE _partition_value.1 < NULL;
+ALTER TABLE t_dpw_str DETACH PARTITION WHERE _partition_value.1 < NULL;
+ALTER TABLE t_dpw_str DROP PARTITION WHERE _partition_value.1 = '1-2' AND NULL;
 SELECT 'str', groupArray(partition) FROM (SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table = 't_dpw_str' AND active ORDER BY partition);
 
 -- Combined with other commands in a single `ALTER`.
