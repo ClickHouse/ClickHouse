@@ -50,6 +50,23 @@ SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_p
 SELECT v, d.marker FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k ANY LEFT JOIN t_join AS d ON p.k = d.k LIMIT 1 FORMAT Null
 SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
     query_plan_optimize_join_order_limit = 0, log_comment = '05629_join_limit_stops_reading_filled_join';
+-- streaming steps between the LIMIT and the join
+SELECT DISTINCT v FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 1 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    log_comment = '05629_join_limit_stops_reading_distinct';
+SELECT v, a FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k ARRAY JOIN [1, 2] AS a LIMIT 1 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    log_comment = '05629_join_limit_stops_reading_array_join';
+SELECT v FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 1 BY p.k LIMIT 1 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    log_comment = '05629_join_limit_stops_reading_limit_by';
+SELECT v FROM (SELECT v FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k OFFSET 1) LIMIT 1 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    log_comment = '05629_join_limit_stops_reading_offset';
+-- LIMIT AFTER
+SELECT v FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 1 AFTER p.k = 7 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    log_comment = '05629_join_limit_stops_reading_limit_range';
 -- one probe row joins 1000 build rows
 SELECT v FROM t_probe AS p INNER JOIN t_many AS m ON p.k = m.k LIMIT 50000 FORMAT Null
 SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, log_comment = '05629_join_limit_stops_reading_multiply';

@@ -1,8 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Interpreters/IJoin.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -240,42 +238,18 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
         preferMultipleStreamsForReadingBelow(sort_node->children.front());
 }
 
-void pushLimitIntoJoin(QueryPlan::Node & node)
+void pushLimitIntoJoin(const Stack & stack)
 {
-    if (node.children.size() != 1)
-        return;
-
-    const auto * limit = typeid_cast<const LimitStep *>(node.step.get());
-    if (!limit || limit->withTies() || limit->alwaysReadTillEnd() || limit->getLimitForSorting() == 0)
-        return;
-
-    /// Every join down the probe side (through expressions, filters, filled joins and other joins' probe inputs) is marked.
-    QueryPlan::Node * child = node.children.front();
-    while (true)
+    IQueryPlanStep * step = stack.back().node->step.get();
+    if (auto * join = typeid_cast<JoinStep *>(step))
     {
-        IQueryPlanStep * step = child->step.get();
-        if (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<FilledJoinStep *>(step))
-        {
-            if (child->children.size() != 1)
-                return;
-            child = child->children.front();
-        }
-        else if (auto * join = typeid_cast<JoinStep *>(step))
-        {
+        if (canStopReadingEarly(stack))
             join->setLimitAbove();
-            if (child->children.size() != 2 || join->getJoin()->pipelineType() != JoinPipelineType::FillRightFirst)
-                return;
-            child = child->children[join->swap_streams ? 1 : 0];
-        }
-        else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
-        {
+    }
+    else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
+    {
+        if (canStopReadingEarly(stack))
             nested_loop_join->setLimitAbove();
-            if (child->children.size() != 2)
-                return;
-            child = child->children.front();
-        }
-        else
-            return;
     }
 }
 

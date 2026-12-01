@@ -731,7 +731,7 @@ void optimizeTreeSecondPass(
                 pushLimitByIntoSort(stack, optimization_settings.push_down_limit_below_limit_by);
 
             if (optimization_settings.push_down_limit)
-                pushLimitIntoJoin(frame_node);
+                pushLimitIntoJoin(stack);
         });
 
     /// After PREWHERE promotion, projection replacement and the read-in-order decision: each changes the
