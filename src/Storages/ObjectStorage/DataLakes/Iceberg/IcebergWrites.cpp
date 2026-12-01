@@ -1452,37 +1452,6 @@ static Columns withoutSortColumns(Columns columns, size_t num_columns)
     return columns;
 }
 
-/// ClickHouse orders floats and UUIDs differently from Iceberg, truncates `binary` by characters, not bytes, and
-/// truncates `int` in 64 bits, where Iceberg wraps around in 32.
-static bool isOrderedAsInIceberg(const String & transform, const String & type)
-{
-    if (transform == "icebergBucket" || transform == "icebergYear" || transform == "icebergMonth" || transform == "icebergDay"
-        || transform == "icebergHour")
-        return true;
-    if (transform != "identity" && transform != "icebergTruncate")
-        return false;
-    if (type == Iceberg::f_binary || type == Iceberg::f_int)
-        return transform == "identity";
-    return type == Iceberg::f_boolean || type == Iceberg::f_long || type == Iceberg::f_bigint
-        || type == Iceberg::f_date || type == Iceberg::f_time || type.starts_with("timestamp") || type == Iceberg::f_string
-        || type.starts_with("decimal(") || type.starts_with("fixed[");
-}
-
-static bool canTagSortOrder(const Poco::JSON::Object::Ptr & metadata, const Poco::JSON::Object::Ptr & schema)
-{
-    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
-    auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata);
-    for (UInt32 i = 0; i < sort_fields->size(); ++i)
-    {
-        auto field = sort_fields->getObject(i);
-        auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
-        auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
-        if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
-            return false;
-    }
-    return true;
-}
-
 IcebergWriteSession::IcebergWriteSession(
     ObjectStoragePtr object_storage_,
     StorageObjectStorageConfigurationPtr configuration_,
@@ -1598,7 +1567,7 @@ void IcebergWriteSession::readLatestMetadata()
 
     sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(metadata, sample_block->getNamesAndTypesList(), context, &sort_order_description);
     /// Files sorted by a key ClickHouse orders differently from Iceberg are sorted but not tagged.
-    if (!sort_description.column_names.empty() && canTagSortOrder(metadata, current_schema))
+    if (!sort_description.column_names.empty() && Iceberg::isDefaultSortOrderOrderedAsInIceberg(metadata, current_schema))
         data_file_sort_order_id = metadata->getValue<Int32>(Iceberg::f_default_sort_order_id);
 
     Block extended_block_for_sorting = *sample_block;

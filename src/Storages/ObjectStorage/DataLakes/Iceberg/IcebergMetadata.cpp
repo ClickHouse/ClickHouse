@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/UUID.h>
@@ -1569,6 +1570,8 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
+    const auto & schema_processor = *persistent_components.schema_processor;
+    std::unordered_set<Int32> ordered_schema_ids;
 
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
     {
@@ -1580,6 +1583,15 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
 
         for (const auto & file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
+            /// A tagged file is in Iceberg's order of the sort key over the types it was written with, which is ClickHouse's order only for some types and transforms.
+            if (!ordered_schema_ids.contains(file->resolved_schema_id))
+            {
+                if (!schema_processor.hasClickHouseTableSchemaById(file->resolved_schema_id)
+                    || !isDefaultSortOrderOrderedAsInIceberg(metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id)))
+                    return false;
+                ordered_schema_ids.insert(file->resolved_schema_id);
+            }
+
             for (Int32 source_id : mismatched_null_order_source_ids)
             {
                 auto info = file->parsed_entry->columns_infos.find(source_id);
