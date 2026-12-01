@@ -13,7 +13,8 @@ namespace DB
 
 /// The rows on the device for which a predicate the device evaluates is true, as `FilterStep` on the CPU: of the columns of
 /// its input, which the predicate reads by their names. The rows it leaves out stay in the columns, out of the mask of the
-/// rows they keep, for the step above to leave out as it suits it, see `GPUChunk::kept`.
+/// rows they keep, see `GPUChunk::kept`: `GPUAggregatingStep` takes the mask itself, and `GPUCompactStep` leaves them out
+/// for the others.
 class GPUFilterStep : public ITransformingStep
 {
 public:

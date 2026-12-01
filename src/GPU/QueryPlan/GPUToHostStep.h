@@ -9,8 +9,9 @@
 namespace DB
 {
 
-/// Sends the rows on the device back to the host, where the steps of the plan on the CPU take them: the rows a filter kept,
-/// of the columns of the output by their names in the input, the top of the steps on the GPU.
+/// Sends the rows on the device back to the host, where the steps of the plan on the CPU take them: of the columns of the
+/// output by their names in the input, the top of the steps on the GPU. The rows a filter left out are left out below it,
+/// by `GPUCompactStep`.
 class GPUToHostStep : public ITransformingStep
 {
 public:

@@ -2,7 +2,6 @@
 
 #if USE_GPU
 
-#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUColumns.h>
 #include <GPU/QueryPlan/GPUChunk.h>
 
@@ -11,7 +10,6 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/Exception.h>
 
-#include <optional>
 
 namespace DB
 {
@@ -24,7 +22,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// Leaves out of each chunk the rows its filter left out, and copies the rest to the host, on the stream of the chunk.
+/// Copies the columns of each chunk to the host, on the stream of the chunk.
 class GPUToHostTransform : public ISimpleTransform
 {
 public:
@@ -42,28 +40,12 @@ protected:
         const GPUChunkPtr device = extractGPUChunk(chunk, getName());
         chunk.clear();
 
-        std::vector<GPU::DeviceColumnView> from;
-        std::vector<GPU::GPUElementType> types;
-        for (const size_t position : positions)
-        {
-            from.push_back(device->column(position));
-            types.push_back(from.back().type());
-        }
-
-        size_t rows = device->rows();
-        /// Views the rows it keeps until it is gone.
-        std::optional<GPU::CudfRowFilter> kept;
         if (!device->kept().keepsAll())
-        {
-            kept.emplace(types, device->stream());
-            rows = kept->filter(from, device->kept());
-            if (rows == 0)
-                return;
-            std::vector<GPU::DeviceColumnView> kept_rows;
-            for (size_t i = 0; i < from.size(); ++i)
-                kept_rows.push_back(kept->value(i));
-            from.swap(kept_rows);
-        }
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU sent back to the host with the mask of a filter, which `GPUCompact` applies");
+
+        std::vector<GPU::DeviceColumnView> from;
+        for (const size_t position : positions)
+            from.push_back(device->column(position));
 
         const Block & header = getOutputPort().getHeader();
         MutableColumns columns;
@@ -75,7 +57,7 @@ protected:
         }
         GPU::copyDeviceToHost(from, to, device->stream());
 
-        chunk = Chunk(std::move(columns), rows);
+        chunk = Chunk(std::move(columns), device->rows());
     }
 
 private:
