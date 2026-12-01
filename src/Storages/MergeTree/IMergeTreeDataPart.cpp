@@ -2022,7 +2022,9 @@ void IMergeTreeDataPart::loadProjections(
                 }
                 catch (...)
                 {
-                    if (isRetryableException(std::current_exception()))
+                    /// A cancelled query (e.g. `ATTACH TABLE` hitting `max_execution_time` during a remote
+                    /// read) says nothing about the projection's files, so it must not mark it broken.
+                    if (isRetryableException(std::current_exception()) || isQueryCancellation(std::current_exception()))
                         throw;
 
                     auto message = getCurrentExceptionMessage(true);

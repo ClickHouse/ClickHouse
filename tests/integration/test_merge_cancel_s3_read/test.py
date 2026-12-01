@@ -1050,6 +1050,55 @@ def test_cancelled_attach_keeps_parts(cluster, broken_s3):
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
+def test_cancelled_attach_keeps_projection(cluster, broken_s3):
+    """An `ATTACH TABLE` cancelled while loading a projection from S3 must fail, not mark it broken."""
+    node = cluster.instances["node"]
+    table = "t_cancelled_attach_projection"
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (id UInt64, PROJECTION p (SELECT id ORDER BY id)) "
+        f"ENGINE = MergeTree ORDER BY tuple() SETTINGS storage_policy = 'broken_s3'"
+    )
+    try:
+        node.query(f"INSERT INTO {table} SELECT number FROM numbers(10)")
+        uuid = node.query(
+            f"SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+        ).strip()
+        projection_keys = node.query(
+            f"SELECT remote_path FROM system.remote_data_paths WHERE disk_name = 'broken_s3' "
+            f"AND position(local_path, '{uuid}/all_1_1_0/p.proj/') > 0"
+        ).split()
+        assert projection_keys
+        node.query(f"DETACH TABLE {table}")
+
+        # Only the files of the projection, so the part itself loads and the failure is in `loadProjections`.
+        for key in projection_keys:
+            broken_s3.setup_at_object_get(count=1000000, action="slow_down", key=key)
+        throttled_before = get_throttled(node)
+        error = node.query_and_get_error(
+            f"ATTACH TABLE {table}", settings={"max_execution_time": 2}
+        )
+        assert "TIMEOUT_EXCEEDED" in error, error
+        assert (
+            get_throttled(node) > throttled_before
+        ), "the projection was not read from S3, so the assertions below would be vacuous"
+
+        broken_s3.reset()
+        node.query(f"ATTACH TABLE IF NOT EXISTS {table}")
+        assert (
+            node.query(
+                f"SELECT name, is_broken FROM system.projection_parts "
+                f"WHERE database = currentDatabase() AND table = '{table}' AND active"
+            )
+            == "p\t0\n"
+        )
+        assert int(node.query(f"SELECT count() FROM {table}")) == 10
+    finally:
+        broken_s3.reset()
+        node.query(f"ATTACH TABLE IF NOT EXISTS {table}")
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 def test_cancelled_restore_does_not_report_damaged_backup(cluster, broken_s3):
     """A `RESTORE` cancelled while loading a restored part from S3 must fail with the cancellation,
     not report the backup as damaged."""
