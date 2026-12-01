@@ -961,22 +961,15 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 
     LOG_TRACE(log, "Processed messages: {}", rows.load());
 
-    if (stream_control.isCancelRequested(cycle_epoch))
-    {
-        /// The cycle was cancelled before its durable boundary: request redelivery of the polled
-        /// messages instead of acknowledging them (blocks already written to the views will be
-        /// delivered again - the usual at-least-once semantics, same as the exception path above).
-        for (auto & source : sources)
-            source->rollback();
-        return true;
-    }
-
+    /// The pipeline finished successfully, so the blocks that the sources returned are written to the views
+    /// and their messages can be acknowledged. This holds after `SYSTEM STOP/CANCEL` as well: a source that
+    /// noticed the cancellation returned no block and has already requested redelivery of its messages, so
+    /// it has nothing to acknowledge, while a block that was already on its way to the views is committed,
+    /// as for the other streaming engines, rather than written and then delivered once more.
     bool some_stream_is_stalled = false;
     for (auto & source : sources)
     {
         some_stream_is_stalled = some_stream_is_stalled || source->isStalled();
-        /// The pipeline finished successfully, so the blocks are written to the views
-        /// and the messages can be acknowledged.
         source->commit();
     }
 
