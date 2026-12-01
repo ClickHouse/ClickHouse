@@ -196,7 +196,7 @@ if (TARGET ch_contrib::rdkafka)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
 
-if (TARGET ch_contrib::nats_io)
+if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
 endif()
 
@@ -407,6 +407,8 @@ add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
 add_object_library(clickhouse_interpreters_hash_join Interpreters/HashJoin)
 add_object_library(clickhouse_interpreters_adaptive_aggregation Interpreters/AdaptiveAggregation)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_combining Interpreters/AdaptiveAggregation/Combining)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_top_k Interpreters/AdaptiveAggregation/TopK)
 add_object_library(clickhouse_interpreters_disk_set Interpreters/DiskSet)
 add_object_library(clickhouse_interpreters_access Interpreters/Access)
 add_object_library(clickhouse_interpreters_whatif Interpreters/WhatIf)
@@ -459,6 +461,9 @@ add_object_library(clickhouse_server_http Server/HTTP)
 add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCatalog)
 
 # Track dependencies for #embed directives so that changes to embedded files trigger recompilation.
+set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
+
 set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
 ${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
@@ -728,9 +733,6 @@ if (TARGET ch_contrib::rdkafka)
     target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
 endif()
 
-if (TARGET ch_contrib::nats_io)
-    target_link_libraries(dbms PRIVATE ch_contrib::nats_io ch_contrib::uv)
-endif()
 
 if (TARGET ch_contrib::sasl2)
     target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
@@ -947,11 +949,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (ENABLE_NLP)
-    target_link_libraries(dbms PUBLIC ch_contrib::wnb)
-    target_link_libraries(dbms PUBLIC ch_contrib::lemmagen)
 endif()
 
 if (TARGET ch_contrib::ulid)
