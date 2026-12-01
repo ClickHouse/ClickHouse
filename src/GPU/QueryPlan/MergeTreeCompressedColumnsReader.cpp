@@ -27,24 +27,46 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
 {
     ColumnStream(
         const IMergeTreeDataPart & data_part,
-        const NameAndTypePair & column,
+        const NameAndTypePair & column_,
+        size_t column_index_,
+        Stream which_,
         const MergeTreeReaderSettings & settings,
         const MarkRanges & mark_ranges,
-        const ISerialization::SubstreamPath & path,
         std::optional<size_t> element_size_)
-        : stream(openStream(data_part, column, settings, mark_ranges, path))
+        : stream(openStream(data_part, column_, settings, mark_ranges, which_ == Stream::Sizes ? stringSizesPath() : ISerialization::SubstreamPath{}))
+        , name(column_.name)
+        , column_index(column_index_)
+        , which(which_)
         , element_size(element_size_)
+        , rows_of_part(data_part.rows_count)
+        , stream_bytes(element_size_ ? 0 : streamBytesOf(data_part, column_, {}))
     {
     }
 
     std::unique_ptr<MergeTreeReaderStream> stream;
+    const String name;
+    const size_t column_index;
+    const Stream which;
     /// The bytes of a row, of a stream of a fixed width.
     const std::optional<size_t> element_size;
+    /// Of the bytes of strings, to count their rows by: the rows of the part, and the bytes of the stream in it.
+    const size_t rows_of_part;
+    const size_t stream_bytes;
 
     size_t range_bytes = 0;
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
     bool done = false;
+
+    /// Of the bytes of strings, the rows they make were every row as long as the average one.
+    size_t rowsRead() const
+    {
+        if (element_size)
+            return bytes_read / *element_size;
+        if (stream_bytes == 0)
+            return 0;
+        return static_cast<size_t>(static_cast<unsigned __int128>(bytes_read) * rows_of_part / stream_bytes);
+    }
 
     void startRange(const MarkRange & range, size_t num_rows)
     {
@@ -57,7 +79,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
-    std::optional<ColumnBlock> readBlock(size_t column, Stream which)
+    std::optional<ColumnBlock> readBlock()
     {
         const auto block = stream->readCompressedBlock();
         if (!block)
@@ -74,7 +96,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
 
         std::optional<ColumnBlock> result;
         if (kept != 0)
-            result = ColumnBlock{.column = column, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
+            result = ColumnBlock{.column = column_index, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
         bytes_read += kept;
         if (element_size && bytes_read == range_bytes)
             done = true;
@@ -90,63 +112,6 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     }
 };
 
-/// A column: its values, or of a column of varying width - a `String` - its bytes and its sizes.
-struct MergeTreeCompressedColumnsReader::ColumnReader
-{
-    ColumnReader(const IMergeTreeDataPart & data_part, const NameAndTypePair & column, const MergeTreeReaderSettings & settings, const MarkRanges & mark_ranges)
-        : name(column.name)
-        , values(
-              data_part,
-              column,
-              settings,
-              mark_ranges,
-              {},
-              isString(*column.type) ? std::nullopt : std::optional<size_t>(column.type->getSizeOfValueInMemory()))
-        , rows_of_part(data_part.rows_count)
-    {
-        if (!isString(*column.type))
-            return;
-        sizes.emplace(data_part, column, settings, mark_ranges, stringSizesPath(), sizeof(UInt64));
-        chars_total = streamBytesOf(data_part, column, {});
-    }
-
-    const String name;
-    ColumnStream values;
-    std::optional<ColumnStream> sizes;
-    size_t chars_total = 0;
-    const size_t rows_of_part;
-
-    bool done() const { return values.done && (!sizes || sizes->done); }
-
-    /// Of a `String`, the rows the bytes read make were every row as long as the average one.
-    size_t rowsRead() const
-    {
-        if (!sizes)
-            return values.bytes_read / *values.element_size;
-        if (chars_total == 0)
-            return sizes->bytes_read / sizeof(UInt64);
-        return static_cast<size_t>(static_cast<unsigned __int128>(values.bytes_read) * rows_of_part / chars_total);
-    }
-
-    /// A `String` reads the sizes of its rows ahead of their bytes: a block of sizes whenever those read cover no more
-    /// rows than the bytes read make, and only sizes once the bytes have ended.
-    bool readsSizesNext() const { return sizes && !sizes->done && (values.done || sizes->bytes_read / sizeof(UInt64) <= rowsRead()); }
-
-    void startRange(const MarkRange & range, size_t num_rows)
-    {
-        values.startRange(range, num_rows);
-        if (sizes)
-            sizes->startRange(range, num_rows);
-    }
-
-    void prefetch() const
-    {
-        values.prefetch();
-        if (sizes)
-            sizes->prefetch();
-    }
-};
-
 MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     const IMergeTreeDataPart & part_,
     const std::vector<NameAndTypePair> & columns,
@@ -156,9 +121,18 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     , ranges(ranges_.empty() ? MarkRanges{MarkRange(0, part_.index_granularity->getMarksCountWithoutFinal())} : ranges_)
     , prefetches(part_.isStoredOnRemoteDisk() && settings.read_settings.remote_fs_settings.prefetch)
 {
-    readers.reserve(columns.size());
-    for (const auto & column : columns)
-        readers.push_back(std::make_unique<ColumnReader>(part, column, settings, ranges));
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        const NameAndTypePair & column = columns[i];
+        if (!isString(*column.type))
+        {
+            streams.push_back(std::make_unique<ColumnStream>(part, column, i, Stream::Values, settings, ranges, column.type->getSizeOfValueInMemory()));
+            continue;
+        }
+        /// The sizes first: of streams as far behind, the first is read, and the sizes tell how long the bytes are.
+        streams.push_back(std::make_unique<ColumnStream>(part, column, i, Stream::Sizes, settings, ranges, sizeof(UInt64)));
+        streams.push_back(std::make_unique<ColumnStream>(part, column, i, Stream::Values, settings, ranges, std::nullopt));
+    }
 }
 
 MergeTreeCompressedColumnsReader::~MergeTreeCompressedColumnsReader() = default;
@@ -222,11 +196,11 @@ size_t MergeTreeCompressedColumnsReader::streamBytesOf(
 
 std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumnsReader::readNext()
 {
-    /// The column read last gets its next piece in the background while the others are read and the caller stages the
-    /// block, so that a reader has a request in flight for each of its columns rather than one at a time.
+    /// The stream read last gets its next piece in the background while the others are read and the caller stages the
+    /// block, so that a reader has a request in flight for each of its streams rather than one at a time.
     if (to_prefetch)
     {
-        readers[*to_prefetch]->prefetch();
+        streams[*to_prefetch]->prefetch();
         to_prefetch.reset();
     }
 
@@ -235,7 +209,7 @@ std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumn
         if (!range_rows && !startNextRange())
             return {};
 
-        const auto behind = columnBehind();
+        const auto behind = streamBehind();
         if (!behind)
         {
             checkRowsRead(*range_rows);
@@ -245,12 +219,12 @@ std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumn
             return RangeEnd{.rows = rows};
         }
 
-        ColumnReader & column = *readers[*behind];
-        auto block = column.readsSizesNext() ? column.sizes->readBlock(*behind, Stream::Sizes) : column.values.readBlock(*behind, Stream::Values);
+        ColumnStream & stream = *streams[*behind];
+        auto block = stream.readBlock();
         if (!block)
         {
             if (prefetches)
-                column.prefetch();
+                stream.prefetch();
             continue;
         }
         if (prefetches)
@@ -265,8 +239,8 @@ void MergeTreeCompressedColumnsReader::prefetchStart()
         return;
     if (!range_rows && !startNextRange())
         return;
-    for (const auto & reader : readers)
-        reader->prefetch();
+    for (const auto & stream : streams)
+        stream->prefetch();
 }
 
 bool MergeTreeCompressedColumnsReader::startNextRange()
@@ -277,20 +251,20 @@ bool MergeTreeCompressedColumnsReader::startNextRange()
         const size_t num_rows = part.index_granularity->getRowsCountInRange(range);
         if (num_rows == 0)
             continue;
-        for (auto & reader : readers)
-            reader->startRange(range, num_rows);
+        for (auto & stream : streams)
+            stream->startRange(range, num_rows);
         range_rows = num_rows;
         return true;
     }
     return false;
 }
 
-std::optional<size_t> MergeTreeCompressedColumnsReader::columnBehind() const
+std::optional<size_t> MergeTreeCompressedColumnsReader::streamBehind() const
 {
     std::optional<size_t> behind;
-    for (size_t i = 0; i < readers.size(); ++i)
+    for (size_t i = 0; i < streams.size(); ++i)
     {
-        if (!readers[i]->done() && (!behind || readers[i]->rowsRead() < readers[*behind]->rowsRead()))
+        if (!streams[i]->done && (!behind || streams[i]->rowsRead() < streams[*behind]->rowsRead()))
             behind = i;
     }
     return behind;
@@ -299,19 +273,18 @@ std::optional<size_t> MergeTreeCompressedColumnsReader::columnBehind() const
 void MergeTreeCompressedColumnsReader::checkRowsRead(size_t num_rows) const
 {
     /// The bytes of a `String` are as many as its sizes say, which the caller checks.
-    for (const auto & reader : readers)
+    for (const auto & stream : streams)
     {
-        const ColumnStream & fixed = reader->sizes ? *reader->sizes : reader->values;
-        if (fixed.bytes_read != fixed.range_bytes)
+        if (stream->element_size && stream->bytes_read != stream->range_bytes)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Column {} of part {} holds {} bytes{}, where {} rows of {} bytes are read",
-                reader->name,
+                stream->name,
                 part.name,
-                fixed.bytes_read,
-                reader->sizes ? " of sizes" : "",
+                stream->bytes_read,
+                stream->which == Stream::Sizes ? " of sizes" : "",
                 num_rows,
-                *fixed.element_size);
+                *stream->element_size);
     }
 }
 
