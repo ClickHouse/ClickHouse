@@ -231,9 +231,11 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     }
 
     /// The numbers of distinct values estimated from metadata describe the rows that a read returns. Only an
-    /// expression passes them on (see `deriveExpressionStatistics`): any other step may drop, repeat or change rows,
-    /// also one that is added later, so it forgets them here.
-    if (!typeid_cast<const ExpressionStep *>(plan_step))
+    /// expression that keeps the rows passes them on (see `deriveExpressionStatistics`): any other step may drop,
+    /// repeat or change rows, also one that is added later, so it forgets them here. An expression with `arrayJoin`
+    /// repeats and drops rows as well, and the regular estimator takes it for an array join (`classifyUnaryStepStats`).
+    const auto * passing_expression = typeid_cast<const ExpressionStep *>(plan_step);
+    if (!passing_expression || !passing_expression->getTransformTraits().preserves_number_of_rows)
         group->statistics->distinct_values_from_metadata.clear();
 
     LOG_TEST(log, "Derived statistics for group #{}:\n{}",
