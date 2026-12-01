@@ -67,10 +67,9 @@ TEST(SerializationObjectPool, ControlBlockAllocationFailureDoesNotDeadlock)
         CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
         CurrentThread::get().untracked_memory_limit = 0;
         CurrentThread::flushUntrackedMemory();
-        total_memory_tracker.resetCounters();
-        thread_tracker.resetCounters();
-        total_memory_tracker.setHardLimit(1);
-        thread_tracker.setHardLimit(1);
+        /// Cap at the current usage: resetting the counters would corrupt them once live allocations are freed.
+        total_memory_tracker.setHardLimit(std::max<Int64>(total_memory_tracker.get(), 1));
+        thread_tracker.setHardLimit(std::max<Int64>(thread_tracker.get(), 1));
         return obj;
     };
 
