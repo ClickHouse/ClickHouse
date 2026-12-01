@@ -173,7 +173,7 @@ struct SaslMessage
         }
     }
 
-    String serialize() const
+    [[nodiscard]] String serialize() const
     {
         String result;
         ProtobufWireWriter writer(result);
@@ -225,7 +225,7 @@ public:
     /// Processes a challenge from the server and returns the response.
     virtual String evaluate(std::string_view challenge) = 0;
     /// Whether the exchange is finished and the server is authenticated.
-    virtual bool isComplete() const = 0;
+    [[nodiscard]] virtual bool isComplete() const = 0;
 };
 
 /// `DIGEST-MD5` with the `auth` quality of protection: https://www.rfc-editor.org/rfc/rfc2831
@@ -283,10 +283,12 @@ public:
         String result = fmt::format("charset=utf-8,username=\"{}\",", user);
         if (!realm.empty())
             result += fmt::format("realm=\"{}\",", realm);
-        result += fmt::format("nonce=\"{}\",nc={},cnonce=\"{}\",digest-uri=\"{}\",maxbuf=65536,response={},qop=auth",
+        result += fmt::format(R"(nonce="{}",nc={},cnonce="{}",digest-uri="{}",maxbuf=65536,response={},qop=auth)",
             nonce, nc, cnonce, digest_uri, response);
         return result;
     }
+
+    [[nodiscard]] bool isComplete() const override { return complete; }
 
 private:
     static String md5Hex(const String & data)
@@ -296,9 +298,6 @@ private:
         return Poco::DigestEngine::digestToHex(md5.digest());
     }
 
-    bool isComplete() const override { return complete; }
-
-private:
     const String user;
     const String password;
     const String digest_uri;
@@ -459,7 +458,7 @@ public:
         return String(static_cast<const char *>(wrapped.value), wrapped.length);
     }
 
-    bool isComplete() const override { return complete; }
+    [[nodiscard]] bool isComplete() const override { return complete; }
 
 private:
     gss_name_t target = GSS_C_NO_NAME;
@@ -550,7 +549,7 @@ public:
         return std::move(response.body);
     }
 
-    bool isReusable() const { return getSocketState(socket) == SocketState::Idle; }
+    [[nodiscard]] bool isReusable() const { return getSocketState(socket) == SocketState::Idle; }
 
     std::chrono::steady_clock::time_point last_used;
 
@@ -790,6 +789,9 @@ private:
 };
 
 
+/// The same limit as for the idle connections of the Cassandra client.
+constexpr size_t MAX_IDLE_CONNECTIONS = 16;
+
 RPCClient::RPCClient(
     String host_,
     UInt16 port_,
@@ -807,6 +809,8 @@ RPCClient::RPCClient(
     , connect_attempts(connect_attempts_ ? connect_attempts_ : settings->rpc_connect_attempts)
     , log(getLogger("HDFSRPCClient"))
 {
+    /// So `release` does not allocate after a successful call.
+    idle_connections.reserve(MAX_IDLE_CONNECTIONS);
 }
 
 RPCClient::~RPCClient() = default;
@@ -914,11 +918,23 @@ RPCClient::ConnectionPtr RPCClient::acquire()
 
 void RPCClient::release(ConnectionPtr connection)
 {
-    /// The same limit as for the idle connections of the Cassandra client.
-    static constexpr size_t MAX_IDLE_CONNECTIONS = 16;
-    std::lock_guard lock(mutex);
-    if (idle_connections.size() < MAX_IDLE_CONNECTIONS)
+    {
+        std::lock_guard lock(mutex);
+        if (idle_connections.size() >= MAX_IDLE_CONNECTIONS)
+            return;
         idle_connections.push_back(std::move(connection));
+    }
+    if (on_idle_connection)
+        on_idle_connection();
+}
+
+bool RPCClient::closeIdleConnections()
+{
+    const auto max_idle = std::chrono::microseconds(settings->rpc_max_idle.totalMicroseconds());
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(mutex);
+    std::erase_if(idle_connections, [&](const ConnectionPtr & connection) { return now - connection->last_used >= max_idle; });
+    return !idle_connections.empty();
 }
 
 RPCClient::ConnectionPtr RPCClient::connect()

@@ -19,13 +19,13 @@ public:
     void loadXML(const String & path);
     void set(const String & key, const String & value) { values[key] = value; }
 
-    String getString(const String & key, const String & default_value) const;
-    Int64 getInt(const String & key, Int64 default_value) const;
-    bool getBool(const String & key, bool default_value) const;
+    [[nodiscard]] String getString(const String & key, const String & default_value) const;
+    [[nodiscard]] Int64 getInt(const String & key, Int64 default_value) const;
+    [[nodiscard]] bool getBool(const String & key, bool default_value) const;
     /// A timeout in milliseconds.
-    Poco::Timespan getMilliseconds(const String & key, Int64 default_milliseconds) const;
+    [[nodiscard]] Poco::Timespan getMilliseconds(const String & key, Int64 default_milliseconds) const;
     /// Zero is no timeout.
-    Poco::Timespan getTimeout(const String & key, Int64 default_milliseconds) const;
+    [[nodiscard]] Poco::Timespan getTimeout(const String & key, Int64 default_milliseconds) const;
 
 private:
     MapWithMemoryTracking<String, String> values;
@@ -89,7 +89,7 @@ struct ClientSettings
     /// The `hdfs.libhdfs3_conf` file can define namenode HA: `dfs.ha.namenodes.<nameservice>`
     /// is the list of the namenodes of a nameservice, and `dfs.namenode.rpc-address.<nameservice>.<namenode>`
     /// is the address of each. Returns the addresses as `host:port`, or an empty list if `name` is not a nameservice.
-    VectorWithMemoryTracking<String> getNameNodesOfNameService(const String & name) const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getNameNodesOfNameService(const String & name) const;
 
     const Configuration config;
 };

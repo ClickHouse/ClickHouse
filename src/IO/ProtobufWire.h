@@ -35,7 +35,7 @@ public:
     /// Reads the next field key. Returns false at the end of the message.
     bool nextField(UInt32 & field_number, WireType & wire_type);
 
-    bool atEnd() const { return pos == end; }
+    [[nodiscard]] bool atEnd() const { return pos == end; }
 
     UInt64 readVarint();
     Int64 readSignedVarint() { return decodeZigZag(readVarint()); }

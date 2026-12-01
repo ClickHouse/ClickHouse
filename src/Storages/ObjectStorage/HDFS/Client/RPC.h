@@ -23,7 +23,7 @@ public:
 
     const String & getClassName() const { return class_name; }
     /// Compares the class name without the package, for example `is("StandbyException")`.
-    bool is(std::string_view simple_name) const;
+    [[nodiscard]] bool is(std::string_view simple_name) const;
 
     RemoteException * clone() const override { return new RemoteException(*this); }
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
@@ -104,9 +104,15 @@ public:
 
     const String & getHost() const { return host; }
     UInt16 getPort() const { return port; }
-    String getAddress() const;
+    [[nodiscard]] String getAddress() const;
+
+    /// Called after a connection becomes idle, so its owner can close it later with `closeIdleConnections`.
+    /// Set before the first call.
+    void setOnIdleConnection(std::function<void()> callback) { on_idle_connection = std::move(callback); }
+    /// Closes the connections that were not used for `rpc.client.max.idle`. Returns whether idle connections remain.
+    bool closeIdleConnections();
     /// The configured Kerberos principal of the server at `server_address`.
-    String getExpectedServerPrincipal(const Poco::Net::IPAddress & server_address) const;
+    [[nodiscard]] String getExpectedServerPrincipal(const Poco::Net::IPAddress & server_address) const;
 
 private:
     class Connection;
@@ -128,6 +134,7 @@ private:
 
     std::mutex mutex;
     VectorWithMemoryTracking<ConnectionPtr> idle_connections;
+    std::function<void()> on_idle_connection;
 };
 
 using RPCClientPtr = std::shared_ptr<RPCClient>;

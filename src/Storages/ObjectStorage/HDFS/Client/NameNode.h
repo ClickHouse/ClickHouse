@@ -61,6 +61,10 @@ public:
     void updatePipeline(const String & client_name, const ExtendedBlock & old_block, const ExtendedBlock & new_block,
         const VectorWithMemoryTracking<DatanodeInfo> & new_nodes, const VectorWithMemoryTracking<String> & storage_ids);
 
+    /// See `RPCClient::setOnIdleConnection` and `RPCClient::closeIdleConnections`.
+    void setOnIdleConnection(const std::function<void()> & callback);
+    bool closeIdleConnections();
+
 private:
     String call(const String & method, std::string_view request, bool idempotent);
     void failOver(size_t index);

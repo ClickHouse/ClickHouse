@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int HDFS_ERROR;
     extern const int INCORRECT_DATA;
@@ -114,7 +115,8 @@ void checkResponse(const BlockOpResponse & response, const DatanodeInfo & datano
 {
     if (response.status == DataTransferStatus::Success)
         return;
-    throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} to {}{}{}",
+    /// The block token expired or is invalid: the reader requests new locations, which have a new one.
+    throw Exception(response.status == DataTransferStatus::ErrorAccessToken ? ErrorCodes::ACCESS_DENIED : ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} to {}{}{}",
         datanode.toString(), toString(response.status), operation,
         response.message.empty() ? "" : ": ", response.message);
 }

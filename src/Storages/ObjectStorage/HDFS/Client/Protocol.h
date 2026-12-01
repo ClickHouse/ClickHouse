@@ -40,7 +40,7 @@ public:
     explicit MessageReader(String && data) = delete;
 
     bool next() { return reader.nextField(field_number, wire_type); }
-    UInt32 field() const { return field_number; }
+    [[nodiscard]] UInt32 field() const { return field_number; }
 
     UInt64 varint();
     Int64 signedVarint();
@@ -121,7 +121,7 @@ struct DatanodeInfo
     void serializeID(ProtobufWireWriter & writer) const;
 
     bool operator==(const DatanodeInfo & other) const { return datanode_uuid == other.datanode_uuid && ip_address == other.ip_address && xfer_port == other.xfer_port; }
-    String toString() const;
+    [[nodiscard]] String toString() const;
 };
 
 /// `LocatedBlockProto`. For erasure-coded files it describes a block group, with the index of
@@ -152,7 +152,7 @@ struct ErasureCodingPolicy
     UInt32 parity_units = 0;
     UInt32 cell_size = 0;
 
-    bool isErasureCoded() const { return id != 0; }
+    [[nodiscard]] bool isErasureCoded() const { return id != 0; }
 
     void parse(std::string_view data);
 };
@@ -200,7 +200,7 @@ struct FileStatus
     /// The file is in an encryption zone (`fileEncryptionInfo`), which is not supported.
     bool encrypted = false;
 
-    bool isDirectory() const { return type == Type::Directory; }
+    [[nodiscard]] bool isDirectory() const { return type == Type::Directory; }
 
     void parse(std::string_view data);
 };

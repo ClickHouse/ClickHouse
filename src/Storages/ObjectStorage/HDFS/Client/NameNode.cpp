@@ -38,6 +38,20 @@ NameNode::NameNode(const VectorWithMemoryTracking<std::pair<String, UInt16>> & a
     }
 }
 
+void NameNode::setOnIdleConnection(const std::function<void()> & callback)
+{
+    for (const auto & rpc_client : namenodes)
+        rpc_client->setOnIdleConnection(callback);
+}
+
+bool NameNode::closeIdleConnections()
+{
+    bool has_idle_connections = false;
+    for (const auto & rpc_client : namenodes)
+        has_idle_connections |= rpc_client->closeIdleConnections();
+    return has_idle_connections;
+}
+
 String NameNode::call(const String & method, std::string_view request, bool idempotent)
 {
     if (namenodes.size() == 1)

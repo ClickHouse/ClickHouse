@@ -55,7 +55,7 @@ public:
 
     ReadBuffer & in() { return *in_buffer; }
     WriteBuffer & out() { return *out_buffer; }
-    const DatanodeInfo & getDatanode() const { return datanode; }
+    [[nodiscard]] const DatanodeInfo & getDatanode() const { return datanode; }
 
 private:
     DatanodeInfo datanode;

@@ -126,7 +126,7 @@ public:
 private:
     /// The client is created on the first use.
     HDFS::ClientPtr getClient() const;
-    std::string extractObjectKeyFromURL(const StoredObject & object) const;
+    [[nodiscard]] std::string extractObjectKeyFromURL(const StoredObject & object) const;
 
     static std::string makeETag(Int64 last_modified, Int64 size);
 

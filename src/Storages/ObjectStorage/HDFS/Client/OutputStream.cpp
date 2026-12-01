@@ -151,7 +151,7 @@ public:
         context.registry.remove(this);
     }
 
-    UInt64 getBytesInBlock() const { return buffer_offset + buffer.size(); }
+    [[nodiscard]] UInt64 getBytesInBlock() const { return buffer_offset + buffer.size(); }
 
     void write(const char * data, size_t size)
     {
@@ -191,7 +191,7 @@ public:
         waitForAcks();
     }
 
-    UInt64 getAckedBytes() const { return bytes_acked; }
+    [[nodiscard]] UInt64 getAckedBytes() const { return bytes_acked; }
 
     /// A heartbeat keeps an idle pipeline alive: the datanodes close the connections without data after a timeout.
     /// A pipeline that is being used does not need it. An error is left to the next write, which recovers the pipeline.
@@ -255,7 +255,7 @@ private:
             storage_ids.clear();
     }
 
-    String describe() const
+    [[nodiscard]] String describe() const
     {
         return fmt::format("block {}_{} of {}", block.block_id, block.generation_stamp, context.path);
     }
@@ -413,7 +413,7 @@ private:
 
     /// `ReplaceDatanodeOnFailure.DEFAULT` of Hadoop: with the replication of at least 3, a failed datanode is replaced
     /// if half of the datanodes are left, or if the readers may have seen the data (appended or flushed).
-    bool needsReplacement(BlockConstructionStage original_stage) const TSA_REQUIRES(mutex)
+    [[nodiscard]] bool needsReplacement(BlockConstructionStage original_stage) const TSA_REQUIRES(mutex)
     {
         const size_t replication = context.replication;
         return settings.replace_datanode_on_failure && original_stage != BlockConstructionStage::PipelineClose
@@ -421,7 +421,7 @@ private:
     }
 
     /// The same as `BlockConstructionStage.getRecoveryStage` in Hadoop.
-    BlockConstructionStage recoveryStage() const TSA_REQUIRES(mutex)
+    [[nodiscard]] BlockConstructionStage recoveryStage() const TSA_REQUIRES(mutex)
     {
         switch (stage)
         {
@@ -823,7 +823,7 @@ private:
 };
 
 
-static UInt64 getGroupCapacity(UInt64 block_size, UInt64 data_units)
+UInt64 getGroupCapacity(UInt64 block_size, UInt64 data_units)
 {
     UInt64 capacity = 0;
     if (common::mulOverflow(block_size, data_units, capacity))

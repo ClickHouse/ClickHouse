@@ -52,7 +52,7 @@ struct GaloisField
                 mul[a][b] = exp[(log[a] + log[b]) % 255];
     }
 
-    UInt8 inverse(UInt8 a) const
+    [[nodiscard]] UInt8 inverse(UInt8 a) const
     {
         return a == 0 ? 0 : exp[(255 - log[a]) % 255];
     }
@@ -187,7 +187,7 @@ public:
 
 private:
     /// Gauss-Jordan elimination, the same as `GF256.gfInvertMatrix`.
-    VectorWithMemoryTracking<UInt8> invert(VectorWithMemoryTracking<UInt8> in) const
+    [[nodiscard]] VectorWithMemoryTracking<UInt8> invert(VectorWithMemoryTracking<UInt8> in) const
     {
         const size_t n = data_units;
         VectorWithMemoryTracking<UInt8> out(n * n);

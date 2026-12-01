@@ -82,7 +82,7 @@ struct WriteBufferFromHDFS::WriteBufferFromHDFSImpl
         }
     }
 
-    void write(const char * start, size_t size)
+    void write(const char * start, size_t size) const
     {
         ResourceGuard rlock(ResourceGuard::Metrics::getIOWrite(), write_settings.io_scheduling.write_resource_link, size);
         stream->write(start, size);

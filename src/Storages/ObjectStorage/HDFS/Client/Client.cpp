@@ -23,6 +23,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int ALL_CONNECTION_TRIES_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
@@ -94,55 +95,79 @@ Client::Client(const VectorWithMemoryTracking<std::pair<String, UInt16>> & namen
     , namenode(namenodes, credentials, settings)
     , log(getLogger("HDFSClient"))
 {
+    namenode.setOnIdleConnection([this] { onIdleConnection(); });
 }
 
 Client::~Client()
 {
     {
-        std::lock_guard lock(lease_mutex);
+        std::lock_guard lock(background_mutex);
         shutdown = true;
     }
-    lease_condition.notify_all();
-    if (lease_renewer)
-        lease_renewer->join();
+    background_condition.notify_all();
+    if (background_thread)
+        background_thread->join();
+}
+
+void Client::startBackgroundThread()
+{
+    if (background_running || shutdown)
+        return;
+    /// The previous thread finished when it had nothing to do, and it no longer needs the mutex.
+    if (background_thread)
+        background_thread->join();
+    background_thread.reset();
+    background_thread = std::make_unique<ThreadFromGlobalPool>([this] { runBackgroundTasks(); });
+    background_running = true;
 }
 
 void Client::registerOutputStream(OutputStream & stream)
 {
-    std::lock_guard lock(lease_mutex);
-    if (!lease_renewer_running)
-    {
-        /// The previous thread finished when there were no files to write, and it no longer needs the mutex.
-        if (lease_renewer)
-            lease_renewer->join();
-        lease_renewer.reset();
-        lease_renewer = std::make_unique<ThreadFromGlobalPool>([this] { renewLeases(); });
-        lease_renewer_running = true;
-    }
+    std::lock_guard lock(background_mutex);
+    startBackgroundThread();
     output_streams.insert(&stream);
+}
+
+void Client::onIdleConnection()
+{
+    try
+    {
+        std::lock_guard lock(background_mutex);
+        startBackgroundThread();
+    }
+    catch (...)
+    {
+        /// The call succeeded. The idle connection is closed when it is used next after `rpc.client.max.idle`.
+        tryLogCurrentException(log, "Cannot start the thread that closes the idle HDFS connections");
+    }
 }
 
 void Client::unregisterOutputStream(OutputStream & stream)
 {
-    std::lock_guard lock(lease_mutex);
+    std::lock_guard lock(background_mutex);
     output_streams.erase(&stream);
 }
 
 /// See `LeaseRenewer.run` in Hadoop. The heartbeats of the pipelines are sent by `DataStreamer.run` there.
-void Client::renewLeases()
+void Client::runBackgroundTasks()
 {
     setThreadName(ThreadName::HDFS_LEASE_RENEWER);
     const auto heartbeat_interval = std::chrono::milliseconds(settings->heartbeat_interval.totalMilliseconds());
     const auto tick = std::min<std::chrono::milliseconds>(std::max(heartbeat_interval / 2, std::chrono::milliseconds(100)), LEASE_RENEWAL_INTERVAL);
     auto last_renewal = std::chrono::steady_clock::now();
 
-    std::unique_lock lock(lease_mutex);
-    while (!lease_condition.wait_for(lock, tick, [this] { return shutdown; }))
+    std::unique_lock lock(background_mutex);
+    while (!background_condition.wait_for(lock, tick, [this] { return shutdown; }))
     {
-        /// The thread does not stay in the pool while nothing is written.
+        /// The same as the cleaner of the idle connections of libhdfs3.
+        const bool has_idle_connections = namenode.closeIdleConnections();
+
+        /// The thread does not stay in the pool while it has nothing to do.
         if (output_streams.empty())
         {
-            lease_renewer_running = false;
+            if (has_idle_connections)
+                continue;
+            background_running = false;
             return;
         }
 
@@ -408,7 +433,20 @@ void InputStream::setBlocks(LocatedBlocks located) const
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid block of the HDFS file {}: offset {}, length {}",
                 path, block.offset, block.block.num_bytes);
     }
-    blocks = std::move(located.blocks);
+    if (located.blocks.empty())
+        return;
+
+    /// The new blocks replace the cached ones in their range, the same as `LocatedBlocks.insertRange` in Hadoop,
+    /// so the positioned reads of different parts of the file do not request their locations again.
+    const UInt64 begin = located.blocks.front().offset;
+    const UInt64 end = located.blocks.back().offset + located.blocks.back().block.num_bytes;
+    std::erase_if(blocks, [&](const LocatedBlock & block)
+    {
+        /// Also an empty last block of a file that is being written.
+        return (block.offset < end && block.offset + block.block.num_bytes > begin) || (block.offset >= begin && block.offset <= end && block.block.num_bytes == 0);
+    });
+    blocks.insert(blocks.end(), std::make_move_iterator(located.blocks.begin()), std::make_move_iterator(located.blocks.end()));
+    std::sort(blocks.begin(), blocks.end(), [](const LocatedBlock & a, const LocatedBlock & b) { return a.offset < b.offset; });
 }
 
 LocatedBlock InputStream::findBlock(UInt64 offset, bool refresh) const
@@ -472,6 +510,7 @@ size_t InputStream::pread(char * to, size_t size, UInt64 offset) const
 size_t InputStream::readInBlock(ReadState & state, char * to, size_t size, UInt64 offset) const
 {
     const auto & settings = client->getSettings();
+    bool token_refetched = false;
     for (size_t attempt = 0;; ++attempt)
     {
         LocatedBlock block = findBlock(offset, /* refresh= */ attempt > 0);
@@ -483,6 +522,15 @@ size_t InputStream::readInBlock(ReadState & state, char * to, size_t size, UInt6
         }
         catch (const Exception & e)
         {
+            /// The block token expired: the new locations have a new one. The same as `DFSInputStream.refetchToken` in Hadoop.
+            if (e.code() == ErrorCodes::ACCESS_DENIED && !token_refetched)
+            {
+                token_refetched = true;
+                LOG_INFO(log, "The block token of the HDFS file {} at the offset {} is not valid, requesting a new one: {}", path, offset, e.message());
+                state.reader.reset();
+                state.units.clear();
+                continue;
+            }
             /// All datanodes failed: the locations may be outdated, request them again.
             if (e.code() != ErrorCodes::ALL_CONNECTION_TRIES_FAILED || attempt + 1 >= settings.read_max_attempts)
                 throw;

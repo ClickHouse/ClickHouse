@@ -64,12 +64,16 @@ public:
     void unregisterOutputStream(OutputStream & stream);
 
     /// Makes the path absolute (relative to `/user/<user>`) and removes `.`, `..` and repeated slashes.
-    String normalizePath(const String & path) const;
+    [[nodiscard]] String normalizePath(const String & path) const;
 
 private:
     Client(const VectorWithMemoryTracking<std::pair<String, UInt16>> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_);
 
-    void renewLeases();
+    /// While files are written or connections to the namenodes are idle: renews the leases, sends the heartbeats
+    /// and closes the idle connections.
+    void runBackgroundTasks();
+    void startBackgroundThread();
+    void onIdleConnection();
 
     const Credentials credentials;
     const std::shared_ptr<const ClientSettings> settings;
@@ -77,12 +81,12 @@ private:
     NameNode namenode;
     LoggerPtr log;
 
-    std::mutex lease_mutex;
-    std::condition_variable lease_condition;
+    std::mutex background_mutex;
+    std::condition_variable background_condition;
     SetWithMemoryTracking<OutputStream *> output_streams;
-    bool lease_renewer_running = false;
+    bool background_running = false;
     bool shutdown = false;
-    std::unique_ptr<ThreadFromGlobalPool> lease_renewer;
+    std::unique_ptr<ThreadFromGlobalPool> background_thread;
 };
 
 using ClientPtr = std::shared_ptr<Client>;
@@ -103,14 +107,14 @@ public:
     /// Throws if the position is beyond the end of the file.
     void seek(UInt64 new_position);
     /// Reads at most `size` bytes at the offset. Returns 0 at the end of the file.
-    size_t pread(char * to, size_t size, UInt64 offset) const;
+    [[nodiscard]] size_t pread(char * to, size_t size, UInt64 offset) const;
 
     /// The state of the sequential reading, or of one `pread`.
     struct ReadState;
 
 private:
     /// Returns the block (or the block group) that contains the offset.
-    LocatedBlock findBlock(UInt64 offset, bool refresh) const;
+    [[nodiscard]] LocatedBlock findBlock(UInt64 offset, bool refresh) const;
     void fetchBlocks(UInt64 offset) const;
     void setBlocks(LocatedBlocks located) const;
     /// The length of the last block that is being written, from its datanodes.

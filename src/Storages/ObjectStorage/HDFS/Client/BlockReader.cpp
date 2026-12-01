@@ -89,8 +89,9 @@ public:
 
         checksum_type = response.checksum_type;
         bytes_per_checksum = response.bytes_per_checksum;
-        if (checksum_type != ChecksumType::Null && bytes_per_checksum == 0)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bytes per checksum 0 for {}", description);
+        /// The datanode sends the checksum information also without checksums, so a response without it is invalid.
+        if (bytes_per_checksum == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "No checksum information in the response for {}", description);
         /// The datanode starts from the beginning of the chunk that contains the offset.
         next_packet_offset = response.chunk_offset;
         if (next_packet_offset > offset || (bytes_per_checksum && offset - next_packet_offset >= bytes_per_checksum))
@@ -112,6 +113,9 @@ public:
         memcpy(to, packet.data.data() + packet_pos, bytes);
         packet_pos += bytes;
         position += bytes;
+        /// The same as in Hadoop: the status is sent as soon as the range is read, the caller may not read further.
+        if (position == end)
+            finish();
         return bytes;
     }
 
@@ -179,7 +183,7 @@ public:
     FileDescriptor(FileDescriptor && other) noexcept : fd(std::exchange(other.fd, -1)) {}
     ~FileDescriptor() { if (fd >= 0) closeDescriptor(fd); }
 
-    int get() const { return fd; }
+    [[nodiscard]] int get() const { return fd; }
 
 private:
     int fd;
@@ -265,7 +269,7 @@ private:
         buffer_start = start;
     }
 
-    size_t preadFull(int fd, char * to, size_t size, UInt64 offset) const
+    [[nodiscard]] size_t preadFull(int fd, char * to, size_t size, UInt64 offset) const
     {
         size_t done = 0;
         while (done < size)
