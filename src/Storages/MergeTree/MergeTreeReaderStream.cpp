@@ -373,6 +373,7 @@ ReadRangesRegistry::~ReadRangesRegistry()
 void ReadRangesRegistry::countAndFree()
 {
     size_t bytes = 0;
+    size_t freed = 0;
     for (auto & shard : shards)
     {
         /// Merged and freed after the lock.
@@ -383,11 +384,14 @@ void ReadRangesRegistry::countAndFree()
             ranges.swap(shard.ranges);
             merged = std::exchange(shard.merged, 0);
         }
+        freed += ranges.capacity();
         merge(ranges, merged);
         for (const auto & range : ranges)
             bytes += range.end - range.begin;
     }
     (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+    if (block->max_counted_ranges)
+        block->read_ranges.fetch_sub(freed, std::memory_order_relaxed);
 }
 
 UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
@@ -398,47 +402,56 @@ UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
     return hash.get64();
 }
 
-void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * const> streams)
+void ReadRangesRegistry::registerRanges(UInt64 part, std::span<FileRanges * const> files)
 {
     auto & shard = shards[part % shards.size()];
-    size_t stream_index = 0;
+    size_t file_index = 0;
     size_t range_index = 0;
-    /// A step of a reader can add many ranges. They are taken until the ranges grow, which is then charged before the
-    /// rest are taken, so that the ranges kept exceed the limit by at most one growth.
-    while (stream_index < streams.size())
+    while (file_index < files.size())
     {
-        size_t grown = 0;
+        /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
+        bool over_limit = false;
         {
             std::lock_guard lock(shard.mutex);
             auto & ranges = shard.ranges;
-            const size_t capacity_before = ranges.capacity();
-            while (stream_index < streams.size() && ranges.capacity() == capacity_before)
+            while (file_index < files.size() && !over_limit)
             {
-                auto * stream = streams[stream_index];
-                while (range_index < stream->ranges.size() && ranges.capacity() == capacity_before)
+                auto * file = files[file_index];
+                while (range_index < file->ranges.size())
                 {
-                    const auto [begin, end] = stream->ranges[range_index++];
+                    const auto [begin, end] = file->ranges[range_index];
                     chassert(begin <= end);
-                    /// A stream mostly goes on from where its last range ended, or, reading backwards, from where it
+                    /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
                     /// began. That range is extended in place while it is among the appended ones, which are in no
                     /// order. Whatever is there now is checked to be a range the new one touches, so a position a
                     /// merge or a free made stale does no harm.
-                    if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
+                    if (shard.merged <= file->last_range && file->last_range < ranges.size())
                     {
-                        auto & last = ranges[stream->last_range];
-                        if (last.file == stream->file && begin <= last.end && last.begin <= end)
+                        auto & last = ranges[file->last_range];
+                        if (last.file == file->file && begin <= last.end && last.begin <= end)
                         {
                             last.begin = std::min<UInt64>(last.begin, begin);
                             last.end = std::max<UInt64>(last.end, end);
+                            ++range_index;
                             continue;
                         }
                     }
-                    stream->last_range = ranges.size();
-                    ranges.emplace_back(stream->file, begin, end);
+                    if (ranges.size() == ranges.capacity() && overLimit())
+                    {
+                        over_limit = true;
+                        break;
+                    }
+                    const size_t capacity_before = ranges.capacity();
+                    file->last_range = ranges.size();
+                    ranges.emplace_back(file->file, begin, end);
+                    ++range_index;
+                    /// Charged by the memory the ranges hold, which merging does not give back.
+                    if (ranges.capacity() != capacity_before)
+                        charge(ranges.capacity() - capacity_before);
                 }
-                if (range_index == stream->ranges.size())
+                if (!over_limit)
                 {
-                    ++stream_index;
+                    ++file_index;
                     range_index = 0;
                 }
             }
@@ -447,14 +460,12 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
             /// the continuation of its range once, and these alone must not bring the next merge.
             if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
                 merge(ranges, shard.merged);
-            grown = ranges.capacity() - capacity_before;
         }
-        /// Charged by the memory the ranges hold, which merging does not give back.
-        if (grown)
-            charge(grown);
+        if (over_limit)
+            countAllAndFree();
     }
-    for (auto * stream : streams)
-        stream->ranges.clear();
+    for (auto * file : files)
+        file->ranges.clear();
 }
 
 void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
@@ -482,25 +493,23 @@ void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
 void ReadRangesRegistry::charge(size_t num_ranges)
 {
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
-    if (!block->max_counted_ranges
-        || block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed) + num_ranges <= block->max_counted_ranges)
-        return;
+    if (block->max_counted_ranges)
+        block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
+}
 
-    countAllAndFree();
+bool ReadRangesRegistry::overLimit() const
+{
+    return block->max_counted_ranges && block->read_ranges.load(std::memory_order_relaxed) > block->max_counted_ranges;
 }
 
 void ReadRangesRegistry::countAllAndFree()
 {
     std::lock_guard lock(block->read_ranges_registries_mutex);
-    /// Another thread past the limit has freed the ranges since this one charged.
-    if (block->read_ranges.load(std::memory_order_relaxed) <= block->max_counted_ranges)
+    /// Another thread past the limit has freed the ranges meanwhile.
+    if (!overLimit())
         return;
 
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
-    /// Reset before the ranges are freed, so that what the other threads charge meanwhile stays charged. The ranges
-    /// they add to a registry already freed are kept; those added to one not yet freed are freed and only bring the
-    /// next sweep earlier.
-    block->read_ranges.store(0, std::memory_order_relaxed);
     for (auto * registry : block->read_ranges_registries)
         registry->countAndFree();
 }

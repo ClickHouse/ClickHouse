@@ -56,8 +56,8 @@ void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    ReadRangesRegistry::StreamRanges * const streams[] = {&ranges_read};
-    read_ranges_registry->registerRanges(getReadRangesPartHash(), streams);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(getReadRangesPartHash(), files);
 }
 
 void MergeTreeReaderCompactSingleBuffer::readGranule(
