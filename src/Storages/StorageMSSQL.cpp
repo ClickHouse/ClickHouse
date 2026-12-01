@@ -5,6 +5,8 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
@@ -377,7 +379,7 @@ private:
     MSSQL::ConnectionPoolPtr pool;
     String table_name;
     bool loaded = false;
-    std::unordered_map<String, MSSQL::TypeInfo> types;
+    UnorderedMapWithMemoryTracking<String, MSSQL::TypeInfo> types;
 };
 
 
@@ -550,8 +552,8 @@ public:
         /// The values are converted to the types that the writers take. These are the types of the columns themselves,
         /// except for the types that SQL Server does not have: e.g. `UInt64` is sent as a decimal number.
         Columns columns(writers.size());
-        std::vector<const ColumnNullable *> nullable_columns(writers.size(), nullptr);
-        std::vector<const IColumn *> nested_columns(writers.size(), nullptr);
+        VectorWithMemoryTracking<const ColumnNullable *> nullable_columns(writers.size(), nullptr);
+        VectorWithMemoryTracking<const IColumn *> nested_columns(writers.size(), nullptr);
 
         for (size_t i = 0; i < writers.size(); ++i)
         {
@@ -671,7 +673,7 @@ private:
     LoggerPtr log;
 
     std::optional<MSSQL::ConnectionPool::Entry> connection;
-    std::vector<ColumnWriter> writers;
+    VectorWithMemoryTracking<ColumnWriter> writers;
     UInt64 total_rows = 0;
 };
 
@@ -1074,7 +1076,7 @@ A column that allows `NULL` is [Nullable](/reference/data-types/nullable) if the
 
 - The values of `datetime2`, `datetime` and `smalldatetime` have no time zone in SQL Server. They are read as local times of the time zone of the column in ClickHouse, or, if the column has none, of the time zone of the session, and written the same way.
 - A `datetimeoffset` value is a point in time: it is read as such, and its time zone offset is not kept. It is written with the zero offset.
-- The `char`, `varchar` and `text` values are converted from the code page of their collation to UTF-8. The code page 1252 and the UTF-8 collations of SQL Server 2019 are supported in every build of ClickHouse, the other code pages require ICU, which the official builds have.
+- The `char`, `varchar` and `text` values are converted from the code page of their collation to UTF-8, to the same text that SQL Server gives when it converts them to `nvarchar`. The single-byte code pages and the UTF-8 collations of SQL Server 2019 are supported in every build of ClickHouse. The double-byte code pages (932, 936, 949 and 950: Japanese, Chinese and Korean) require ICU, which the official builds have; bytes that are not a character of such a code page are replaced with U+FFFD.
 - An `nvarchar` value is UTF-16 that SQL Server does not validate. A surrogate without its pair is replaced with U+FFFD.
 - `sql_variant` is not supported: convert the column to a particular type in a query passed to SQL Server.
 

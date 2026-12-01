@@ -102,7 +102,7 @@ int trustingVerifyCallback(int, X509_STORE_CTX *)
 /// Reads the values of the rows that nobody needs.
 struct RowSkipper
 {
-    std::vector<std::unique_ptr<ValueReader>> readers;
+    VectorWithMemoryTracking<std::unique_ptr<ValueReader>> readers;
     MutableColumns scratch;
 
     void reset(const ColumnsInfo & columns)

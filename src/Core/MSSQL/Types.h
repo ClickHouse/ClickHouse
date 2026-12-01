@@ -2,12 +2,12 @@
 
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/MSSQL/Collation.h>
 #include <Core/MSSQL/Protocol.h>
 #include <DataTypes/IDataType.h>
 
 #include <optional>
-#include <vector>
 
 class DateLUTImpl;
 
@@ -63,7 +63,7 @@ struct ColumnInfo
     void read(ReadBuffer & in);
 };
 
-using ColumnsInfo = std::vector<ColumnInfo>;
+using ColumnsInfo = VectorWithMemoryTracking<ColumnInfo>;
 
 /// The ClickHouse data type (never `Nullable`) that holds the values of a SQL Server type as they are.
 /// Throws `NOT_IMPLEMENTED` for the types that are not supported, naming the column.

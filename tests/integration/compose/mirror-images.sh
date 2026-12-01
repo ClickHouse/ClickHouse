@@ -22,6 +22,7 @@ set -xeuo pipefail
 # upstream-reference  clickhouse-reference (slash flattened to dash; Docker Hub repos are org/name only)
 IMAGES=(
     "mcr.microsoft.com/azure-storage/azurite:3.35.0           clickhouse/azure-storage-azurite:3.35.0"
+    "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04    clickhouse/mssql-server:2022-CU28-ubuntu-22.04"
     "ghcr.io/projectnessie/nessie:0.107.2                     clickhouse/projectnessie-nessie:0.107.2"
     "ghcr.io/ytsaurus/local:stable-24.2                       clickhouse/ytsaurus-local:stable-24.2"
     "ghcr.io/letsencrypt/pebble:2.9.0                         clickhouse/letsencrypt-pebble:2.9.0"

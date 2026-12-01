@@ -52,7 +52,7 @@ private:
 
     bool started = false;
     bool result_is_read = false;
-    std::vector<ColumnReader> readers;
+    VectorWithMemoryTracking<ColumnReader> readers;
 };
 
 }
