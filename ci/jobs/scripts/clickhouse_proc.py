@@ -671,7 +671,7 @@ set -o pipefail
 trap 'rc=$?; echo "prepare_stateful_data: command [$BASH_COMMAND] at line $LINENO failed with exit $rc" >&2' ERR
 
 MAX_EXECUTION_TIME=1800
-# The distributed plan CI jobs have no local fallback in the server profile, and these queries read system tables.
+# These queries read system tables, which the distributed plan CI jobs would only run through the local fallback.
 NO_DISTRIBUTED_PLAN="--make_distributed_plan=0"
 
 if [[ "$STOP_THREAD_FUZZER" == "1" ]]; then

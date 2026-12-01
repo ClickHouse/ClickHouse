@@ -809,7 +809,7 @@ def clickhouse_execute_http(
         "ast_fuzzer_runs": 0,
     }
     if getattr(base_args, "no_distributed_plan", False):
-        # The server profile has no local fallback, and these queries read system tables a distributed plan cannot.
+        # These queries read system tables, which a distributed plan cannot: skip the attempt and the local fallback.
         params["make_distributed_plan"] = 0
     if settings is not None:
         params.update(settings)
@@ -2320,6 +2320,10 @@ class SettingsRandomizer:
         SettingsRandomizer.disable_distributed_cache_if_needed(args, tags, random_settings)
 
         SettingsRandomizer.adjust_settings_for_autopr(args, tags, random_settings)
+        # `--no-parallel-replicas` marks the jobs that run with parallel replicas, where a serialized
+        # query plan gives wrong results in some tests, e.g. the row policy ones.
+        if args.no_parallel_replicas:
+            random_settings["serialize_query_plan"] = 0
         return random_settings
 
     @staticmethod

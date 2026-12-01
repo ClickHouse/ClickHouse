@@ -19,7 +19,7 @@ profiles:
         # Disable server-side AST fuzzer
         ast_fuzzer_runs: 0
         # The views read the blocks inserted into the system tables, which
-        # cannot be distributed, and the distributed plan CI jobs have no local fallback
+        # cannot be distributed, so the distributed plan CI jobs would only fall back to local execution
         make_distributed_plan: 0
         # Without the readonly constraints the settings of the query that
         # triggers the DEFINER = ci_logs_sender views (e.g. 32G for
