@@ -121,8 +121,10 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
   * and for a lambda argument written as a quoted column identifier) is named differently there:
   * `__shadowed_<n>.<name>`, with the smallest `n` that is not an argument of an enclosing lambda either.
   * A column whose own name already has this form is escaped the same way inside lambdas, so the names of
-  * different columns never coincide. Constants, which are passed into the body of a lambda as inputs too,
-  * are named by the same policy. Outside of lambdas no column or constant is renamed.
+  * different columns never coincide. Constants and the results of functions and lambdas calculated outside of
+  * the body (e.g. an aggregate function or a function that does not depend on the arguments), which are passed into
+  * the body of a lambda as inputs too, are named by the same policy, and so is any other function or lambda, since
+  * its name in the body of a lambda can be spelled as an argument as well. Outside of lambdas no node is renamed.
   *
   * The policy depends only on the node and on the lambdas that enclose it, so `PlannerActionsVisitorImpl`,
   * which builds the actions, and the standalone `calculateActionNodeName`, which names aggregate function arguments,
@@ -194,7 +196,15 @@ public:
         {
             const auto * function_node = node->as<FunctionNode>();
             if (function_node && (function_node->isAggregationCall() || function_node->isWindowCall()))
-                return calculateActionNodeNameOutsideLambdas(node);
+            {
+                /// It is passed into the body as an input, like a captured column, so it is named differently
+                /// from a lambda argument with the same name, e.g. the argument `count()` of a lambda with `count()`.
+                String result = calculateActionNodeNameOutsideLambdas(node);
+                String result_in_lambdas = calculateNameInLambdas(result);
+                if (result_in_lambdas != result)
+                    ++shadowed_columns_named;
+                return result_in_lambdas;
+            }
         }
 
         const auto & names = getNodeToName();
@@ -592,7 +602,10 @@ private:
 
         /// A constant is passed into the body of a lambda as an input, like a captured column, so it is named
         /// differently from a lambda argument with the same name, e.g. the argument `1_UInt8` of a lambda with the literal `1`.
-        if (node_type == QueryTreeNodeType::CONSTANT)
+        /// So is a function that does not depend on the arguments of the lambda, which is calculated outside of the body,
+        /// e.g. the argument `plus(__table1.number, 1_UInt8)` of a lambda with `number + 1`, and any other function
+        /// or lambda: otherwise its node in the body would be the argument.
+        if (node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION || node_type == QueryTreeNodeType::LAMBDA)
         {
             String result_in_lambdas = calculateNameInLambdas(result);
             if (result_in_lambdas != result)
@@ -1427,9 +1440,16 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const auto & function_node = node->as<FunctionNode &>();
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
+    /// The outermost scope has the node under the name it has outside of lambdas, see `outer_node_names`.
+    auto outer_function_node_name = actions_stack.size() > 1
+        ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
+        : function_node_name;
+
     size_t exists_function_level = actions_stack.size() - 1;
-    for (auto it = actions_stack.rbegin(); it != actions_stack.rend(); ++it)
-        it->addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+    actions_stack.front().addInputColumnIfNecessary(outer_function_node_name, function_node.getResultType());
+    for (size_t i = 1; i < actions_stack.size(); ++i)
+        actions_stack[i].addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+    addOuterNodeName(function_node_name, outer_function_node_name);
 
     auto subquery_argument = function_node.getArguments().getNodes().front();
     auto * query_node = subquery_argument->as<QueryNode>();
@@ -1447,7 +1467,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_subtrees.subqueries.emplace_back(
         function_node.getArguments().getNodes().front(),
         CorrelatedSubqueryKind::EXISTS,
-        function_node_name,
+        outer_function_node_name,
         std::move(correlated_column_identifiers));
     return { function_node_name, Levels(exists_function_level) };
 }
