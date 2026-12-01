@@ -1,7 +1,6 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 #include <Processors/Sources/ShellCommandSource.h>
 
 
@@ -14,28 +13,23 @@ struct ExecutableSettings;
  * Executable storage that will start process for read.
  * ExecutablePool storage maintain pool of processes and take process from pool for read.
  */
-class StorageExecutable final : public StorageWithCommonVirtualColumns
+class StorageExecutable final : public IStorage
 {
 public:
     StorageExecutable(
         const StorageID & table_id,
         const String & format,
         const ExecutableSettings & settings,
-        const VectorWithMemoryTracking<ASTPtr> & input_queries,
+        const std::vector<ASTPtr> & input_queries,
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
-        const String & comment,
-        bool query_is_table_function_argument_ = false);
+        const String & comment);
 
     ~StorageExecutable() override;
 
     String getName() const override;
 
-    bool supportsTruncate() const override { return false; }
-
-    static VirtualColumnsDescription createVirtuals();
-
-    void readImpl(
+    void read(
         QueryPlan & query_plan,
         const Names & column_names,
         const StorageSnapshotPtr & /*storage_snapshot*/,
@@ -47,9 +41,7 @@ public:
 
 private:
     std::unique_ptr<ExecutableSettings> settings;
-    VectorWithMemoryTracking<ASTPtr> input_queries;
-    /// The input queries are a part of the calling query (the `executable` table function), not a stored definition.
-    const bool query_is_table_function_argument;
+    std::vector<ASTPtr> input_queries;
     LoggerPtr log;
     std::unique_ptr<ShellCommandSourceCoordinator> coordinator;
 };

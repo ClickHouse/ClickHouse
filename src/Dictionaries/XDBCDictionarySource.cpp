@@ -12,11 +12,9 @@
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Dictionaries/DictionarySourceFactory.h>
-#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Common/escapeForFileName.h>
-#include <IO/Operators.h>
 #include <Core/ServerSettings.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -89,11 +87,9 @@ XDBCDictionarySource::XDBCDictionarySource(
     , bridge_url(bridge_helper->getMainURI())
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
 {
-    if (configuration.check_queries_are_select)
-    {
-        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "ODBC");
-        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "ODBC");
-    }
+    auto url_params = bridge_helper->getURLParams(max_block_size);
+    for (const auto & [name, value] : url_params)
+        bridge_url.addQueryParameter(name, value);
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -133,7 +129,7 @@ BlockIO XDBCDictionarySource::loadAll()
 {
     LOG_TRACE(log, fmt::runtime(load_all_query));
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, load_all_query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, load_all_query);
     return io;
 }
 
@@ -141,12 +137,10 @@ BlockIO XDBCDictionarySource::loadAll()
 BlockIO XDBCDictionarySource::loadUpdatedAll()
 {
     std::string load_query_update = getUpdateFieldAndDate();
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source");
 
     LOG_TRACE(log, fmt::runtime(load_query_update));
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, load_query_update);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, load_query_update);
     return io;
 }
 
@@ -155,7 +149,7 @@ BlockIO XDBCDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 {
     const auto query = query_builder.composeLoadIdsQuery(ids);
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
     return io;
 }
 
@@ -164,7 +158,7 @@ BlockIO XDBCDictionarySource::loadKeys(const Columns & key_columns, const Vector
 {
     const auto query = query_builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
     BlockIO io;
-    io.pipeline = loadFromQuery(sample_block, query);
+    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
     return io;
 }
 
@@ -207,37 +201,34 @@ bool XDBCDictionarySource::isModified() const
 
 std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request) const
 {
-    if (configuration.check_queries_are_select)
-        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query");
-
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     bridge_helper->startBridgeSync();
 
-    QueryPipeline pipeline = loadFromQuery(invalidate_sample_block, request);
+    auto invalidate_url = bridge_helper->getMainURI();
+    auto url_params = bridge_helper->getURLParams(max_block_size);
+    for (const auto & [name, value] : url_params)
+        invalidate_url.addQueryParameter(name, value);
+
+    QueryPipeline pipeline = loadFromQuery(invalidate_url, invalidate_sample_block, request);
     return readInvalidateQuery(pipeline);
 }
 
 
-QueryPipeline XDBCDictionarySource::loadFromQuery(const Block & required_sample_block, const std::string & query) const
+QueryPipeline XDBCDictionarySource::loadFromQuery(const Poco::URI & uri, const Block & required_sample_block, const std::string & query) const
 {
     bridge_helper->startBridgeSync();
 
-    Poco::URI request_uri(bridge_url);
-    auto url_params = bridge_helper->getURLParams(max_block_size);
-    for (const auto & [name, value] : url_params)
-        request_uri.addQueryParameter(name, value);
-
-    auto write_body_callback = [required_sample_block, query](WriteBuffer & out)
+    auto write_body_callback = [required_sample_block, query](std::ostream & os)
     {
-        out << "sample_block=" << escapeForFileName(required_sample_block.getNamesAndTypesList().toString());
-        out << "&";
-        out << "query=" << escapeForFileName(query);
+        os << "sample_block=" << escapeForFileName(required_sample_block.getNamesAndTypesList().toString());
+        os << "&";
+        os << "query=" << escapeForFileName(query);
     };
 
-    auto buf = BuilderRWBufferFromHTTP(request_uri)
+    auto buf = BuilderRWBufferFromHTTP(uri)
                    .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
                    .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
                    .withTimeouts(timeouts)
@@ -250,7 +241,6 @@ QueryPipeline XDBCDictionarySource::loadFromQuery(const Block & required_sample_
     return QueryPipeline(std::move(format));
 }
 
-void registerDictionarySourceXDBC(DictionarySourceFactory & factory);
 void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
 {
     auto create_table_source = [=](const String & /*name*/,
@@ -260,7 +250,7 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
                                    Block & sample_block,
                                    ContextPtr global_context,
                                    const std::string & /* default_database */,
-                                   bool created_from_ddl) -> DictionarySourcePtr {
+                                   bool /* check_config */) -> DictionarySourcePtr {
 
         if (global_context->getSettingsRef()[Setting::cloud_mode])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Dictionary source of type `odbc` is disabled");
@@ -283,305 +273,15 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
             .where = config.getString(settings_config_prefix + ".where", ""),
             .invalidate_query = config.getString(settings_config_prefix + ".invalidate_query", ""),
             .update_field = config.getString(settings_config_prefix + ".update_field", ""),
-            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
-            .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
+            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1)
         };
 
         return std::make_unique<XDBCDictionarySource>(dict_struct, configuration, sample_block, global_context, bridge);
     };
-    /// The connection string goes to the driver verbatim and can carry the password (`PWD=...`).
-    factory.registerSource("odbc", create_table_source, SecretArgumentsSpec{.secret_keys = {"connection_string"}}, Documentation{
-        .description = R"DOCS_MD(
-# ODBC dictionary source
-
-You can use this method to connect any database that has an ODBC driver.
-
-Example of settings:
-
-<Tabs>
-<Tab title="DDL">
-
-```sql
-SOURCE(ODBC(
-    db 'DatabaseName'
-    table 'SchemaName.TableName'
-    connection_string 'DSN=some_parameters'
-    invalidate_query 'SQL_QUERY'
-    query 'SELECT id, value_1, value_2 FROM db_name.table_name'
-))
-```
-
-</Tab>
-<Tab title="Configuration file">
-
-```xml
-<source>
-    <odbc>
-        <db>DatabaseName</db>
-        <table>ShemaName.TableName</table>
-        <connection_string>DSN=some_parameters</connection_string>
-        <invalidate_query>SQL_QUERY</invalidate_query>
-        <query>SELECT id, value_1, value_2 FROM ShemaName.TableName</query>
-    </odbc>
-</source>
-```
-
-</Tab>
-</Tabs>
-<br/>
-
-Setting fields:
-
-| Setting | Description |
-|---------|-------------|
-| `db` | Name of the database. Omit it if the database name is set in the `<connection_string>` parameters. |
-| `table` | Name of the table and schema if exists. |
-| `connection_string` | Connection string. |
-| `invalidate_query` | Query for checking the dictionary status. Optional. Read more in the section [Refreshing dictionary data using LIFETIME](/reference/statements/create/dictionary/lifetime). |
-| `background_reconnect` | Reconnect to replica in background if connection fails. Optional. |
-| `query` | The custom query. Optional. Its columns are taken by position, so it must return them in the [order the dictionary expects](/reference/statements/create/dictionary/sources/overview#custom-query-column-order). |
-
-<Note>
-The `table` and `query` fields cannot be used together. And either one of the `table` or `query` fields must be declared.
-</Note>
-
-ClickHouse receives quoting symbols from ODBC-driver and quote all settings in queries to driver, so it's necessary to set table name accordingly to table name case in database.
-
-If you have a problems with encodings when using Oracle, see the corresponding [FAQ](/resources/support-center/knowledge-base/integrations/oracle-odbc) item.
-
-### Known Vulnerability of the ODBC Dictionary Functionality {#known-vulnerability-of-the-odbc-dictionary-functionality}
-
-<Note>
-When connecting to the database through the ODBC driver connection parameter `Servername` can be substituted. In this case values of `USERNAME` and `PASSWORD` from `odbc.ini` are sent to the remote server and can be compromised.
-</Note>
-
-**Example of insecure use**
-
-Let's configure unixODBC for PostgreSQL. Content of `/etc/odbc.ini`:
-
-```text
-[gregtest]
-Driver = /usr/lib/psqlodbca.so
-Servername = localhost
-PORT = 5432
-DATABASE = test_db
-#OPTION = 3
-USERNAME = test
-PASSWORD = test
-```
-
-If you then make a query such as
-
-```sql
-SELECT * FROM odbc('DSN=gregtest;Servername=some-server.com', 'test_db');
-```
-
-ODBC driver will send values of `USERNAME` and `PASSWORD` from `odbc.ini` to `some-server.com`.
-
-### Example of Connecting Postgresql {#example-of-connecting-postgresql}
-
-Ubuntu OS.
-
-Installing unixODBC and the ODBC driver for PostgreSQL:
-
-```bash
-$ sudo apt-get install -y unixodbc odbcinst odbc-postgresql
-```
-
-Configuring `/etc/odbc.ini` (or `~/.odbc.ini` if you signed in under a user that runs ClickHouse):
-
-```text
-    [DEFAULT]
-    Driver = myconnection
-
-    [myconnection]
-    Description         = PostgreSQL connection to my_db
-    Driver              = PostgreSQL Unicode
-    Database            = my_db
-    Servername          = 127.0.0.1
-    UserName            = username
-    Password            = password
-    Port                = 5432
-    Protocol            = 9.3
-    ReadOnly            = No
-    RowVersioning       = No
-    ShowSystemTables    = No
-    ConnSettings        =
-```
-
-The dictionary configuration in ClickHouse:
-
-<Tabs>
-<Tab title="DDL">
-
-```sql
-CREATE DICTIONARY table_name (
-    id UInt64,
-    some_column UInt64 DEFAULT 0
-)
-PRIMARY KEY id
-SOURCE(ODBC(connection_string 'DSN=myconnection' table 'postgresql_table'))
-LAYOUT(HASHED())
-LIFETIME(MIN 300 MAX 360)
-```
-
-</Tab>
-<Tab title="Configuration file">
-
-```xml
-<clickhouse>
-    <dictionary>
-        <name>table_name</name>
-        <source>
-            <odbc>
-                <!-- You can specify the following parameters in connection_string: -->
-                <!-- DSN=myconnection;UID=username;PWD=password;HOST=127.0.0.1;PORT=5432;DATABASE=my_db -->
-                <connection_string>DSN=myconnection</connection_string>
-                <table>postgresql_table</table>
-            </odbc>
-        </source>
-        <lifetime>
-            <min>300</min>
-            <max>360</max>
-        </lifetime>
-        <layout>
-            <hashed/>
-        </layout>
-        <structure>
-            <id>
-                <name>id</name>
-            </id>
-            <attribute>
-                <name>some_column</name>
-                <type>UInt64</type>
-                <null_value>0</null_value>
-            </attribute>
-        </structure>
-    </dictionary>
-</clickhouse>
-```
-
-</Tab>
-</Tabs>
-<br/>
-
-You may need to edit `odbc.ini` to specify the full path to the library with the driver `DRIVER=/usr/local/lib/psqlodbcw.so`.
-
-### Example of Connecting MS SQL Server {#example-of-connecting-ms-sql-server}
-
-Ubuntu OS.
-
-Installing the ODBC driver for connecting to MS SQL:
-
-```bash
-$ sudo apt-get install tdsodbc freetds-bin sqsh
-```
-
-Configuring the driver:
-
-```bash
-    $ cat /etc/freetds/freetds.conf
-    ...
-
-    [MSSQL]
-    host = 192.168.56.101
-    port = 1433
-    tds version = 7.0
-    client charset = UTF-8
-
-    # test TDS connection
-    $ sqsh -S MSSQL -D database -U user -P password
-
-    $ cat /etc/odbcinst.ini
-
-    [FreeTDS]
-    Description     = FreeTDS
-    Driver          = /usr/lib/x86_64-linux-gnu/odbc/libtdsodbc.so
-    Setup           = /usr/lib/x86_64-linux-gnu/odbc/libtdsS.so
-    FileUsage       = 1
-    UsageCount      = 5
-
-    $ cat /etc/odbc.ini
-    # $ cat ~/.odbc.ini # if you signed in under a user that runs ClickHouse
-
-    [MSSQL]
-    Description     = FreeTDS
-    Driver          = FreeTDS
-    Servername      = MSSQL
-    Database        = test
-    UID             = test
-    PWD             = test
-    Port            = 1433
-
-    # (optional) test ODBC connection (to use isql-tool install the [unixodbc](https://packages.debian.org/sid/unixodbc)-package)
-    $ isql -v MSSQL "user" "password"
-```
-
-Remarks:
-- to determine the earliest TDS version that is supported by a particular SQL Server version, refer to the product documentation or look at [MS-TDS Product Behavior](https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/135d0ebe-5c4c-4a94-99bf-1811eccb9f4a)
-
-Configuring the dictionary in ClickHouse:
-
-<Tabs>
-<Tab title="DDL">
-
-```sql
-CREATE DICTIONARY test (
-    k UInt64,
-    s String DEFAULT ''
-)
-PRIMARY KEY k
-SOURCE(ODBC(table 'dict' connection_string 'DSN=MSSQL;UID=test;PWD=test'))
-LAYOUT(FLAT())
-LIFETIME(MIN 300 MAX 360)
-```
-
-</Tab>
-<Tab title="Configuration file">
-
-```xml
-<clickhouse>
-    <dictionary>
-        <name>test</name>
-        <source>
-            <odbc>
-                <table>dict</table>
-                <connection_string>DSN=MSSQL;UID=test;PWD=test</connection_string>
-            </odbc>
-        </source>
-
-        <lifetime>
-            <min>300</min>
-            <max>360</max>
-        </lifetime>
-
-        <layout>
-            <flat />
-        </layout>
-
-        <structure>
-            <id>
-                <name>k</name>
-            </id>
-            <attribute>
-                <name>s</name>
-                <type>String</type>
-                <null_value></null_value>
-            </attribute>
-        </structure>
-    </dictionary>
-</clickhouse>
-```
-
-</Tab>
-</Tabs>
-)DOCS_MD",
-        .syntax = "SOURCE(ODBC(connection_string 'DSN=...' table 'table'))",
-        .related = {"jdbc"}});
+    factory.registerSource("odbc", create_table_source);
 }
 
 
-void registerDictionarySourceJDBC(DictionarySourceFactory & factory);
 void registerDictionarySourceJDBC(DictionarySourceFactory & factory)
 {
     auto create_table_source = [=](const String & /*name*/,
@@ -595,10 +295,7 @@ void registerDictionarySourceJDBC(DictionarySourceFactory & factory)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `jdbc` is disabled until consistent support for nullable fields.");
     };
-    factory.registerSource("jdbc", create_table_source, SecretArgumentsSpec{.secret_keys = {"datasource"}}, Documentation{
-        .description = "Reads dictionary data from an external database over JDBC, via the `clickhouse-jdbc-bridge` program. Currently disabled, pending consistent support for nullable fields.",
-        .syntax = "SOURCE(JDBC(datasource '...' table 'table'))",
-        .related = {"odbc"}});
+    factory.registerSource("jdbc", create_table_source);
 }
 
 }

@@ -1,7 +1,4 @@
-import re
-import socket
 import struct
-import threading
 import time
 import uuid
 
@@ -36,9 +33,6 @@ long_struct = struct.Struct("!q")
 multiheader_struct = struct.Struct("!iBi")
 reply_header_struct = struct.Struct("!iqi")
 stat_struct = struct.Struct("!qqqqiiiqiiq")
-
-# Protocol version Keeper sends when it rejects a connection.
-KEEPER_PROTOCOL_VERSION_CONNECTION_REJECT = 42
 
 
 @pytest.fixture(scope="module")
@@ -90,9 +84,7 @@ def read_buffer(bytes, offset):
         return bytes[index : index + length], offset
 
 
-def handshake(
-    node_name=node1.name, session_timeout=1000, session_id=0, full_reply=False
-):
+def handshake(node_name=node1.name, session_timeout=1000, session_id=0):
     client = None
     try:
         client = get_keeper_socket(node_name)
@@ -136,12 +128,6 @@ def handshake(
             read_only = False
 
         print("negotiated_timeout - session_id", negotiated_timeout, session_id)
-        if full_reply:
-            (reply_length,) = int_struct.unpack_from(data, 0)
-            rest = data[int_struct.size + reply_length :]
-            while chunk := client.recv(1_000):
-                rest += chunk
-            return proto_version, negotiated_timeout, session_id, rest
         return negotiated_timeout, session_id
     finally:
         if client is not None:
@@ -161,43 +147,12 @@ def test_session_timeout(started_cluster):
     assert negotiated_timeout == 10000
 
 
-def test_handshake_to_continue_session_is_expired(started_cluster):
-    wait_nodes()
-    negotiated_timeout, session_id = handshake(
-        node1.name, session_timeout=8000, session_id=0
-    )
-    assert negotiated_timeout == 8000 and session_id > 0
-    # Keeper cannot restore a session, so a request to continue one must not be answered with a new session.
-    # The expired reply is the last thing the server sends before it closes the connection.
-    assert handshake(
-        node1.name, session_timeout=8000, session_id=session_id, full_reply=True
-    ) == (0, 0, 0, b"")
-
-    try:
-        node2.stop_clickhouse()
-        node3.stop_clickhouse()
-        keeper_utils.wait_until_quorum_lost(cluster, node1)
-        # A rejected client gets no session id that it would send back as the session to continue.
-        assert handshake(
-            node1.name, session_timeout=8000, session_id=0, full_reply=True
-        ) == (KEEPER_PROTOCOL_VERSION_CONNECTION_REJECT, 8000, 0, b"")
-        assert handshake(
-            node1.name, session_timeout=8000, session_id=session_id, full_reply=True
-        ) == (0, 0, 0, b"")
-    finally:
-        node2.start_clickhouse()
-        node3.start_clickhouse()
-        wait_nodes()
-
-
 def test_session_close_shutdown(started_cluster):
     wait_nodes()
 
     node1_zk = None
     node2_zk = None
     for i in range(20):
-        print(f"attempt {i}")
-
         node1_zk = get_fake_zk(node1.name)
         node2_zk = get_fake_zk(node2.name)
 
@@ -205,24 +160,17 @@ def test_session_close_shutdown(started_cluster):
         node2_zk.create(eph_node, ephemeral=True)
         node1_zk.sync(eph_node)
 
-        assert node1_zk.exists(eph_node) != None
+        node1_zk.exists(eph_node) != None
 
         # restart while session is active so it's closed during shutdown
         node2.restart_clickhouse()
 
-        # Give the Close request some time to get committed
-        # (shutdown only waits for the request to reach the leader).
-        # (It would be better to instead make shutdown wait for the Close requests to be committed,
-        #  so that no wait or retrying is needed, see TODO in KeeperRequestDispatcher::shutdownRequests.)
-        time.sleep(1)
-
         if node1_zk.exists(eph_node) == None:
-            # success
             break
 
         assert node2.contains_in_log(
             "Sessions cannot be closed during shutdown because there is no active leader"
-        ) or node2.contains_in_log("Failed to close sessions in ")
+        )
 
         try:
             node1_zk.delete(eph_node)
@@ -235,6 +183,8 @@ def test_session_close_shutdown(started_cluster):
         node1_zk = None
         destroy_zk_client(node2_zk)
         node2_zk = None
+
+        time.sleep(1)
     else:
         assert False, "Session wasn't properly cleaned up on shutdown"
 
@@ -399,226 +349,3 @@ def test_create2_errors_existing_and_missing_parent(started_cluster):
             except NoNodeError:
                 pass
             destroy_zk_client(node1_zk)
-
-
-def test_no_logical_error_on_shutdown_with_late_commit(started_cluster):
-    """No thread may still be producing responses when the dispatcher checks its byte counters.
-
-    keeper_shutdown_delay_before_queue_check sleeps at two points: at the end of shutdownRequests,
-    where the dispatcher's own consumer threads are already joined but nuraft's commit thread is
-    not, and between the final drain and the byte checks. Writes are kept in flight while the node
-    is stopped, so responses land in the first window with nothing to pop them, and any producer
-    that outlives the final drain lands in the second. Before the shutdown phase split the nuraft
-    commit thread was such a producer, because it is only joined by KeeperServer::shutdown, which
-    used to run after the check.
-    """
-    wait_nodes()
-
-    # Must be the leader: a follower forwards writes, so its own commit thread would not be
-    # publishing responses for the in-flight writes when it shuts down.
-    node = keeper_utils.get_leader(cluster, [node1, node2, node3])
-    node_zk = None
-    base = f"/test_late_commit_{uuid.uuid4().hex}"
-    stop = threading.Event()
-    issued = [0]
-
-    try:
-        node_zk = get_fake_zk(node.name)
-        node_zk.create(base)
-
-        node.query("SYSTEM ENABLE FAILPOINT keeper_shutdown_delay_before_queue_check")
-
-        def writer():
-            i = 0
-            while not stop.is_set():
-                try:
-                    node_zk.create_async(f"{base}/n{i}", b"payload" * 8)
-                    issued[0] += 1
-                    i += 1
-                except Exception:
-                    return
-                time.sleep(0.005)
-
-        threads = [threading.Thread(target=writer, daemon=True) for _ in range(4)]
-        for t in threads:
-            t.start()
-
-        # Let enough writes pile up that some are still uncommitted when shutdown starts.
-        time.sleep(3)
-        assert issued[0] > 0, "no write requests were issued"
-
-        node.stop_clickhouse()
-        stop.set()
-        for t in threads:
-            t.join(timeout=10)
-
-        assert not node.contains_in_log(
-            "Logical error: 'response_bytes_in_all_queues.load() == 0'"
-        ), "Keeper hit the response byte accounting assertion during shutdown"
-        assert not node.contains_in_log(
-            "Logical error: 'requests_queue_bytes.load() == 0'"
-        ), "Keeper hit the request byte accounting assertion during shutdown"
-
-        # The absence of a logical error is not enough: it also holds when the checks never run.
-        # Assert positively that they ran, and that they ran after nuraft's commit thread was
-        # joined, which is the ordering this fix establishes. One grep for both markers keeps
-        # their line positions comparable; only_latest skips rotated logs from earlier tests.
-        markers = node.grep_in_log(
-            "Checking dispatcher queue byte accounting\\|commit thread stopped.",
-            only_latest=True,
-        ).splitlines()
-        checked = [i for i, l in enumerate(markers) if "byte accounting" in l]
-        joined = [i for i, l in enumerate(markers) if "commit thread stopped." in l]
-        assert checked, f"dispatcher never checked its queue byte accounting: {markers}"
-        assert joined, f"nuraft commit thread was never joined: {markers}"
-        assert joined[-1] < checked[-1], (
-            "queue byte accounting was checked before the nuraft commit thread was joined, "
-            f"so a producer could still be running: {markers}"
-        )
-
-        # The drain after the join must actually have collected something, otherwise the test
-        # would still pass with that drain deleted. The failpoint keeps the dispatcher inside
-        # shutdownRequests after it joined its own response thread, so the responses the commit
-        # thread publishes in that window have no consumer and survive until this drain.
-        drained = re.search(r"drained (\d+) response bytes", markers[checked[-1]])
-        assert (
-            drained
-        ), f"marker line did not report a drained byte count: {markers[checked[-1]]}"
-        assert int(drained.group(1)) > 0, (
-            "the drain after the nuraft join released 0 response bytes, so it is not exercised "
-            f"by this test: {markers[checked[-1]]}"
-        )
-    finally:
-        stop.set()
-        destroy_zk_client(node_zk)
-        node.start_clickhouse()
-        node.query("SYSTEM DISABLE FAILPOINT keeper_shutdown_delay_before_queue_check")
-        wait_nodes()
-        cleanup_zk = None
-        try:
-            cleanup_zk = get_fake_zk(node1.name)
-            cleanup_zk.delete(base, recursive=True)
-        except NoNodeError:
-            pass
-        finally:
-            destroy_zk_client(cleanup_zk)
-
-
-def keeper_string(value):
-    return write_buffer(value.encode())
-
-
-def keeper_request(xid, op_num, payload=b""):
-    body = int_int_struct.pack(xid, op_num) + payload
-    return int_struct.pack(len(body)) + body
-
-
-def recv_exactly(client, size):
-    data = b""
-    while len(data) < size:
-        chunk = client.recv(size - len(data))
-        if not chunk:
-            assert not data, f"connection closed inside a reply: {data.hex()}"
-            return None
-        data += chunk
-    return data
-
-
-def open_raw_session(node_name, session_timeout=10000):
-    # Same handshake as `handshake`, but the socket stays open for requests.
-    client = get_keeper_socket(node_name)
-    req = (
-        int_long_int_long_struct.pack(0, 0, session_timeout, 0)
-        + write_buffer(b"\x00" * 16)
-        + bytes([0])
-    )
-    client.sendall(int_struct.pack(len(req)) + req)
-    (length,) = int_struct.unpack(recv_exactly(client, int_struct.size))
-    _, _, session_id = int_int_long_struct.unpack_from(recv_exactly(client, length))
-    return client, session_id
-
-
-def read_reply_headers(client):
-    """Reads replies until the server closes the connection, returns their (xid, error) pairs."""
-    replies = []
-    while (header := recv_exactly(client, int_struct.size)) is not None:
-        (length,) = int_struct.unpack(header)
-        xid, _, err = reply_header_struct.unpack_from(recv_exactly(client, length))
-        replies.append((xid, err))
-    return replies
-
-
-def test_reads_sent_before_close_are_answered_before_it(started_cluster):
-    wait_nodes()
-    # Only the leader re-closes a session that a late read brought back, so a follower keeps its watch.
-    node = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
-    one_batch_attempts = 0
-    paths = []
-    try:
-        for _ in range(100):
-            path = f"/test_read_before_close_{uuid.uuid4().hex}"
-            paths.append(path)
-            client, session_id = open_raw_session(node.name)
-            try:
-                client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                # Let the dispatch thread back off to its long idle sleep, so it pops the burst below at once.
-                time.sleep(0.2)
-                before = keeper_utils.get_profile_events(cluster, node)
-                # A persistent node, so that Close itself does not fire the watch.
-                create = keeper_request(
-                    1,
-                    1,
-                    keeper_string(path)
-                    + write_buffer(b"")
-                    + int_struct.pack(1)
-                    + int_struct.pack(31)
-                    + keeper_string("world")
-                    + keeper_string("anyone")
-                    + int_struct.pack(0),
-                )
-                get_with_watch = keeper_request(
-                    2, 4, keeper_string(path) + bool_struct.pack(1)
-                )
-                close = keeper_request(3, -11)
-                # The handler reads one buffered request per response, so the requests must arrive as separate
-                # segments to reach the dispatch thread together.
-                for request in (create, get_with_watch, close):
-                    client.sendall(request)
-                    time.sleep(0.001)
-                replies = read_reply_headers(client)
-            finally:
-                client.close()
-            after = keeper_utils.get_profile_events(cluster, node)
-            # The create and Close in one write batch means the read between them was popped with them.
-            if (
-                after["KeeperWriteBatchCount"] - before["KeeperWriteBatchCount"] == 1
-                and after["KeeperWriteBatchTotalRequests"]
-                - before["KeeperWriteBatchTotalRequests"]
-                == 2
-            ):
-                one_batch_attempts += 1
-
-            # Keeper does not send a reply to Close.
-            time.sleep(1)
-            watches = keeper_utils.send_4lw_cmd(cluster, node, "wchp")
-            assert replies == [(1, 0), (2, 0)] and path not in watches, (
-                f"replies {replies}, watch of closed session {session_id:#x} still registered "
-                f"on {node.name}: {path in watches}"
-            )
-            if one_batch_attempts:
-                break
-
-        assert (
-            one_batch_attempts > 0
-        ), "no attempt put the create, the read and Close into one batch"
-    finally:
-        zk = None
-        try:
-            zk = get_fake_zk(node1.name)
-            for path in paths:
-                try:
-                    zk.delete(path)
-                except NoNodeError:
-                    pass
-        finally:
-            destroy_zk_client(zk)

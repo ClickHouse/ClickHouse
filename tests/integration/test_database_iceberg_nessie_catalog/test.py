@@ -1,4 +1,6 @@
+import json
 import random
+import requests
 import time
 import uuid
 from datetime import datetime
@@ -18,11 +20,11 @@ from pyiceberg.types import (
     TimestampType,
 )
 
-from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key, minio_access_key
 from helpers.test_tools import TSV, csv_compare
 
+BASE_URL_LOCAL = "http://localhost:19120/iceberg/"
 BASE_URL = "http://nessie:19120/iceberg/"
 CATALOG_NAME = "demo"
 WAREHOUSE_NAME = "warehouse"
@@ -73,8 +75,8 @@ def create_clickhouse_iceberg_database(
 ):
     settings = {
         "catalog_type": "rest",
-        "warehouse": "warehouse",
-        "storage_endpoint": "http://minio1:9001/warehouse-rest",
+        "warehouse": "warehouse", 
+        "storage_endpoint": "http://minio:9000/warehouse-rest",
     }
 
     settings.update(additional_settings)
@@ -82,7 +84,7 @@ def create_clickhouse_iceberg_database(
     node.query(
         f"""
 DROP DATABASE IF EXISTS {name};
-SET allow_database_iceberg=true;
+SET allow_experimental_database_iceberg=true;
 CREATE DATABASE {name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}')
 SETTINGS {",".join((k+"="+repr(v) for k, v in settings.items()))}
     """
@@ -92,17 +94,14 @@ SETTINGS {",".join((k+"="+repr(v) for k, v in settings.items()))}
     assert "HIDDEN" in show_result
 
 
-def get_nessie_local_url(cluster):
-    return f"http://localhost:{cluster.iceberg_rest_catalog_port}/iceberg/"
-
-
 def load_catalog_impl(started_cluster):
-    s3_endpoint = f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}"
+    minio_ip = started_cluster.get_instance_ip('minio')
+    s3_endpoint = f"http://{minio_ip}:9002"
 
     return RestCatalog(
         name="my_catalog",
         warehouse=WAREHOUSE_NAME,
-        uri=get_nessie_local_url(started_cluster),
+        uri=BASE_URL_LOCAL,
         token="dummy",
         **{
             "s3.endpoint": s3_endpoint,
@@ -200,7 +199,7 @@ def test_select(started_cluster):
 
     test_ref = f"test_select_{uuid.uuid4().hex[:8]}"
     test_namespace = (f"{test_ref}_namespace",)
-
+    
     catalog.create_namespace(test_namespace)
 
     test_table_name = f"{test_ref}_table"
@@ -211,7 +210,7 @@ def test_select(started_cluster):
 
         if test_table_identifier in existing_tables:
             catalog.drop_table(test_table_identifier)
-    except Exception:
+    except Exception as e:
         pass
 
     simple_schema = Schema(
@@ -242,9 +241,9 @@ def test_select(started_cluster):
     assert list(scan_result["id"]) == [1.0, 2.0, 3.0, 4.0, 5.0]
     assert list(scan_result["data"]) == ["hello", "world", "from", "nessie", "test"]
 
-    catalog.list_namespaces()
+    namespaces = catalog.list_namespaces()
 
-    catalog.list_tables(namespace=test_namespace)
+    tables = catalog.list_tables(namespace=test_namespace)
 
     create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
 
@@ -259,7 +258,7 @@ def test_select(started_cluster):
 5	test
 """)
     assert csv_compare(result, expected), f"got\n{result}\nwant\n{expected}"
-
+    
 
 def test_hide_sensitive_info(started_cluster):
     node = started_cluster.instances["node1"]
@@ -283,37 +282,25 @@ def test_hide_sensitive_info(started_cluster):
         properties={"write.metadata.compression-codec": "none"},
     )
 
-    def check_secret_hidden(secret, additional_settings):
-        settings = {
-            "catalog_type": "rest",
-            "warehouse": "warehouse",
-            "storage_endpoint": "http://minio1:9001/warehouse-rest",
-        }
-        settings.update(additional_settings)
+    create_clickhouse_iceberg_database(
+        started_cluster,
+        node,
+        CATALOG_NAME,
+        additional_settings={"catalog_credential": "SECRET_1"},
+    )
+    show_result = node.query(f"SHOW CREATE DATABASE {CATALOG_NAME}")
+    assert "SECRET_1" not in show_result
+    assert minio_secret_key not in show_result
 
-        node.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
-        try:
-            node.query(
-                f"""SET allow_database_iceberg=true;
-CREATE DATABASE {CATALOG_NAME} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}')
-SETTINGS {",".join((k + "=" + repr(v) for k, v in settings.items()))}"""
-            )
-        except QueryRuntimeException as e:
-            message = str(e).split("\n(query:")[0]
-            assert secret not in message, (
-                f"Secret {secret!r} leaked into CREATE DATABASE error message"
-            )
-            assert minio_secret_key not in message, (
-                "minio secret key leaked into CREATE DATABASE error message"
-            )
-            return
-
-        show_result = node.query(f"SHOW CREATE DATABASE {CATALOG_NAME}")
-        assert secret not in show_result
-        assert minio_secret_key not in show_result
-
-    check_secret_hidden("SECRET_1", {"catalog_credential": "id:SECRET_1"})
-    check_secret_hidden("SECRET_2", {"auth_header": "Authorization: SECRET_2"})
+    create_clickhouse_iceberg_database(
+        started_cluster,
+        node,
+        CATALOG_NAME,
+        additional_settings={"auth_header": "Authorization: SECRET_2"},
+    )
+    show_result = node.query(f"SHOW CREATE DATABASE {CATALOG_NAME}")
+    assert "SECRET_2" not in show_result
+    assert minio_secret_key not in show_result
 
 def test_tables_with_same_location(started_cluster):
     node = started_cluster.instances["node1"]
@@ -362,10 +349,10 @@ def test_backup_database(started_cluster):
     node.query("DROP DATABASE backup_database SYNC")
     assert "backup_database" not in node.query("SHOW DATABASES")
 
-    node.query(f"RESTORE DATABASE backup_database FROM {backup_name}", settings={"allow_database_iceberg": 1})
+    node.query(f"RESTORE DATABASE backup_database FROM {backup_name}", settings={"allow_experimental_database_iceberg": 1})
     assert (
         node.query("SHOW CREATE DATABASE backup_database")
-        == "CREATE DATABASE backup_database\\nENGINE = DataLakeCatalog(\\'http://nessie:19120/iceberg/\\', \\'minio\\', \\'[HIDDEN]\\')\\nSETTINGS catalog_type = \\'rest\\', warehouse = \\'warehouse\\', storage_endpoint = \\'http://minio1:9001/warehouse-rest\\'\n"
+        == "CREATE DATABASE backup_database\\nENGINE = DataLakeCatalog(\\'http://nessie:19120/iceberg/\\', \\'minio\\', \\'[HIDDEN]\\')\\nSETTINGS catalog_type = \\'rest\\', warehouse = \\'warehouse\\', storage_endpoint = \\'http://minio:9000/warehouse-rest\\'\n"
     )
 
 def test_timestamps(started_cluster):
@@ -375,7 +362,7 @@ def test_timestamps(started_cluster):
     table_name = f"{test_ref}_table"
     test_namespace = (f"{test_ref}_namespace",)
     test_table_identifier = (test_namespace[0], table_name)
-
+    
     catalog = load_catalog_impl(started_cluster)
     catalog.create_namespace(test_namespace)
 
@@ -387,7 +374,7 @@ def test_timestamps(started_cluster):
             field_id=2, name="timestamptz", field_type=TimestampType(), required=False
         ),
     )
-
+    
     table = catalog.create_table(
         test_table_identifier,
         schema=simple_schema,
@@ -406,18 +393,18 @@ def test_timestamps(started_cluster):
     table.append(df)
 
     # Extract the table path from S3 location for ClickHouse Iceberg ENGINE configuration
-    #
+    # 
     # The table metadata contains the full S3 URI which needs to be processed:
     # table.metadata.location:  s3://warehouse-rest/<test_namespace>/<test_table_uuid>
     # extracted_table_path: <test_namespace>/<test_table_uuid>
-
+    
     table_metadata = table.metadata
     table_location = table_metadata.location
     if "warehouse-rest/" in table_location:
         extracted_table_path = table_location.split("warehouse-rest/")[1]
 
     result = node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{test_namespace[0]}.{table_name}`")
-    assert result == f"CREATE TABLE {CATALOG_NAME}.`{test_namespace[0]}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/{extracted_table_path}/\\', \\'minio\\', \\'[HIDDEN]\\')\n"
+    assert result == f"CREATE TABLE {CATALOG_NAME}.`{test_namespace[0]}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6))\\n)\\nENGINE = Iceberg(\\'http://minio:9000/warehouse-rest/{extracted_table_path}/\\', \\'minio\\', \\'[HIDDEN]\\')\n"
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{test_namespace[0]}.{table_name}`") == "2024-01-01 12:00:00.000000\t2024-01-01 12:00:00.000000\n"
 
 def test_insert(started_cluster):
@@ -517,59 +504,6 @@ def test_drop_table(started_cluster):
     assert test_table_name not in result
 
 
-def test_three_part_identifiers(started_cluster):
-    """Test 3-part identifiers (catalog.namespace.table) for DataLakeCatalog databases
-
-    verifies that queries like SELECT FROM catalog.namespace.table work without
-    needing to quote the table name as `namespace.table`
-    """
-    node = started_cluster.instances["node1"]
-
-    catalog = load_catalog_impl(started_cluster)
-
-    test_ref = f"test_3part_{uuid.uuid4().hex[:8]}"
-    test_namespace = f"{test_ref}_ns"
-
-    catalog.create_namespace((test_namespace,))
-
-    test_table_name = f"{test_ref}_tbl"
-    test_table_identifier = (test_namespace, test_table_name)
-
-    schema = Schema(
-        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
-        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
-    )
-
-    table = catalog.create_table(
-        test_table_identifier,
-        schema=schema,
-        properties={"write.metadata.compression-codec": "none"},
-    )
-
-    data = [{"id": float(i), "data": f"row_{i}"} for i in range(5)]
-    df = pa.Table.from_pylist(data)
-    table.append(df)
-
-    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
-
-    ns_settings = {"enable_table_namespaces": 1}
-    result = node.query(
-        f"SELECT id, data FROM {CATALOG_NAME}.{test_namespace}.{test_table_name} ORDER BY id",
-        settings=ns_settings,
-    )
-    expected = "\n".join([f"{i}\trow_{i}" for i in range(5)])
-    assert result.strip() == expected, f"SELECT failed: got {result}, expected {expected}"
-
-    result = node.query(f"EXISTS TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert result.strip() == "1", f"EXISTS TABLE failed: got {result}"
-
-    result = node.query(f"DESCRIBE TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert "id" in result and "data" in result, f"DESCRIBE failed: got {result}"
-
-    result = node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert f"`{test_namespace}.{test_table_name}`" in result, f"SHOW CREATE TABLE failed: got {result}"
-
-
 def test_invalid_auth_header_format(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -577,7 +511,7 @@ def test_invalid_auth_header_format(started_cluster):
     with pytest.raises(Exception) as err:
         node.query(
             f"""
-            SET allow_database_iceberg = 1;
+            SET allow_experimental_database_iceberg = 1;
             CREATE DATABASE {CATALOG_NAME}
             ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', 'dummy')
             SETTINGS

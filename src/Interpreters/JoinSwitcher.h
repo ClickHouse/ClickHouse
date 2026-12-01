@@ -3,7 +3,6 @@
 #include <mutex>
 
 #include <Core/Block.h>
-#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 
@@ -17,22 +16,15 @@ namespace DB
 class JoinSwitcher : public IJoin
 {
 public:
-    JoinSwitcher(
-        std::shared_ptr<TableJoin> table_join_,
-        SharedHeader right_sample_block_,
-        bool any_take_last_row_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
+    JoinSwitcher(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_);
 
     std::string getName() const override { return "JoinSwitcher"; }
-
-    std::string getAlgorithm() const override { return join->getAlgorithm(); }
     const TableJoin & getTableJoin() const override { return *table_join; }
-    bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 
     /// Add block of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
+    bool addBlockToJoin(const Block & block, bool check_limits) override;
 
     void checkTypesOfKeys(const Block & block) const override
     {
@@ -69,11 +61,6 @@ public:
         return join->alwaysReturnsEmptySet();
     }
 
-    StepAnalysisReport getAnalysisReport() const override
-    {
-        return join->getAnalysisReport();
-    }
-
     IBlocksStreamPtr
     getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override
     {
@@ -90,33 +77,19 @@ public:
         return join->hasDelayedBlocks();
     }
 
-    /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
-    bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
-    bool canPreserveLeftBlockOrder() const override;
-    void keepLeftPipelineInOrder() override;
-
-    void onBuildPhaseFinish() override;
-
-    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
-
-    bool hasPostBuildPhase() const override { return join->hasPostBuildPhase(); }
-
-    void runPostBuildPhase() override { join->runPostBuildPhase(); }
-
-    void setEnableLazyColumnsIndexing(bool value) override { join->setEnableLazyColumnsIndexing(value); }
+    void onBuildPhaseFinish() override { join->onBuildPhaseFinish(); }
 
 private:
     JoinPtr join;
     SizeLimits limits;
     bool switched;
-    bool keep_left_block_order = false;
     mutable std::mutex switch_mutex;
     std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.
     /// Throws an error if join-on-disk do not support JOIN kind or strictness.
-    bool switchJoin(JoinBuildContext context);
+    bool switchJoin();
 };
 
 }
