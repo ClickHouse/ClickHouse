@@ -3010,6 +3010,9 @@ class TestCase:
     def has_show_create_table_in_test(self):
         return not subprocess.call(["grep", "-iq", "show create", self.case_file])
 
+    def has_parallel_replicas_custom_key_in_test(self):
+        return not subprocess.call(["grep", "-q", "parallel_replicas_custom_key", self.case_file])
+
     def has_transactions_in_test(self):
         return not subprocess.call(
             ["grep", "-iqE", "implicit_transaction|begin transaction", self.case_file]
@@ -3517,6 +3520,9 @@ class TestCase:
             base_settings = SettingsRandomizer.get_distributed_cache_settings(args, self.tags)
 
         if base_settings:
+            # Parallel replicas with a custom key throw `NOT_IMPLEMENTED` on a serialized query plan.
+            if self.has_parallel_replicas_custom_key_in_test():
+                base_settings["serialize_query_plan"] = 0
             # Transactions store version metadata on disk from noexcept commit/rollback paths.
             # On KILL QUERY the distributed cache buffer rethrows the cancellation from that IO,
             # and the exception escaping the noexcept path aborts the server.

@@ -45,7 +45,9 @@ SELECT '-- fallback ran locally:',
     max(ProfileEvents['DistributedPlanLocalExecution']) = 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish'
-  AND current_database = currentDatabase() AND log_comment = '05045_fallback_totals';
+  AND current_database = currentDatabase() AND log_comment = '05045_fallback_totals'
+-- A distributed read of `system.query_log` throws `NO_SUCH_DATA_PART` when a merge replaces the parts it selected.
+SETTINGS make_distributed_plan = 0;
 
 SELECT '-- strict mode throws';
 SELECT k, sum(v) FROM t_fallback GROUP BY k WITH TOTALS ORDER BY k

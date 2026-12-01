@@ -7256,8 +7256,8 @@ class ClickHouseInstance:
         use_distributed_plan = os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") == "1"
 
         # If specific version was used there can be no such setting,
-        # so do this only if it was explicitly requested.
-        if self.tag != "latest":
+        # so do this only if it was explicitly requested. The job pins the current image by `DOCKER_BASE_TAG`.
+        if self.tag != DOCKER_BASE_TAG:
             use_distributed_plan = False
         # Prefer specified in the test option:
         if self.use_distributed_plan is not None:
