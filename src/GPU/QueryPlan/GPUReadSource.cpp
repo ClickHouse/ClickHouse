@@ -3,19 +3,17 @@
 #if USE_GPU
 
 #include <GPU/GPUDeviceBatch.h>
-#include <GPU/GPUHostBatch.h>
 #include <GPU/GPUTypeMapping.h>
 #include <GPU/QueryPlan/GPUChunk.h>
+#include <GPU/QueryPlan/GPUPinnedBatches.h>
 #include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 
 #include <Interpreters/ProcessList.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/ProfileEvents.h>
 
-#include <cuda_runtime_api.h>
-
-#include <array>
 #include <optional>
+#include <utility>
 
 namespace ProfileEvents
 {
@@ -48,98 +46,6 @@ void checkCodec(const Reader::ColumnBlock & block, const String & column_name, c
         part.name,
         static_cast<UInt16>(block.block.method));
 }
-
-/// Two batches of compressed blocks in pinned memory, filled in turn and sent to the device on one stream, which expands
-/// them there. One is filled while the device expands the other, and it is filled again only once the device is done with
-/// it, when the host checks what the device found of its blocks.
-class PinnedBatches
-{
-public:
-    explicit PinnedBatches(const std::vector<GPU::GPUElementType> & column_types)
-    {
-        for (Batch & batch : batches)
-        {
-            batch.host.columns.resize(column_types.size());
-            for (size_t i = 0; i < column_types.size(); ++i)
-                batch.host.columns[i].type = column_types[i];
-        }
-    }
-
-    ~PinnedBatches()
-    {
-        /// The device reads the pinned memory until it is done.
-        cudaStreamSynchronize(stream->get());
-    }
-
-    const std::shared_ptr<GPU::StreamPtr> & sharedStream() const { return stream; }
-
-    /// Adds a block to the batch being filled.
-    void add(const Reader::ColumnBlock & block)
-    {
-        Batch & batch = filling();
-        GPU::GPUHostColumn & column = batch.host.columns[block.column];
-        (block.stream == Reader::Stream::Sizes ? column.sizes : column.values)
-            .append(block.block.method, block.block.payload, block.block.decompressed_bytes, block.skipped, block.kept);
-        batch.bytes += block.kept;
-    }
-
-    struct Sent
-    {
-        GPU::GPUFuture<GPU::GPUDeviceBatch> batch;
-        /// The bytes its blocks keep, as they expand.
-        size_t bytes = 0;
-    };
-
-    /// Sends the batch being filled, of `rows` rows, to the device, and goes on to fill the other.
-    Sent send(size_t rows)
-    {
-        Batch & batch = filling();
-        batch.host.rows = rows;
-        GPU::GPUUpload upload = GPU::copyHostToDevice(batch.host, stream);
-        batch.check.emplace(std::move(upload.check));
-        current = (current + 1) % batches.size();
-        return {.batch = std::move(upload.batch), .bytes = batch.bytes};
-    }
-
-    /// Once the device is done with every batch sent, checks them.
-    void finish()
-    {
-        for (Batch & batch : batches)
-            checkAndClear(batch);
-    }
-
-private:
-    struct Batch
-    {
-        GPU::GPUHostBatch host;
-        size_t bytes = 0;
-        /// While the device reads it: the check of what it found, once it is done. The checksums of the blocks keep corrupted
-        /// data from the device, so this only finds a fault of nvcomp or of the reader.
-        std::optional<GPU::GPUFuture<GPU::GPUUploadCheck>> check;
-    };
-
-    Batch & filling()
-    {
-        Batch & batch = batches[current];
-        checkAndClear(batch);
-        return batch;
-    }
-
-    static void checkAndClear(Batch & batch)
-    {
-        if (!batch.check)
-            return;
-        const GPU::GPUUploadCheck check = std::move(*batch.check).get();
-        batch.check.reset();
-        check.check();
-        batch.host.clear();
-        batch.bytes = 0;
-    }
-
-    const std::shared_ptr<GPU::StreamPtr> stream = std::make_shared<GPU::StreamPtr>(GPU::createStream());
-    std::array<Batch, 2> batches;
-    size_t current = 0;
-};
 
 class GPUReadSource : public ISource
 {
@@ -224,17 +130,19 @@ private:
         checkCodec(block, settings->columns[block.column].name, *current->part);
         ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
         batches.add(block);
+        bytes_staged += block.kept;
     }
 
     Chunk sendBatch(size_t rows)
     {
-        PinnedBatches::Sent sent = batches.send(rows);
-        /// For each batch as it is read, so that the rows read count when the query ends before the part does.
-        progress(rows, sent.bytes);
+        GPU::GPUFuture<GPU::GPUDeviceBatch> sent = batches.send(rows);
+        /// For each batch as it is read, so that the rows read count when the query ends before the part does: the bytes of
+        /// its blocks, as they expand.
+        progress(rows, std::exchange(bytes_staged, 0));
 
-        const auto & stream = batches.sharedStream();
+        const auto & stream = batches.stream();
         /// The memory of the batch is freed in the order of its stream, which outlives it.
-        auto batch = std::make_shared<GPU::GPUDeviceBatch>(std::move(sent.batch).waitOn(cuda::stream_ref{stream->get()}));
+        auto batch = std::make_shared<GPU::GPUDeviceBatch>(std::move(sent).waitOn(cuda::stream_ref{stream->get()}));
         auto chunk = std::make_shared<GPUChunk>(stream, batch->rows());
         for (const auto & column : batch->columns())
             chunk->addColumn(column.view());
@@ -245,7 +153,9 @@ private:
     const std::shared_ptr<GPUReadPool> pool;
     const std::shared_ptr<const GPUReadSettings> settings;
     const QueryStatusPtr query_status;
-    PinnedBatches batches;
+    GPUPinnedBatches batches;
+    /// Of the batch being filled: the bytes its blocks keep, as they expand.
+    size_t bytes_staged = 0;
     /// The part being read, and the next one, opened ahead.
     std::optional<OpenPart> current;
     std::optional<OpenPart> ahead;
