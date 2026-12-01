@@ -392,49 +392,60 @@ void ReadRangesRegistry::countAndFree()
 
 void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * const> streams)
 {
-    if (streams.empty())
-        return;
-
-    size_t grown = 0;
+    auto & shard = shards[part % shards.size()];
+    size_t stream_index = 0;
+    size_t range_index = 0;
+    /// A step of a reader can add many ranges. They are taken until the ranges grow, which is then charged before the
+    /// rest are taken, so that the ranges kept exceed the limit by at most one growth.
+    while (stream_index < streams.size())
     {
-        auto & shard = shards[part % shards.size()];
-        std::lock_guard lock(shard.mutex);
-        auto & ranges = shard.ranges;
-        const size_t capacity_before = ranges.capacity();
-        for (auto * stream : streams)
+        size_t grown = 0;
         {
-            chassert(stream->file);
-            for (const auto & [begin, end] : stream->ranges)
+            std::lock_guard lock(shard.mutex);
+            auto & ranges = shard.ranges;
+            const size_t capacity_before = ranges.capacity();
+            while (stream_index < streams.size() && ranges.capacity() == capacity_before)
             {
-                chassert(begin <= end);
-                /// A stream mostly goes on from where its last range ended, or, reading backwards, from where it
-                /// began. That range is extended in place while it is among the appended ones, which are in no
-                /// order. Whatever is there now is checked to be a range the new one touches, so a position a merge
-                /// made stale does no harm.
-                if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
+                auto * stream = streams[stream_index];
+                chassert(stream->file);
+                while (range_index < stream->ranges.size() && ranges.capacity() == capacity_before)
                 {
-                    auto & last = ranges[stream->last_range];
-                    if (last.file == *stream->file && begin <= last.end && last.begin <= end)
+                    const auto [begin, end] = stream->ranges[range_index++];
+                    chassert(begin <= end);
+                    /// A stream mostly goes on from where its last range ended, or, reading backwards, from where it
+                    /// began. That range is extended in place while it is among the appended ones, which are in no
+                    /// order. Whatever is there now is checked to be a range the new one touches, so a position a
+                    /// merge or a free made stale does no harm.
+                    if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
                     {
-                        last.begin = std::min<UInt64>(last.begin, begin);
-                        last.end = std::max<UInt64>(last.end, end);
-                        continue;
+                        auto & last = ranges[stream->last_range];
+                        if (last.file == *stream->file && begin <= last.end && last.begin <= end)
+                        {
+                            last.begin = std::min<UInt64>(last.begin, begin);
+                            last.end = std::max<UInt64>(last.end, end);
+                            continue;
+                        }
                     }
+                    stream->last_range = ranges.size();
+                    ranges.emplace_back(*stream->file, begin, end);
                 }
-                stream->last_range = ranges.size();
-                ranges.emplace_back(*stream->file, begin, end);
+                if (range_index == stream->ranges.size())
+                {
+                    ++stream_index;
+                    range_index = 0;
+                }
             }
+            /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+            /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+            /// the continuation of its range once, and these alone must not bring the next merge.
+            if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                merge(ranges, shard.merged);
+            grown = ranges.capacity() - capacity_before;
         }
-        /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
-        /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
-        /// the continuation of its range once, and these alone must not bring the next merge.
-        if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
-            merge(ranges, shard.merged);
-        grown = ranges.capacity() - capacity_before;
+        /// Charged by the memory the ranges hold, which merging does not give back.
+        if (grown)
+            charge(grown);
     }
-    /// Charged by the memory the ranges hold, which merging does not give back.
-    if (grown)
-        charge(grown);
     for (auto * stream : streams)
         stream->ranges.clear();
 }

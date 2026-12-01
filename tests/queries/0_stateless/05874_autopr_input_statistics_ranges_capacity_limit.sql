@@ -37,6 +37,12 @@ SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'au
 SELECT key % 11 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'autopr_ranges_capacity_3_unlimited_collect';
 
+-- One step of a reader reads the whole part and adds all its ranges at once. They are charged as the ranges grow, so
+-- the ranges kept exceed the limit by at most one growth, not by the ranges of the step.
+SELECT key % 12 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, max_threads = 1, max_block_size = 102400,
+    preferred_block_size_bytes = 0, log_comment = 'autopr_ranges_capacity_4_one_step';
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -59,6 +65,14 @@ FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
     AND (current_database = currentDatabase())
     AND startsWith(log_comment, 'autopr_ranges_capacity_')
+    AND (type = 'QueryFinish') AND is_initial_query;
+
+SELECT ProfileEvents['RuntimeDataflowStatisticsCountedRanges']
+    <= 2 * 100 * (ProfileEvents['RuntimeDataflowStatisticsCountedRangesLimitReached'] + 1)
+FROM system.query_log
+WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
+    AND (current_database = currentDatabase())
+    AND log_comment = 'autopr_ranges_capacity_4_one_step'
     AND (type = 'QueryFinish') AND is_initial_query;
 
 DROP TABLE t_autopr_ranges_capacity;
