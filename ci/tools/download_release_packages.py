@@ -23,6 +23,31 @@ RELEASE_PACKAGE_DOWNLOAD_RETRIES = 10
 # The ClickHouse package repository serves the same .deb files as the GitHub release.
 PACKAGE_REPOSITORY_URL = "https://packages.clickhouse.com/deb/pool/main/c/clickhouse"
 
+# A .deb file is an `ar` archive, which starts with this signature.
+DEB_SIGNATURE = b"!<arch>\n"
+
+
+def check_package(path: Path, source: str) -> None:
+    """Raise `DownloadException` if the downloaded file is not a Debian package.
+
+    A source can answer with a successful response that is not the package: GitHub
+    has returned 430-431 bytes instead of a package of the release.
+    `download_build_with_progress` accepts such a response, because its size matches
+    `content-length`, and the job would fail only later, in `dpkg -i`, with
+    "is not a Debian format archive". The beginning of the response goes into the
+    message, to see what the source has sent.
+    """
+    with open(path, "rb") as f:
+        head = f.read(200)
+    if head.startswith(DEB_SIGNATURE):
+        return
+    size = path.stat().st_size
+    path.unlink()
+    raise DownloadException(
+        f"{source} returned {size} bytes that are not a Debian package, "
+        f"starting with {head!r}"
+    )
+
 
 def download_packages(
     release: ReleaseInfo, dest_path: Path = PACKAGES_DIR, debug: bool = False
@@ -49,6 +74,7 @@ def download_packages(
                 download_build_with_progress(
                     source, pkg_name, retries=RELEASE_PACKAGE_DOWNLOAD_RETRIES
                 )
+                check_package(pkg_name, source)
                 break
             except DownloadException as e:
                 reasons.append(str(e))
