@@ -359,6 +359,8 @@ UseProjectionsResult optimizeUseNormalProjections(
     if (!reading)
         return result;
 
+    result.hide_reject_reasons = reading->isSourceHiddenInExplain();
+
     const auto metadata = reading->getStorageMetadata();
     const auto & projections = metadata->projections;
 

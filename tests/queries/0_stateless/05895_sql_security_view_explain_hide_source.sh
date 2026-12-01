@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A `SQL SECURITY DEFINER` or `NONE` view that only projects stored columns of a `MergeTree` table is transparent:
 # its plan is a part of the invoker's plan, so the outer filter still reaches the primary key. A user who has only
 # `SELECT` on the view must not learn from `EXPLAIN` what the view reads: the read is shown under the name of
-# the view, without the names of the table, its skip indexes and its projections. The definer sees the real plan.
+# the view, without the names of the table, its skip indexes, its text indexes and its projections. The definer sees the real plan.
 
 db=${CLICKHOUSE_DATABASE}
 definer="definer_${db}_$RANDOM"
@@ -23,6 +23,7 @@ CREATE TABLE $db.private_src
     x UInt8,
     s String,
     INDEX idx_private s TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_private_text s TYPE text(tokenizer = 'splitByNonAlpha'),
     PROJECTION proj_private (SELECT s, count() GROUP BY s)
 )
 ENGINE = MergeTree ORDER BY x;
@@ -44,6 +45,17 @@ has() {
     if ${CLICKHOUSE_CLIENT} --user "$user" --query "$query" 2>&1 | grep -q "$pattern"; then echo 1; else echo 0; fi
 }
 
+# Whether the output of the query has a private name. A query that fails is reported: it has shown nothing.
+leaks() {
+    local user=$1 query=$2
+    local out
+    if ! out=$(${CLICKHOUSE_CLIENT} --user "$user" --query "$query" 2>&1); then
+        echo "query failed"
+        return
+    fi
+    if grep -q "$private_names" <<< "$out"; then echo 1; else echo 0; fi
+}
+
 for view in definer_view none_view; do
     echo "-- $view: the reader sees no private name"
     for query in \
@@ -54,9 +66,17 @@ for view in definer_view none_view; do
         "EXPLAIN indexes = 1, projections = 1 SELECT count() FROM $db.$view" \
         "EXPLAIN PLAN pretty = 1 SELECT * FROM $db.$view WHERE x = 1" \
         "EXPLAIN PIPELINE graph = 1 SELECT * FROM $db.$view" \
-        "EXPLAIN ESTIMATE SELECT * FROM $db.$view"; do
-        has "$reader" "$private_names" "$query"
+        "EXPLAIN ESTIMATE SELECT * FROM $db.$view" \
+        "EXPLAIN WHATIF SELECT * FROM $db.$view WHERE x = 1" \
+        "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a')" \
+        "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a') SETTINGS optimize_move_to_prewhere = 0"; do
+        leaks "$reader" "$query"
     done
+
+    echo "-- $view: the exception about a forced projection names no projection"
+    out=$(${CLICKHOUSE_CLIENT} --user "$reader" --query "SELECT x, count() FROM $db.$view GROUP BY x SETTINGS optimize_use_projections = 1, force_optimize_projection = 1" 2>&1)
+    grep -o 'PROJECTION_NOT_USED' <<< "$out" | head -1
+    grep -c "$private_names" <<< "$out"
 
     echo "-- $view: the read is shown under the name of the view, and the outer filter still reaches the primary key"
     has "$reader" "ReadFromMergeTree ($db.$view)" "EXPLAIN SELECT * FROM $db.$view"

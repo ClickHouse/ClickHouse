@@ -1349,6 +1349,8 @@ UseProjectionsResult optimizeUseAggregateProjections(
     if (!reading)
         return result;
 
+    result.hide_reject_reasons = reading->isSourceHiddenInExplain();
+
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections;
     for (const auto & projection : reading->getStorageMetadata()->projections)
         if (projection.type == ProjectionDescription::Type::Aggregate)
