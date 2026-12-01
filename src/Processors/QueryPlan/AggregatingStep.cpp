@@ -497,7 +497,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     /// `Aggregator::adaptiveStagingVerdict`): freezing cannot pay for this query, so do not engage it again.
     /// The verdict lives in the hash-table statistics; a run without it takes the ordinary path with the
     /// statistics-driven initialization, exactly as if the feature were off. A run that may not thaw does not
-    /// ask: the verdict is the thaw's. A run with the top-K pruning asks for the verdict of its own runs,
+    /// ask: the verdict is the thaw's. A run with the top-K pruning by a count asks for the verdict of its own runs,
     /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
     /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
     /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
