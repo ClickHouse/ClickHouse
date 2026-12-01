@@ -33,10 +33,13 @@ SETTINGS join_algorithm = 'full_sorting_merge', query_plan_join_multiway_merge =
 
 SYSTEM FLUSH LOGS query_log;
 WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS is_arm,
-     is_arm AND log_comment = '05986_merge_preserved' AS expect_full_probe
+     is_arm AND log_comment = '05986_merge_preserved' AS expect_full_probe,
+     ProfileEvents['HashJoinAutoFingerprintInitialSampleRows'] AS sampled,
+     ProfileEvents['HashJoinAutoFingerprintSelected'] > 0 AS selected
 SELECT log_comment, ProfileEvents['HashJoinAutoFingerprintCandidates'] > 0,
        (ProfileEvents['HashJoinAutoFingerprintProbeEstimate'] > 0) = expect_full_probe,
-       (ProfileEvents['HashJoinAutoFingerprintSelected'] > 0) = expect_full_probe
+       -- A preserved input has a full estimate even when its first block is too short for admission.
+       if(expect_full_probe, sampled > 0 AND selected = (sampled >= 4096), NOT selected)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment IN ('05986_paste_left', '05986_paste_right', '05986_merge_preserved', '05986_merge_unpreserved', '05986_multiway')
