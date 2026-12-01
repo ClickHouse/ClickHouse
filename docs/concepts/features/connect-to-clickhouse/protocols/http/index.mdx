@@ -351,7 +351,7 @@ If the query already contains a `FROM` clause, the path component only supplies 
 
 ### Upload data to a path table {#path-table-inserts}
 
-An HTTP `PUT` request to `/database/table.format` inserts the request body into an existing table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
+An HTTP `PUT` request to `/database/table.format` inserts the request body into a table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -363,13 +363,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-The table must already exist. For a database-prefixed upload, `http_allow_database_as_path` enables the
+By default, the table must already exist; see [below](#path-table-inserts-create-table) for how to let the upload
+create it. For a database-prefixed upload, `http_allow_database_as_path` enables the
 `/database/table.format` path. An unqualified `/table.format` upload still requires
 `http_allow_table_as_file`. The request body may use a compression suffix such as `.CSV.gz`; the server
 decompresses it before inserting the rows. Path-table `PUT` uploads use normal `INSERT` semantics, so repeating
-the same request can insert the rows again. Auto-creation, schema inference, and multipart uploads are not
-supported. Use the regular [`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs
-to be customized.
+the same request can insert the rows again. Multipart uploads are not supported. Use the regular
+[`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs to be customized.
 
 The final path component is percent-decoded after path splitting, so an encoded format dot such as
 `hits%2ECSV` is also accepted.
@@ -380,6 +380,52 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### Create the table on upload {#path-table-inserts-create-table}
+
+With the `http_put_create_table_with_inferred_schema_if_not_exists` setting enabled, a `PUT` upload to a table that
+does not exist creates the table first. The setting can be passed as a URL parameter or set in a user profile:
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+The structure of the table is determined by [schema inference](/concepts/features/operations/insert/schema-inference)
+from the uploaded data, the same way as for the `file`, `url` and `s3` table functions. So the format has to support
+schema inference, and the schema inference settings apply. Formats that carry the names of the columns, such as
+`CSVWithNames`, `JSONEachRow`, `Parquet` or `Native`, give the table meaningful column names.
+
+The table is created as by a `CREATE TABLE` query without the `ENGINE` and `ORDER BY` clauses: with the engine from the
+[`default_table_engine`](/reference/settings/session-settings/default#default_table_engine) setting and, for the
+`MergeTree` family, with an empty primary key. It suits loading and exploring the data. For a table that is queried
+a lot, create it explicitly with a suitable `ORDER BY` key and column types.
+
+Things to be aware of:
+
+- Creating the table requires the `CREATE TABLE` privilege in addition to the `INSERT` privilege.
+- If the table already exists, the setting has no effect: the rows are inserted into the existing table,
+  whatever its structure is.
+- Only the table is created. The database must exist.
+- If the insertion fails after the table has been created, for example on a malformed row in the middle of
+  the data, the table remains.
+- The table is created by the upload itself: there is no separate `CREATE TABLE` query in `system.query_log`.
+  The server logs the definition of the created table at the `debug` level.
 
 ## Insert queries over HTTP/HTTPS {#insert-queries}
 
