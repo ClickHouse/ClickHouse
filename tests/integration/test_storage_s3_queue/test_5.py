@@ -3303,10 +3303,11 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
     )
     assert 10 == int(answer), answer
     assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
-    # Every file of the queue is consumed: no row can be read again.
-    assert "Processed,Processed,Processed,Processed" in node.query(
-        f"SELECT groupArray(status) FROM system.s3queue_metadata_cache "
-        f"WHERE zookeeper_path ilike '%{table_name}%' ORDER BY file_name"
-    ).replace(" ", "")
+    # Every file of the queue is consumed (the first wave processed a and b, the query c and d):
+    # no row can be read again.
+    assert 4 == int(node.query(
+        f"SELECT countIf(status = 'Processed') FROM system.s3queue_metadata_cache "
+        f"WHERE zookeeper_path ilike '%{table_name}%'"
+    ))
 
     node.query(f"DROP TABLE {table_name} SYNC")
