@@ -17,6 +17,8 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
@@ -419,6 +421,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     mut_context->setQueryKindInitial();
 
     bool is_aggregate = false;
+    /// The table columns the resolved query references, also inside expressions folded into constants.
+    NameSet referenced_table_columns;
     {
         /// Use all column names and types but as Ordinary columns for the Analyzer. This avoids
         /// QueryAnalyzer::initializeTableExpressionData eagerly resolving ALIAS column expressions
@@ -432,6 +436,27 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         auto & query_node = query_tree->as<QueryNode &>();
 
         is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+        /// Column nodes are bound to their sources, so the parameters of lambdas and the aliases of `WITH`
+        /// are not taken for columns of the table. A constant keeps the expression it was folded from.
+        std::vector<const IQueryTreeNode *> pending{query_tree.get()};
+        while (!pending.empty())
+        {
+            const auto * node = pending.back();
+            pending.pop_back();
+            if (const auto * column = node->as<ColumnNode>())
+            {
+                if (auto source = column->getColumnSourceOrNull(); source && source->getNodeType() == QueryTreeNodeType::TABLE)
+                    referenced_table_columns.insert(column->getColumnName());
+            }
+            else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                pending.push_back(constant->getSourceExpression().get());
+            }
+            for (const auto & child : node->getChildren())
+                if (child)
+                    pending.push_back(child.get());
+        }
 
         ConvertToASTOptions ast_options;
         ast_options.fully_qualified_identifiers = false;
@@ -492,33 +517,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     if (is_aggregate)
     {
         NameSet required(result.required_columns.begin(), result.required_columns.end());
-        /// Each node with the names bound by the lambdas around it, which do not refer to columns.
-        std::vector<std::pair<const IAST *, NameSet>> pending;
-        pending.emplace_back(&query, NameSet{});
-        while (!pending.empty())
-        {
-            auto [ast, bound_names] = std::move(pending.back());
-            pending.pop_back();
-            if (const auto * identifier = ast->as<ASTIdentifier>())
-            {
-                const auto & name = identifier->name();
-                if (!bound_names.contains(name) && columns.hasPhysical(name) && required.insert(name).second)
-                    result.required_columns.push_back(name);
-            }
-            else if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda" && function->arguments
-                     && function->arguments->children.size() == 2)
-            {
-                /// `lambda(tuple(x, y), body)`: the parameters are not columns, and they hide the columns of the same names in the body.
-                if (const auto * parameters = function->arguments->children[0]->as<ASTFunction>(); parameters && parameters->arguments)
-                    for (const auto & parameter : parameters->arguments->children)
-                        if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                            bound_names.insert(parameter_identifier->name());
-                pending.emplace_back(function->arguments->children[1].get(), std::move(bound_names));
-                continue;
-            }
-            for (const auto & child : ast->children)
-                pending.emplace_back(child.get(), bound_names);
-        }
+        for (const auto & name : referenced_table_columns)
+            if (columns.hasPhysical(name) && required.insert(name).second)
+                result.required_columns.push_back(name);
     }
     /// the calculation counts the rows of the block, so the block needs a column
     if (result.required_columns.empty())
