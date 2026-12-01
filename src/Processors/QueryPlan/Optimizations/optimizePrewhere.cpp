@@ -372,12 +372,20 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
             *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
         return;
 
+    /// A column that no part stores is charged for the columns its default reads, so their sizes are measured too.
+    Names columns_to_measure = queried_columns;
+    NameSet columns_to_measure_set(queried_columns.begin(), queried_columns.end());
+    for (size_t i = 0; i < columns_to_measure.size(); ++i)
+        for (const auto & input : MergeTreeWhereOptimizer::getDefaultInputs(storage_snapshot->metadata->getColumns(), columns_to_measure[i]))
+            if (columns_to_measure_set.insert(input).second)
+                columns_to_measure.push_back(input);
+
     ReadFromMergeTree::ColumnSizesForPrewhere column_sizes;
     if (read_from_merge_tree_step)
         column_sizes = read_from_merge_tree_step->getColumnSizesForPrewhere(
-            queried_columns, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts());
+            columns_to_measure, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts());
     else
-        column_sizes.sizes = storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+        column_sizes.sizes = storage.getColumnSizes(columns_to_measure, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
     if (column_sizes.sizes.empty())
         return;
 

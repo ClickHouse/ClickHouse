@@ -59,3 +59,9 @@ Wide	1	1000
 -- the condition on the column that no part stores is charged for reading payload
 1
 0
+-- and so is a condition on a column whose default reads another column that no part stores
+1
+-- but not for the default of a column that the parts store
+1
+0
+0

@@ -1093,29 +1093,46 @@ double MergeTreeWhereOptimizer::approximateBytesPerRow(
 double MergeTreeWhereOptimizer::approximateBytesPerRowOfMissingDefaults(
     const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const
 {
-    /// A column that no part stores is computed from its default expression, which reads the columns it uses.
-    const auto & columns_description = storage_metadata->getColumns();
+    /// A column that no part stores is computed from its default expression, which reads the columns it uses,
+    /// and those that no part stores either are computed from theirs.
     NameSet charged = columns;
+    Names to_visit(columns.begin(), columns.end());
     double bytes_per_row = 0;
 
-    for (const auto & column : columns)
+    while (!to_visit.empty())
     {
+        const String column = std::move(to_visit.back());
+        to_visit.pop_back();
         if (auto it = sizes.find(column); it != sizes.end() && it->second != 0)
             continue;
 
-        const auto column_in_storage = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
-        const auto column_default = column_in_storage ? columns_description.getDefault(column_in_storage->getNameInStorage()) : std::nullopt;
-        if (!column_default || !column_default->expression)
-            continue;
-
-        IdentifierNameSet identifiers;
-        column_default->expression->collectIdentifierNames(identifiers);
-        for (const auto & identifier : identifiers)
-            if (columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier) && charged.insert(identifier).second)
-                bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, identifier);
+        for (const auto & input : getDefaultInputs(storage_metadata->getColumns(), column))
+        {
+            if (charged.insert(input).second)
+            {
+                bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, input);
+                to_visit.push_back(input);
+            }
+        }
     }
 
     return bytes_per_row;
+}
+
+NameSet MergeTreeWhereOptimizer::getDefaultInputs(const ColumnsDescription & columns, const String & column)
+{
+    NameSet inputs;
+    const auto column_in_storage = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+    const auto column_default = column_in_storage ? columns.getDefault(column_in_storage->getNameInStorage()) : std::nullopt;
+    if (!column_default || !column_default->expression)
+        return inputs;
+
+    IdentifierNameSet identifiers;
+    column_default->expression->collectIdentifierNames(identifiers);
+    for (const auto & identifier : identifiers)
+        if (columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier))
+            inputs.insert(identifier);
+    return inputs;
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(

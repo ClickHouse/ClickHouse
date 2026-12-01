@@ -277,7 +277,7 @@ DROP TABLE t_prewhere_cost_patched_subcolumn;
 
 -- A column that no part stores is computed from its default expression, here from `payload`.
 DROP TABLE IF EXISTS t_prewhere_cost_missing_default;
-CREATE TABLE t_prewhere_cost_missing_default (p UInt8, a UInt64 CODEC(NONE), payload FixedString(32) CODEC(NONE))
+CREATE TABLE t_prewhere_cost_missing_default (p UInt8, a UInt64 CODEC(NONE), payload FixedString(32) CODEC(NONE), bm UInt8 MATERIALIZED 2 * (cityHash64(payload) % 2))
 ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 1000, ratio_of_defaults_for_sparse_serialization = 1, min_compress_block_size = 65536, max_compress_block_size = 1048576, auto_statistics_types = 'basic';
 SYSTEM STOP MERGES t_prewhere_cost_missing_default;
@@ -302,5 +302,26 @@ FROM (
 ) WHERE explain LIKE '%Prewhere filter column%';
 
 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(u, 0) AND bitTest(a, 0);
+
+ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN b UInt8 DEFAULT 1 + 2 * (cityHash64(payload) % 2);
+ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN unested UInt8 DEFAULT b;
+ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN ustored UInt8 DEFAULT bm;
+
+SELECT '-- and so is a condition on a column whose default reads another column that no part stores';
+SELECT position(explain, 'bitTest(__table1.a,') > 0 AND position(explain, 'bitTest(__table1.a,') < position(explain, 'bitTest(__table1.unested,')
+FROM (
+    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(unested, 0) AND bitTest(a, 0)
+    SETTINGS min_marks_per_part_to_load_statistics = 0
+) WHERE explain LIKE '%Prewhere filter column%';
+
+SELECT '-- but not for the default of a column that the parts store';
+SELECT position(explain, 'bitTest(__table1.ustored,') > 0 AND position(explain, 'bitTest(__table1.ustored,') < position(explain, 'bitTest(__table1.a,')
+FROM (
+    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0)
+    SETTINGS min_marks_per_part_to_load_statistics = 0
+) WHERE explain LIKE '%Prewhere filter column%';
+
+SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(unested, 0) AND bitTest(a, 0);
+SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0);
 
 DROP TABLE t_prewhere_cost_missing_default;

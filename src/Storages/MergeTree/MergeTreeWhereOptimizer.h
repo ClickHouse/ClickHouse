@@ -21,6 +21,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ColumnsDescription;
 class MergeTreeData;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -71,6 +72,9 @@ public:
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
         const ActionsDAG * existing_prewhere_actions = nullptr);
+
+    /// The table columns that the default expression of `column` reads, empty if it has none.
+    static NameSet getDefaultInputs(const ColumnsDescription & columns, const String & column);
 
 private:
     struct Condition
