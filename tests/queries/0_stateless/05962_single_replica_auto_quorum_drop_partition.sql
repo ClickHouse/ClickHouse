@@ -1,4 +1,4 @@
--- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database
+-- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
 -- The failpoint is server-global.
 
 CREATE TABLE auto_quorum_drop_partition (p UInt8, id UInt64)
