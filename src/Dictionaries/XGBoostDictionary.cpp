@@ -6,7 +6,6 @@
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 #include <Dictionaries/XGBoostModel.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/Pipe.h>
@@ -41,10 +40,6 @@ XGBoostDictionary::XGBoostDictionary(
 
 void XGBoostDictionary::trainModel()
 {
-    /// Taken before the source read: a lazy caller may stop waiting during the read, and this thread keeps only a weak
-    /// reference to its context.
-    const std::function<void()> check_cancellation = makeCancellationCheck("XGBoost training");
-
     /// Build the training header: features columns in declaration order, followed by the single
     /// target attribute. The XGBoost backend treats every column other than the target as a feature, so the
     /// feature order is the key-column declaration order.
@@ -72,7 +67,7 @@ void XGBoostDictionary::trainModel()
                 model->addTrainingData(block);
         });
 
-    model->finalizeTraining(check_cancellation);
+    model->finalizeTraining();
 
     LOG_INFO(log, "Loaded XGBoost dictionary trained on {} feature(s)", model->getFeatureNames().size());
 }
