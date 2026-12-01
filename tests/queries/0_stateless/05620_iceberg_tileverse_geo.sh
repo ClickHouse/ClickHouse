@@ -47,7 +47,10 @@ SELECT count() FROM icebergLocal('$G/v3_geometry') AS g INNER JOIN icebergLocal(
 SELECT count() FROM icebergLocal('$G/v3_geometry_lineage') AS g INNER JOIN icebergLocal('$G/v2_geo_convention') AS f USING (id)
     WHERE g.geom = readWKB(f.geom_wkb);
 
--- The lineage table materializes \`_row_id\` and \`_last_updated_sequence_number\` in the data files.
+-- The lineage table materializes \`_row_id\` and \`_last_updated_sequence_number\` in the data files. The stored values
+-- are equal to the inherited ones (\`first_row_id\` + position, the data sequence number), so this checks the lineage
+-- of a table with geometry, not that the stored values are used: that is checked with \`iceberg-row-lineage/materialized\`
+-- in \`05619_iceberg_tileverse_row_lineage\`.
 SELECT 'lineage';
 SELECT id, _row_id, _last_updated_sequence_number FROM icebergLocal('$G/v3_geometry_lineage') WHERE id IN ('california-0', 'california-1') ORDER BY id;
 SELECT min(_row_id), max(_row_id), uniqExact(_row_id), groupUniqArray(_last_updated_sequence_number) FROM icebergLocal('$G/v3_geometry_lineage');
