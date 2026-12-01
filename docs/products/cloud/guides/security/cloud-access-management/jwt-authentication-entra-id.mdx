@@ -209,7 +209,7 @@ Sign in with Azure CLI, request an access token for the ClickHouse application, 
 az login --tenant "$TENANT_ID" --allow-no-subscriptions
 TOKEN=$(az account get-access-token --resource "api://$CLIENT_ID" --query accessToken --output tsv)
 
-clickhouse-client --host "$CH_HOST" --secure --jwt "$TOKEN"
+clickhouse-client --host "$CH_HOST" --jwt "$TOKEN"
 ```
 
 The same token works with the HTTP interface:
