@@ -566,7 +566,7 @@ void FillingRow::setKeysAfter(size_t pos, const FillingRow & original_row)
         if (!fill_from.isNull())
         {
             row[i] = fill_from;
-            if (!from_key && !equals(fill_from, original_row[i]))
+            if (!from_key && !from_key_disabled && !equals(fill_from, original_row[i]))
                 from_key = i;
         }
         else

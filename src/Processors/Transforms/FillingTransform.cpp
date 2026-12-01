@@ -757,6 +757,12 @@ FillingTransform::FillingTransform(
             throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
                 "Incompatible types of WITH FILL expression values with column type {}", type->getName());
 
+        /// A NULL is skipped when rows are compared, and a key at its TO (no FROM, or FROM = TO) does not step to the next
+        /// group: with either, a later key that takes its group's value could be filled towards a row of another group.
+        if (isNullableOrLowCardinalityNullable(output_header.getByPosition(block_position).type)
+            || (!descr.fill_to.isNull() && (descr.fill_from.isNull() || equals(descr.fill_from, descr.fill_to))))
+            filling_row.disableFromKey();
+
         if (isUInt(type) &&
             ((!descr.fill_from.isNull() && less(descr.fill_from, Field{0}, 1)) ||
              (!descr.fill_to.isNull() && less(descr.fill_to, Field{0}, 1))))

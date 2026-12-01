@@ -59,7 +59,9 @@ public:
     /// differs from `original_row`: after it such a key has no value, and that FROM key is `getFromKey`.
     void setKeysAfter(size_t pos, const FillingRow & original_row);
     [[nodiscard]] std::optional<size_t> getFromKey() const { return from_key; }
-    void setFromKey(std::optional<size_t> key) { from_key = key; }
+    void setFromKey(std::optional<size_t> key) { if (!from_key_disabled) from_key = key; }
+    /// Keeps `getFromKey` empty: `setKeysAfter` then sets every key without FROM to `original_row`.
+    void disableFromKey() { from_key_disabled = true; }
     void updateConstraintsWithStalenessRow(const Columns& base_row, size_t row_ind);
 
     /// Throws when filling from the current row towards a constraint past the range of a column type would
@@ -91,6 +93,7 @@ private:
     Row checked_walk_constraint;
     /// Set while the keys after this FROM key without FROM have no value until the first original row of the group.
     std::optional<size_t> from_key;
+    bool from_key_disabled = false;
     SortDescription sort_description;
 };
 
