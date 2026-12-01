@@ -209,6 +209,26 @@ def test_remote_disk_in():
     assert_set_read_from_disk(node_remote, query_id)
 
 
+def list_objects_of_cache_remote():
+    return [
+        obj.object_name
+        for obj in cluster.minio_client.list_objects(
+            cluster.minio_bucket, "data/disks/mtp_cache/", recursive=True
+        )
+    ]
+
+
+def wait_for_no_objects_of_cache_remote(context):
+    # The server may still be releasing the resources of a query when the client has got its result.
+    deadline = time.monotonic() + 60
+    while True:
+        objects = list_objects_of_cache_remote()
+        if not objects:
+            return
+        assert time.monotonic() < deadline, (context, objects)
+        time.sleep(0.2)
+
+
 def test_cache_with_fallback_to_remote_disk():
     # Every query writes more temporary data than the cache takes: a temporary file is written to the cache
     # while the cache has space for it, and the rest of the file is written to the object storage.
@@ -255,20 +275,36 @@ def test_cache_with_fallback_to_remote_disk():
             f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
         ) == "1\t1\n", query
 
-        # The files in the object storage are removed with the query. The server may still be releasing
-        # the resources of the query when the client has got the result.
-        deadline = time.monotonic() + 60
-        while True:
-            objects = [
-                obj.object_name
-                for obj in cluster.minio_client.list_objects(
-                    cluster.minio_bucket, "data/disks/mtp_cache/", recursive=True
-                )
-            ]
-            if not objects:
-                break
-            assert time.monotonic() < deadline, (query, objects)
-            time.sleep(0.2)
+        # The files in the object storage are removed with the query.
+        wait_for_no_objects_of_cache_remote(query)
+
+
+def test_cache_with_fallback_to_remote_disk_killed_query():
+    # A query that is killed while it writes temporary data removes its files from the object storage
+    # as well: nothing else removes them until the server restarts. The sort of an endless table spills
+    # until the query is killed.
+    query_id = str(uuid.uuid4())
+    request = node_cache_remote.get_query_request(
+        "SELECT number FROM system.numbers ORDER BY sipHash64(number) FORMAT Null",
+        settings={
+            "temporary_files_codec": "NONE",
+            "max_bytes_ratio_before_external_sort": 0,
+            "max_bytes_before_external_sort": 1 << 22,
+            "max_threads": 1,
+        },
+        query_id=query_id,
+    )
+
+    # The query has files in the object storage: the cache is full by then.
+    deadline = time.monotonic() + 300
+    while not list_objects_of_cache_remote():
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+
+    node_cache_remote.query(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
+    assert "QUERY_WAS_CANCELLED" in request.get_error()
+
+    wait_for_no_objects_of_cache_remote("killed query")
 
 
 @pytest.mark.parametrize(

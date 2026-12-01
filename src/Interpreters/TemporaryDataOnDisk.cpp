@@ -37,6 +37,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 
 #if ENABLE_DISTRIBUTED_CACHE
 #include <Core/DistributedCacheProtocol.h>
@@ -336,6 +337,10 @@ public:
     {
         try
         {
+            /// Remove the file also when its query is cancelled. A request to a remote disk throws in a
+            /// thread of a cancelled query, and nothing removes the file later until the server restarts.
+            ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+
             if (disk->existsFile(path_to_file))
             {
                 LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
