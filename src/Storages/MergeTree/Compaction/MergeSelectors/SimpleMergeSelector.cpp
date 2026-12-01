@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <random>
 #include <utility>
 
@@ -468,13 +470,30 @@ PartsRanges SimpleMergeSelector::select(
 {
     Estimator estimator(parts_ranges);
 
+    /// The width cap of a constraint (`MergeConstraint::max_parts`) is derived automatically, e.g. from the
+    /// memory limit of the server, so unlike an explicitly configured `max_parts_to_merge_at_once` it may fall
+    /// below a configured minimum width. Keeping the minimum then would forbid every merge, and the number of
+    /// parts would grow until inserts are rejected, so lower the minimums to the cap instead.
+    size_t max_parts = std::numeric_limits<size_t>::max();
+    for (const auto & constraint : merge_constraints)
+        max_parts = std::min(max_parts, constraint.max_parts);
+
+    std::optional<Settings> narrowed_settings;
+    if (max_parts < settings.min_parts_to_merge_at_once || max_parts < settings.small_parts_min_count)
+    {
+        narrowed_settings.emplace(settings);
+        narrowed_settings->min_parts_to_merge_at_once = std::min(narrowed_settings->min_parts_to_merge_at_once, max_parts);
+        narrowed_settings->small_parts_min_count = std::min(narrowed_settings->small_parts_min_count, max_parts);
+    }
+    const Settings & effective_settings = narrowed_settings ? *narrowed_settings : settings;
+
     /// Precompute logarithm of settings boundaries, because log function is quite expensive in terms of performance
-    const double min_size_to_lower_base_log = log(1 + settings.min_size_to_lower_base);
-    const double max_size_to_lower_base_log = log(1 + settings.max_size_to_lower_base);
+    const double min_size_to_lower_base_log = log(1 + effective_settings.min_size_to_lower_base);
+    const double max_size_to_lower_base_log = log(1 + effective_settings.max_size_to_lower_base);
 
     /// Using max size constraint to create more merge candidates
     for (auto range_it = parts_ranges.begin(); range_it != parts_ranges.end(); ++range_it)
-        selectWithinPartsRange(range_it, merge_constraints[0], range_filter, estimator, settings, min_size_to_lower_base_log, max_size_to_lower_base_log);
+        selectWithinPartsRange(range_it, merge_constraints[0], range_filter, estimator, effective_settings, min_size_to_lower_base_log, max_size_to_lower_base_log);
 
     PartsRanges result;
     for (const auto & constraint : merge_constraints)
