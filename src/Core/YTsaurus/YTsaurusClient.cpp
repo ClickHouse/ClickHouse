@@ -2,6 +2,7 @@
 #if USE_YTSAURUS
 #include <Core/YTsaurus/YTsaurusClient.h>
 
+#include <IO/HTTPCommon.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/ReadHelpers.h>
 #include <Formats/formatBlock.h>
@@ -136,13 +137,14 @@ YTsaurusNodeType YTsaurusClient::getNodeTypeFromAttributes(const Poco::JSON::Obj
     }
 }
 
-ReadBufferPtr YTsaurusClient::selectRows(const String & cypress_path, const String & column_names_str = "*")
+ReadBufferPtr YTsaurusClient::selectRows(
+    const String & cypress_path, const String & column_names_str, const YTsaurusSelectRowsOptions & options)
 {
-    YTsaurusQueryPtr select_rows_query(new YTsaurusSelectRowsQuery(cypress_path, column_names_str));
-    return executeQuery(select_rows_query);
+    return executeQuery(std::make_shared<YTsaurusSelectRowsQuery>(cypress_path, column_names_str, options));
 }
 
-ReadBufferPtr YTsaurusClient::selectRows(const String & cypress_path, const ColumnsWithTypeAndName & columns)
+ReadBufferPtr YTsaurusClient::selectRows(
+    const String & cypress_path, const ColumnsWithTypeAndName & columns, const YTsaurusSelectRowsOptions & options)
 {
     String columns_names_str;
     for (size_t i = 0; i < columns.size(); ++i)
@@ -151,7 +153,7 @@ ReadBufferPtr YTsaurusClient::selectRows(const String & cypress_path, const Colu
         if (i + 1 != columns.size())
             columns_names_str += ", ";
     }
-    return selectRows(cypress_path, columns_names_str);
+    return selectRows(cypress_path, columns_names_str, options);
 }
 
 
@@ -172,6 +174,7 @@ ReadBufferPtr YTsaurusClient::lookupRows(const String & cypress_path, const Bloc
 
 ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr query, const ReadWriteBufferFromHTTP::OutStreamCallback&& out_callback, const ThrottlerPtr & request_throttler)
 {
+    String last_error = "No HTTP proxies";
     for (size_t num_try = 0; num_try < connection_info.http_proxy_urls.size(); ++num_try)
     {
         size_t url_index = (recently_used_url_index.load(std::memory_order_relaxed) + num_try) % connection_info.http_proxy_urls.size();
@@ -198,13 +201,14 @@ ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr query, const R
             recently_used_url_index.store(url_index, std::memory_order_relaxed);
             return buf;
         }
-        catch (Exception & e)
+        catch (const Exception & e)
         {
+            last_error = scrubRequestCredentials(e.displayText(), host_for_request.toString(), {String(connection_info.oauth_token)});
             LOG_WARNING(log, "Error while creating connection with {}, will try to use another http proxy if there are any. Exception: {}",
-                connection_info.http_proxy_urls[url_index], e.displayText());
+                connection_info.http_proxy_urls[url_index], last_error);
         }
     }
-    throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "All connection tries with ytsaurus http proxies are failed");
+    throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "All YTsaurus HTTP proxy attempts failed: {}", last_error);
 }
 
 YTsaurusClient::URI YTsaurusClient::getHeavyProxyURI(const URI& uri)

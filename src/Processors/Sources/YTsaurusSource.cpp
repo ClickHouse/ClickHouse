@@ -29,6 +29,8 @@ namespace YTsaurusSetting
     extern const YTsaurusSettingsUInt64 min_rows_for_spawn_stream;
     extern const YTsaurusSettingsUInt64 max_streams;
     extern const YTsaurusSettingsUInt64 lookup_max_rows_per_query;
+    extern const YTsaurusSettingsInt64Auto input_row_limit;
+    extern const YTsaurusSettingsInt64Auto output_row_limit;
 }
 
 YTsaurusTableSourceStaticTable::YTsaurusTableSourceStaticTable(
@@ -69,6 +71,7 @@ YTsaurusTableSourceDynamicTableSelect::YTsaurusTableSourceDynamicTableSelect(
     const UInt64 & max_block_size_,
     bool format_skip_unknown_columns_,
     std::optional<String> select_rows_columns_,
+    const YTsaurusSelectRowsOptions & select_rows_options_,
     YTsaurusTableLockPtr table_lock_)
     : ISource(std::make_shared<const Block>(sample_block_->cloneEmpty()))
     , client(std::move(client_))
@@ -77,6 +80,7 @@ YTsaurusTableSourceDynamicTableSelect::YTsaurusTableSourceDynamicTableSelect(
     , max_block_size(max_block_size_)
     , format_settings({.skip_unknown_fields = format_skip_unknown_columns_})
     , select_rows_columns(std::move(select_rows_columns_))
+    , select_rows_options(select_rows_options_)
     , table_lock(table_lock_)
 {
     format_settings.json.read_map_as_array_of_tuples = true;
@@ -90,9 +94,9 @@ Chunk YTsaurusTableSourceDynamicTableSelect::generate()
     if (!json_row_format)
     {
         if (select_rows_columns)
-            read_buffer = client->selectRows(cypress_path, *select_rows_columns);
+            read_buffer = client->selectRows(cypress_path, *select_rows_columns, select_rows_options);
         else
-            read_buffer = client->selectRows(cypress_path, sample_block->getColumnsWithTypeAndName());
+            read_buffer = client->selectRows(cypress_path, sample_block->getColumnsWithTypeAndName(), select_rows_options);
 
         json_row_format = std::make_unique<JSONEachRowRowInputFormat>(
             *read_buffer.get(), sample_block, IRowInputFormat::Params({.max_block_size_rows = max_block_size}), format_settings, false);
@@ -261,6 +265,9 @@ Pipe createPipeForDynamicTable(
             max_block_size,
             skip_unknown_columns,
             source_options.select_rows_columns,
+            YTsaurusSelectRowsOptions{
+                .input_row_limit = source_options.settings[YTsaurusSetting::input_row_limit].valueOrNullopt(),
+                .output_row_limit = source_options.settings[YTsaurusSetting::output_row_limit].valueOrNullopt()},
             source_options.table_lock));
     }
 }

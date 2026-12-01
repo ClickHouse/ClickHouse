@@ -36,6 +36,8 @@ static constexpr std::array<std::string_view, 2> dictionary_only_setting_names{"
     DECLARE(Milliseconds, transaction_timeout_ms, 150000, "Timeout for YTSaurus transaction.", 0) \
     DECLARE(UInt64, min_rows_for_spawn_stream, 1000, "Min number of rows to spawn the new stream. To use 8 streams the table must hold at least 8 * `min_rows_for_spawn_stream` rows.", 0) \
     DECLARE(UInt64, max_streams, 4, "Max number of streams to read from static table.", 0) \
+    DECLARE(Int64Auto, input_row_limit, Field("auto"), "Maximum number of rows read per node per thread by `select_rows`. `auto` uses the YTsaurus cluster default.", 0) \
+    DECLARE(Int64Auto, output_row_limit, Field("auto"), "Maximum number of rows returned per node per thread by `select_rows`. `auto` uses the YTsaurus cluster default.", 0) \
     DECLARE(UInt64, lookup_throttler_max_requests_per_second, 200000, "Maximum number of lookup requests per second to YTsaurus. Set to 0 to disable throttling.", 0) \
     DECLARE(UInt64, lookup_max_rows_per_query, 0, "Maximum number of rows per YTsaurus lookup request. 0 (the default) is unlimited: a selective load is sent as a single request.", 0) \
 

@@ -38,6 +38,8 @@ namespace YTsaurusSetting
 {
     extern const YTsaurusSettingsBool encode_utf8;
     extern const YTsaurusSettingsBool enable_heavy_proxy_redirection;
+    extern const YTsaurusSettingsInt64Auto input_row_limit;
+    extern const YTsaurusSettingsInt64Auto output_row_limit;
 }
 
 
@@ -45,6 +47,10 @@ void YTsaurusStorageConfiguration::validate() const
 {
     if (cypress_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty `cypress_path` is passed to the YTsaurus data source");
+    if (settings[YTsaurusSetting::input_row_limit].valueOr(0) < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `input_row_limit` must be non-negative or 'auto'");
+    if (settings[YTsaurusSetting::output_row_limit].valueOr(0) < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `output_row_limit` must be non-negative or 'auto'");
 }
 
 StorageYTsaurus::StorageYTsaurus(
