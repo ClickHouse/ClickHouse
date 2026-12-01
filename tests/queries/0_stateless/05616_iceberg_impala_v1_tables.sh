@@ -8,8 +8,11 @@
 #
 # All of these tables have the legacy `schema` field without `schema-id` in the metadata and in the manifest
 # headers, and snapshots without `schema-id`; some have no `sort-orders`.
-# Until https://github.com/ClickHouse/ClickHouse/issues/129991 is fixed, they fail with `BAD_ARGUMENTS` or `POCO_EXCEPTION`
-# (also the missing `schema-id` in the manifest headers and the missing `sort-orders`).
+# They used to fail with `BAD_ARGUMENTS` or `POCO_EXCEPTION` (https://github.com/ClickHouse/ClickHouse/issues/129991,
+# also the missing `schema-id` in the manifest headers and the missing `sort-orders`).
+# The Hive + Iceberg 0.11 tables in `hadoop_catalog/ice` and `iceberg_partitioned_orc` have manifests with neither `schema`
+# nor `schema-id` in the header and snapshots without `schema-id`. Until https://github.com/ClickHouse/ClickHouse/issues/135929
+# is fixed, they are refused with `ICEBERG_SPECIFICATION_VIOLATION`, and this test fails.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -2,7 +2,10 @@
 
 The tables in this directory are copied from the Apache Impala test data, `testdata/data/iceberg_test` at commit
 https://github.com/apache/impala/tree/e35eb8f3582449d736e74ce32f1138f5f5dc085b/testdata/data/iceberg_test
-(Apache License 2.0, https://github.com/apache/impala/blob/master/LICENSE.txt).
+(Apache License 2.0, https://github.com/apache/impala/blob/master/LICENSE.txt). The upstream `NOTICE.txt` of this commit
+is copied to `NOTICE.txt` in this directory; its attribution begins with "Apache Impala, Copyright 2024 The Apache
+Software Foundation. This product includes software developed at The Apache Software Foundation
+(http://www.apache.org/). Portions of this software were developed at Cloudera, Inc (http://www.cloudera.com/)".
 
 The files are not modified, and the directory layout is kept, because the table metadata refers to the other
 tables' locations relative to `/test-warehouse/iceberg_test/` (for example, `iceberg_multiple_storage_locations`
