@@ -384,6 +384,8 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
                 /// load cost, like the other `SYSTEM` commands addressed to a table. This includes the table
                 /// behind a materialized view or an `Alias`, which forward the lock to it. The lock is still
                 /// kept for the catalog object that was named, so that `SYSTEM START` on the same table finds it.
+                /// Loading the target of an `Alias` requires the right on every table of its chain, as elsewhere.
+                checkAccessBeforeLoadingLazyTable(table, table_id, getContext(), {required_access_type});
                 loadActionLockProvider(table);
                 manager->add(table, action_type);
             }

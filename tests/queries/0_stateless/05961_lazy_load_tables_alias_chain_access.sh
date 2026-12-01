@@ -51,6 +51,7 @@ $CLICKHOUSE_CLIENT -q "SELECT name, is_loaded FROM system.tables WHERE database 
 
 echo "a broken chain"
 run_as_user "SELECT * FROM \`$DB\`.broken"
+run_as_user "EXPLAIN QUERY TREE SELECT * FROM \`$DB\`.broken"
 run_as_user "INSERT INTO \`$DB\`.broken VALUES (2)"
 
 echo "with the right on every table of the chain"
@@ -62,4 +63,5 @@ $CLICKHOUSE_CLIENT -q "SELECT name, is_loaded FROM system.tables WHERE database 
 echo "a broken chain, with the right on the missing table"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT, INSERT ON \`$DB\`.missing TO \`$USER\`"
 run_as_user "SELECT * FROM \`$DB\`.broken"
+run_as_user "EXPLAIN QUERY TREE SELECT * FROM \`$DB\`.broken"
 run_as_user "INSERT INTO \`$DB\`.broken VALUES (2)"

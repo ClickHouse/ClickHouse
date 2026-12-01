@@ -464,13 +464,14 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     if (!storage)
         return {};
 
-    if (!storage_lock)
-        storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     /// The refresh below loads a lazily loaded table, which constructs and starts the storage. A user who can neither
     /// read the table nor see its columns must not be able to trigger that. `SHOW_COLUMNS` is enough for an analysis
     /// that only reveals metadata, like `EXPLAIN QUERY TREE` (see `checkAccessToTableMetadata`), and the planner
-    /// checks the read columns precisely later.
+    /// checks the read columns precisely later. This is checked before `lockForShare`, because `StorageAlias::lockForShare`
+    /// resolves the target, which reports an error about a missing target to a user who may not access it.
     checkAccessBeforeLoadingLazyTable(storage, storage_id, context, {AccessType::SELECT, AccessType::SHOW_COLUMNS});
+    if (!storage_lock)
+        storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     storage->updateExternalDynamicMetadataIfExists(context);
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
 

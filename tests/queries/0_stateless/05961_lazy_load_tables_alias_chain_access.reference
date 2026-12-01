@@ -5,6 +5,7 @@ INSERT INTO db.a VALUES (2): ACCESS_DENIED
 t	0
 a broken chain
 SELECT * FROM db.broken: ACCESS_DENIED
+EXPLAIN QUERY TREE SELECT * FROM db.broken: ACCESS_DENIED
 INSERT INTO db.broken VALUES (2): ACCESS_DENIED
 with the right on every table of the chain
 1
@@ -12,4 +13,5 @@ with the right on every table of the chain
 t	1
 a broken chain, with the right on the missing table
 SELECT * FROM db.broken: UNKNOWN_TABLE
+EXPLAIN QUERY TREE SELECT * FROM db.broken: UNKNOWN_TABLE
 INSERT INTO db.broken VALUES (2): UNKNOWN_TABLE
