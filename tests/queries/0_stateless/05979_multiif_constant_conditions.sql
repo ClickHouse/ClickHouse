@@ -73,3 +73,11 @@ FROM numbers(4) ORDER BY number SETTINGS short_circuit_function_evaluation = 'fo
 SELECT 'the reachable branch has a different time zone';
 SELECT multiIf(0, toDateTime(0, 'UTC'), 0, toDateTime(1, 'UTC'), toDateTime(number, 'Asia/Tokyo')) AS x, toTypeName(x) FROM numbers(1);
 SELECT if(0, toDateTime(0, 'UTC'), toDateTime(number, 'Asia/Tokyo')) AS x, toTypeName(x) FROM numbers(1);
+
+SELECT 'a key stays an expression with ROLLUP and with totals';
+SELECT multiIf(1, toUInt64(4), number = 0, toUInt64(3), toUInt64(2)) AS a, count() FROM numbers(2) GROUP BY a WITH ROLLUP ORDER BY a;
+SELECT multiIf(1, toUInt64(4), number = 0, toUInt64(3), toUInt64(2)) AS a, count() FROM numbers(2) GROUP BY a WITH ROLLUP ORDER BY a NULLS LAST
+SETTINGS group_by_use_nulls = 1;
+SELECT multiIf(1, toUInt64(4), number) AS a, count() FROM numbers(2) GROUP BY a WITH ROLLUP ORDER BY a NULLS LAST
+SETTINGS group_by_use_nulls = 1, optimize_multiif_to_if = 0;
+SELECT multiIf(1, toUInt64(4), number = 0, toUInt64(3), toUInt64(2)) AS a, count() FROM numbers(2) GROUP BY a WITH TOTALS;

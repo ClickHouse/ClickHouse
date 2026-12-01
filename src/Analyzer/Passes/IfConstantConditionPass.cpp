@@ -84,9 +84,18 @@ struct Reachability
     std::optional<size_t> result;
 };
 
-/// The value of the condition, if it is a constant integer.
+Reachability getReachability(const QueryTreeNodes & arguments);
+
+/// The value of the condition, if it is a constant integer, or a function that returns a constant integer.
+/// Such a function stays in a query where a key must stay an expression.
 std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
 {
+    if (const auto * arguments = tryGetConditionalArguments(node); arguments && !decidesRowCount(node))
+    {
+        const auto result = getReachability(*arguments).result;
+        return result ? tryGetConstantCondition((*arguments)[*result]) : std::nullopt;
+    }
+
     const auto * constant_node = node->as<ConstantNode>();
     if (!constant_node)
         return {};
@@ -137,9 +146,31 @@ bool isSameType(const DataTypePtr & lhs, const DataTypePtr & rhs)
     return lhs->getName() == rhs->getName();
 }
 
-/// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
-bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument)
+/// How much the expressions of a query can fold.
+enum class Folding : uint8_t
 {
+    Full,
+    /// The result has rows without a key value. A key must stay an expression, and its Nullable copies must fold like the key.
+    KeysStayExpressions,
+    /// The folding would merge keys of different grouping sets.
+    None,
+};
+
+bool hasRowsWithoutKeyValue(const QueryNode & query_node)
+{
+    return query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
+        || query_node.isGroupByWithTotals();
+}
+
+/// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
+bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument, Folding folding)
+{
+    const auto argument_node_type = argument->getNodeType();
+    const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
+        || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
+    if (folding == Folding::KeysStayExpressions && !argument_can_be_nullable)
+        return false;
+
     if (isSameType(node->getResultType(), argument->getResultType()))
     {
         node = std::move(argument);
@@ -147,9 +178,6 @@ bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument)
     }
 
     /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
-    const auto argument_node_type = argument->getNodeType();
-    const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
-        || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
     if (!argument_can_be_nullable
         || !isSameType(node->as<FunctionNode &>().getFunctionOrThrow()->getResultType(), argument->getResultType()))
         return false;
@@ -168,8 +196,16 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
-            skip_query_folding.push_back(ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()));
+        const auto * query_node = node->as<QueryNode>();
+        if (!query_node)
+            return;
+
+        if (ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()))
+            query_folding.push_back(Folding::None);
+        else if (hasRowsWithoutKeyValue(*query_node))
+            query_folding.push_back(Folding::KeysStayExpressions);
+        else
+            query_folding.push_back(Folding::Full);
     }
 
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
@@ -177,11 +213,12 @@ public:
     {
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
-            skip_query_folding.pop_back();
+            query_folding.pop_back();
             return;
         }
 
-        if (!skip_query_folding.empty() && skip_query_folding.back())
+        const auto folding = query_folding.empty() ? Folding::Full : query_folding.back();
+        if (folding == Folding::None)
             return;
 
         auto * arguments = tryGetConditionalArguments(node);
@@ -194,7 +231,7 @@ public:
         if (std::ranges::any_of(unreachable, decidesRowCount, [&](size_t i) -> const auto & { return (*arguments)[i]; }))
             return;
 
-        if (result && tryReplaceWithArgument(node, (*arguments)[*result]))
+        if (result && tryReplaceWithArgument(node, (*arguments)[*result], folding))
             return;
 
         /// The function keeps the number, the types and the constness of its arguments, and thus its result type.
@@ -207,8 +244,8 @@ public:
     }
 
 private:
-    /// Whether folding is skipped in the expressions of each enclosing query; nested queries decide for themselves.
-    std::vector<bool> skip_query_folding;
+    /// For the expressions of each enclosing query; nested queries decide for themselves.
+    std::vector<Folding> query_folding;
 };
 
 }
