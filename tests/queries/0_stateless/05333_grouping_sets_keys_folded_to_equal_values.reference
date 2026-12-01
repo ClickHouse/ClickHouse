@@ -66,3 +66,8 @@ scalar subquery	3
 scalar subquery	3
 join subquery	3
 join subquery	3
+paired in subqueries	1	1
+paired in subqueries	1	2
+paired in subqueries	2	1
+paired in subqueries	2	2
+paired in subqueries	3	3

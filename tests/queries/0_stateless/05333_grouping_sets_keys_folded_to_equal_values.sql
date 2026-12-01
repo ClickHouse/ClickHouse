@@ -24,3 +24,4 @@ SELECT 'repeated in subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SE
 SELECT 'array subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT range(1 + 1))), ()) ORDER BY c;
 SELECT 'scalar subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS (((SELECT number FROM numbers(1 + 1) ORDER BY number DESC LIMIT 1)), ()) ORDER BY c;
 SELECT 'join subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT a.number FROM numbers(3) AS a INNER JOIN numbers(3) AS b ON a.number = b.number + (1 - 1))), ()) ORDER BY c;
+SELECT 'paired in subqueries', grouping(number IN (SELECT number FROM numbers(1 + 1)), number IN (SELECT number FROM numbers(2 + 0))) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM numbers(1 + 1))), (number IN (SELECT number FROM numbers(2 + 0))), ()) ORDER BY g, c;
