@@ -1,13 +1,22 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <Interpreters/AggregateDescription.h>
+#include <Interpreters/Aggregator.h>
 #include <Processors/Chunk.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Common/Exception.h>
 #include <optional>
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
@@ -74,14 +83,40 @@ MutableColumnPtr GroupByModifierTransform::getColumnWithDefaults(size_t key, siz
     return result_column;
 }
 
-Chunk GroupByModifierTransform::makeGrandTotalRow()
+Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates_mask)
 {
     MutableColumns columns;
     columns.reserve(intermediate_header.columns());
-    for (const auto & column : intermediate_header)
+    for (size_t i = 0; i < intermediate_header.columns(); ++i)
     {
-        auto new_column = column.column->cloneEmpty();
-        new_column->insertDefault();
+        const auto & column = intermediate_header.getByPosition(i);
+        MutableColumnPtr new_column;
+        if (aggregates_mask[i])
+        {
+            /// The header sample of an aggregate column is its finalized result type
+            /// (`params->getHeader()` is built with final=true), so cloneEmpty() yields a
+            /// plain value column (a UInt64 column for count()). Build the real
+            /// aggregate-state column instead: one freshly created empty state, the same
+            /// initial state `Aggregator::createAggregateStates` produces.
+            const AggregateDescription * matched = nullptr;
+            for (const auto & aggregate : params->params.aggregates)
+                if (aggregate.column_name == column.name)
+                    matched = &aggregate;
+
+            if (!matched || !matched->function)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "makeGrandTotalRow: no aggregate function found for column {}", column.name);
+
+            auto state_type = std::make_shared<DataTypeAggregateFunction>(
+                matched->function, matched->function->getArgumentTypes(), matched->parameters);
+            new_column = state_type->createColumn();
+            new_column->insertDefault();
+        }
+        else
+        {
+            new_column = column.column->cloneEmpty();
+            new_column->insertDefault();
+        }
         columns.push_back(std::move(new_column));
     }
     const size_t rows = columns.empty() ? 0 : 1;
@@ -131,7 +166,7 @@ Chunk RollupTransform::generate()
         /// no row either, so nothing is emitted here (see AggregatingTransform).
         generated_grand_total = true;
         set_counter = keys.size();
-        gen_chunk = makeGrandTotalRow();
+        gen_chunk = makeGrandTotalRow(aggregates_mask);
     }
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);

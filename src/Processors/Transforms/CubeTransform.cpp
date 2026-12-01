@@ -68,7 +68,7 @@ Chunk CubeTransform::generate()
         /// no row either, so nothing is emitted here (see AggregatingTransform).
         generated_grand_total = true;
         grouping_set = (static_cast<UInt64>(1) << keys.size()) - 1;
-        gen_chunk = makeGrandTotalRow();
+        gen_chunk = makeGrandTotalRow(aggregates_mask);
     }
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);

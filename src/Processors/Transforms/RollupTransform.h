@@ -26,7 +26,7 @@ protected:
     /// values (NULLs with group_by_use_nulls) and aggregate states are freshly created
     /// empty states, so finalized aggregates report their empty-input values (count() = 0).
     /// Used when the input is empty and nothing was aggregated.
-    Chunk makeGrandTotalRow();
+    Chunk makeGrandTotalRow(const ColumnsMask & aggregates_mask);
 
     AggregatingTransformParamsPtr params;
 
