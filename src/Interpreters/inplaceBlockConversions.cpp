@@ -82,9 +82,16 @@ struct SubcolumnOfColumn
 /// columns that its expression needs when only a subcolumn of it is required, so its default would be computed from wrong values.
 std::optional<SubcolumnOfColumn> tryGetSubcolumnOfColumn(const ColumnsDescription & columns, const String & name)
 {
-    if (auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); subcolumn && subcolumn->isSubcolumn())
-        return SubcolumnOfColumn{subcolumn->getNameInStorage(), subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName()};
-    return {};
+    auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    if (!subcolumn || !subcolumn->isSubcolumn())
+        return {};
+
+    /// Nor of a `Nested` member: the reader builds a missing member from the sizes of its stored siblings, not from its type default.
+    const String storage_name = subcolumn->getNameInStorage();
+    if (isArray(subcolumn->getTypeInStorage()) && Nested::extractTableName(storage_name) != storage_name)
+        return {};
+
+    return SubcolumnOfColumn{storage_name, subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName()};
 }
 
 /// Add all required expressions for missing columns calculation
