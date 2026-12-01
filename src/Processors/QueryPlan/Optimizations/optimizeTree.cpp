@@ -10,10 +10,12 @@
 #include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -85,6 +87,8 @@ static bool canStopReadingInput(const IQueryPlanStep & step)
         return true;
     if (const auto * range = typeid_cast<const LimitRangeStep *>(&step))
         return range->canStopReadingEarly();
+    if (const auto * creating_set = typeid_cast<const CreatingSetStep *>(&step))
+        return creating_set->canStopReadingEarly();
     if (const auto * aggregation = typeid_cast<const AggregatingStep *>(&step))
     {
         const auto & params = aggregation->getParams();
@@ -113,14 +117,26 @@ static bool canStopReadingInput(const IQueryPlanStep & step)
     return false;
 }
 
-/// A parent that stops filling its right side can close the probe of a join in that subtree.
-static bool parentCanStopReadingBuildInput(const Stack & stack)
+/// A multi-input parent may stop consuming one input while draining the other.
+static bool parentCanStopReadingInput(const Stack & stack)
 {
     if (stack.size() < 2)
         return false;
     const auto & parent = *stack[stack.size() - 2].node;
+    const auto * child = stack.back().node;
+    if (const auto * set_op = typeid_cast<const IntersectOrExceptStep *>(parent.step.get()))
+    {
+        /// Both operators skip the right input when the left is empty. Only `INTERSECT`
+        /// can stop the left input when its right input is empty.
+        using Operator = IntersectOrExceptStep::Operator;
+        return child == parent.children[1] || set_op->getOperator() == Operator::INTERSECT_ALL
+            || set_op->getOperator() == Operator::INTERSECT_DISTINCT;
+    }
+    if (const auto * nested_loop = typeid_cast<const BlockNestedLoopJoinStep *>(parent.step.get()))
+        return child == parent.children[1] && nested_loop->canStopReadingBuildEarly();
+
     const auto * step = typeid_cast<const JoinStep *>(parent.step.get());
-    if (!step || parent.children[step->swap_streams ? 0 : 1] != stack.back().node)
+    if (!step || parent.children[step->swap_streams ? 0 : 1] != child)
         return false;
 
     const auto & join = step->getJoin();
@@ -143,7 +159,7 @@ static void invalidateAutoFingerprintProbeEstimates(QueryPlan::Node & root, bool
     size_t early_stop_depth = 0;
     traverseQueryPlan(stack, root, [&](auto & node)
     {
-        if (!early_stop_depth && (canStopReadingInput(*node.step) || parentCanStopReadingBuildInput(stack)))
+        if (!early_stop_depth && (canStopReadingInput(*node.step) || parentCanStopReadingInput(stack)))
             early_stop_depth = stack.size();
 
         auto invalid = [&](size_t probe_index)

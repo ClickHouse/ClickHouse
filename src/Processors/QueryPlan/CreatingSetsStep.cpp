@@ -79,6 +79,16 @@ CreatingSetStep::CreatingSetStep(
 {
 }
 
+bool CreatingSetStep::canStopReadingEarly() const
+{
+    /// The input closes when both the set and any external table finish consuming. Only a
+    /// local set can be satisfied from the prepared sets cache.
+    const bool external = usesExternalTable();
+    const bool set_can_finish = !set_and_key->set || (!external && prepared_sets_cache)
+        || (set_settings.size_limits.hasLimits() && set_settings.size_limits.overflow_mode == OverflowMode::BREAK);
+    return set_can_finish && (!external || (network_transfer_limits.hasLimits() && network_transfer_limits.overflow_mode == OverflowMode::BREAK));
+}
+
 void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     const size_t max_bytes_before_external_set = getMaxBytesBeforeExternalProcessing(

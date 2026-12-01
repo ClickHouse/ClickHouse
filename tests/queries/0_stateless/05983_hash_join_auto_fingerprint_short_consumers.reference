@@ -1,0 +1,16 @@
+0
+1048576
+1
+1
+1
+1048576
+0
+0
+05983_except_left	1	1	1
+05983_except_right	1	1	1
+05983_intersect_left	1	1	1
+05983_nested_build_break	1	1	1
+05983_nested_build_uncapped	1	1	1
+05983_nested_probe	1	1	1
+05983_set_break	1	1	1
+05983_set_uncapped	1	1	1
