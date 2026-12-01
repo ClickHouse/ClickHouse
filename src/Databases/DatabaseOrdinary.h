@@ -169,9 +169,8 @@ private:
         const ASTPtr & ast,
         LoadingStrictnessLevel mode);
 
-    /// Drops (instead of loading) the temporary table of a `CREATE OR REPLACE` or `CREATE TABLE ... AS SELECT` that
-    /// was interrupted before the table was renamed to its final name. Returns false if it is not safe, then the
-    /// table has to be loaded as usual.
+    /// Drops a marked temporary table of an interrupted `CREATE OR REPLACE` instead of loading it.
+    /// Returns false if the table has to be loaded as usual.
     bool dropLeftoverOfInterruptedReplace(
         const String & file_name, const String & full_path, const ASTCreateQuery * create_query, bool is_startup);
 

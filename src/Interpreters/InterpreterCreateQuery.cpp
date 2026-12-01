@@ -3193,6 +3193,22 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
                 StorageID{create.getDatabase(), create.getTable()}.getFullTableName());
     };
 
+    /// The mark is removed only after the table is renamed or dropped, so a crash never leaves the table without it.
+    auto database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
+    const String temporary_table_name = create.getTable();
+    database->markTableAsTemporaryReplace(temporary_table_name);
+    auto unmark_temporary_table = [&]()
+    {
+        try
+        {
+            database->unmarkTableAsTemporaryReplace(temporary_table_name);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("InterpreterCreateQuery", "Cannot remove the mark of the temporary table");
+        }
+    };
+
     bool created = false;
     bool renamed = false;
     try
@@ -3321,6 +3337,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             if (is_plain_create && create.if_not_exists && e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
             {
                 InterpreterDropQuery(ast_drop, make_internal_context(/*bypass_size_guard=*/true)).execute();
+                unmark_temporary_table();
                 scrub_temp_table_from_query_log();
                 create.setTable(table_to_replace_name);
                 return {};
@@ -3340,6 +3357,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             auto drop_context = make_drop_context(/*bypass_size_guard=*/true);
             InterpreterDropQuery(ast_drop, drop_context).execute();
         }
+
+        unmark_temporary_table();
 
         /// The replacement view's refresher was created paused so it could not touch the target
         /// before the rename. Resume it now, unless stop_refreshable_materialized_views_on_startup
@@ -3368,12 +3387,15 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             try
             {
                 InterpreterDropQuery(ast_drop, drop_context).execute();
+                unmark_temporary_table();
             }
             catch (...)
             {
                 tryLogCurrentException("InterpreterCreateQuery", "Cannot DROP temporary table");
             }
         }
+        else if (!created)
+            unmark_temporary_table();
         /// The temporary name is still set on `create` here (it is reset to the final name only on the success
         /// and lost-race-no-op paths), so scrub it before the error propagates and gets logged.
         scrub_temp_table_from_query_log();

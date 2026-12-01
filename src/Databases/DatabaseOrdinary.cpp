@@ -393,6 +393,12 @@ bool DatabaseOrdinary::dropLeftoverOfInterruptedReplace(
     auto db_disk = getDisk();
     const String table_name = unescapeForFileName(file_name.substr(0, file_name.size() - strlen(".sql")));
 
+    /// A table of the user, or a leftover of an older version.
+    const String mark_path = getTemporaryReplaceMarkPath(table_name);
+    if (!db_disk->existsFile(mark_path))
+        return false;
+
+    /// The mark is kept, so the table is dropped at a later startup.
     auto keep_table = [&](std::string_view reason)
     {
         LOG_WARNING(log, "Table {} (metadata file {}) looks like the temporary table of an interrupted `CREATE OR REPLACE`, "
@@ -400,26 +406,19 @@ bool DatabaseOrdinary::dropLeftoverOfInterruptedReplace(
         return false;
     };
 
-    /// A replica of a `Replicated` database finds that the leftover is not in its metadata in Keeper and recovers itself:
-    /// it renames a replicated table with the same UUID to the name in Keeper, and moves other tables to a separate
-    /// database (see `DatabaseReplicated::recoverLostReplica`).
     if (getEngineName() == "Replicated")
         return keep_table("the replica recovery of the `Replicated` database handles it");
 
-    /// The background drop finds the data of a table by its UUID.
     if (!create_query || create_query->uuid == UUIDHelpers::Nil)
         return keep_table("its metadata has no UUID");
 
-    /// Only the leftovers of `CREATE TABLE ... AS SELECT` and `CREATE OR REPLACE TABLE` are dropped.
     if (create_query->isView() || create_query->is_dictionary)
         return keep_table("it is a view or a dictionary");
 
-    /// The drop of a `TimeSeries` table drops only those of its inner tables which are already loaded. The background
-    /// drop can start before the inner tables are loaded, and then they would be left without the table.
+    /// Its drop drops only the inner tables which are already loaded, and it may start before they are.
     if (create_query->storage && create_query->storage->engine && create_query->storage->engine->name == "TimeSeries")
         return keep_table("its inner tables may be not loaded yet when it is dropped");
 
-    /// On ATTACH DATABASE the UUIDs of the tables are already locked. The table will be dropped at the next startup.
     if (!is_startup)
         return keep_table("it is not the startup of the server; it will be dropped at the next startup");
 
@@ -429,7 +428,6 @@ bool DatabaseOrdinary::dropLeftoverOfInterruptedReplace(
     if (db_disk->existsFile(full_path + detached_suffix))
         return keep_table("it is permanently detached");
 
-    /// For example, the UUID may be locked by a table from `metadata_dropped`.
     const UUID uuid = create_query->uuid;
     if (DatabaseCatalog::instance().hasUUIDMapping(uuid))
         return keep_table(fmt::format("its UUID {} is already in use", uuid));
@@ -444,9 +442,9 @@ bool DatabaseOrdinary::dropLeftoverOfInterruptedReplace(
     db_disk->createDirectories(fs::path(dropped_metadata_path).parent_path());
     db_disk->replaceFile(full_path, dropped_metadata_path);
 
-    /// The tables from `metadata_dropped` were already enqueued by `DatabaseCatalog::loadMarkedAsDroppedTables`
-    /// before the databases were loaded, so this one is enqueued here.
+    /// `DatabaseCatalog::loadMarkedAsDroppedTables` has already run, so enqueue it here.
     DatabaseCatalog::instance().enqueueDroppedTableCleanup(table_id, nullptr, db_disk, dropped_metadata_path);
+    db_disk->removeFile(mark_path);
     return true;
 }
 

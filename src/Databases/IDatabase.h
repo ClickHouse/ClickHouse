@@ -446,6 +446,11 @@ public:
     /// with next restart. The database may not support this method.
     virtual void detachTablePermanently(ContextPtr /*context*/, const String & /*name*/);
 
+    /// Marks the temporary table of `CREATE OR REPLACE` / `CREATE TABLE ... AS SELECT`, so that it is dropped at startup
+    /// if the query was interrupted by a crash. The name alone is not enough: a user can create a table with such a name.
+    virtual void markTableAsTemporaryReplace(const String & /*name*/) {}
+    virtual void unmarkTableAsTemporaryReplace(const String & /*name*/) {}
+
     /// Returns list of table names that were permanently detached.
     /// This list may not be updated in runtime and may be filled only on server startup
     virtual Strings getNamesOfPermanentlyDetachedTables() const;

@@ -747,6 +747,11 @@ String DatabaseOnDisk::getObjectMetadataPath(const String & object_name) const
     return getMetadataPath() + escapeForFileName(object_name) + ".sql";
 }
 
+String DatabaseOnDisk::getTemporaryReplaceMarkPath(const String & table_name) const
+{
+    return getMetadataPath() + "." + escapeForFileName(table_name) + ".sql.tmp_replace";
+}
+
 time_t DatabaseOnDisk::getObjectMetadataModificationTime(const String & object_name) const
 {
     auto db_disk = getDisk();

@@ -84,6 +84,11 @@ public:
     void renameTable(ContextPtr context, const String & table_name, IDatabase & to_database,
                      const String & to_table_name, bool exchange, bool dictionary) override;
     void detachTablePermanently(ContextPtr context, const String & table_name) override;
+
+    /// Leftovers are handled by `recoverLostReplica`.
+    void markTableAsTemporaryReplace(const String & /*table_name*/) override {}
+    void unmarkTableAsTemporaryReplace(const String & /*table_name*/) override {}
+
     void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach) override;
 
     bool waitForReplicaToProcessAllEntries(UInt64 timeout_ms, SyncReplicaMode mode = SyncReplicaMode::DEFAULT);

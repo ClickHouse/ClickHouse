@@ -1,8 +1,5 @@
-# On an `Atomic` database, `CREATE TABLE ... AS SELECT` and `CREATE OR REPLACE TABLE` first create a hidden
-# table `_tmp_replace_<hash>_<suffix>`, fill it, and then rename it to the final name. If the server is
-# killed before that rename, the hidden table must not come back as an ordinary table at the next start:
-# it must be dropped (its metadata moved to `metadata_dropped` and its data removed). The kill is done at the `create_or_replace_before_rename`
-# failpoint, right before the rename.
+# A server killed before `CREATE OR REPLACE` / `CREATE TABLE ... AS SELECT` renames its temporary table
+# `_tmp_replace_*` must drop that table at the next start. A user table with such a name must be kept.
 
 import uuid
 
@@ -143,5 +140,18 @@ def test_leftover_data_directory_is_removed(started_cluster):
         retry_count=60,
         sleep_time=1,
     )
+
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_user_table_with_temporary_name_is_kept(started_cluster):
+    db = create_database("user_tmp_name")
+    name = "_tmp_replace_0123456789abcdef_abcdefghijklmnop"
+    node.query(f"CREATE TABLE {db}.{name} (x UInt8) ENGINE = MergeTree ORDER BY x")
+    node.query(f"INSERT INTO {db}.{name} VALUES (1)")
+
+    node.restart_clickhouse(kill=True)
+
+    assert node.query(f"SELECT count() FROM {db}.{name}") == "1\n"
 
     node.query(f"DROP DATABASE {db} SYNC")
