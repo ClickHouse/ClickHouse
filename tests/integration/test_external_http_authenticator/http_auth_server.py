@@ -13,11 +13,16 @@ USER_RESPONSES = {
 }
 # The responses to this user start with an interim `103 Early Hints` response.
 EARLY_HINTS_USER = "early_hints_user"
+# The client rejects the first response to this user and retries the request.
+RETRY_USER = "retry_user"
+# One more than the client accepts before the final response.
+TOO_MANY_INTERIM_RESPONSES = 101
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
     # Keeps the connections alive, so that the client reuses them.
     protocol_version = "HTTP/1.1"
+    retry_user_requests = 0
 
     @classmethod
     def decode_basic(cls, data: bytes) -> List[str]:
@@ -69,6 +74,15 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             user_name, password = self.decode_basic(data)
+            if user_name == RETRY_USER:
+                RequestHandler.retry_user_requests += 1
+                if RequestHandler.retry_user_requests == 1:
+                    self.wfile.write(
+                        b"HTTP/1.1 103 Early Hints\r\n\r\n" * TOO_MANY_INTERIM_RESPONSES
+                    )
+                    self.close_connection = True
+                    return
+
             if user_name == EARLY_HINTS_USER:
                 self.wfile.write(
                     b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"

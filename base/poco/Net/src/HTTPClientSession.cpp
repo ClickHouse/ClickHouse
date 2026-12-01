@@ -685,6 +685,9 @@ void HTTPClientSession::reset()
 	/// No request is in flight anymore, so nothing is left half-sent or half-received.
 	_requestBodyComplete = true;
 	_responseBodyComplete = true;
+	/// The unread bytes came from the socket that is closed here, and the next request goes over
+	/// another one: a pooled session gets it with `assign`, which refuses a session with buffered data.
+	consumeBuffered(buffered());
 	close();
 }
 

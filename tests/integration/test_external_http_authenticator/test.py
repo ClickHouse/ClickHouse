@@ -7,7 +7,12 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
-from .http_auth_server import EARLY_HINTS_USER, GOOD_PASSWORD, USER_RESPONSES
+from .http_auth_server import (
+    EARLY_HINTS_USER,
+    GOOD_PASSWORD,
+    RETRY_USER,
+    USER_RESPONSES,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -169,3 +174,20 @@ def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluste
         )
     finally:
         instance.query(f"DROP USER {EARLY_HINTS_USER}")
+
+
+def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
+    """The client rejects the first response to this user, which has too many interim responses,
+    and the retry of the request gets the final response."""
+    instance.query(
+        f"CREATE USER {RETRY_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=RETRY_USER, password=GOOD_PASSWORD
+            )
+            == f"{RETRY_USER}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {RETRY_USER}")
