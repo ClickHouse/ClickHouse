@@ -22,7 +22,7 @@ void markFinalReadingConsumedByAggregation(const Stack & stack)
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
         {
             const auto & params = aggregating->getParams();
-            if (!params.max_rows_to_group_by || params.group_by_overflow_mode != OverflowMode::BREAK)
+            if (!params.max_rows_to_group_by || params.group_by_overflow_mode == OverflowMode::ANY)
                 reading->setOutputReadTillEnd();
             return;
         }
