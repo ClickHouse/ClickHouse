@@ -21,9 +21,8 @@
 #include <Common/typeid_cast.h>
 #include <Core/BlockNameMap.h>
 #include <Processors/Transforms/ColumnPermuteTransform.h>
-#include <Processors/ConcatProcessor.h>
-#include <Processors/LimitTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <fmt/format.h>
 #include <unordered_set>
@@ -34,6 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -153,73 +153,6 @@ JoinStep::JoinStep(
     updateInputHeaders({left_header_, right_header_});
 }
 
-/// The totals of a set operation are not joined: it returns the first arm's totals, or the second arm's if the first did
-/// not have totals. They get the names of the side whose columns the join outputs.
-static void attachSetOperationTotals(
-    QueryPipelineBuilder & pipeline,
-    const QueryPipelineBuilder::DetachedTotals & left_totals,
-    const QueryPipelineBuilder::DetachedTotals & right_totals,
-    const TableJoin::SetOperationTotals & set_operation,
-    const SharedHeader & output_header,
-    IQueryPlanStep * step,
-    Processors & step_processors)
-{
-    if (!left_totals.port && !right_totals.port)
-        return;
-
-    const auto & output_columns = set_operation.output_from_left ? set_operation.left_columns : set_operation.right_columns;
-
-    Processors processors;
-    OutputPortRawPtrs totals_ports;
-    auto add_totals = [&](const QueryPipelineBuilder::DetachedTotals & totals, const Names & input_columns)
-    {
-        if (!totals.port)
-            return;
-
-        NameToNameMap output_to_input;
-        for (size_t i = 0; i < output_columns.size(); ++i)
-            output_to_input[output_columns[i]] = input_columns[i];
-
-        auto transform = std::make_shared<SetOperationTotalsTransform>(totals.header, output_header, std::move(output_to_input));
-        connect(*totals.port, transform->getInputPort());
-        totals_ports.push_back(&transform->getOutputPort());
-        processors.push_back(std::move(transform));
-    };
-
-    /// The totals that win go first, and only the first row is kept.
-    if (set_operation.prefer_left_totals)
-    {
-        add_totals(left_totals, set_operation.left_columns);
-        add_totals(right_totals, set_operation.right_columns);
-    }
-    else
-    {
-        add_totals(right_totals, set_operation.right_columns);
-        add_totals(left_totals, set_operation.left_columns);
-    }
-
-    OutputPort * totals_port = totals_ports.front();
-    if (totals_ports.size() > 1)
-    {
-        auto concat = std::make_shared<ConcatProcessor>(output_header, totals_ports.size());
-        auto limit = std::make_shared<LimitTransform>(output_header, 1, 0);
-        auto concat_input = concat->getInputs().begin();
-        for (auto * port : totals_ports)
-            connect(*port, *concat_input++);
-        connect(concat->getOutputs().front(), limit->getInputPort());
-        totals_port = &limit->getOutputPort();
-        processors.push_back(std::move(concat));
-        processors.push_back(std::move(limit));
-    }
-
-    for (const auto & processor : processors)
-    {
-        processor->setQueryPlanStep(step, static_cast<size_t>(JoinStep::JoinStage::Probe));
-        step_processors.push_back(processor);
-    }
-    pipeline.attachTotals(totals_port, std::move(processors));
-}
-
 QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &)
 {
     if (pipelines.size() != 2)
@@ -250,15 +183,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         }
         else
         {
-            const auto & set_operation_totals = join->getTableJoin().setOperationTotals();
-            QueryPipelineBuilder::DetachedTotals left_totals;
-            QueryPipelineBuilder::DetachedTotals right_totals;
-            if (set_operation_totals)
-            {
-                left_totals = pipelines[0]->detachTotals();
-                right_totals = pipelines[1]->detachTotals();
-            }
-
             joined_pipeline = QueryPipelineBuilder::joinPipelinesRightLeft(
                 std::move(pipelines[0]),
                 std::move(pipelines[1]),
@@ -271,13 +195,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 this,
                 left_pipeline_order != LeftPipelineOrder::None,
                 seal_gate,
-                &processors,
-                left_totals.port != nullptr,
-                right_totals.port != nullptr);
-
-            if (set_operation_totals)
-                attachSetOperationTotals(
-                    *joined_pipeline, left_totals, right_totals, *set_operation_totals, join_algorithm_header, this, processors);
+                &processors);
         }
     }
     else
@@ -329,6 +247,16 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
             {
                 return tag_tail(std::make_shared<SimpleSquashingChunksTransform>(
                     header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes));
+            });
+    }
+    else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))
+    {
+        /// A merge join emits a chunk each time one of its input chunks ends, and nothing re-chunks the shard
+        /// streams before the next join, so in a chain the chunks would get smaller with every join.
+        joined_pipeline->addSimpleTransform(
+            [&](const SharedHeader & header)
+            {
+                return tag_tail(std::make_shared<ProgressiveSquashingChunksTransform>(header, min_block_size_rows, min_block_size_bytes));
             });
     }
 
@@ -401,7 +329,8 @@ StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracki
 
 }
 
-JoinAnalysisCounters JoinStep::collectMergeJoinCounters(StepProcessors step_processors) const
+/// Reads only the processors, so the reporter can call it without holding the step.
+static JoinAnalysisCounters collectMergeJoinCounters(StepProcessors step_processors)
 {
     JoinAnalysisCounters counters;
     MatchedRowsAccumulator matched_left;
@@ -424,29 +353,60 @@ JoinAnalysisCounters JoinStep::collectMergeJoinCounters(StepProcessors step_proc
     return counters;
 }
 
-StepAnalysisReport JoinStep::getAnalysisReport(StepProcessors step_processors) const
+StepAnalyzer JoinStep::makeAnalyzer() const
 {
-    /// Only EXPLAIN ANALYZE asks for a report, and it turns the analyze mode on for the whole query,
-    /// so every join it reaches must have been told to collect statistics
-    chassert(join->getTableJoin().collectAnalyzeStats(), "JoinStep analyzed without the analyze mode");
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
 
-    /// Case of Y-shaped join
-    if (typeid_cast<const FullSortingMergeJoin *>(join.get()))
-        return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
+    analyzer.cluster_id = getClusterId();
 
-    if (typeid_cast<const PasteJoin *>(join.get()))
-        return join->getAnalysisReport();
+    JoinAnalysisInputs join_inputs;
+    join_inputs.join = join;
+    join_inputs.swapped = swap_streams;
+    join_inputs.has_estimation = true;
+    join_inputs.estimation = getEstimation();
+    join_inputs.input_columns = QueryPlanFormat::collectJoinInputColumns(*this);
 
-    /// Case for sharded join
-    auto executed_joins = collectExecutedJoins(step_processors);
-    const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join.get());
-    if (executed_by_shard_clones)
-        return buildShardedHashJoinReport(executed_joins);
+    analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
+    {
+        return analyzeJoinStep(context, std::move(report), inputs);
+    };
 
-    chassert(executed_joins.size() == 1);
+    analyzer.join_cardinality = [join_ptr = join](const StepAnalysisReport & report, UInt64 output_rows)
+    {
+        const auto & table_join = join_ptr->getTableJoin();
+        return joinMatchedOutputRows(report, output_rows, table_join.kind(), table_join.strictness());
+    };
 
-    /// Case for one join, stored in the JoinStep directly
-    return join->getAnalysisReport();
+    /// A join counts nothing unless the query runs with the analyze mode on, so with it off there
+    /// is no report to build -- zeros here would be indistinguishable from measured ones. The
+    /// estimation and input columns that `finish` adds do not depend on the mode.
+    if (!join->getTableJoin().collectAnalyzeStats())
+        return analyzer;
+
+    /// The `IJoin` is shared with the processors that run it, so holding it keeps the report
+    /// available after the step is gone. Nothing else of the step is captured.
+    analyzer.reporter = [join_ptr = join](StepProcessors step_processors) -> StepAnalysisReport
+    {
+        /// Case of Y-shaped join
+        if (typeid_cast<const FullSortingMergeJoin *>(join_ptr.get()))
+            return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
+
+        if (typeid_cast<const PasteJoin *>(join_ptr.get()))
+            return join_ptr->getAnalysisReport();
+
+        /// Case for sharded join
+        auto executed_joins = collectExecutedJoins(step_processors);
+        const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join_ptr.get());
+        if (executed_by_shard_clones)
+            return buildShardedHashJoinReport(executed_joins);
+
+        chassert(executed_joins.size() == 1);
+
+        /// Case for one join, stored in the JoinStep directly
+        return join_ptr->getAnalysisReport();
+    };
+
+    return analyzer;
 }
 
 bool JoinStep::allowPushDownToRight() const
@@ -605,12 +565,69 @@ void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
     updateOutputHeader();
 }
 
+QueryPlanStepPtr JoinStep::clone() const
+{
+    /// Deep-clone the underlying `IJoin`. A shallow copy of `JoinPtr` would let the
+    /// cloned plan and the original share one `IJoin` instance, so executing both
+    /// (e.g. an in-place build followed by a deferred build on silent failure)
+    /// would accumulate join state across runs. For join algorithms that do not
+    /// support clone, throw `NOT_IMPLEMENTED` so callers like
+    /// `FutureSetFromSubquery::buildOrderedSetInplace` take their non-clonable
+    /// fallback (consume `source` directly) instead of running on shared state.
+    ///
+    /// The contract is deliberately limited to the algorithms that already implement
+    /// `IJoin::clone`: `HashJoin`, `ConcurrentHashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
+    /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
+    /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
+    /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
+    /// the behavior of every join shape before this change, not a regression introduced here.
+    /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
+    /// also gates plan optimizations (`optimizeJoin`, `convertOuterJoinToInnerJoin`) and
+    /// `QueryPipelineBuilder`, so flipping it would silently enable join swapping and outer-to-inner
+    /// conversion for algorithms that were never validated for them. Those algorithms are also the
+    /// stateful, spilling ones, for which a "fresh instance from the same `TableJoin`" clone is not
+    /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
+    /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
+    if (!join->isCloneSupported())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for {}", join->getName());
+
+    /// A physical plan is already optimized, so its runtime filters already have their identities: the
+    /// `BuildRuntimeFilterStep` under this join, the `__applyFilter` conditions on the probe side, the
+    /// shared fixed hash table descriptors and the seal gate all name the same random lookup key, and
+    /// cloning copies that key into the clone. Two executions of the original and the clone would then
+    /// register the same filter twice in the query-wide lookup, and the second run would insert into a
+    /// filter the first one already finished. Such a plan stays non-clonable until the identities can be
+    /// isolated per execution. A logical plan is not affected: it gets fresh keys when it is optimized.
+    if (has_runtime_filters)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for a JOIN with runtime filters");
+
+    auto cloned = std::make_unique<JoinStep>(*this);
+
+    /// When `swap_streams` is set (e.g. after `optimizeJoinLegacy`), the underlying `IJoin` was
+    /// built with reversed sample blocks: the optimizer calls `join->clone(table_join, right_header,
+    /// left_header)` and `updatePipeline` swaps the child pipelines before execution. Reproduce the
+    /// same post-swap header order here, otherwise the cloned join would be rebuilt with the original
+    /// (unswapped) header order and execute against metadata for the wrong build side.
+    const auto & left_sample_header = swap_streams ? input_headers[1] : input_headers[0];
+    const auto & right_sample_header = swap_streams ? input_headers[0] : input_headers[1];
+    cloned->join = join->clone(
+        std::make_shared<TableJoin>(join->getTableJoin()),
+        left_sample_header,
+        right_sample_header);
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+        cloned->join->keepLeftPipelineInOrder();
+    cloned->join_algorithm_header.reset();
+    cloned->updateOutputHeader();
+    return cloned;
+}
+
 void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
 {
     join_readable_relation_name = std::move(logical_join_info.readable_relation_name);
     estimation = logical_join_info.estimation;
     locality = logical_join_info.locality;
     cluster_id = logical_join_info.cluster_id;
+    has_runtime_filters = logical_join_info.has_runtime_filters;
 }
 
 void JoinStep::updateOutputHeader()
@@ -691,11 +708,25 @@ void FilledJoinStep::updateOutputHeader()
     output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
 }
 
-StepAnalysisReport FilledJoinStep::getAnalysisReport(StepProcessors /*step_processors*/) const
+StepAnalyzer FilledJoinStep::makeAnalyzer() const
 {
-    chassert(join->getTableJoin().collectAnalyzeStats(), "FilledJoinStep analyzed without the analyze mode");
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
 
-    return join->getAnalysisReport();
+    /// A filled join always keeps the storage on the right and never carries an estimation.
+    JoinAnalysisInputs join_inputs;
+    join_inputs.join = join;
+
+    analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
+    {
+        return analyzeJoinStep(context, std::move(report), inputs);
+    };
+
+    if (!join->getTableJoin().collectAnalyzeStats())
+        return analyzer;
+
+    analyzer.reporter = [join_ptr = join](StepProcessors) { return join_ptr->getAnalysisReport(); };
+
+    return analyzer;
 }
 
 void FilledJoinStep::describeActions(FormatSettings & settings) const

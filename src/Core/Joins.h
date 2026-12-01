@@ -87,6 +87,12 @@ enum class JoinSetOperation : uint8_t
 
 constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptAll);
 
+/// `INTERSECT ALL` and `EXCEPT ALL` count the rows of each key.
+constexpr bool isSetOperationAll(JoinSetOperation set_operation)
+{
+    return set_operation == JoinSetOperation::IntersectAll || set_operation == JoinSetOperation::ExceptAll;
+}
+
 void serializeJoinSetOperation(JoinSetOperation set_operation, WriteBuffer & out);
 JoinSetOperation deserializeJoinSetOperation(ReadBuffer & in);
 
@@ -144,7 +150,7 @@ enum class JoinAlgorithm : uint8_t
     GRACE_HASH,
     DIRECT,
     FULL_SORTING_MERGE,
-    IE_JOIN,
+    INEQUALITY,
     PARALLEL_FULL_SORTING_MERGE,
 };
 
