@@ -427,7 +427,7 @@ namespace
                 /// that wait read its stderr to the end and closed the descriptors, and a poll on a
                 /// closed number would be a poll on whatever another thread has opened under it
                 /// since.
-                if (!wait_for_command && command && !command->isWaitCalled() && timeout_command_out.stderrIsObserved())
+                if (!wait_for_command && !command_is_invalid && command && !command->isWaitCalled() && timeout_command_out.stderrIsObserved())
                 {
                     static constexpr size_t late_stderr_drain_ms = 10;
                     timeout_command_out.drainStderrFully(late_stderr_drain_ms);
@@ -551,7 +551,8 @@ namespace
             /// The worker is gone either way; it must not go back to the pool.
             command_is_invalid = true;
 
-            if (!check_exit_code)
+            /// A worker may write its final diagnostic only after stdin closes.
+            if (!check_exit_code && !timeout_command_out.stderrIsObserved())
                 return;
 
             stopReadingCommandOutput();
@@ -576,7 +577,7 @@ namespace
             waitForCommandExit(*command, timeout_command_out, /*close_inputs_first=*/ true,
                 {
                     .stderr_sink = {},
-                    .check_exit_status = true,
+                    .check_exit_status = check_exit_code,
                     .unbounded_status_wait = false,
                     .limit_stdout_drain = false,
                     .check_cancelled = queryKilledCheck(context),
@@ -602,7 +603,7 @@ namespace
         ///
         /// Late stderr is not fatal - nothing can mistake it for output - but it must not go
         /// through `stderr_reaction` either, or this query fails for a diagnostic it did not cause.
-        /// It is reported against the worker instead, and the pipe is emptied: a worker that filled
+        /// It is reported against the worker when stderr is observed, and the pipe is emptied: a worker that filled
         /// it is blocked in `write` and would not read this borrow's input at all.
         void quarantineReusedWorker()
         {
@@ -985,7 +986,7 @@ std::unique_ptr<ShellCommand> takePooledWorker(
                     process->discardWithoutGrace();
                     process.reset();
                 });
-                reportUnfitReusedWorker(*process, reason, "ShellCommandSource", "The process of a pooled command", "");
+                reportUnfitReusedWorker(*process, reason, configuration.stderr_reaction, "ShellCommandSource", "The process of a pooled command", "");
             }
             process = holder.buildCommand();
             worker_is_reused = false;

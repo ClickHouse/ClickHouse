@@ -92,19 +92,24 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
             "Whether the exit status of the command is held against the query (boolean). A non-zero "
             "exit code fails it. An `executable` command is waited for until it exits; an `executable_pool` "
             "worker that is discarded is waited for up to `command_termination_timeout` seconds, and one "
-            "that has not exited by then fails the query and is signalled."},
+            "that has not exited by then fails the query and is signalled. "
+            "`NULL` when no successfully loaded configuration is available."},
         {"use_shared_memory", makeNullable(std::make_shared<DataTypeUInt8>()),
             "Whether the data is exchanged with the command through a shared-memory file instead of "
             "the `stdin`/`stdout` pipes (boolean). Linux only: a function that asks for it fails to load "
-            "on other platforms."},
+            "on other platforms. "
+            "`NULL` when no successfully loaded configuration is available."},
         {"shared_memory_size", makeNullable(std::make_shared<DataTypeUInt64>()),
-            "Initial size in bytes of the shared-memory region. 0 when `use_shared_memory` is disabled."},
+            "Initial size in bytes of the shared-memory region. 0 when `use_shared_memory` is disabled. "
+            "`NULL` when no successfully loaded configuration is available."},
         {"shared_memory_max_size", makeNullable(std::make_shared<DataTypeUInt64>()),
             "Size in bytes the shared-memory region may grow to on demand. Equal to `shared_memory_size` "
-            "when the region may not grow; 0 when `use_shared_memory` is disabled."},
+            "when the region may not grow; 0 when `use_shared_memory` is disabled. "
+            "`NULL` when no successfully loaded configuration is available."},
         {"command_pipe_capacity", makeNullable(std::make_shared<DataTypeUInt64>()),
             "Capacity in bytes asked of the pipes to the command. 0 keeps the kernel's default. Linux only: "
-            "elsewhere it has no effect."}
+            "elsewhere it has no effect. "
+            "`NULL` when no successfully loaded configuration is available."}
     };
 }
 

@@ -474,6 +474,29 @@ TEST(ShellCommand, WaitDrainingOutputKeepsStderrOfASignalledChild)
 }
 
 
+TEST(ShellCommand, ZeroTerminationTimeoutProbesOnceAfterOutputCloses)
+{
+    ShellCommand::Config config("exec 1>&- 2>&-; read value");
+    config.terminate_in_destructor_strategy = ShellCommand::DestructorStrategy(true, SIGTERM, 0);
+    auto command = ShellCommand::execute(config);
+
+    /// Once both outputs reach EOF, the child stays alive until this test closes stdin.
+    std::string output;
+    readStringUntilEOF(output, command->out);
+    readStringUntilEOF(output, command->err);
+    size_t probes = 0;
+    EXPECT_FALSE(command->waitDrainingOutput({
+        .stderr_sink = {},
+        .check_exit_status = true,
+        .unbounded_status_wait = false,
+        .limit_stdout_drain = false,
+        .check_cancelled = [&] { ++probes; },
+    }));
+    EXPECT_EQ(probes, 1);
+    command->in.close();
+}
+
+
 TEST(ShellCommand, WaitDrainingOutputCanCancelAfterOutputCloses)
 {
     ShellCommand::Config config("exec 1>&- 2>&-; read value");

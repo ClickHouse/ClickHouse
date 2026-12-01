@@ -21,6 +21,11 @@
 #include <poll.h>
 #include <unistd.h>
 
+#if defined(OS_DARWIN)
+#include <spawn.h>
+extern char ** environ;
+#endif
+
 #include <algorithm>
 #include <exception>
 #include <csignal>
@@ -64,14 +69,6 @@ namespace
         SET_PROCESS_GROUP,
     };
 
-    /// What the child writes into the error pipe: small enough for a single write to be atomic.
-    struct ChildSetupFailure
-    {
-        ChildSetupStep step;
-        int error;
-        int fd;
-    };
-
     const char * describe(ChildSetupStep step)
     {
         switch (step)
@@ -89,6 +86,15 @@ namespace
         return "prepare";
     }
 
+#if !defined(OS_DARWIN)
+    /// What the child writes into the error pipe: small enough for a single write to be atomic.
+    struct ChildSetupFailure
+    {
+        ChildSetupStep step;
+        int error;
+        int fd;
+    };
+
     /// Runs in the child, between `vfork` and `exec`: nothing but the write and the exit.
     [[noreturn]] void reportChildSetupFailureAndExit(int error_fd, ChildSetupStep step, int fd = -1)
     {
@@ -98,6 +104,7 @@ namespace
         }
         _exit(127);
     }
+#endif
 
     /// Whether the command died of a write into a stdout that was closed under it: killed by
     /// `SIGPIPE`, or exited with `128 + SIGPIPE`, which is how a shell reports a command of its
@@ -591,8 +598,7 @@ void stageHandovers(const HandoverPlan & plan, std::vector<int> & staged_fds)
     }
 }
 
-/// Runs in the child, between `vfork` and `exec`: whether the original of the `i`-th of
-/// `Config::inherited_fds` is to be left open rather than closed (see `execChild`).
+/// A standard stream, a target, or a duplicate source needs no separate close action.
 bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
 {
     const int parent_fd = config.inherited_fds[i].second;
@@ -607,6 +613,54 @@ bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
         leave_alone |= parent_fd == config.inherited_fds[j].second;
     return leave_alone;
 }
+
+#if defined(OS_DARWIN)
+
+/// Darwin implements `posix_spawn` in the kernel and reports setup and executable loading errors
+/// to the caller. A concurrent spawn can inherit a pipe's writer between `pipe` and `fcntl`
+/// setting `FD_CLOEXEC`, preventing EOF from confirming the launch.
+pid_t spawnDarwin(
+    const char * filename, char * const argv[], const ShellCommand::Config & config,
+    const std::vector<Handover> & handovers, const std::vector<int> & staged_fds)
+{
+    const auto check = [](int error, const char * operation)
+    {
+        if (error)
+            ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot {} for child process", operation);
+    };
+
+    posix_spawn_file_actions_t actions;
+    check(::posix_spawn_file_actions_init(&actions), "initialize file actions");
+    SCOPE_EXIT({ ::posix_spawn_file_actions_destroy(&actions); });
+    for (size_t i = 0; i < handovers.size(); ++i)
+        check(::posix_spawn_file_actions_adddup2(&actions, staged_fds[i], handovers[i].child_fd), describe(handovers[i].step));
+    for (size_t i = 0; i < config.inherited_fds.size(); ++i)
+    {
+        if (!leaveInheritedOriginalOpen(config, i))
+            check(::posix_spawn_file_actions_addclose(&actions, config.inherited_fds[i].second), "close original inherited descriptor");
+    }
+
+    posix_spawnattr_t attributes;
+    check(::posix_spawnattr_init(&attributes), "initialize spawn attributes");
+    SCOPE_EXIT({ ::posix_spawnattr_destroy(&attributes); });
+    sigset_t mask;
+    sigemptyset(&mask);
+    check(::posix_spawnattr_setsigmask(&attributes, &mask), "set signal mask");
+    short flags = POSIX_SPAWN_SETSIGMASK;
+    if (config.own_process_group)
+    {
+        check(::posix_spawnattr_setpgroup(&attributes, 0), "set process group");
+        flags |= POSIX_SPAWN_SETPGROUP;
+    }
+    check(::posix_spawnattr_setflags(&attributes, flags), "set spawn flags");
+
+    pid_t pid;
+    if (int error = ::posix_spawn(&pid, filename, &actions, &attributes, argv, environ))
+        ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot execute {}", filename);
+    return pid;
+}
+
+#else
 
 /// The child, between `vfork` and `exec`: installs the descriptors and `exec`s the command, or
 /// reports the step that failed into `child_error_fd` and exits. It runs on the parent's memory,
@@ -670,6 +724,8 @@ bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
     /// NOLINTEND(clang-analyzer-unix.Vfork)
 }
 
+#endif
+
 }
 
 std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
@@ -694,6 +750,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     });
     stageHandovers(plan, staged_fds);
 
+#if !defined(OS_DARWIN)
     /// How the child reports a failure of any step of its preparation: a close-on-exec pipe. A
     /// successful `exec` leaves no report; a failure writes the step and the
     /// `errno` and the parent reads those. The child's copy of the write end is staged above every
@@ -703,7 +760,6 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     /// with `O_CLOEXEC`, and `F_DUPFD_CLOEXEC` keeps the copy so.) Both of the parent's write ends
     /// are closed before the parent reads, or the read would never see EOF.
     PipeFDs pipe_child_error;
-    /// Another concurrent spawn can inherit a writer before Darwin installs `FD_CLOEXEC`.
     /// After `vfork` the report is already available or the child has executed successfully;
     /// after `fork`, `checkChildSetupReport` waits for the result with a deadline.
     /// Receiving it must not wait indefinitely for unrelated copies of the writer to close.
@@ -712,6 +768,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     if (child_error_fd == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot duplicate the child error pipe");
     staged_fds.push_back(child_error_fd);
+#endif
 
     /// Owns the parent's ends of the pipes from here on. Constructed before `vfork`, because the
     /// constructor allocates (a buffer for each of the three pipes), and an allocation refused by
@@ -738,10 +795,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     }
 
 #if defined(OS_DARWIN)
-    /// Use separate memory for the child on all supported macOS versions. This avoids sharing
-    /// the parent's stack across lazy symbol binding, without relying on the version-dependent
-    /// semantics of Darwin's `vfork`.
-    pid_t pid = fork();
+    const pid_t pid = spawnDarwin(filename, argv, config, plan.handovers, staged_fds);
 #else
     /// `vfork` must be called directly, not through a pointer obtained with `dlsym`: the compiler
     /// knows `vfork` as a function that returns twice, and only a call it can see as such makes
@@ -763,7 +817,6 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     /// helpers, which allocate nothing, and touches nothing the parent shares beyond the
     /// descriptor table, which is the child's own. Suppressed, not hidden.
     pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
-#endif
 
     if (pid == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FORK, "Cannot create child process");
@@ -777,7 +830,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     }
 
     /// The group, from this side too. A real `vfork` returns here only after the child's own
-    /// `setpgid`, but `fork` (Darwin, or ThreadSanitizer's interception of `vfork`) can
+    /// `setpgid`, but ThreadSanitizer's interception of `vfork` can
     /// return first, and a discard right after would then signal a group that does not exist yet.
     /// Whichever of the two calls comes second finds the work done: here `EACCES` (the child has
     /// `exec`ed already) or `ESRCH` (it has exited) mean exactly that, and are fine.
@@ -793,6 +846,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     pipe_child_error.fds_rw[1] = -1;
 
     checkChildSetupReport(pid, pipe_child_error.fds_rw[0], config.own_process_group, filename);
+#endif
 
     /// The child has started; from here on the destructor of `res` is in charge of it.
     res->pid = pid;
@@ -810,6 +864,8 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
 
     return res;
 }
+
+#if !defined(OS_DARWIN)
 
 void ShellCommand::killAndReapOrphan(pid_t child_pid, bool whole_group) noexcept
 {
@@ -838,8 +894,8 @@ void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool ow
 {
     /// With `vfork`, the child has already `exec`ed or reported its failure and exited.
     /// With `fork`, the parent must wait for the report or EOF before accepting the launch.
-#if defined(OS_DARWIN) || defined(THREAD_SANITIZER)
-    /// Darwin uses `fork`, as does ThreadSanitizer's interception of `vfork`. The write end closes
+#if defined(THREAD_SANITIZER)
+    /// ThreadSanitizer's interception of `vfork` uses `fork`. The write end closes
     /// at `exec` or exit, including in other children that inherited it. Bound the wait so a
     /// stalled child cannot hang the caller; a timeout leaves the launch unconfirmed and fails it.
     {
@@ -873,7 +929,7 @@ void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool ow
     /// Only a real `vfork` makes an empty pipe sufficient evidence that preparation has ended,
     /// even if an unrelated child still holds a writer. With `fork`, require a report or EOF.
     if (bytes_read < 0
-#if !defined(OS_DARWIN) && !defined(THREAD_SANITIZER)
+#if !defined(THREAD_SANITIZER)
         && errno != EAGAIN && errno != EWOULDBLOCK
 #endif
     )
@@ -938,6 +994,7 @@ void ShellCommand::checkChildSetupReport(pid_t child_pid, int report_fd, bool ow
         errnoToString(read_error));
 }
 
+#endif
 
 std::unique_ptr<ShellCommand> ShellCommand::execute(const ShellCommand::Config & config)
 {
@@ -1417,8 +1474,7 @@ bool ShellCommand::closeAbandonedStdout(int (&drain_fds)[2], const WaitDrainingO
     if (!stdout_abandoned_for_good || drain_fds[0] < 0)
         return false;
 
-    /// A stdout the command has already closed itself is its own EOF, not ours: dropped
-    /// from the set, and the exit grace of `waitDrainingOutput` still applies to it.
+    /// Only a close by the server can account for a subsequent `SIGPIPE`.
     bool closed_here = false;
     if (!pipeHasEnded(drain_fds[0]))
     {
@@ -1447,20 +1503,6 @@ void ShellCommand::waitForExitLeavingUnreaped(int exit_fd, UInt64 timeout_ms) co
         throw Exception(ErrorCodes::CANNOT_WAITPID, "Cannot wait for shell command pid {}", pid);
 }
 
-bool ShellCommand::waitInExitGrace(UInt64 & exit_grace_deadline_ns, int exit_fd) const
-{
-    static constexpr UInt64 exit_grace_ms = 1000;
-    static constexpr UInt64 exit_grace_step_ms = 100;
-    if (exit_grace_deadline_ns == 0)
-        exit_grace_deadline_ns = monotonicDeadlineNs(exit_grace_ms);
-    if (const UInt64 grace_left_ms = millisecondsUntil(exit_grace_deadline_ns))
-    {
-        waitForExitLeavingUnreaped(exit_fd, std::min(exit_grace_step_ms, grace_left_ms));
-        return true;
-    }
-    return false;
-}
-
 bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
 {
     const auto & stderr_sink = options.stderr_sink;
@@ -1484,8 +1526,6 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     /// (`closeAbandonedStdout`).
     size_t stdout_bytes_drained = 0;
     bool stdout_closed_here = false;
-    /// Set once the child's output has ended and the budget has run out - see below.
-    UInt64 exit_grace_deadline_ns = 0;
 
     /// The child's `pidfd`, if the kernel gives one: polled together with the pipes, it lets the
     /// wait sleep until there is output or an exit to deal with, coming back only every
@@ -1508,6 +1548,13 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
 
         if (closeAbandonedStdout(drain_fds, options, stdout_bytes_drained))
             stdout_closed_here = true;
+
+        const bool unbounded = check_exit_status && unbounded_status_wait;
+        const UInt64 remaining_ms = unbounded ? wait_step_ms : remainingTerminationTimeoutMs();
+        /// At the deadline, deliver any queued diagnostics and probe the exit status once more.
+        /// A command can close both outputs while it is still running.
+        if (remaining_ms == 0)
+            readBufferedOutput(drain_fds, stderr_sink, &stdout_bytes_drained);
 
         /// Reaped WITHOUT closing the pipes. Reaping is what makes the rest of what the child wrote
         /// final - its write ends are gone, so the pipes now hold exactly its last words and
@@ -1544,35 +1591,8 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             return true;
         }
 
-        /// The exit status of a non-pooled command was waited for without a bound before this wait
-        /// existed, and a command whose cleanup outlasts `command_termination_timeout` must not
-        /// start failing for it: that wait stays unbounded, only drained now (see the header). Only
-        /// when the status is wanted, and only for the caller that says so: without the status
-        /// this wait is for the child's last words on stderr, and a pooled worker being discarded
-        /// was never waited for at all - neither may hang the query (and a pool's slot) forever
-        /// over a child that does not exit on stdin EOF.
-        const bool unbounded = check_exit_status && unbounded_status_wait;
-        const UInt64 remaining_ms = unbounded ? wait_step_ms : remainingTerminationTimeoutMs();
         if (remaining_ms == 0)
-        {
-            /// Out of time for the exit, not for what has already arrived: whatever the child has
-            /// written by now is sitting in the pipes, costs nothing to read (`FIONREAD`, exact
-            /// reads), and under `stderr_reaction` `throw` is the verdict this wait exists to
-            /// deliver. A grace period of zero in particular must not turn into "the last words
-            /// are dropped".
-            readBufferedOutput(drain_fds, stderr_sink, &stdout_bytes_drained);
-
-            /// A child whose output has ended - both pipes at EOF, by its own doing - has made its last
-            /// write and is, as a rule, on its way out: `exit` closes its descriptors before the
-            /// kernel makes it a zombie, so a probe in between finds it alive, and failing a query
-            /// for that instant would turn a budget that has run out (or a
-            /// `command_termination_timeout` of zero) into a race. Such a child gets a short grace
-            /// on top, in steps that come back here - for cancellation, and for the reap above. One
-            /// that closed its output and goes on living is not given more than that.
-            if (!stdout_closed_here && outputPipesHaveEnded(drain_fds) && waitInExitGrace(exit_grace_deadline_ns, exit_fd))
-                continue;
             return false;
-        }
 
         /// Capped so that a child which simply stops writing is still reaped promptly: a pipe that
         /// goes quiet reports nothing until its write end is closed, so without a `pidfd` the loop
@@ -1630,17 +1650,6 @@ bool ShellCommand::pipeHasEnded(int fd) noexcept
 {
     const Int16 events = pendingEvents(fd);
     return (events & POLLHUP) != 0 && (events & POLLIN) == 0;
-}
-
-bool ShellCommand::outputPipesHaveEnded(const int (&drain_fds)[2]) const
-{
-    for (int fd : drain_fds)
-    {
-        /// Dropped from the set after its EOF (`drainOutputPipes`), or never there.
-        if (fd >= 0 && !pipeHasEnded(fd))
-            return false;
-    }
-    return true;
 }
 
 void ShellCommand::closeInputs()

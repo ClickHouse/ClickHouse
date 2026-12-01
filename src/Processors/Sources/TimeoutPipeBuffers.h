@@ -65,7 +65,8 @@ public:
     /// Get accumulated stderr content (for THROW mode)
     [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
 
-    /// Include diagnostics already written by the command under `stderr_reaction = throw`.
+    /// Apply the stderr reaction to pending bytes and include diagnostics retained by `throw`,
+    /// `log_first` or `log_last` in the exchange error.
     void addPendingStderrToException(Exception & exception);
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
@@ -164,12 +165,8 @@ public:
     /// Answered "yes" where the pipe cannot be measured, which only costs the wait.
     [[nodiscard]] bool stderrPipeIsNearlyFull(size_t bytes_already_read) const;
 
-    /// Clears what a pooled worker left on its stderr after the response of an earlier borrow, before
-    /// this borrow sends its first request, and logs it against nobody: those bytes are the earlier
-    /// query's, and putting them through this query's reaction would fail it, under `throw`, for a
-    /// diagnostic it did not cause. The report is capped; the pipe is not - a worker that filled it
-    /// is blocked in `write` and will not read the request until there is room - so what is left
-    /// beyond the cap, and what the command writes while this drains, is dropped the same way.
+    /// Drain diagnostics from the previous borrow before sending a new request.
+    /// Log a bounded excerpt for observed stderr and discard it silently under `none`.
     void clearStderrOfAnEarlierBorrow(const char * log_name);
 
     /// For a caller that reads the command's stderr itself and needs those bytes to go through the
@@ -201,7 +198,7 @@ private:
     /// `shm_udf_quiet_stderr.py`), so this is not an error path.
     ///
     /// Returns the number of bytes read.
-    size_t readStderrOnce(bool with_reaction = true);
+    size_t readStderrOnce(bool with_reaction = true, size_t max_size = BUFFER_SIZE);
 
     void stopPollingStderr() noexcept;
 

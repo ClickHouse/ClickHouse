@@ -129,17 +129,22 @@ int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds)
     return res;
 }
 
-String readWhatThePipeHolds(int fd, size_t max_size)
+static size_t bytesInPipe(int fd)
 {
-    String result;
     if (fd < 0)
-        return result;
+        return 0;
 
     int available = 0;
     if (0 != ::ioctl(fd, FIONREAD, &available))
         throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot query the pipe {} for buffered bytes", fd);
 
-    result.resize(std::min(static_cast<size_t>(std::max(available, 0)), max_size));
+    return static_cast<size_t>(std::max(available, 0));
+}
+
+String readWhatThePipeHolds(int fd, size_t max_size)
+{
+    String result;
+    result.resize(std::min(bytesInPipe(fd), max_size));
     size_t done = 0;
     while (done < result.size())
     {
@@ -377,18 +382,37 @@ String TimeoutReadBufferFromFileDescriptor::consumePendingStderr()
 
 void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception)
 {
-    if (!stderrThrows())
+    if (!stderrIsObserved())
         return;
 
     try
     {
-        /// A failed write to stdin can precede the first poll of stderr. Read the bytes
-        /// already in the pipe, respecting the same limit as during a successful read.
-        const size_t collected = hasStderr() ? getStderr().size() : 0;
-        if (collected < MAX_STDERR_SIZE)
-            accumulateStderrForThrow(readWhatThePipeHolds(stderr_fd, MAX_STDERR_SIZE - collected));
+        /// Stdout may reach EOF with bytes still queued on stderr. Take one snapshot so
+        /// `log_last` includes its tail even if the command keeps writing.
+        size_t remaining = bytesInPipe(stderr_fd);
+        if (stderrThrows())
+            remaining = std::min(remaining, MAX_STDERR_SIZE - (hasStderr() ? getStderr().size() : 0));
+        else if (stderr_reaction == ExternalCommandStderrReaction::LOG_FIRST)
+            remaining = std::min(remaining, stderr_result_buf.reserve());
+        while (remaining)
+        {
+            const size_t bytes_read = readStderrOnce(/*with_reaction=*/ true, remaining);
+            if (!bytes_read)
+            {
+                if (!stderr_is_done && errno == EINTR)
+                    continue;
+                break;
+            }
+            remaining -= bytes_read;
+        }
+
         if (hasStderr())
             exception.addMessage("Executable generates stderr: {}", getStderr());
+        else if (!stderr_result_buf.empty())
+        {
+            /// Keep the bytes for the warning emitted by the reader's destructor.
+            exception.addMessage("Stderr: {}", std::string_view(stderr_result_buf.linearize(), stderr_result_buf.size()));
+        }
     }
     catch (...)
     {
@@ -457,7 +481,7 @@ void TimeoutReadBufferFromFileDescriptor::clearStderrOfAnEarlierBorrow(const cha
         return;
 
     static constexpr size_t stderr_drain_budget_ms = 100;
-    const String leftover = consumePendingStderrWithoutReaction();
+    const String leftover = stderrIsObserved() ? consumePendingStderrWithoutReaction() : String{};
     drainStderrFully(stderr_drain_budget_ms, /*with_reaction=*/ false, leftover.size());
     if (!leftover.empty())
         LOG_WARNING(
@@ -514,9 +538,9 @@ void TimeoutReadBufferFromFileDescriptor::accumulateStderrForThrow(std::string_v
     stderr_full_output->append(str.substr(0, MAX_STDERR_SIZE - current_size));
 }
 
-size_t TimeoutReadBufferFromFileDescriptor::readStderrOnce(bool with_reaction)
+size_t TimeoutReadBufferFromFileDescriptor::readStderrOnce(bool with_reaction, size_t max_size)
 {
-    const ssize_t res = ::read(stderr_fd, stderr_read_buf.get(), BUFFER_SIZE);
+    const ssize_t res = ::read(stderr_fd, stderr_read_buf.get(), std::min(max_size, BUFFER_SIZE));
     if (res > 0)
     {
         if (with_reaction)

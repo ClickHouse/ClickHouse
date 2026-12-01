@@ -116,6 +116,11 @@ UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_t
 /// read now, before the process goes with its pipes: nobody else will ever read it. `subject` names
 /// the worker, `with` what goes with it. Can throw (reading, formatting and logging allocate).
 void reportUnfitReusedWorker(
-    const ShellCommand & worker, UnfitReusedWorker reason, const char * log_name, std::string_view subject, std::string_view with);
+    const ShellCommand & worker,
+    UnfitReusedWorker reason,
+    ExternalCommandStderrReaction stderr_reaction,
+    const char * log_name,
+    std::string_view subject,
+    std::string_view with);
 
 }

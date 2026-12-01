@@ -81,13 +81,14 @@ If the command does not escape its output, use one of these formats instead:
 
 `stderr` is read off the pipe while a query is reading from the command, under every `stderr_reaction`, so a chatty command does not block on a full pipe. With `none`, the output is discarded.
 
+If a shared-memory exchange fails, the query exception includes up to 1 MiB of available `stderr` for `throw`, the first 4 KiB for `log_first`, or the last 4 KiB for `log_last`. The two buffered logging modes also write their diagnostic to the server log.
+
 With `check_exit_code` disabled and `stderr_reaction` other than `none`, the server still waits up to `command_termination_timeout` for what the command writes to `stderr` while exiting. Meanwhile it reads and discards up to 64 KiB of further `stdout`. If the command writes more, its `stdout` is closed so that it exits on its next write, and a diagnostic written after that is lost.
 
 For `type` `executable_pool`, `stderr` is read only while a query is reading from the process and once more when the query returns the process to the pool:
 
 - `stderr` that arrives before that final check belongs to the current query: under `throw` it fails the query, even if it was written after the answer.
-- `stderr` that arrives later is found by the next query that borrows the process. It is logged and not raised against that query. Under `throw` the process is discarded and replaced (with `use_shared_memory`, counted in `ExecutableUDFSharedMemoryDirtyChannelDiscards`). A process that has exited in the pool is replaced as well, but is not counted there. Output that the command writes while the next request is running is attributed to that query.
-- Under `none`, leftover `stderr` is discarded and never causes a process to be replaced.
+- The next query that borrows the process drains any `stderr` that arrived while the process was idle. With `none` it discards those bytes. With the other reactions it logs the diagnostic from the earlier invocation. Under `throw` the process is discarded and replaced (with `use_shared_memory`, counted in `ExecutableUDFSharedMemoryDirtyChannelDiscards`). A process that has exited in the pool is replaced as well, but is not counted there. Output that the command writes while the next request is running is attributed to that query.
 - Between borrows, nothing reads the pipe, under any `stderr_reaction`. A command that writes while idle can fill the pipe and block in `write` until the next borrow drains it, and that borrow pays for the wait.
 
 So a pooled command should write its diagnostics before its answer, and nothing after it.

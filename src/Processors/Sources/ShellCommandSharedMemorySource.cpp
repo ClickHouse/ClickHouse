@@ -360,7 +360,7 @@ namespace
             , sample_block(sample_block_)
             , configuration(configuration_)
             , is_pooled(static_cast<bool>(command_holder_))
-            , stderr_throws(coordinator_configuration.stderr_reaction == ExternalCommandStderrReaction::THROW)
+            , stderr_reaction(coordinator_configuration.stderr_reaction)
             , check_exit_code(coordinator_configuration.check_exit_code)
             , shared_memory_max_size(coordinator_configuration.shared_memory_max_size)
             , shared_memory_max_footprint(SharedMemoryRegion::roundUpToPages(coordinator_configuration.shared_memory_max_size))
@@ -1073,7 +1073,7 @@ namespace
             if (!worker)
                 return;
 
-            const auto reason = inspectReusedWorker(*worker, stderr_throws);
+            const auto reason = inspectReusedWorker(*worker, stderr_reaction == ExternalCommandStderrReaction::THROW);
             if (reason == UnfitReusedWorker::NONE)
                 return;
 
@@ -1083,7 +1083,7 @@ namespace
             discardPooledWorkerBeforeTheBorrow([&]
             {
                 reportUnfitReusedWorker(
-                    *worker, reason, "ShellCommandSharedMemorySource", "The process of an executable UDF", ", with its region,");
+                    *worker, reason, stderr_reaction, "ShellCommandSharedMemorySource", "The process of an executable UDF", ", with its region,");
             });
         }
 
@@ -1592,7 +1592,7 @@ namespace
         /// pooled is one instant, so a command that writes a moment after answering slips past it.
         /// Those bytes belong to the query that caused them, and that query is over; running them
         /// through the reaction here would fail *this* query for something it did not do. They are
-        /// logged instead, so they are not lost.
+        /// logged only when this function observes stderr.
         void discardStderrLeftByAPreviousBorrow()
         {
             /// Only a worker that served an earlier borrow can have left anything: a process
@@ -2077,9 +2077,8 @@ namespace
         const SharedHeader sample_block;
         const ShellCommandSourceConfiguration configuration;
         const bool is_pooled;
-        /// Whether the command's stderr fails the query (`stderr_reaction` `throw`). Known before
-        /// the reader is built, for `inspectPooledWorkerBeforeTheBorrow`.
-        const bool stderr_throws;
+        /// Used to inspect a pooled worker before the reader is built.
+        const ExternalCommandStderrReaction stderr_reaction;
         const bool check_exit_code;
         /// The cap on a region: what an administrator sized the pool by - `pool_size` regions of at
         /// most that. The server's own growth never exceeds it, but the seals do not stop the

@@ -1,3 +1,15 @@
 error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
-Worker diagnostic reached the query with stderr_reaction=throw
+Query received the start of stderr with stderr_reaction=throw
+Query received the end of stderr with stderr_reaction=throw
 error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
+0
+0
+error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
+1
+1
+error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
+Query received the start of stderr with stderr_reaction=log_first
+1
+error: ATTEMPT_TO_READ_AFTER_EOF UDF_EXECUTION_FAILED
+Query received the end of stderr with stderr_reaction=log_last
+1

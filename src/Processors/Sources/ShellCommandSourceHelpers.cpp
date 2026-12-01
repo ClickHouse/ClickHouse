@@ -188,9 +188,14 @@ UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_t
 }
 
 void reportUnfitReusedWorker(
-    const ShellCommand & worker, UnfitReusedWorker reason, const char * log_name, std::string_view subject, std::string_view with)
+    const ShellCommand & worker,
+    UnfitReusedWorker reason,
+    ExternalCommandStderrReaction stderr_reaction,
+    const char * log_name,
+    std::string_view subject,
+    std::string_view with)
 {
-    const String leftover_stderr = readLeftoverStderrOfExitedProcess(worker);
+    const String leftover_stderr = stderr_reaction == ExternalCommandStderrReaction::NONE ? String{} : readLeftoverStderrOfExitedProcess(worker);
     const auto log = getLogger(log_name);
     switch (reason)
     {

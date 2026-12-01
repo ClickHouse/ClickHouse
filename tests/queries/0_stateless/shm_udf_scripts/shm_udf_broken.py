@@ -16,7 +16,7 @@ from shm_protocol import error_frame, ok_frame, read_request  # noqa: E402
 parser = argparse.ArgumentParser()
 mode = parser.add_mutually_exclusive_group(required=True)
 # Reads a request and then exits without answering, simulating a crashed command.
-mode.add_argument("--die", action="store_true")
+mode.add_argument("--die", nargs="?", const="short", choices=["short", "long"])
 # Reports success with an output region past the end of the shared-memory region. The server must
 # reject the response instead of reading past the region.
 mode.add_argument("--bad-offset", action="store_true")
@@ -80,7 +80,12 @@ def main():
 
     request = read_request(stdin)
     if args.die:
-        sys.exit(0 if request is None else "Worker stopped before sending its response")
+        if request is None:
+            return
+        message = "Worker stopped before sending its response"
+        if args.die == "long":
+            message = message.ljust(4096, ".") + "End of worker diagnostic".rjust(4095, ".")
+        sys.exit(message)
     if args.stall:
         stall()
 

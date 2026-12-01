@@ -21,7 +21,7 @@ namespace DB
   *
   * The implementation is similar to the popen function from POSIX (see libc source code).
   *
-  * The most important difference: uses vfork instead of fork.
+  * Uses `posix_spawn` on macOS and `vfork` on the other platforms.
   * This is done because fork does not work (with a memory shortage error),
   *  with some overcommit settings, if the address space of the process is more than half the amount of available memory.
   * Also, changing memory maps - a fairly resource-intensive operation.
@@ -404,9 +404,6 @@ private:
     size_t readPipeOnce(
         int (&drain_fds)[2], size_t i, char * buffer, size_t size, const StderrSink & stderr_sink, size_t * stdout_bytes_drained) const;
 
-    /// Whether both output pipes still in `drain_fds` have hung up with nothing left to read.
-    bool outputPipesHaveEnded(const int (&drain_fds)[2]) const;
-
     /// Calls `check_cancelled` of `waitDrainingOutput`, if there is one. If it throws, the
     /// termination grace period is ended first, so that the destructor can stop the command promptly.
     void checkCancelled(const std::function<void()> & check_cancelled);
@@ -419,11 +416,6 @@ private:
     /// Waits up to `timeout_ms` for the child to exit, leaving it unreaped - on `exit_fd`, the
     /// child's `pidfd`, when there is one.
     void waitForExitLeavingUnreaped(int exit_fd, UInt64 timeout_ms) const;
-
-    /// The short grace `waitDrainingOutput` gives a child whose output has ended once its budget
-    /// has run out: arms `exit_grace_deadline_ns` on the first call, and waits one step for the
-    /// exit. Returns whether there was any grace left, that is, whether to go on waiting.
-    bool waitInExitGrace(UInt64 & exit_grace_deadline_ns, int exit_fd) const;
 
     void handleProcessRetcode(int retcode) const;
 
@@ -438,7 +430,12 @@ private:
 
     static std::unique_ptr<ShellCommand> executeImpl(const char * filename, char * const argv[], const Config & config);
 
-    /// In the parent, after `fork` or `vfork`: reads the report of a child that failed before `exec`
+    /// Sends `SIGKILL` to the child and, with `whole_group`, to the group it leads. Returns
+    /// whether the child was reaped within the timeout or is no longer ours to reap.
+    static bool killAndWaitForChild(pid_t child_pid, bool whole_group);
+
+#if !defined(OS_DARWIN)
+    /// In the parent, after `vfork`: reads the report of a child that failed before `exec`
     /// off the read end of its error pipe, `report_fd`, and throws `CANNOT_CREATE_CHILD_PROCESS` for it.
     /// Returns if the child has started.
     /// `own_process_group`: the child leads a group of its own, which is ended with it if it is
@@ -448,15 +445,10 @@ private:
     /// established): the group it leads too, with `whole_group`. A child
     /// not reaped within a bound is handed to the reaper (`ShellCommandsHolder::addSignalledChild`).
     static void killAndReapOrphan(pid_t child_pid, bool whole_group) noexcept;
-    /// What `killAndReapNoThrow` and `killAndReapOrphan` share: sends `SIGKILL` to the child - and to
-    /// the group it leads, with `whole_group` - and waits a bound for it to be reaped. Returns whether
-    /// it is gone (reaped, or not a child of this process any more); otherwise it is still the
-    /// caller's, to hand over to the reaper.
-    static bool killAndWaitForChild(pid_t child_pid, bool whole_group);
-
     /// Waiting for or reading the child's error pipe failed with `read_error`: clean up the child
     /// and throw, because its successful preparation could not be established.
     [[noreturn]] static void handleUnreadableChildReport(pid_t child_pid, int read_error, bool own_process_group);
+#endif
 };
 
 
