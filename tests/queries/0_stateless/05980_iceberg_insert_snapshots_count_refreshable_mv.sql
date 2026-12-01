@@ -67,6 +67,8 @@ SELECT summary['added-records'], summary['total-records'], summary['added-data-f
 FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_partitioned'
 ORDER BY toUInt64(summary['total-records']);
 SELECT count() FROM file({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/data/**.parquet', 'One');
+SELECT countIf(_file NOT LIKE 'snap-%'), countIf(_file LIKE 'snap-%')
+FROM file({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/metadata/*.avro', 'One');
 SELECT p, count(), sum(x) FROM dst_partitioned GROUP BY p ORDER BY p;
 
 DROP TABLE mv;
