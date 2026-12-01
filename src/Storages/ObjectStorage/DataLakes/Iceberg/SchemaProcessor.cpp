@@ -1026,7 +1026,7 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
 
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
-    registered_metadata_object.reset();
+    processed_metadata_json_cell.reset();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
@@ -1636,18 +1636,16 @@ Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 
     return it->second;
 }
 
-bool IcebergSchemaProcessor::isMetadataObjectRegistered(const Poco::JSON::Object::Ptr & metadata_object) const
+bool IcebergSchemaProcessor::isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const
 {
     SharedLockGuard lock(mutex);
-    return registered_metadata_object && registered_metadata_object.get() == metadata_object.get();
+    return !processed_metadata_json_cell.owner_before(metadata_cell) && !metadata_cell.owner_before(processed_metadata_json_cell);
 }
 
-void IcebergSchemaProcessor::markMetadataObjectRegistered(Poco::JSON::Object::Ptr metadata_object)
+void IcebergSchemaProcessor::markMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell)
 {
-    {
-        std::lock_guard lock(mutex);
-        registered_metadata_object.swap(metadata_object);
-    }
+    std::lock_guard lock(mutex);
+    processed_metadata_json_cell = metadata_cell;
 }
 
 void IcebergSchemaProcessor::registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id)

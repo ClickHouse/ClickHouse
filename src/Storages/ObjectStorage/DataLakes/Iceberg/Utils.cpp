@@ -1183,7 +1183,7 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object)
     return result;
 }
 
-static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
@@ -1200,13 +1200,15 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
 
     if (!metadata_cache || !table_uuid.has_value())
     {
-        auto metadata_object = parseMetadataJSONString(read_fn(), metadata_file_path);
+        auto metadata_json_str = read_fn();
+        auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
+            parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         if (validate)
         {
-            validateTableMetadata(*metadata_object, metadata_file_path);
-            IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
+            validateTableMetadata(*cell->getMetadataObject(), metadata_file_path);
+            IcebergSchemaProcessor::checkTableSchemas(*cell->getMetadataObject());
         }
-        return metadata_object;
+        return cell;
     }
 
     std::function<void(const Poco::JSON::Object &)> validate_fn;
@@ -1216,7 +1218,7 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
             validateTableMetadata(metadata, metadata_file_path);
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
-    return metadata_cache->getOrSetTableMetadata(
+    return metadata_cache->getOrSetTableMetadataCell(
         IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
         [&]()
         {
@@ -1225,6 +1227,20 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
                 parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         },
         validate_fn);
+}
+
+static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid,
+    bool validate)
+{
+    return getMetadataJSONManagedObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1237,6 +1253,19 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+}
+
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid)
+{
+    return getMetadataJSONManagedObjectImpl(
         metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
