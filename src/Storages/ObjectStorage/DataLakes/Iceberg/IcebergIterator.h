@@ -17,10 +17,10 @@
 
 #include <condition_variable>
 #include <mutex>
-#include <unordered_map>
 #include <vector>
 #include <base/defines.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -108,7 +108,7 @@ private:
     struct PuffinFooterOnce;
     std::mutex puffin_footers_mutex;
     /// Footers of the Puffin files of the attached deletion vectors, read once per query.
-    std::unordered_map<String, std::shared_ptr<PuffinFooterOnce>> puffin_footers TSA_GUARDED_BY(puffin_footers_mutex);
+    UnorderedMapWithMemoryTracking<String, std::shared_ptr<PuffinFooterOnce>> puffin_footers TSA_GUARDED_BY(puffin_footers_mutex);
 };
 }
 

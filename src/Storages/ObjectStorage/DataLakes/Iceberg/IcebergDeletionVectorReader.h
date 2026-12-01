@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 
-#include <map>
 #include <memory>
 #include <utility>
 
@@ -37,7 +37,7 @@ struct PuffinBlobDescriptors
         String type;
         String referenced_data_file;
     };
-    std::map<std::pair<Int64, Int64>, Blob> blobs;
+    MapWithMemoryTracking<std::pair<Int64, Int64>, Blob> blobs;
 };
 
 std::shared_ptr<const PuffinBlobDescriptors> readPuffinBlobDescriptors(
