@@ -2278,6 +2278,7 @@
                     let settings = `jemalloc_profile_text_output_format = '${outputFormatLower}'`;
                     if (outputFormat === 'Symbolized' || outputFormat === 'Collapsed') {
                         settings += `, jemalloc_profile_text_symbolize_with_inline = ${symbolizeWithInline ? 1 : 0}`;
+                        settings += `, allow_introspection_functions = 1`;
                     }
                     if (outputFormat === 'Collapsed') {
                         settings += `, jemalloc_profile_text_collapsed_use_count = ${useCount ? 1 : 0}`;
