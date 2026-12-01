@@ -26,3 +26,13 @@ SELECT mapContainsValueLike(map(1, 'a', 2, 'b'), toLowCardinality('a%')),
 -- `LowCardinality`, so this pins the value and the type of the path that is never wrapped.
 SELECT mapExtractKeyLike(m, 'a%'), toTypeName(mapExtractKeyLike(m, 'a%'))
 FROM (SELECT map('a'::LowCardinality(String), 'b'::String) AS m);
+
+-- `timeSeriesTagsToGroup` is not suitable for constant folding and returns a placeholder in a dry run, so a
+-- lambda calling it must not be folded into a constant that a filter or a derived table takes as the result.
+SELECT number FROM numbers(1) WHERE mapExists((k, v) -> timeSeriesTagsToGroup([('key', k)]) != 0, map('a', 1));
+SELECT * FROM (SELECT mapFilter((k, v) -> timeSeriesTagsToGroup([('key', k)]) != 0, map('a', 1)));
+SELECT * FROM (SELECT arrayFilter(k -> arrayFold((acc, x) -> timeSeriesTagsToGroup([('key', x)]) != 0, [k], toUInt8(0)), ['a']));
+SELECT number FROM numbers(1) WHERE arrayExists(k -> timeSeriesTagsToGroup([('key', k)]) != 0, ['a']);
+
+-- `rand` is not suitable for constant folding either, so it is drawn per row, also within a single block.
+SELECT uniqExact(arrayExists(y -> rand(y) % 2 = 0, [1])) = 2 FROM numbers(1000) SETTINGS max_block_size = 1000;
