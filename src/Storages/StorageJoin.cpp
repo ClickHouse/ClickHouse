@@ -413,8 +413,11 @@ std::optional<UInt64> StorageJoin::totalBytes(ContextPtr query_context) const
     return join->getTotalByteCount();
 }
 
-DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const
+DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const
 {
+    /// `truncate` and `mutate` replace `join` under the write lock and destroy the previous instance,
+    /// so it must not be accessed without the lock, even to check the types.
+    TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
     return join->joinGetCheckAndGetReturnType(data_types, column_name, or_null);
 }
 
