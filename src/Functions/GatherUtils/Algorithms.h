@@ -273,11 +273,8 @@ constexpr bool is_string_to_string = std::is_same_v<std::remove_cvref_t<Sink>, S
 template <typename Source>
 constexpr bool is_utf8_string_source = std::is_same_v<std::remove_cvref_t<Source>, UTF8StringSource>;
 
-/// Writes one slice of each remaining row of a `String` source to a `String` sink. `get_slice(begin, end)` returns the
-/// slice of the row `[begin, end)` as `{data, size}`. The generic loops below keep the positions of the source and the
-/// sink and the end of the result chars in memory and store and reload them for every row, because a byte stored into
-/// the result may alias them (`writeSlice` copies with `memcpySmallAllowReadWriteOverflow15`, which has a compiler
-/// memory barrier). This loop keeps them in local variables.
+/// Writes the slice `get_slice(begin, end)` = `{data, size}` of each remaining row `[begin, end)` to the sink. Keeps the
+/// positions in local variables: the generic loop reloads them per row, as the copy in `writeSlice` is a memory barrier.
 template <typename GetSlice>
 ALWAYS_INLINE inline void sliceStringRows(StringSource & src, StringSink & sink, GetSlice && get_slice)
 {
@@ -301,7 +298,7 @@ ALWAYS_INLINE inline void sliceStringRows(StringSource & src, StringSink & sink,
         {
             if (res_offset + slice_size > res_capacity) [[unlikely]]
             {
-                /// The same growth as `writeSlice` gets from `resize`. The size is set at the end.
+                /// The size of `res_chars` lags inside the loop: sync it before growing, set it after the loop.
                 res_chars.resize_assume_reserved(res_offset);
                 res_chars.resize(res_offset + slice_size);
                 res = res_chars.data();
@@ -328,10 +325,10 @@ void NO_INLINE sliceFromLeftConstantOffsetUnbounded(Source && src, Sink && sink,
 {
     if constexpr (detail::is_string_to_string<Source, Sink>)
     {
+        /// The same bounds as `getSliceFromLeft` of each source.
         if constexpr (detail::is_utf8_string_source<Source>)
             detail::sliceStringRows(src, sink, [offset](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
             {
-                /// The boundaries of `UTF8StringSource::getSliceFromLeft`.
                 const UInt8 * res_begin = UTF8StringSource::skipCodePointsForward(begin, offset, end);
                 if (res_begin >= end)
                     return std::pair{begin, size_t{0}};
@@ -340,7 +337,6 @@ void NO_INLINE sliceFromLeftConstantOffsetUnbounded(Source && src, Sink && sink,
         else
             detail::sliceStringRows(src, sink, [offset](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
             {
-                /// The boundaries of `StringSource::getSliceFromLeft`.
                 const size_t elem_size = static_cast<size_t>(end - begin);
                 if (offset >= elem_size)
                     return std::pair{begin, size_t{0}};
@@ -366,10 +362,10 @@ void NO_INLINE sliceFromLeftConstantOffsetBounded(Source && src, Sink && sink, s
         if (length > 0)
         {
             const size_t size = static_cast<size_t>(length);
+            /// The same bounds as `getSliceFromLeft` of each source.
             if constexpr (detail::is_utf8_string_source<Source>)
                 detail::sliceStringRows(src, sink, [offset, size](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
                 {
-                    /// The boundaries of `UTF8StringSource::getSliceFromLeft`.
                     const UInt8 * res_begin = UTF8StringSource::skipCodePointsForward(begin, offset, end);
                     if (res_begin >= end)
                         return std::pair{begin, size_t{0}};
@@ -379,7 +375,6 @@ void NO_INLINE sliceFromLeftConstantOffsetBounded(Source && src, Sink && sink, s
             else
                 detail::sliceStringRows(src, sink, [offset, size](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
                 {
-                    /// The boundaries of `StringSource::getSliceFromLeft`.
                     const size_t elem_size = static_cast<size_t>(end - begin);
                     if (offset >= elem_size)
                         return std::pair{begin, size_t{0}};
@@ -408,17 +403,16 @@ void NO_INLINE sliceFromRightConstantOffsetUnbounded(Source && src, Sink && sink
 {
     if constexpr (detail::is_string_to_string<Source, Sink>)
     {
+        /// The same bounds as `getSliceFromRight` of each source.
         if constexpr (detail::is_utf8_string_source<Source>)
             detail::sliceStringRows(src, sink, [offset](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
             {
-                /// The boundaries of `UTF8StringSource::getSliceFromRight`.
                 const UInt8 * res_begin = UTF8StringSource::skipCodePointsBackward(end, offset, begin);
                 return std::pair{res_begin, static_cast<size_t>(end - res_begin)};
             });
         else
             detail::sliceStringRows(src, sink, [offset](const UInt8 * begin, const UInt8 * end) ALWAYS_INLINE
             {
-                /// The boundaries of `StringSource::getSliceFromRight`.
                 const size_t elem_size = static_cast<size_t>(end - begin);
                 if (offset > elem_size)
                     return std::pair{begin, elem_size};
