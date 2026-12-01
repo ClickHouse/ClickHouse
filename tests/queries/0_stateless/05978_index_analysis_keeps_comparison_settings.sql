@@ -5,6 +5,8 @@ SET use_query_condition_cache = 0;
 SET use_statistics_for_part_pruning = 0;
 -- The per-granule path checks a granule with `KeyCondition` first, which reads the literal with the basic parser (#120113).
 SET secondary_indices_enable_bulk_filtering = 1;
+-- With plan-based parallel replicas a remote replica applies the outer filter with the view's settings.
+SET parallel_replicas_plan_based = 0;
 
 DROP VIEW IF EXISTS v_basic;
 DROP TABLE IF EXISTS t_set;
@@ -59,7 +61,7 @@ SELECT 'isNotDistinctFrom',
 SET decimal_check_overflow = 1;
 
 -- The index still skips the granule that does not match.
-SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM v_basic WHERE d = '20260102' SETTINGS use_skip_indexes_on_data_read = 0)
+SELECT replaceRegexpOne(explain, '^[│└├─ ]+', '') FROM (EXPLAIN indexes = 1 SELECT count() FROM v_basic WHERE d = '20260102' SETTINGS use_skip_indexes_on_data_read = 0)
 WHERE explain ILIKE '%Name: s%' OR explain ILIKE '%Granules: 1/2%';
 
 -- `coalesce(a, b) <=> c` is still split into per-column conditions, so the minmax indexes skip granules.
