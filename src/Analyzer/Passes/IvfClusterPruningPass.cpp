@@ -102,6 +102,50 @@ bool readsColumns(const QueryTreeNodePtr & node)
     return false;
 }
 
+/// Replaces the constants in the subtree of node by their values, so that it can be executed in another query. A constant keeps the
+/// expression it was computed from, and the result of a scalar subquery of a type which is not turned into a constant (e.g. an array)
+/// is a reference to the scalars of this query, __getScalar('<hash>'): both are replaced by the value.
+void replaceConstantsByValues(QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    if (const auto * constant = node->as<ConstantNode>())
+    {
+        node = std::make_shared<ConstantNode>(constant->getValue(), constant->getResultType());
+        return;
+    }
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "__getScalar")
+    {
+        const auto & arguments = function->getArguments().getNodes();
+        const auto * name = arguments.size() == 1 ? arguments[0]->as<ConstantNode>() : nullptr;
+        if (name && name->getValue().getType() == Field::Types::String && context->hasQueryContext())
+        {
+            const auto query_context = context->getQueryContext();
+            const String & scalar_name = name->getValue().safeGet<String>();
+            if (query_context->hasScalar(scalar_name))
+            {
+                const Block scalar = query_context->getScalar(scalar_name);
+                const auto & column = scalar.safeGetByPosition(0);
+                if (column.column && column.column->size() == 1)
+                    node = std::make_shared<ConstantNode>((*column.column)[0], column.type);
+            }
+        }
+        return;
+    }
+    for (auto & child : node->getChildren())
+        if (child)
+            replaceConstantsByValues(child, context);
+}
+
+/// True if the subtree of node calls a function which can not be executed in another query.
+bool callsQueryLocalFunction(const QueryTreeNodePtr & node)
+{
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "__getScalar")
+        return true;
+    for (const auto & child : node->getChildren())
+        if (child && callsQueryLocalFunction(child))
+            return true;
+    return false;
+}
+
 /// True if every function in the subtree of node returns the same result within a query (unlike rand, for example).
 bool isDeterministicInScopeOfQuery(const QueryTreeNodePtr & node)
 {
@@ -235,8 +279,9 @@ public:
             return;
 
         auto data_table_expression = query_node->getJoinTreeNodeTyped();
-        QueryTreeNodePtr query_vector = dist_arguments[1];
-        if (readsColumns(query_vector) || !isDeterministicInScopeOfQuery(query_vector))
+        QueryTreeNodePtr query_vector = dist_arguments[1]->clone();
+        replaceConstantsByValues(query_vector, context);
+        if (readsColumns(query_vector) || !isDeterministicInScopeOfQuery(query_vector) || callsQueryLocalFunction(query_vector))
             return;
 
         /// A filter on the cluster id column already chooses the clusters; intersecting it with the nearest clusters could

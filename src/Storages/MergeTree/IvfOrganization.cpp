@@ -755,11 +755,21 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
         ? fmt::format("SELECT cid, vec, level, parent FROM {0} WHERE generation IN {1} AND (({2}) OR level = 1)",
             centroids, complete_generations, active_leaves)
         : fmt::format("SELECT cid, vec FROM {0} WHERE generation IN {1} AND {2}", centroids, complete_generations, active_leaves);
-    executeInternalQuery(fmt::format(
-        "CREATE DICTIONARY {} (cid UInt64, vec Array(Float32){}) PRIMARY KEY cid "
-        "SOURCE(CLICKHOUSE(QUERY {} INVALIDATE_QUERY {})) LAYOUT(HASHED()) LIFETIME(MIN 60 MAX 120)",
-        centroids_dictionary_id.getFullTableName(), two_levels ? ", level UInt8, parent UInt64" : "",
-        quoteString(dictionary_query), quoteString(invalidate_query)), internal_context);
+    try
+    {
+        executeInternalQuery(fmt::format(
+            "CREATE DICTIONARY {} (cid UInt64, vec Array(Float32){}) PRIMARY KEY cid "
+            "SOURCE(CLICKHOUSE(QUERY {} INVALIDATE_QUERY {})) LAYOUT(HASHED()) LIFETIME(MIN 60 MAX 120)",
+            centroids_dictionary_id.getFullTableName(), two_levels ? ", level UInt8, parent UInt64" : "",
+            quoteString(dictionary_query), quoteString(invalidate_query)), internal_context);
+    }
+    catch (...)
+    {
+        /// E.g. the limit on the number of tables of the database: the centroids table created above is dropped again. Only the
+        /// objects created here are dropped, never existing ones.
+        dropInnerObject(centroids_table_id, /*is_dictionary=*/ false, internal_context);
+        throw;
+    }
 }
 
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)

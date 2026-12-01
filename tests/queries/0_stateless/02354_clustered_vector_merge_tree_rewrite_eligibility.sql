@@ -18,6 +18,9 @@ SELECT 'Rewritten';
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3 OFFSET 1);
 SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3);
+-- A scalar subquery as the reference vector (EXPLAIN does not evaluate it, so only the results are checked).
+SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, (SELECT [0., 0.])) LIMIT 3);
+SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, (SELECT [0., 0.])) LIMIT 3 SETTINGS ivf_epsilon = 0.5);
 
 SELECT 'Not rewritten';
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT -1);

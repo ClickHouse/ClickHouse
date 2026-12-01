@@ -1,6 +1,7 @@
 -- Tests the operations which are not supported for ClusteredVectorMergeTree tables yet: BACKUP (the backup of a table would not
 -- contain its centroids), UNDROP (the hidden objects are dropped with the table), the engine as the inner table of a materialized
--- view, and moving or copying partitions between tables (the cluster ids of a table refer to its own centroids). A materialized
+-- view, moving or copying partitions between tables (the cluster ids of a table refer to its own centroids), and forms of CREATE
+-- other than a plain CREATE TABLE on one server (ON CLUSTER, an explicit UUID, CREATE OR REPLACE TEMPORARY TABLE). A materialized
 -- view TO an existing ClusteredVectorMergeTree table works.
 
 SET allow_experimental_clustered_vector_merge_tree = 1;
@@ -10,6 +11,16 @@ CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples VALUES ([0, 0]), ([100, 100]);
 CREATE TABLE tab (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id FORMAT Null;
+
+SELECT 'Forms of CREATE';
+CREATE TABLE tab_on_cluster ON CLUSTER test_shard_localhost (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE tab_uuid UUID '7af01ec4-8735-49e1-84fa-90c328212642' (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+CREATE OR REPLACE TEMPORARY TABLE tab_temporary (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+INSERT INTO tab (id, vec) VALUES (0, [0, 0]);
+SELECT count() FROM tab;
 
 SELECT 'BACKUP';
 BACKUP TABLE tab TO Disk('backups', '02354_clustered_vector_merge_tree_unsupported') FORMAT Null; -- { serverError NOT_IMPLEMENTED }
@@ -21,7 +32,7 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clu
 AS SELECT id, vec FROM source; -- { serverError NOT_IMPLEMENTED }
 CREATE MATERIALIZED VIEW mv_to TO tab (id UInt64, vec Array(Float32)) AS SELECT id, vec FROM source;
 INSERT INTO source VALUES (1, [1, 1]);
-SELECT id FROM tab;
+SELECT count() FROM tab;
 
 SELECT 'Partitions between tables';
 CREATE TABLE tab_other (id UInt64, vec Array(Float32))

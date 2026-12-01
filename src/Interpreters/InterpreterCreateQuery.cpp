@@ -2339,6 +2339,19 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "CREATE CLONE AS is not supported with ON CLUSTER. Consider using separate CREATE and INSERT queries.");
 
+    /// A ClusteredVectorMergeTree table is created by a plain CREATE TABLE on one server: its hidden objects are named after the UUID of
+    /// the table, which the server assigns, and its centroids are trained by that query. Checked before ON CLUSTER sends the query to
+    /// other hosts and before the paths of CREATE OR REPLACE TEMPORARY TABLE; the other unsupported forms are checked below.
+    if (!create.attach && hasIvfOrganization(create))
+    {
+        if (!create.cluster.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "CREATE TABLE ... ON CLUSTER is not supported for ClusteredVectorMergeTree tables");
+        if (create.isTemporary())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
+        if (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "An explicit UUID is not supported for ClusteredVectorMergeTree tables");
+    }
+
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
@@ -2783,8 +2796,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// The hidden objects are created by internal DDL and named after the table UUID. Replicated and Shared databases would create
         /// the table on every replica, each training its own centroids: replication needs a single owner of the centroids, which
         /// is not implemented yet.
-        if (create.isTemporary())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
         const String database_engine = database ? database->getEngineName() : "";
         if (database_engine != "Atomic")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -2993,16 +3004,7 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
     StorageInMemoryMetadata metadata;
     metadata.organization = makeIvfOrganization(create);
-    try
-    {
-        createIvfInnerObjects(table_id, metadata, getContext());
-    }
-    catch (...)
-    {
-        /// E.g. the limit on the number of tables of the database can be reached after the centroids table was created.
-        dropIvfInnerObjects(table_id, getContext());
-        throw;
-    }
+    createIvfInnerObjects(table_id, metadata, getContext());
 
     /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
     /// the training; it is added to the database after the training.

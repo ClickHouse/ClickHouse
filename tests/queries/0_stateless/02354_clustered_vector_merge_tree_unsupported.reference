@@ -1,6 +1,8 @@
+Forms of CREATE
+1
 BACKUP
 Materialized view
-1
+2
 Partitions between tables
 0
 UNDROP
