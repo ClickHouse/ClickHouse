@@ -156,7 +156,7 @@ public:
         auto it = cache.find(key);
         if (it == cache.end())
             return;
-        size_t sz = weight_function(*it->second.mapped);
+        size_t sz = weight_function(*it->second);
         eraseEntry(it);
 
         CurrentMetrics::sub(size_in_bytes_metric, sz);
@@ -170,7 +170,7 @@ public:
 
         for (auto it = cache.begin(); it != cache.end();)
         {
-            if (predicate(it->first, it->second.mapped))
+            if (predicate(it->first, it->second))
                 it = eraseEntry(it);
             else
                 ++it;
@@ -185,7 +185,7 @@ public:
         auto it = cache.find(key);
         if (it == cache.end())
             return {};
-        return it->second.mapped;
+        return it->second;
     }
 
     [[nodiscard]] bool contains(const Key & key) const override
@@ -198,7 +198,7 @@ public:
         auto it = cache.find(key);
         if (it == cache.end())
             return std::nullopt;
-        return std::make_optional<KeyMapped>({it->first, it->second.mapped});
+        return std::make_optional<KeyMapped>({it->first, it->second});
     }
 
     /// Evicts on a best-effort basis. If there are too many non-stale entries, the new entry may not be cached at all!
@@ -248,15 +248,14 @@ public:
             if (auto it = cache.find(key); it != cache.end())
                 eraseEntry(it);
 
-            auto expiry_it = expiry_index.emplace(key.expires_at, nullptr);
+            auto it = cache.emplace(key, mapped).first;
             try
             {
-                auto it = cache.emplace(key, Cell{mapped, expiry_it}).first;
-                expiry_it->second = &it->first; /// the address of a key in `std::unordered_map` is stable
+                expiry_index.emplace(it->first.expires_at, &it->first); /// the address of a key in `std::unordered_map` is stable
             }
             catch (...)
             {
-                expiry_index.erase(expiry_it);
+                cache.erase(it);
                 throw;
             }
 
@@ -270,26 +269,22 @@ public:
     {
         std::vector<KeyMapped> res;
         res.reserve(cache.size());
-        for (const auto & [key, cell] : cache)
-            res.push_back({key, cell.mapped});
+        for (const auto & [key, mapped] : cache)
+            res.push_back({key, mapped});
         return res;
     }
 
 private:
-    /// Additionally index the entries sorted by their expiry time (`Key::expires_at`).
-    /// This allows to find stale entries faster than iterating `cache`.
-    using ExpiresAt = std::remove_const_t<decltype(Key::expires_at)>;
-    using ExpiryIndex = MultiMapWithMemoryTracking<ExpiresAt, const Key *>;
-
-    struct Cell
-    {
-        MappedPtr mapped;
-        typename ExpiryIndex::iterator expiry_it;
-    };
-
-    using Cache = std::unordered_map<Key, Cell, HashFunction>;
+    using Cache = std::unordered_map<Key, MappedPtr, HashFunction>;
     Cache cache;
 
+    /// Additionally index the entries sorted by their expiry time (`Key::expires_at`).
+    /// This allows to find stale entries faster than iterating `cache`.
+    ///
+    /// The index refers to the keys in `cache` but `cache` does not refer to the index. The index entry of a cache entry is found
+    /// by its expiry time and the address of its key.
+    using ExpiresAt = std::remove_const_t<decltype(Key::expires_at)>;
+    using ExpiryIndex = MultiMapWithMemoryTracking<ExpiresAt, const Key *>;
     ExpiryIndex expiry_index;
 
     size_t size_in_bytes = 0;
@@ -307,12 +302,27 @@ private:
     /// Returns an iterator to the next cache entry.
     typename Cache::iterator eraseEntry(typename Cache::iterator it)
     {
-        size_t sz = weight_function(*it->second.mapped);
+        size_t sz = weight_function(*it->second);
         if (it->first.user_id.has_value())
             Base::user_quotas->decreaseActual(*it->first.user_id, sz);
         size_in_bytes -= sz;
-        expiry_index.erase(it->second.expiry_it);
+        eraseFromExpiryIndex(it->first);
         return cache.erase(it);
+    }
+
+    /// Multiple entries can expire at the same time, find the one which refers to the given key.
+    void eraseFromExpiryIndex(const Key & key)
+    {
+        auto [begin, end] = expiry_index.equal_range(key.expires_at);
+        for (auto expiry_it = begin; expiry_it != end; ++expiry_it)
+        {
+            if (expiry_it->second == &key)
+            {
+                expiry_index.erase(expiry_it);
+                return;
+            }
+        }
+        chassert(false, "Cache entry without expiry index entry");
     }
 
     void removeStaleEntries()
