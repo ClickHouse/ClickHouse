@@ -33,8 +33,6 @@ public:
     [[nodiscard]] size_t getGroupOffset() const { return group_offset; }
     [[nodiscard]] const Names & getColumns() const { return columns; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
-    /// `length + offset`, saturating.
-    [[nodiscard]] UInt64 getGroupLimitEnd() const;
 
     void applyOrder(const SortDescription & sort_description);
 
@@ -43,7 +41,8 @@ public:
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
 
-    void prefilterEachStream() { prefilter_each_stream = true; }
+    /// With `skip_stream_merging`: every stream holds at most one group, so `LIMIT BY` per stream needs no keys.
+    void oneGroupPerStream() { one_group_per_stream = true; }
 
 private:
     void updateOutputHeader() override
@@ -61,7 +60,7 @@ private:
     SortDescription sorted_columns_descr;
 
     bool skip_stream_merging = false;
-    bool prefilter_each_stream = false;
+    bool one_group_per_stream = false;
 };
 
 }

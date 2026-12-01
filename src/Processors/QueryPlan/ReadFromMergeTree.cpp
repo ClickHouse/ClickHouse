@@ -710,6 +710,7 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     parallel_replicas_step->enable_vertical_final = enable_vertical_final;
     parallel_replicas_step->virtual_row_conversion = virtual_row_conversion;
     parallel_replicas_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
+    parallel_replicas_step->one_partition_per_port = one_partition_per_port;
     parallel_replicas_step->index_read_tasks = index_read_tasks;
 
     /// This replaces the read step in place, so it must carry over the same state as `clone`: a step
@@ -5158,9 +5159,14 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     return output_each_partition_through_separate_port = true;
 }
 
-size_t ReadFromMergeTree::getNumPartitions() const
+bool ReadFromMergeTree::requestOnePartitionPerPort()
 {
-    return countPartitions(getParts());
+    /// A STREAM read is not grouped by partition. The bound keeps fewer ports than twice the streams.
+    if (!output_each_partition_through_separate_port || query_info.isStream()
+        || countPartitions(getParts()) >= 2 * requested_num_streams)
+        return false;
+
+    return one_partition_per_port = true;
 }
 
 /// Like LIMIT BY, set building for `IN (subquery)` is lenient: the ordinary set fill merges all incoming
@@ -5404,7 +5410,7 @@ Pipe ReadFromMergeTree::groupStreamsByPartition(
         return {};
 
     const size_t partitions_cnt = std::max<size_t>(countPartitions(parts_with_ranges), 1);
-    const size_t partitions_per_stream = std::max<size_t>(1, partitions_cnt / requested_num_streams);
+    const size_t partitions_per_stream = one_partition_per_port ? 1 : std::max<size_t>(1, partitions_cnt / requested_num_streams);
     const size_t num_streams = std::max<size_t>(1, requested_num_streams / partitions_cnt);
 
     Pipes pipes;
@@ -5472,6 +5478,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->enable_vertical_final = enable_vertical_final;
     cloned_step->virtual_row_conversion = virtual_row_conversion;
     cloned_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
+    cloned_step->one_partition_per_port = one_partition_per_port;
     cloned_step->distributed_read_bucket_count = distributed_read_bucket_count;
     /// The coordinator-computed mark buckets and their per-task grouping; without them the
     /// fan-out has nothing to ship in the per-read bucket task parameters, and a FINAL read

@@ -70,8 +70,10 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
         appendExpression(dag, DB::QueryPlanOptimizations::buildArrayJoinDAG(*array_join));
 }
 
+/// Every key is a column the partition key takes as is, so a partition holds a single group.
 bool keysArePartitionColumns(const ActionsDAG & dag, const Names & keys, const KeyDescription & partition_key)
 {
+    const auto & partition_actions = partition_key.expression->getActionsDAG();
     for (const auto & key : keys)
     {
         const auto * node = &dag.findInOutputs(key);
@@ -80,6 +82,10 @@ bool keysArePartitionColumns(const ActionsDAG & dag, const Names & keys, const K
 
         if (node->type != ActionsDAG::ActionType::INPUT
             || std::ranges::find(partition_key.column_names, node->result_name) == partition_key.column_names.end())
+            return false;
+
+        const auto * partition_node = partition_actions.tryFindInOutputs(node->result_name);
+        if (!partition_node || partition_node->type != ActionsDAG::ActionType::INPUT)
             return false;
     }
     return true;
@@ -229,25 +235,16 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
     if (!dag)
         return;
 
-    const auto & partition_key = reading->getStorageMetadata()->getPartitionKey();
     if (!reading->willOutputEachPartitionThroughSeparatePort()
-        && isPartitionKeyFunctionOfKeys(partition_key, *dag, limit_by_step->getColumns()))
+        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns()))
     {
-        if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), partition_key))
-        {
-            /// One group per partition, so the prefilter of each stream keeps at most partitions x (n + m) rows for the final one.
-            const size_t streams = reading->getNumOutputStreams();
-            const size_t partitions = reading->getNumPartitions();
-            if (partitions > 0 && partitions < streams
-                && limit_by_step->getGroupLimitEnd() <= reading->getMaxBlockSize() / streams / partitions)
-            {
-                limit_by_step->prefilterEachStream();
-                return;
-            }
-        }
-
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
+        {
             limit_by_step->skipStreamMerging();
+            if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), reading->getStorageMetadata()->getPartitionKey())
+                && reading->requestOnePartitionPerPort())
+                limit_by_step->oneGroupPerStream();
+        }
     }
 }
 

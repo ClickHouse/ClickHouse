@@ -54,10 +54,23 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     ///                         2. Reading from MergeTree InOrder if LIMIT BY keys are compatible with primary key
     /// `skip_stream_merging`: every stream has disjoint keys. This means that if a key appears in one stream, it doesn't appear in any other. Currently, this happens if the
     ///                        partition key is a function of the LIMIT BY keys and we read each partition through a different port.
-    /// `prefilter_each_stream`: reduce each stream with `LimitByTransform` before merging, even if the streams are not sorted.
     ///
     /// Importantly, if there is an upstream ORDER BY, then `pipeline.getNumStreams() == 1` for sure. Otherwise,
     /// we can output keys in any order.
+
+    /// Each stream is one group, so LIMIT BY needs no keys there and stops reading the stream after its rows.
+    if (skip_stream_merging && one_group_per_stream)
+    {
+        pipeline.addSimpleTransform(
+            [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+            {
+                if (stream_type != QueryPipelineBuilder::StreamType::Main)
+                    return nullptr;
+
+                return std::make_shared<LimitByTransform>(header, group_length, group_offset, Names{}, always_read_till_end);
+            });
+        return;
+    }
 
     /// Per-partition reading: each partition is a disjoint, already-sorted stream. No merge needed and we can
     /// run the optimized `LimitBySortedStreamTransform` per stream. Again, in this case, it does not matter if `pipeline.getNumStreams()` is 1 or more.
@@ -77,13 +90,15 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         return;
     }
 
-    /// Per stream sorted, or prefiltered.
-    if ((!sorted_columns_descr.empty() || prefilter_each_stream) && pipeline.getNumStreams() > 1)
+    /// Per stream sorted.
+    if (!sorted_columns_descr.empty() && pipeline.getNumStreams() > 1)
     {
         chassert(!skip_stream_merging);
 
-        /// In parallel, run a LIMIT BY per stream to reduce the amount of data.
-        const UInt64 prefilter_length = getGroupLimitEnd();
+        /// In parallel, run the optimized `LimitBySortedStreamTransform` per stream to reduce the amount of data.
+        const UInt64 prefilter_length = (group_offset > std::numeric_limits<UInt64>::max() - group_length)
+            ? std::numeric_limits<UInt64>::max()
+            : group_length + group_offset;
 
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -91,11 +106,8 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                 if (stream_type != QueryPipelineBuilder::StreamType::Main)
                     return nullptr;
 
-                if (!sorted_columns_descr.empty())
-                    return std::make_shared<LimitBySortedStreamTransform>(
-                        header, prefilter_length, 0, sorted_columns_descr, always_read_till_end);
-
-                return std::make_shared<LimitByTransform>(header, prefilter_length, 0, columns, always_read_till_end);
+                return std::make_shared<LimitBySortedStreamTransform>(
+                    header, prefilter_length, 0, sorted_columns_descr, always_read_till_end);
             });
 
         /// Now we need to dedup. If LIMIT 1 BY ..., that means the same key can exist in multiple streams but in the final output that key can only appear once.
@@ -173,8 +185,8 @@ void LimitByStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Reads all data\n";
     if (skip_stream_merging)
         settings.out << prefix << "Skip stream merging: 1\n";
-    if (prefilter_each_stream)
-        settings.out << prefix << "Prefilter each stream: 1\n";
+    if (one_group_per_stream)
+        settings.out << prefix << "One group per stream: 1\n";
 }
 
 void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -189,8 +201,8 @@ void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Reads All Data", always_read_till_end);
     if (skip_stream_merging)
         map.add("Skip stream merging", true);
-    if (prefilter_each_stream)
-        map.add("Prefilter each stream", true);
+    if (one_group_per_stream)
+        map.add("One group per stream", true);
 }
 
 void LimitByStep::serialize(Serialization & ctx) const
@@ -237,12 +249,6 @@ QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
 
     return std::make_unique<LimitByStep>(
         ctx.input_headers.front(), group_length, group_offset, std::move(columns), always_read_till_end);
-}
-
-UInt64 LimitByStep::getGroupLimitEnd() const
-{
-    return (group_offset > std::numeric_limits<UInt64>::max() - group_length) ? std::numeric_limits<UInt64>::max()
-                                                                               : group_length + group_offset;
 }
 
 void LimitByStep::applyOrder(const SortDescription & sort_description)

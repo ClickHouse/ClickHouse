@@ -434,14 +434,13 @@ public:
     /// Returns true if the optimization is applicable (and applies it then).
     bool requestOutputEachPartitionThroughSeparatePortForAggregation();
     bool requestOutputEachPartitionThroughSeparatePortForLimitBy();
+    /// After per-partition reading was requested: give each partition its own port.
+    bool requestOnePartitionPerPort();
     void requestOutputEachPartitionThroughSeparatePortForDistinct();
     void requestOutputEachPartitionThroughSeparatePortForWindow();
     /// Whether `requestOutputEachPartitionThroughSeparatePortForWindow` would apply, without applying it.
     bool canOutputEachPartitionThroughSeparatePortForWindow() const;
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
-
-    /// The number of partitions of `getParts`.
-    size_t getNumPartitions() const;
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
 
@@ -521,8 +520,6 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
-    /// The streams the read outputs; also what an in-order request leaves, see `requestReadingInOrder`.
-    size_t getNumOutputStreams() const { return output_streams_limit ? output_streams_limit : requested_num_streams; }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -862,6 +859,7 @@ private:
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
+    bool one_partition_per_port = false;
 
     /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
     bool prefer_multiple_streams = false;
