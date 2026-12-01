@@ -389,8 +389,7 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (suppress_for_vector_search && read_from_merge_tree_step && shouldSuppressPrewhereForVectorSearch(*read_from_merge_tree_step, settings))
         return;
 
-    /// Compressed sizes bound how much is moved to PREWHERE. Decoded sizes, or the compressed size where no decoded size
-    /// is reported (`Memory`), order the conditions.
+    /// A decoded size is the compressed size where no decoded size is reported (`Memory`).
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes;
     for (const auto & [name, sizes] : column_sizes.sizes)

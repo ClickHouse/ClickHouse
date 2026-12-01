@@ -870,10 +870,14 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
 
             /// Combine the cost per row - decoded bytes read plus bytes the functions produce - with selectivity using the classic
             /// conjunctive filter ordering rule: sort by cost / (1 - selectivity), i.e. cost per rejected row.
+            /// Without `move_all_conditions_to_prewhere`, conditions are moved while their compressed sizes stay under a share of
+            /// the queried columns, so the cost is the compressed bytes read.
+            const bool decoded_cost = where_optimizer_context.move_all_conditions_to_prewhere;
+            const auto & cost_sizes = decoded_cost ? column_decoded_sizes : column_sizes;
             const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(cond.estimated_row_count);
             if (total_rows == 0)
-                /// No statistics: fall back to the decoded size of the columns.
-                cond.bytes_per_rejected_row = static_cast<double>(getColumnsSize(column_decoded_sizes, cond.table_columns));
+                /// No statistics: fall back to the size of the columns.
+                cond.bytes_per_rejected_row = static_cast<double>(getColumnsSize(cost_sizes, cond.table_columns));
             else if (rejected_rows <= 0)
                 /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
                 cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
@@ -882,8 +886,12 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
                 cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
             else
-                cond.bytes_per_rejected_row = (approximateBytesPerRow(cond.table_columns) + approximateBytesPerRowOfFunctions(cond.nodes))
-                    * static_cast<double>(total_rows) / rejected_rows;
+            {
+                double bytes_per_row = approximateBytesPerRow(cost_sizes, cond.table_columns);
+                if (decoded_cost)
+                    bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes);
+                cond.bytes_per_rejected_row = bytes_per_row * static_cast<double>(total_rows) / rejected_rows;
+            }
 
             res.emplace_back(std::move(cond));
         }
@@ -1069,21 +1077,23 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const UnorderedMapWithMemoryTrack
     return size;
 }
 
-double MergeTreeWhereOptimizer::approximateBytesPerRow(const NameSet & columns) const
+double MergeTreeWhereOptimizer::approximateBytesPerRow(
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns) const
 {
     double bytes_per_row = 0;
 
     for (const auto & column : columns)
-        bytes_per_row += approximateBytesPerRowAndColumn(column);
+        bytes_per_row += approximateBytesPerRowAndColumn(sizes, column);
 
     return bytes_per_row;
 }
 
-double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(const String & column) const
+double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(
+    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const String & column) const
 {
     chassert(total_rows > 0);
 
-    if (auto it = column_decoded_sizes.find(column); it != column_decoded_sizes.end() && it->second != 0)
+    if (auto it = sizes.find(column); it != sizes.end() && it->second != 0)
         return static_cast<double>(it->second) / static_cast<double>(column_sizes_rows ? column_sizes_rows : total_rows);
 
     const auto * virtual_column

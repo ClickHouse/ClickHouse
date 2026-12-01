@@ -48,3 +48,5 @@ Compact	9999
 -- a well-compressed wide string is moved to PREWHERE with the cheap condition
 1
 0
+-- the well-compressed wide string is moved before a condition whose column exceeds the share
+1

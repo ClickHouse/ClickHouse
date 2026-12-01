@@ -228,13 +228,14 @@ FROM (
 
 DROP TABLE t_prewhere_cost_patch_part;
 
--- Without `move_all_conditions_to_prewhere`, the share of the queried columns moved to PREWHERE is in compressed bytes.
+-- Without `move_all_conditions_to_prewhere`, the share of the queried columns moved to PREWHERE is in compressed bytes,
+-- and so is the order of the conditions.
 DROP TABLE IF EXISTS t_prewhere_cost_moved_share;
-CREATE TABLE t_prewhere_cost_moved_share (a UInt8, s String, payload FixedString(32) CODEC(NONE))
+CREATE TABLE t_prewhere_cost_moved_share (a UInt8, b UInt64 CODEC(NONE), s String, payload FixedString(32) CODEC(NONE))
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_compress_block_size = 65536, max_compress_block_size = 1048576;
 INSERT INTO t_prewhere_cost_moved_share
-SELECT 1, repeat('a', 128), concat(sipHash128(number, 1), sipHash128(number, 2))::FixedString(32) FROM numbers(20000);
+SELECT 1, number, repeat('a', 128), concat(sipHash128(number, 1), sipHash128(number, 2))::FixedString(32) FROM numbers(20000);
 
 SELECT '-- a well-compressed wide string is moved to PREWHERE with the cheap condition';
 SELECT position(explain, 'equals(__table1.s,') > 0
@@ -245,5 +246,12 @@ FROM (
 
 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_moved_share WHERE a != 2 AND s = 'b'
 SETTINGS move_all_conditions_to_prewhere = 0, use_statistics = 0, apply_string_filters_during_scan = 0;
+
+SELECT '-- the well-compressed wide string is moved before a condition whose column exceeds the share';
+SELECT position(explain, 'notEquals(__table1.s,') > 0
+FROM (
+    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_moved_share WHERE b != 2 AND s != repeat('a', 128)
+    SETTINGS move_all_conditions_to_prewhere = 0, use_statistics = 0, apply_string_filters_during_scan = 0
+) WHERE explain LIKE '%Prewhere filter column%';
 
 DROP TABLE t_prewhere_cost_moved_share;
