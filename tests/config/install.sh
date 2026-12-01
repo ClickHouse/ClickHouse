@@ -124,7 +124,7 @@ function is_fast_build()
         return 1
     fi
     # sanitizers and debug builds are slow
-    [ "$(clickhouse local $LOCAL_TMP_OPTION --query "SELECT value NOT LIKE '%-fsanitize=%' AND value LIKE '%-DNDEBUG%' FROM system.build_options WHERE name = 'CXX_FLAGS'")" == "1" ]
+    [ "$(clickhouse local $LOCAL_TMP_OPTION --query "SELECT value NOT LIKE '%-DSANITIZER%' AND value LIKE '%-DNDEBUG%' FROM system.build_options WHERE name = 'CXX_FLAGS'")" == "1" ]
 }
 
 # Print 1 or 0 for a CXX_FLAGS pattern in the installed binary, or fail. An unanswered probe
@@ -236,6 +236,7 @@ ln -sf $SRC_PATH/config.d/max_num_to_warn.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/listen.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/text_log.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/blob_storage_log.xml $DEST_SERVER_PATH/config.d/
+ln -sf $SRC_PATH/config.d/disk_transaction_wait_for_blob_removal.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/predicate_statistics_log.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/custom_settings_prefixes.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/collect_connection_metrics.xml $DEST_SERVER_PATH/config.d/
@@ -262,11 +263,16 @@ if check_clickhouse_version 25.10; then
     ln -sf $SRC_PATH/config.d/keeper_max_request_size.xml $DEST_SERVER_PATH/config.d/
 fi
 ln -sf $SRC_PATH/config.d/logging_no_rotate.xml $DEST_SERVER_PATH/config.d/
-# The server isolates its filesystem in a new mount namespace (and a user namespace, if it lacks `CAP_SYS_ADMIN`).
-# A container that is not privileged, such as the one of the fast test, does not allow that, and the setting
-# stays at its default, `disabled`, there.
+# The server isolates its filesystem in new PID and mount namespaces with a new `/proc` if it has `CAP_SYS_ADMIN`, and
+# in new user and mount namespaces otherwise. A container that is not privileged, such as the one of the fast test,
+# does not allow that, and the setting stays at its default, `disabled`, there. The supervisor outside of the PID
+# namespace has a seccomp filter only on x86_64 and AArch64.
 if check_clickhouse_version 26.11 && command -v unshare >/dev/null \
-    && { unshare --mount true 2>/dev/null || unshare --user --map-root-user --mount true 2>/dev/null; }; then
+    && if unshare --mount --pid --fork --mount-proc true 2>/dev/null; then
+            [[ "$(uname -m)" =~ ^(x86_64|aarch64)$ ]]
+        else
+            unshare --user --map-root-user --mount true 2>/dev/null
+        fi; then
     ln -sf $SRC_PATH/config.d/filesystem_isolation.xml $DEST_SERVER_PATH/config.d/
     # Many tests make files in the directory of the tests and in `CLICKHOUSE_TMP` inside it visible to the server,
     # with symbolic links from `user_files` or by passing their paths, so the directory is kept visible.
@@ -371,7 +377,6 @@ cp $SRC_PATH/config.d/storage_conf_backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/filesystem_caches_path.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/query_result_cache_on_disk.xml $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/config.d/validate_tcp_client_information.xml $DEST_SERVER_PATH/config.d/
 # distributed_query.xml sets distributed_query.streaming_exchange_port, which the server rejects on
 # platforms without the streaming exchange (only Linux and macOS support it); install it there only.
 case "$(uname -s)" in
@@ -748,6 +753,8 @@ if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then
     rm -f $ch_server_2_path/config.d/ssh.xml $ch_server_2_path/config.d/ssh_host_rsa_key
     # Same for the Arrow Flight port.
     rm -f $ch_server_1_path/config.d/arrowflight.xml $ch_server_2_path/config.d/arrowflight.xml
+    # Same for the gRPC port: gRPC binds it with SO_REUSEPORT, so all servers would share it and a connection would reach any of them.
+    rm -f $ch_server_1_path/config.d/grpc_protocol.xml $ch_server_2_path/config.d/grpc_protocol.xml
 fi
 
 ln -sf $SRC_PATH/config.d/wasm_udf.xml $DEST_SERVER_PATH/config.d/
