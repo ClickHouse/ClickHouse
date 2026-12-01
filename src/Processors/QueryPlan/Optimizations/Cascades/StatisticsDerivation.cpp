@@ -194,8 +194,14 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
                     auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
                     if (other_column == other.column_statistics.end())
                         continue;
-                    output_column->second.num_distinct_values
-                        = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
+                    /// A smaller count taken from the column of another input is as good as it is there, as for the
+                    /// keys of a join, see `updateJoinKeyDistinctCounts`.
+                    if (other_column->second.num_distinct_values < output_column->second.num_distinct_values)
+                    {
+                        output_column->second.num_distinct_values = other_column->second.num_distinct_values;
+                        if (!hasMeasuredDistinctCount(other_column->second))
+                            output_column->second.ndv_provenance.add(Unmodeled);
+                    }
                 }
             }
             /// Without the clamp a row-count reduction could leave a column NDV above the row count.

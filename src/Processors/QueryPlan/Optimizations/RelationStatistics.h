@@ -98,12 +98,21 @@ struct RelationStats
     }
 };
 
-/// Whether the distinct count of `stats` comes from statistics (or from a test-only override) rather than from a guess
-/// of the estimator in their absence.
+/// Whether the distinct count of `stats` is measured: it counts the values of all rows of the column, so the column
+/// cannot have many more of them. It comes from statistics (or from a test-only override), rather than from a guess of
+/// the estimator in their absence, and since then:
+/// - the statistics have covered every row (no `PartialStatisticsCoverage`): the count of the parts that have the
+///   statistic tells nothing about the values of the other parts;
+/// - no step has changed it in a way that is not modeled (no `Unmodeled`): a join, or the count of another column that
+///   is not measured itself, see `updateJoinKeyDistinctCounts`.
+/// Rows that were dropped and a function that cannot add values leave it an upper limit. A count lowered to the
+/// estimated rows of its relation says that the column is unique there, which is what a column without a measured
+/// count is taken for, so it passes as well.
 inline bool hasMeasuredDistinctCount(const ColumnStats & stats)
 {
-    return stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics
-        || stats.ndv_provenance.origin == ColumnStatsOrigin::SyntheticOverride;
+    const auto & provenance = stats.ndv_provenance;
+    return (provenance.origin == ColumnStatsOrigin::MeasuredStatistics || provenance.origin == ColumnStatsOrigin::SyntheticOverride)
+        && provenance.hasOnly(RowSubset | NDVBoundExpression | EstimatedRowCountClamp);
 }
 
 /// The largest numbers of distinct values of the key columns of an equality or an equivalence class.
@@ -111,7 +120,8 @@ struct KeyDistinctValues
 {
     UInt64 max_ndv = 0;
     UInt64 max_ndv_upper_bound = 0;
-    /// The largest row count of a key whose number of distinct values is not measured: it has none, or only a guess.
+    /// The largest row count of a key whose number of distinct values is not measured (`hasMeasuredDistinctCount`):
+    /// it has none, only a guess, or a count that can be far below the actual one.
     UInt64 max_rows_without_measured_ndv = 0;
     bool has_ndv_from_metadata = false;
 
@@ -133,14 +143,24 @@ struct KeyDistinctValues
     /// A number of distinct values from metadata can be far below the actual one: a foreign key with 10000 values
     /// of which a few make up most of the rows gets about as many as those few. The key it is joined with, unique in
     /// its relation of 10000 rows, would then make the join 100 times larger than its foreign key side, if it has
-    /// no number of distinct values, or only the guess of the estimator, which is a fraction of its rows. With the
-    /// row count of that key as well, the join of a foreign key with its primary key stays as large as the foreign
-    /// key side, as when no key has a known number of distinct values.
+    /// no number of distinct values, or one that is not measured: the guess of the estimator, which is a fraction of
+    /// its rows, or the count of the few parts that have statistics. With the row count of that key as well, the
+    /// join of a foreign key with its primary key stays as large as the foreign key side, as when no key has a known
+    /// number of distinct values.
     [[nodiscard]] UInt64 getNumberOfDistinctValues() const
     {
         if (has_ndv_from_metadata)
             return std::max(max_ndv, max_rows_without_measured_ndv);
         return max_ndv;
+    }
+
+    /// The upper limit of the number of distinct values, 0 if unknown: `max_ndv_upper_bound`, and where a key without
+    /// a measured number takes its row count, that row count as well, so that the limit is not below the number.
+    [[nodiscard]] UInt64 getUpperBound() const
+    {
+        if (has_ndv_from_metadata)
+            return std::max(max_ndv_upper_bound, max_rows_without_measured_ndv);
+        return max_ndv_upper_bound;
     }
 };
 
@@ -178,6 +198,8 @@ ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats 
 
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
 /// Anti joins and full joins leave both inputs unchanged.
+/// A key that takes the smaller count of the other key has a count as good as that one: if it is not measured
+/// (`hasMeasuredDistinctCount`), the count of the key is not measured anymore, which `Unmodeled` records.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,

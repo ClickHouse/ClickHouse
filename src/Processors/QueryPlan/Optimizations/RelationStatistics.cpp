@@ -92,10 +92,21 @@ void updateJoinKeyDistinctCounts(
     }
 
     const UInt64 minimum = std::min(left_stats.num_distinct_values, right_stats.num_distinct_values);
+    const bool left_is_measured = hasMeasuredDistinctCount(left_stats);
+    const bool right_is_measured = hasMeasuredDistinctCount(right_stats);
+
+    /// The count that a key takes from the other key is a guess if it is a guess there, whatever the count of the key
+    /// was: a measured count of 100000 lowered to the guess of 10000 for the other key is not a measured 10000.
+    const auto update = [&](ColumnStats & stats, bool other_is_measured)
+    {
+        if (minimum < stats.num_distinct_values && !other_is_measured)
+            stats.ndv_provenance.add(Unmodeled);
+        stats.num_distinct_values = minimum;
+    };
     if (update_left)
-        left_stats.num_distinct_values = minimum;
+        update(left_stats, right_is_measured);
     if (update_right)
-        right_stats.num_distinct_values = minimum;
+        update(right_stats, left_is_measured);
 }
 
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)

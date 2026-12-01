@@ -37,7 +37,8 @@ struct ColumnDistinctValues
     std::optional<UInt64> ndv = {};
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
-    /// `ndv` is measured by statistics, rather than guessed by the estimator in their absence.
+    /// `ndv` is measured by statistics of all rows of the column, rather than guessed by the estimator in their
+    /// absence, counted in a part of the rows, or derived from a count that is not measured, see `hasMeasuredDistinctCount`.
     bool is_measured = false;
     /// The effective number estimated from the metadata of the data, see `DistinctValuesFromMetadata`. It describes
     /// the rows of the column's relation, so it applies only where that relation is a whole input of a join, see
@@ -152,7 +153,7 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
 
 inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, const KeyDistinctValues & key_distinct_values)
 {
-    applyEquiKeyDistinctValues(estimate, key_distinct_values.getNumberOfDistinctValues(), key_distinct_values.max_ndv_upper_bound);
+    applyEquiKeyDistinctValues(estimate, key_distinct_values.getNumberOfDistinctValues(), key_distinct_values.getUpperBound());
 }
 
 /// The selectivity of the predicate `edge` in a join. `get_key_input` tells, for the relations of a key column, where
