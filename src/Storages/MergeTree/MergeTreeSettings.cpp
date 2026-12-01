@@ -306,6 +306,8 @@ cache during merge.
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
+These exact row counts also allow implicit projections to optimize ungrouped
+`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
@@ -406,14 +408,36 @@ The number of buckets for `map_with_buckets`, `advanced`, and `advanced_chunked`
 )", 0, \
         {"25.12", "map", "advanced", "Enable advanced shared data serialization version by default"}, \
         {"25.8", "map", "map", "Add a setting to control JSON serialization versions"}) \
-    DECLARE(MergeTreeObjectSharedDataSerializationVersion, object_shared_data_serialization_version_for_zero_level_parts, "map_with_buckets", R"(
-This setting allows to specify different serialization version of the
-shared data inside JSON type for zero level parts that are created during inserts.
-It's recommended not to use `advanced` or `advanced_chunked` shared data serialization for zero level parts because it can increase
-the insertion time significantly.
-)", 0, \
+    DECLARE_WITH_ALIAS(MergeTreeObjectSharedDataSerializationVersion, object_shared_data_serialization_version_for_small_parts, "map_with_buckets", R"(
+Serialization version of the shared data inside JSON type for small parts.
+A part is small if it is created by an insert and
+[use_object_shared_data_serialization_version_for_small_parts_on_insert](/reference/settings/merge-tree-settings/use#use_object_shared_data_serialization_version_for_small_parts_on_insert)
+is enabled, or if its uncompressed size is below
+[min_bytes_for_object_shared_data_main_serialization_version](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_object_shared_data_main_serialization_version).
+Other parts use the main version from [object_shared_data_serialization_version](#object_shared_data_serialization_version).
+
+Small parts are merged again soon, so it's recommended not to use `advanced` or `advanced_chunked` shared data serialization
+for them, because it makes inserts and merges significantly slower.
+)", 0, object_shared_data_serialization_version_for_zero_level_parts, \
+        {"26.12", "map_with_buckets", "map_with_buckets", "Renamed from object_shared_data_serialization_version_for_zero_level_parts, applies to inserted parts and parts below the size minimum"}, \
         {"25.12", "map", "map_with_buckets", "Enable map_with_buckets shared data serialization version for zero level parts by default"}, \
         {"25.8", "map", "map", "Add a setting to control JSON serialization versions for zero level parts"}) \
+    DECLARE(UInt64, min_bytes_for_object_shared_data_main_serialization_version, 0, R"(
+Minimal uncompressed size in bytes of a part to write the shared data inside JSON type with the main version from
+[object_shared_data_serialization_version](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version).
+Smaller parts use [object_shared_data_serialization_version_for_small_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts).
+For a merged part, the size is the total size of the merged parts, for a mutated part the size of the source part.
+`0` disables the size check.
+)", 0, \
+        {"26.12", 0, 0, "New setting"}) \
+    DECLARE(Bool, use_object_shared_data_serialization_version_for_small_parts_on_insert, true, R"(
+Write the shared data inside JSON type of parts created by inserts, including their projections, with
+[object_shared_data_serialization_version_for_small_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts)
+regardless of their size, to keep inserts fast. When disabled, the version of inserted parts is chosen by
+[min_bytes_for_object_shared_data_main_serialization_version](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_object_shared_data_main_serialization_version),
+as for merged parts.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
     DECLARE(NonZeroUInt64, object_shared_data_buckets_for_compact_part, 8, R"(
 The number of buckets for JSON shared data serialization in Compact parts. Works with `map_with_buckets`, `advanced`, and `advanced_chunked` shared data serializations.
 The maximum allowed value is 256.
@@ -1080,6 +1104,9 @@ If enabled, estimated actual size of data parts (i.e., excluding those rows
 that have been deleted through `DELETE FROM`) will be used when selecting
 parts to merge. Note that this behavior is only triggered for data parts
 affected by `DELETE FROM` executed after this setting is enabled.
+The calculated row counts can also optimize ungrouped `count` queries.
+Enabling this setting does not calculate counts for existing parts; use
+`load_existing_rows_count_for_old_parts` when loading those parts.
 
 Possible values:
 - `true`
@@ -2034,6 +2061,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
@@ -2278,8 +2310,10 @@ needed only to temporarily allow to run the server with wrong tables for
 backward compatibility.
 )", 0) \
     DECLARE(UInt64, finished_mutations_to_keep, 100, R"(
-How many records about mutations that are done to keep. If zero, then keep
-all of them.
+How many records about mutations that are done to keep. If zero, then no
+finished mutation entries are kept: the entry of a mutation is removed by the
+background cleanup once the mutation is finished. To keep all the entries, set
+a large value instead (in previous versions, zero meant keeping all of them).
 )", 0) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(
 The minimum data volume for merge operation that is required for using direct
@@ -2296,6 +2330,10 @@ bypassing the OS page cache, so that wrong data in the page cache does not make 
 Parts in packed storage (see `min_bytes_for_full_part_storage`) and the part written by `OPTIMIZE ... DRY RUN`
 are still read through the page cache.
 If the filesystem does not support direct I/O, the files are read through the page cache.
+
+Disable this setting where direct reads are slower than reads through the page cache.
+Direct reads always go to the storage device, even if the data is already cached.
+For example, on an Amazon EBS volume, checking a table that fits in the page cache can be several times slower.
 )", 0, \
         {"26.12", false, true, "New setting. Check data parts on local disks with direct I/O, bypassing the OS page cache."}) \
     DECLARE(UInt64, index_granularity_bytes, 10 * 1024 * 1024, R"(
