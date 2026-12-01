@@ -175,13 +175,15 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     KerberosParameters kerberos;
     loadFromConfig(config, std::string(CONFIG_PREFIX), false, configuration, kerberos);
 
-    String user = getUserName(uri.getUserInfo());
-    if (!user.empty())
+    auto load_user_config = [&](const String & name)
     {
-        String user_config_prefix = std::string(CONFIG_PREFIX) + "_" + user;
-        if (config.has(user_config_prefix))
+        String user_config_prefix = std::string(CONFIG_PREFIX) + "_" + name;
+        if (!name.empty() && config.has(user_config_prefix))
             loadFromConfig(config, user_config_prefix, true, configuration, kerberos);
-    }
+    };
+
+    String user = getUserName(uri.getUserInfo());
+    load_user_config(user);
 
     /// The same as in libhdfs3: the namenode `default` is the one of `dfs.default.uri` (which the configuration
     /// of the user can override), also with its user, if the URI has none.
@@ -191,7 +193,10 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
         uri.setHost(default_uri.getHost());
         uri.setPort(default_uri.getPort());
         if (user.empty())
+        {
             user = getUserName(default_uri.getUserInfo());
+            load_user_config(user);
+        }
     }
 
     const HDFS::ClientSettings settings(configuration);

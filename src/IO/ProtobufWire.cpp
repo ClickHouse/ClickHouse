@@ -28,6 +28,9 @@ UInt64 ProtobufWireReader::readVarint()
     {
         check(1);
         UInt8 byte = static_cast<UInt8>(*pos++);
+        /// The 10th byte has only the highest bit of the value.
+        if (shift == 63 && byte > 1)
+            break;
         result |= static_cast<UInt64>(byte & 0x7F) << shift;
         if (!(byte & 0x80))
             return result;

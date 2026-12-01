@@ -257,6 +257,12 @@ std::unique_ptr<InputStream> Client::open(const String & path)
 std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite, UInt32 replication)
 {
     const String file = normalizePath(path);
+    /// The namenode removes the file to overwrite before the client learns that it is encrypted, so it is checked first.
+    if (overwrite)
+    {
+        if (auto existing = namenode.getFileInfo(file); existing && existing->encrypted)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot write the HDFS file {}: encryption zones are not supported", file);
+    }
     const UInt32 flags = CREATE_FLAG_CREATE | (overwrite ? CREATE_FLAG_OVERWRITE : 0);
     /// The permissions are the same as with libhdfs3, without the umask.
     FileStatus status = namenode.create(file, 0777, client_name, flags, /* create_parent= */ false,

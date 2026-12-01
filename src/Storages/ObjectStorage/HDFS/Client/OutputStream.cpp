@@ -387,13 +387,13 @@ private:
                 ack.seqno, describe(), ack.statuses.size(), nodes.size());
 
         /// The status of every datanode of the pipeline, in their order.
-        for (size_t i = ack.statuses.size(); i-- > 0;)
+        for (size_t i = ack.statuses.size(); i > 0; --i)
         {
-            if (ack.statuses[i] != DataTransferStatus::Success)
+            if (ack.statuses[i - 1] != DataTransferStatus::Success)
             {
-                bad_index = i;
+                bad_index = i - 1;
                 throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} for the packet {} of the {}",
-                    nodes[*bad_index].toString(), toString(ack.statuses[i]), ack.seqno, describe());
+                    nodes[*bad_index].toString(), toString(ack.statuses[i - 1]), ack.seqno, describe());
             }
         }
         if (unacked.empty() || ack.seqno != unacked.front().seqno)

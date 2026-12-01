@@ -13,7 +13,11 @@ import uuid
 
 import pytest
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, is_arm
+
+# The image of Hadoop 3 is only for amd64.
+if is_arm():
+    pytestmark = pytest.mark.skip
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance("node", main_configs=["configs/hdfs.xml"], with_hdfs3=True)

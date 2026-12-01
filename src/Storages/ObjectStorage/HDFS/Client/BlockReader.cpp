@@ -495,7 +495,10 @@ UInt64 getReplicaVisibleLength(const BlockReaderContext & context, const Datanod
     writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); }); /// block: ExtendedBlockProto
     /// The field is `uint64`, but the datanode sends -1 for a replica that is being recovered.
     /// The field 1 is `length` of `GetReplicaVisibleLengthResponseProto`.
-    const auto length = static_cast<Int64>(getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1).value_or(0));
+    const auto field = getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1);
+    if (!field)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS datanode {} returned no length of the replica of the block {}", datanode.toString(), block.block_id);
+    const auto length = static_cast<Int64>(*field);
     if (length < 0)
         throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} does not know the length of the replica of the block {}, which is being recovered",
             datanode.toString(), block.block_id);
