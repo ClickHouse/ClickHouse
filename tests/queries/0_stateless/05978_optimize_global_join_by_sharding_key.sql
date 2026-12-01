@@ -1,4 +1,4 @@
--- Tags: distributed
+-- Tags: distributed, no-parallel
 
 -- Verify `optimize_global_join_by_sharding_key`:
 -- - Avoids materializing a global temporary table (`max_rows_to_transfer` does not fire) when both
@@ -29,6 +29,20 @@ DROP TABLE IF EXISTS l_local_def_05978;
 DROP TABLE IF EXISTS r_local_def_05978;
 DROP TABLE IF EXISTS l_dist_def_05978;
 DROP TABLE IF EXISTS r_dist_def_05978;
+DROP TABLE IF EXISTS r_dist_secret_cluster_05978;
+DROP TABLE IF EXISTS r_dist_ir_cluster_05978;
+DROP TABLE IF EXISTS l_dist_multi_rep_05978;
+DROP TABLE IF EXISTS r_dist_multi_rep_05978;
+DROP TABLE IF EXISTS r_dist_skip_05978;
+DROP TABLE IF EXISTS l_local_cast_05978;
+DROP TABLE IF EXISTS r_local_cast_05978;
+DROP TABLE IF EXISTS l_dist_cast_05978;
+DROP TABLE IF EXISTS r_dist_cast_05978;
+DROP TABLE IF EXISTS default.r_local_empty_db_05978;
+DROP TABLE IF EXISTS r_local_empty_db_05978;
+DROP TABLE IF EXISTS l_local_empty_db_05978;
+DROP TABLE IF EXISTS l_dist_empty_db_05978;
+DROP TABLE IF EXISTS r_dist_empty_db_05978;
 
 CREATE TABLE l_local_05978 (k UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE r_local_05978 (rk UInt64, rv UInt64) ENGINE = MergeTree ORDER BY rk;
@@ -75,6 +89,50 @@ CREATE TABLE l_dist_def_05978 AS l_local_def_05978
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_def_05978, k);
 CREATE TABLE r_dist_def_05978 AS r_local_def_05978
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_def_05978, rk);
+
+-- Same shard addresses as `test_cluster_two_shards`, but different Cluster instance (with interserver secret).
+-- Note: on non-SSL builds (e.g. Fast test), falling back to global materialization on this cluster
+-- fails with SUPPORT_IS_DISABLED when executing the right table's Remote query; either error proves it was NOT localized.
+CREATE TABLE r_dist_secret_cluster_05978 AS r_local_05978
+ENGINE = Distributed('test_cluster_interserver_secret', currentDatabase(), r_local_05978, rk);
+
+-- Same shard addresses as `test_cluster_two_shards`, different Cluster instance (no secret, works on non-SSL builds too).
+CREATE TABLE r_dist_ir_cluster_05978 AS r_local_05978
+ENGINE = Distributed('test_cluster_two_shards_internal_replication', currentDatabase(), r_local_05978, rk);
+
+-- Multi-replica shards must not be localized (replica freshness is checked only for left table).
+CREATE TABLE l_dist_multi_rep_05978 AS l_local_05978
+ENGINE = Distributed('test_cluster_two_shard_three_replicas_localhost', currentDatabase(), l_local_05978, k);
+CREATE TABLE r_dist_multi_rep_05978 AS r_local_05978
+ENGINE = Distributed('test_cluster_two_shard_three_replicas_localhost', currentDatabase(), r_local_05978, rk);
+
+-- Mismatched engine-level `skip_unavailable_shards` must not be localized unless overridden at query level.
+CREATE TABLE r_dist_skip_05978 AS r_local_05978
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_05978, rk)
+SETTINGS skip_unavailable_shards = 1;
+
+-- Non-join-key declared type conversion (physical UInt16 vs declared UInt8) must be preserved.
+CREATE TABLE l_local_cast_05978 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE r_local_cast_05978 (rk UInt64, v UInt16) ENGINE = MergeTree ORDER BY rk;
+INSERT INTO l_local_cast_05978 SELECT number FROM numbers(50);
+INSERT INTO r_local_cast_05978 SELECT number, 250 FROM numbers(50);
+CREATE TABLE l_dist_cast_05978 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_cast_05978, k);
+CREATE TABLE r_dist_cast_05978 (rk UInt64, v UInt8)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_cast_05978, rk);
+
+-- Empty remote database on a non-cross-replication cluster (`test_cluster_two_shards` shards default to `default`),
+-- while session currentDatabase() has a same-named decoy table with different rows.
+CREATE TABLE default.r_local_empty_db_05978 (rk UInt64, rv UInt64) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE r_local_empty_db_05978 (rk UInt64, rv UInt64) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE l_local_empty_db_05978 (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO l_local_empty_db_05978 SELECT number FROM numbers(30);
+INSERT INTO default.r_local_empty_db_05978 SELECT number, 7 FROM numbers(30);
+INSERT INTO r_local_empty_db_05978 SELECT number, 999 FROM numbers(30);
+CREATE TABLE l_dist_empty_db_05978 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_empty_db_05978, k);
+CREATE TABLE r_dist_empty_db_05978 (rk UInt64, rv UInt64)
+ENGINE = Distributed('test_cluster_two_shards', '', r_local_empty_db_05978, rk);
 
 SELECT 'default_disabled_enforces_transfer_limit';
 SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
@@ -147,6 +205,42 @@ SETTINGS optimize_global_join_by_sharding_key = 1, prefer_global_in_and_join = 1
 SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, additional_table_filters = {'l_dist_direct_05978': 'k >= 0'}, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
+-- Same addresses/slots but different Cluster instance (interserver secret differs; SUPPORT_IS_DISABLED on non-SSL builds)
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_secret_cluster_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED, SUPPORT_IS_DISABLED }
+
+-- Same addresses/slots without secret, still a distinct Cluster instance -> must NOT localize
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_ir_cluster_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Multi-replica shards
+SELECT count() FROM l_dist_multi_rep_05978 AS l GLOBAL INNER ALL JOIN r_dist_multi_rep_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Mismatched engine-level skip_unavailable_shards
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_skip_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT 'non_key_declared_type_conversion_preserved';
+-- Physical `r.v` is UInt16(250), declared UInt8 -> bitNot(UInt8(250)) = 5 (whereas bitNot(UInt16(250)) = 65285).
+SELECT DISTINCT toUInt64(bitNot(r.v))
+FROM l_dist_cast_05978 AS l GLOBAL INNER ALL JOIN r_dist_cast_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0;
+
+SELECT DISTINCT toUInt64(bitNot(r.v))
+FROM l_dist_cast_05978 AS l GLOBAL INNER ALL JOIN r_dist_cast_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10;
+
+SELECT 'empty_remote_db_resolves_on_shard';
+-- Must read `default.r_local_empty_db_05978` (rv = 7), NOT the decoy in currentDatabase() (rv = 999).
+SELECT DISTINCT r.rv
+FROM l_dist_empty_db_05978 AS l GLOBAL INNER ALL JOIN r_dist_empty_db_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0;
+
+SELECT DISTINCT r.rv
+FROM l_dist_empty_db_05978 AS l GLOBAL INNER ALL JOIN r_dist_empty_db_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10;
+
 -- Verify no `_data_` temporary table appears in secondary shard queries when localized.
 SELECT 'query_log_check';
 SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
@@ -205,3 +299,17 @@ DROP TABLE l_dist_def_05978;
 DROP TABLE r_dist_def_05978;
 DROP TABLE l_local_def_05978;
 DROP TABLE r_local_def_05978;
+DROP TABLE r_dist_secret_cluster_05978;
+DROP TABLE r_dist_ir_cluster_05978;
+DROP TABLE l_dist_multi_rep_05978;
+DROP TABLE r_dist_multi_rep_05978;
+DROP TABLE r_dist_skip_05978;
+DROP TABLE l_dist_cast_05978;
+DROP TABLE r_dist_cast_05978;
+DROP TABLE l_local_cast_05978;
+DROP TABLE r_local_cast_05978;
+DROP TABLE l_dist_empty_db_05978;
+DROP TABLE r_dist_empty_db_05978;
+DROP TABLE l_local_empty_db_05978;
+DROP TABLE r_local_empty_db_05978;
+DROP TABLE default.r_local_empty_db_05978;

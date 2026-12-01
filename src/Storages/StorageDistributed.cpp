@@ -61,6 +61,7 @@
 #include <Parsers/parseQuery.h>
 
 #include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -197,6 +198,7 @@ namespace Setting
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
+    extern const SettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
 }
@@ -212,6 +214,8 @@ namespace DistributedSetting
     extern const DistributedSettingsBool flush_on_detach;
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
+    extern const DistributedSettingsBool skip_unavailable_shards;
+    extern const DistributedSettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
 }
 
 namespace ErrorCodes
@@ -1064,6 +1068,41 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+class CollectReferencedTableColumnsVisitor : public InDepthQueryTreeVisitor<CollectReferencedTableColumnsVisitor>
+{
+public:
+    explicit CollectReferencedTableColumnsVisitor(const IQueryTreeNode * target_table_)
+        : target_table(target_table_)
+    {
+    }
+
+    void visitImpl(QueryTreeNodePtr & node)
+    {
+        auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        if (column_node->getColumnSourceOrNull().get() != target_table)
+            return;
+
+        if (column_node->hasExpression())
+            has_expression_column = true;
+
+        const auto & col = column_node->getColumn();
+        if (seen.insert(col.name).second)
+            columns.push_back(col);
+    }
+
+    const NamesAndTypes & getColumns() const { return columns; }
+    bool hasExpressionColumn() const { return has_expression_column; }
+
+private:
+    const IQueryTreeNode * target_table;
+    NameSet seen;
+    NamesAndTypes columns;
+    bool has_expression_column = false;
+};
+
 QueryTreeNodePtr optimizeColocatedGlobalJoin(
     QueryTreeNodePtr query_tree, const QueryTreeNodePtr & source_table, const ClusterPtr & cluster, const ContextPtr & context)
 {
@@ -1117,24 +1156,62 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
         return query_tree;
 
     if (!source_storage->hasSameShardingKeyForJoin(
-            *right_storage, cluster,
+            *right_storage, cluster, settings,
             {left_key->getColumnName(), left_key->getColumnType()},
             {right_key->getColumnName(), right_key->getColumnType()}))
         return query_tree;
 
-    /// Preserve virtual columns on the replaced right table the same way `buildQueryTreeDistributed` does for the left.
-    auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
-    auto right_columns = right->getStorageSnapshot()->getColumns(column_options);
-    StorageID remote_id{right_storage->getRemoteDatabaseName(), right_storage->getRemoteTableName()};
-    if (!cluster->maybeCrossReplication())
-        remote_id = context->resolveStorageID(remote_id);
-    else if (!remote_id.database_name.empty())
+    CollectReferencedTableColumnsVisitor right_cols_visitor(right);
+    right_cols_visitor.visit(query_tree);
+    if (right_cols_visitor.hasExpressionColumn())
         return query_tree;
-    auto storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_columns});
-    auto local_table = std::make_shared<TableNode>(std::move(storage), context);
-    local_table->setAlias(right->getAlias());
+
+    /// Keep the raw remote StorageID (empty database resolves on the receiving shard, just like the left table).
+    auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+    auto right_all_columns = right->getStorageSnapshot()->getColumns(column_options);
+    StorageID remote_id{right_storage->getRemoteDatabaseName(), right_storage->getRemoteTableName()};
+    auto dummy_storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_all_columns});
+    auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), context);
+
+    /// Wrap the right local table in a subquery that explicitly `_CAST`s every referenced column to its
+    /// declared Distributed type. Without this, a shard's physical column type (e.g. UInt16 vs declared UInt8)
+    /// would leak into expressions like `bitNot(r.v)` that previously saw the converted Distributed type.
+    const auto & referenced_columns = right_cols_visitor.getColumns();
+    QueryTreeNodes projection_nodes;
+    NamesAndTypes projection_columns;
+    projection_nodes.reserve(referenced_columns.size());
+    projection_columns.reserve(referenced_columns.size());
+
+    const auto & right_declared_columns = right->getStorageSnapshot()->metadata->getColumns();
+    for (const auto & col : referenced_columns)
+    {
+        if (!right_declared_columns.hasPhysical(col.name))
+            return query_tree;
+        auto col_node = std::make_shared<ColumnNode>(col, local_table);
+        auto cast_node = createCastFunction(std::move(col_node), col.type, context);
+        cast_node->setAlias(col.name);
+        projection_nodes.push_back(std::move(cast_node));
+        projection_columns.push_back(col);
+    }
+
+    if (projection_nodes.empty())
+    {
+        auto const_type = std::make_shared<DataTypeUInt64>();
+        projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, const_type));
+        projection_columns.push_back({"1", std::move(const_type)});
+    }
+
+    auto subquery_context = Context::createCopy(context);
+    updateContextForSubqueryExecution(subquery_context);
+    auto right_subquery = std::make_shared<QueryNode>(std::move(subquery_context));
+    right_subquery->setIsSubquery(true);
+    right_subquery->getProjection().getNodes() = std::move(projection_nodes);
+    right_subquery->resolveProjectionColumns(std::move(projection_columns));
+    right_subquery->getJoinTreeNode() = std::move(local_table);
+    right_subquery->setAlias(right->getAlias());
+
     join->setLocality(JoinLocality::Local);
-    return query_tree->cloneAndReplace(join->getRightTableExpressionNode(), std::move(local_table));
+    return query_tree->cloneAndReplace(join->getRightTableExpressionNodeTyped(), std::move(right_subquery));
 }
 
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
@@ -2258,7 +2335,7 @@ ClusterPtr StorageDistributed::getCluster() const
 }
 
 bool StorageDistributed::hasSameShardingKeyForJoin(
-    const StorageDistributed & other, const ClusterPtr & cluster,
+    const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
     const NameAndTypePair & key, const NameAndTypePair & other_key) const
 {
     if (!cluster || cluster->getShardCount() < 2
@@ -2268,10 +2345,28 @@ bool StorageDistributed::hasSameShardingKeyForJoin(
         || sharding_key_has_unbuilt_set || other.sharding_key_has_unbuilt_set)
         return false;
 
+    /// Require the exact same Cluster instance so inter-server secret, credentials, and shard layout match.
     const auto other_cluster = other.tryGetCluster();
-    if (!other_cluster || (cluster != other_cluster
-        && (cluster->getShardsAddresses() != other_cluster->getShardsAddresses()
-            || cluster->getSlotToShard() != other_cluster->getSlotToShard())))
+    if (!other_cluster || cluster != other_cluster)
+        return false;
+
+    /// Replica selection for the localized join checks only the left table's freshness;
+    /// on multi-replica shards the right table could be stale on the replica picked for the left table.
+    for (const auto & shard_info : cluster->getShardsInfo())
+    {
+        if (shard_info.getAllNodeCount() > 1)
+            return false;
+    }
+
+    /// Preserve independent `skip_unavailable_shards` / `skip_unavailable_shards_mode` semantics
+    /// when not overridden at the query level.
+    const auto & left_ds = getDistributedSettingsRef();
+    const auto & right_ds = other.getDistributedSettingsRef();
+    if (!query_settings[Setting::skip_unavailable_shards].changed
+        && left_ds[DistributedSetting::skip_unavailable_shards].value != right_ds[DistributedSetting::skip_unavailable_shards].value)
+        return false;
+    if (!query_settings[Setting::skip_unavailable_shards_mode].changed
+        && left_ds[DistributedSetting::skip_unavailable_shards_mode].value != right_ds[DistributedSetting::skip_unavailable_shards_mode].value)
         return false;
 
     /// Equality of these types implies equality of their hash input, unlike floating-point signed zero.

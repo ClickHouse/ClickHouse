@@ -1936,11 +1936,11 @@ Right now it requires `optimize_skip_unused_shards` (the reason behind this is t
 </Note>
 )", 0) \
     DECLARE(Bool, optimize_global_join_by_sharding_key, false, R"(
-Avoid collecting and broadcasting the right table of a `GLOBAL INNER ALL JOIN` when both `Distributed` tables use the same cluster and compatible sharding keys.
+Avoid collecting and broadcasting the right table of a `GLOBAL INNER ALL JOIN` when both `Distributed` tables share the exact same single-replica-per-shard cluster instance and compatible sharding keys.
 
 This optimization requires that matching rows actually reside on the same logical shard. Enable it only when both tables' data follows their declared sharding keys. Direct writes to local tables or changes to the sharding layout can invalidate this assumption and produce incorrect results.
 
-Only direct table operands and a single `ON` equality between ordinary integer or `String` columns of the same type are supported. The sharding expression must be that column itself, or the same unary `cityHash64`, `sipHash64`, `intHash32`, `intHash64`, or `xxHash64` function on both sides. Subqueries, table modifiers, other join kinds or strictnesses, and distributed-table row policies are not optimized. The optimization is also disabled when `prefer_global_in_and_join` or `additional_table_filters` is set.
+Only direct table operands and a single `ON` equality between ordinary integer or `String` columns of the same type are supported. The sharding expression must be that column itself, or the same unary `cityHash64`, `sipHash64`, `intHash32`, `intHash64`, or `xxHash64` function on both sides. Referenced right-side columns are explicitly cast to their declared `Distributed` types on each shard. Multi-replica shards, mismatched engine-level `skip_unavailable_shards` settings, subqueries, table modifiers, virtual/expression columns on the right side, other join kinds or strictnesses, and distributed-table row policies are not optimized. The optimization is also disabled when `prefer_global_in_and_join` or `additional_table_filters` is set.
 
 This setting does not remove local join hash tables; it avoids materializing and transferring a global temporary table. It is disabled by default.
 )", 0, \

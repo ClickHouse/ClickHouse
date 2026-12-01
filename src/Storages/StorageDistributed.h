@@ -159,7 +159,7 @@ public:
 
     /// Check a single equality key against both tables' sharding expressions and the captured cluster.
     bool hasSameShardingKeyForJoin(
-        const StorageDistributed & other, const ClusterPtr & cluster,
+        const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
         const NameAndTypePair & key, const NameAndTypePair & other_key) const;
 
     bool initializeDiskOnConfigChange(const std::set<String> & new_added_disks) override;

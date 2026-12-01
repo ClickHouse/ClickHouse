@@ -7,6 +7,12 @@ hash_sharding_key_localized
 string_hash_sharding_key_localized
 160	18960
 negative_guards_keep_global_materialization
+non_key_declared_type_conversion_preserved
+5
+5
+empty_remote_db_resolves_on_shard
+7
+7
 query_log_check
 300
 600
