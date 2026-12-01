@@ -46,7 +46,7 @@ constexpr size_t max_batch_rows = (1UL << 31) - 1;
 
 /// The batches of a task that a reader takes from the pool: it reads its streams on from one batch of a task to the next,
 /// while a task of one batch would start them, and their prefetches, anew at every batch.
-constexpr size_t batches_per_task = 4;
+constexpr size_t batches_per_task = 16;
 
 size_t partsReadInRanges(const std::vector<PartToRead> & parts)
 {
