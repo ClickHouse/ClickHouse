@@ -6,6 +6,9 @@ DROP TABLE IF EXISTS mv_incremental;
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS dst;
 DROP TABLE IF EXISTS dst_incremental;
+DROP TABLE IF EXISTS mv_partitioned;
+DROP TABLE IF EXISTS src_partitioned;
+DROP TABLE IF EXISTS dst_partitioned;
 
 CREATE TABLE src (x Int64) ENGINE = MergeTree ORDER BY x
 SETTINGS
@@ -49,8 +52,28 @@ FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_
 ORDER BY toUInt64(summary['total-records']);
 SELECT count(), sum(x) FROM dst_incremental;
 
+SELECT '--- a refresh into a partitioned table: four snapshots, a data file per partition in each';
+CREATE TABLE src_partitioned (x Int64, p Int64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 100;
+INSERT INTO src_partitioned SELECT number, number % 3 FROM numbers(1000);
+CREATE TABLE dst_partitioned (x Int64, p Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/', 'Parquet')
+PARTITION BY p;
+CREATE MATERIALIZED VIEW mv_partitioned REFRESH EVERY 10 YEAR APPEND TO dst_partitioned EMPTY
+AS SELECT x, p FROM src_partitioned
+SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
+    max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
+SYSTEM REFRESH VIEW mv_partitioned;
+SYSTEM WAIT VIEW mv_partitioned;
+SELECT summary['added-records'], summary['total-records'], summary['added-data-files'], summary['changed-partition-count']
+FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_partitioned'
+ORDER BY toUInt64(summary['total-records']);
+SELECT count() FROM file({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/data/**.parquet', 'One');
+SELECT p, count(), sum(x) FROM dst_partitioned GROUP BY p ORDER BY p;
+
 DROP TABLE mv;
 DROP TABLE mv_incremental;
 DROP TABLE src;
 DROP TABLE dst;
 DROP TABLE dst_incremental;
+DROP TABLE mv_partitioned;
+DROP TABLE src_partitioned;
+DROP TABLE dst_partitioned;
