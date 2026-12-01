@@ -841,5 +841,16 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions
 {
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
 }
+
+RelationStats estimateRowsWithoutAssumedSelectivity(QueryPlan::Node & node)
+{
+    auto stats = estimateReadRowsCount(node);
+    if (stats.source == RowEstimateSource::AssumedSelectivity)
+    {
+        stats.estimated_rows.reset();
+        stats.source = RowEstimateSource::NoStatistics;
+    }
+    return stats;
+}
 }
 }

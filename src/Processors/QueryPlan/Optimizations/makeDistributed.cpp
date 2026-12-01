@@ -577,18 +577,6 @@ static size_t getKeylessScatterBucketCount(const QueryPlan::Node * source, const
     return optimization_settings.distributed_plan_default_shuffle_join_bucket_count;
 }
 
-/// A row count assumed for a filter that nothing estimates serves the join order only: an exchange is not chosen by it.
-static RelationStats estimateRowsWithoutAssumedSelectivity(QueryPlan::Node & node)
-{
-    auto stats = estimateReadRowsCount(node);
-    if (stats.source == RowEstimateSource::AssumedSelectivity)
-    {
-        stats.estimated_rows.reset();
-        stats.source = RowEstimateSource::NoStatistics;
-    }
-    return stats;
-}
-
 /// Replaces LogicalJoin step with a subtree like this:
 ///
 ///   GatherExchange
