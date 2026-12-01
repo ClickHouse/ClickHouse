@@ -3511,8 +3511,16 @@ class TestCase:
 
     def add_effective_settings(self, client_options):
         new_options = ""
-        if self.effective_settings:
-            http_params = self.http_format_settings(self.effective_settings)
+        effective_settings = self.effective_settings
+        if effective_settings:
+            # An explicit client option replaces one member of a group of `coupled_settings`, and the rest of the
+            # drawn group may not be valid with it, so leave the whole group to the explicit option and the defaults.
+            explicit = set(re.findall(r"--([A-Za-z0-9_]+)", f"{self.base_client_options} {client_options or ''}"))
+            for group in SettingsRandomizer.coupled_settings:
+                if explicit.intersection(group):
+                    effective_settings = {k: v for k, v in effective_settings.items() if k not in group}
+        if effective_settings:
+            http_params = self.http_format_settings(effective_settings)
             if len(self.base_url_params) == 0:
                 os.environ["CLICKHOUSE_URL_PARAMS"] = http_params
             else:
@@ -3520,7 +3528,7 @@ class TestCase:
                     self.base_url_params + "&" + http_params
                 )
 
-            new_options += f" {self.cli_format_settings(self.effective_settings)}"
+            new_options += f" {self.cli_format_settings(effective_settings)}"
 
         if self.effective_merge_tree_settings:
             new_options += f" --allow_merge_tree_settings {self.cli_format_settings(self.effective_merge_tree_settings)}"
