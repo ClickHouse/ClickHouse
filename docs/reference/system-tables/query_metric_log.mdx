@@ -145,6 +145,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_TimeSeriesMetricFamiliesDeduplicationCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of rows written to the metric families tables of TimeSeries tables after they were not found in the deduplication cache.
 - `ProfileEvent_TimeSeriesTagsDeduplicationCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of rows not written to the tags tables of TimeSeries tables because the deduplication cache already had them or the same insert had already written them.
 - `ProfileEvent_TimeSeriesTagsDeduplicationCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of rows written to the tags tables of TimeSeries tables after they were not found in the deduplication cache.
+- `ProfileEvent_PrometheusRemoteWriteDroppedExemplars` ([UInt64](/reference/data-types/int-uint)) — Number of exemplars received through the Prometheus remote-write protocol and dropped because the TimeSeries table does not store exemplars. They are counted only when the write is stored, for an async insert when its flush succeeds.
 - `ProfileEvent_IcebergMetadataReadWaitTimeMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time data readers spend waiting for iceberg metadata files to be read and parsed, summed across all reader threads.
 - `ProfileEvent_ParquetMetadataCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of times parquet metadata has been found in the cache.
 - `ProfileEvent_ParquetMetadataCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times parquet metadata has not been found in the cache and had to be read from disk.
@@ -266,9 +267,9 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_GlobalThreadPoolLockWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time threads have spent waiting for locks in the global thread pool.
 - `ProfileEvent_GlobalThreadPoolJobs` ([UInt64](/reference/data-types/int-uint)) — Counts the number of jobs that have been pushed to the global thread pool.
 - `ProfileEvent_GlobalThreadPoolJobWaitTimeMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Measures the elapsed time from when a job is scheduled in the thread pool to when it is picked up for execution by a worker thread. This metric helps identify delays in job processing, indicating the responsiveness of the thread pool to new tasks.
-- `ProfileEvent_LocalThreadPoolExpansions` ([UInt64](/reference/data-types/int-uint)) — Counts the total number of times threads have been borrowed from the global thread pool to expand local thread pools.
-- `ProfileEvent_LocalThreadPoolShrinks` ([UInt64](/reference/data-types/int-uint)) — Counts the total number of times threads have been returned to the global thread pool from local thread pools.
-- `ProfileEvent_LocalThreadPoolThreadCreationMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time local thread pools have spent waiting to borrow a thread from the global pool.
+- `ProfileEvent_LocalThreadPoolExpansions` ([UInt64](/reference/data-types/int-uint)) — Counts the total number of times local thread pools have expanded with a thread borrowed from the global thread pool or, for the pools serving connections, a new thread.
+- `ProfileEvent_LocalThreadPoolShrinks` ([UInt64](/reference/data-types/int-uint)) — Counts the total number of times local thread pools have released a thread, back to the global thread pool or, for the pools serving connections, by ending it.
+- `ProfileEvent_LocalThreadPoolThreadCreationMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time local thread pools have spent waiting to borrow a thread from the global pool or, for the pools serving connections, to create one.
 - `ProfileEvent_LocalThreadPoolLockWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time threads have spent waiting for locks in the local thread pools.
 - `ProfileEvent_LocalThreadPoolJobs` ([UInt64](/reference/data-types/int-uint)) — Counts the number of jobs that have been pushed to the local thread pools.
 - `ProfileEvent_LocalThreadPoolBusyMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time threads have spent executing the actual work.
@@ -398,6 +399,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_QueryMaskingRulesMatch` ([UInt64](/reference/data-types/int-uint)) — Number of times query masking rules was successfully matched.
 - `ProfileEvent_ReplicatedPartFetches` ([UInt64](/reference/data-types/int-uint)) — Number of times a data part was downloaded from replica of a ReplicatedMergeTree table.
 - `ProfileEvent_ReplicatedPartFailedFetches` ([UInt64](/reference/data-types/int-uint)) — Number of times a data part was failed to download from replica of a ReplicatedMergeTree table.
+- `ProfileEvent_ReplicatedPartFetchesNoSourceReplica` ([UInt64](/reference/data-types/int-uint)) — Number of times a fetch of a data part could not start because no active replica of a ReplicatedMergeTree table had the part or a covering part (yet). It is usually transient: the part is not published yet, or it was merged into a bigger part that is fetched instead.
 - `ProfileEvent_ObsoleteReplicatedParts` ([UInt64](/reference/data-types/int-uint)) — Number of times a data part was covered by another data part that has been fetched from a replica (so, we have marked a covered data part as obsolete and no longer needed).
 - `ProfileEvent_ReplicatedPartMerges` ([UInt64](/reference/data-types/int-uint)) — Number of times data parts of ReplicatedMergeTree tables were successfully merged.
 - `ProfileEvent_ReplicatedPartFetchesOfMerged` ([UInt64](/reference/data-types/int-uint)) — Number of times we prefer to download already merged part from replica of ReplicatedMergeTree table instead of performing a merge ourself (usually we prefer doing a merge ourself to save network traffic). This happens when we have not all source parts to perform a merge or when the data part is old enough.
@@ -978,6 +980,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ReadBufferFromAzureInitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent initializing connection to Azure.
 - `ProfileEvent_ReadBufferFromAzureBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes read from Azure.
 - `ProfileEvent_ReadBufferFromAzureRequestsErrors` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions while reading from Azure
+- `ProfileEvent_WriteBufferFromAzureBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes written to Azure.
 - `ProfileEvent_CachedReadBufferReadFromCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of times the read from filesystem cache hit the cache.
 - `ProfileEvent_CachedReadBufferReadFromCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times the read from filesystem cache miss the cache.
 - `ProfileEvent_CachedReadBufferReadFromSourceMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time reading from filesystem cache source (from remote filesystem, etc)
@@ -1770,7 +1773,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ParquetColumnChunksPagesLocatedFromHeaders` ([UInt64](/reference/data-types/int-uint)) — Number of Parquet column chunks without an offset index whose pages holding the rows read by lazy materialization were located from their page headers, so that only those pages were read
 - `ProfileEvent_ParquetDecodingTasks` ([UInt64](/reference/data-types/int-uint)) — Tasks issued by parquet reader
 - `ProfileEvent_ParquetDecodingTaskBatches` ([UInt64](/reference/data-types/int-uint)) — Task groups sent to a thread pool by parquet reader
-- `ProfileEvent_ParquetColumnDataReadAheadRowGroups` ([UInt64](/reference/data-types/int-uint)) — Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads
+- `ProfileEvent_ParquetColumnDataReadAheadRowGroups` ([UInt64](/reference/data-types/int-uint)) — Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads, or one more if decoding uses up that share and the read is small and separate
 - `ProfileEvent_ParquetPrefetcherReadRandomRead` ([UInt64](/reference/data-types/int-uint)) — The total number of reads with ReadMode::RandomRead by DB::Parquet::Prefetcher
 - `ProfileEvent_ParquetPrefetcherReadSeekAndRead` ([UInt64](/reference/data-types/int-uint)) — The total number of reads with ReadMode::SeekAndRead by DB::Parquet::Prefetcher
 - `ProfileEvent_ParquetPrefetcherReadEntireFile` ([UInt64](/reference/data-types/int-uint)) — The total number of read with ReadMode::EntireFileIsInMemory by DB::Parquet::Prefetcher
@@ -1814,6 +1817,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_DistributedConnectionConnectCount` ([UInt64](/reference/data-types/int-uint)) — Number of connects to other servers done during distributed query execution. Happens when new connection is established instead of using existing from pool.
 - `ProfileEvent_RefreshableViewRefreshSuccess` ([UInt64](/reference/data-types/int-uint)) — How many times refreshable materialized views refreshed
 - `ProfileEvent_RefreshableViewRefreshFailed` ([UInt64](/reference/data-types/int-uint)) — How many times refreshable materialized views failed to refresh
+- `ProfileEvent_RefreshableViewStatePersistFailed` ([UInt64](/reference/data-types/int-uint)) — How many times a refreshable materialized view failed to persist its refresh schedule state, so the schedule-state transition was not applied and will be retried
 - `ProfileEvent_RefreshableViewSyncReplicaSuccess` ([UInt64](/reference/data-types/int-uint)) — How many times a SELECT from refreshable materialized view did an implicit SYNC REPLICA
 - `ProfileEvent_RefreshableViewSyncReplicaRetry` ([UInt64](/reference/data-types/int-uint)) — How many times a SELECT from refreshable materialized view failed and retried an implicit SYNC REPLICA
 - `ProfileEvent_RefreshableViewLockTableRetry` ([UInt64](/reference/data-types/int-uint)) — How many times a SELECT from refreshable materialized view had to switch to a new table because the old table was dropped
