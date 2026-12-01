@@ -168,7 +168,7 @@ public:
         const size_t old_size_in_bytes = size_in_bytes;
         const size_t old_size = cache.size();
 
-        /// Update the metrics even if there was an exception, e.g. thrown by the predicate after some entries were removed.
+        /// Update the metrics even if there was an exception.
         SCOPE_EXIT({
             CurrentMetrics::sub(size_in_bytes_metric, old_size_in_bytes - size_in_bytes);
             CurrentMetrics::sub(count_metric, old_size - cache.size());
