@@ -183,6 +183,7 @@ namespace Setting
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsUInt64 distributed_push_down_limit;
     extern const SettingsBool extremes;
+    extern const SettingsBool fallback_to_stale_replicas_for_distributed_queries;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
@@ -190,6 +191,7 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
     extern const SettingsBool optimize_global_join_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
@@ -198,7 +200,6 @@ namespace Setting
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
-    extern const SettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
 }
@@ -215,7 +216,6 @@ namespace DistributedSetting
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
     extern const DistributedSettingsBool skip_unavailable_shards;
-    extern const DistributedSettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
 }
 
 namespace ErrorCodes
@@ -1173,9 +1173,10 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     auto dummy_storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_all_columns});
     auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), context);
 
-    /// Wrap the right local table in a subquery that explicitly `_CAST`s every referenced column to its
-    /// declared Distributed type. Without this, a shard's physical column type (e.g. UInt16 vs declared UInt8)
-    /// would leak into expressions like `bitNot(r.v)` that previously saw the converted Distributed type.
+    /// Wrap the right local table in a subquery that converts every referenced column with `__castColumn`
+    /// (context-independent cast matching `RemoteQueryExecutor::adaptBlockStructure` / `castColumn`).
+    /// This preserves declared Distributed types on non-key columns while ignoring session cast settings
+    /// such as `cast_ipv4_ipv6_default_on_conversion_error` that remote block adaptation does not apply.
     const auto & referenced_columns = right_cols_visitor.getColumns();
     QueryTreeNodes projection_nodes;
     NamesAndTypes projection_columns;
@@ -1188,7 +1189,8 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
         if (!right_declared_columns.hasPhysical(col.name))
             return query_tree;
         auto col_node = std::make_shared<ColumnNode>(col, local_table);
-        auto cast_node = createCastFunction(std::move(col_node), col.type, context);
+        auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());
+        auto cast_node = createResolvedFunction(context, "__castColumn", {std::move(col_node), std::move(type_name_node)});
         cast_node->setAlias(col.name);
         projection_nodes.push_back(std::move(cast_node));
         projection_columns.push_back(col);
@@ -2350,23 +2352,33 @@ bool StorageDistributed::hasSameShardingKeyForJoin(
     if (!other_cluster || cluster != other_cluster)
         return false;
 
-    /// Replica selection for the localized join checks only the left table's freshness;
-    /// on multi-replica shards the right table could be stale on the replica picked for the left table.
+    /// Replica freshness checks only inspect the left `main_table`:
+    /// - on multi-replica shards, replica selection could pick a replica where the right table is stale;
+    /// - even on single-replica shards, strict staleness rejection (`fallback_to_stale_replicas_for_distributed_queries = 0`
+    ///   with `max_replica_delay_for_distributed_queries > 0`) would fail to reject a stale right `ReplicatedMergeTree`.
+    if (!query_settings[Setting::fallback_to_stale_replicas_for_distributed_queries]
+        && query_settings[Setting::max_replica_delay_for_distributed_queries] > 0)
+        return false;
+
     for (const auto & shard_info : cluster->getShardsInfo())
     {
         if (shard_info.getAllNodeCount() > 1)
             return false;
     }
 
-    /// Preserve independent `skip_unavailable_shards` / `skip_unavailable_shards_mode` semantics
-    /// when not overridden at the query level.
+    /// When `skip_unavailable_shards` is effective on either table, the original `GLOBAL JOIN` runs two
+    /// separate distributed reads with independent unavailable-shard counters (`max_skip_unavailable_shards_num` /
+    /// `max_skip_unavailable_shards_ratio`). Merging them into one distributed read shares a single counter
+    /// and can change error vs partial-result behavior, so keep `GLOBAL JOIN`.
     const auto & left_ds = getDistributedSettingsRef();
     const auto & right_ds = other.getDistributedSettingsRef();
-    if (!query_settings[Setting::skip_unavailable_shards].changed
-        && left_ds[DistributedSetting::skip_unavailable_shards].value != right_ds[DistributedSetting::skip_unavailable_shards].value)
-        return false;
-    if (!query_settings[Setting::skip_unavailable_shards_mode].changed
-        && left_ds[DistributedSetting::skip_unavailable_shards_mode].value != right_ds[DistributedSetting::skip_unavailable_shards_mode].value)
+    const bool left_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : left_ds[DistributedSetting::skip_unavailable_shards].value;
+    const bool right_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : right_ds[DistributedSetting::skip_unavailable_shards].value;
+    if (left_skip_unavailable || right_skip_unavailable)
         return false;
 
     /// Equality of these types implies equality of their hash input, unlike floating-point signed zero.

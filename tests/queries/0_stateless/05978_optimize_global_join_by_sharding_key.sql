@@ -34,10 +34,15 @@ DROP TABLE IF EXISTS r_dist_ir_cluster_05978;
 DROP TABLE IF EXISTS l_dist_multi_rep_05978;
 DROP TABLE IF EXISTS r_dist_multi_rep_05978;
 DROP TABLE IF EXISTS r_dist_skip_05978;
+DROP TABLE IF EXISTS l_dist_skip_05978;
 DROP TABLE IF EXISTS l_local_cast_05978;
 DROP TABLE IF EXISTS r_local_cast_05978;
 DROP TABLE IF EXISTS l_dist_cast_05978;
 DROP TABLE IF EXISTS r_dist_cast_05978;
+DROP TABLE IF EXISTS l_local_ipv4_05978;
+DROP TABLE IF EXISTS r_local_ipv4_05978;
+DROP TABLE IF EXISTS l_dist_ipv4_05978;
+DROP TABLE IF EXISTS r_dist_ipv4_05978;
 DROP TABLE IF EXISTS default.r_local_empty_db_05978;
 DROP TABLE IF EXISTS r_local_empty_db_05978;
 DROP TABLE IF EXISTS l_local_empty_db_05978;
@@ -106,7 +111,10 @@ ENGINE = Distributed('test_cluster_two_shard_three_replicas_localhost', currentD
 CREATE TABLE r_dist_multi_rep_05978 AS r_local_05978
 ENGINE = Distributed('test_cluster_two_shard_three_replicas_localhost', currentDatabase(), r_local_05978, rk);
 
--- Mismatched engine-level `skip_unavailable_shards` must not be localized unless overridden at query level.
+-- Effective `skip_unavailable_shards = 1` on either table (even when both tables enable it) must not be localized.
+CREATE TABLE l_dist_skip_05978 AS l_local_05978
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_05978, k)
+SETTINGS skip_unavailable_shards = 1;
 CREATE TABLE r_dist_skip_05978 AS r_local_05978
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_05978, rk)
 SETTINGS skip_unavailable_shards = 1;
@@ -120,6 +128,17 @@ CREATE TABLE l_dist_cast_05978 (k UInt64)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_cast_05978, k);
 CREATE TABLE r_dist_cast_05978 (rk UInt64, v UInt8)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_cast_05978, rk);
+
+-- Context-independent conversion semantics: physical String -> declared IPv4 on invalid value must still
+-- throw CANNOT_PARSE_IPV4 even when `cast_ipv4_ipv6_default_on_conversion_error = 1`, matching `castColumn`.
+CREATE TABLE l_local_ipv4_05978 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE r_local_ipv4_05978 (rk UInt64, ip String) ENGINE = MergeTree ORDER BY rk;
+INSERT INTO l_local_ipv4_05978 VALUES (1);
+INSERT INTO r_local_ipv4_05978 VALUES (1, 'not_an_ip');
+CREATE TABLE l_dist_ipv4_05978 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_ipv4_05978, k);
+CREATE TABLE r_dist_ipv4_05978 (rk UInt64, ip IPv4)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_ipv4_05978, rk);
 
 -- Empty remote database on a non-cross-replication cluster (`test_cluster_two_shards` shards default to `default`),
 -- while session currentDatabase() has a same-named decoy table with different rows.
@@ -217,9 +236,26 @@ SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; --
 SELECT count() FROM l_dist_multi_rep_05978 AS l GLOBAL INNER ALL JOIN r_dist_multi_rep_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
--- Mismatched engine-level skip_unavailable_shards
+-- Effective skip_unavailable_shards = 1 (mismatched, both enabled on engine, or enabled in query settings)
 SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_skip_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT count() FROM l_dist_skip_05978 AS l GLOBAL INNER ALL JOIN r_dist_skip_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, skip_unavailable_shards = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Strict staleness check (fallback_to_stale_replicas_for_distributed_queries = 0 with max_replica_delay > 0)
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, fallback_to_stale_replicas_for_distributed_queries = 0, max_replica_delay_for_distributed_queries = 10, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Context-independent conversion semantics for IPv4 with cast_ipv4_ipv6_default_on_conversion_error = 1
+SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0, cast_ipv4_ipv6_default_on_conversion_error = 1; -- { serverError CANNOT_PARSE_IPV4 }
+
+SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, cast_ipv4_ipv6_default_on_conversion_error = 1; -- { serverError CANNOT_PARSE_IPV4 }
 
 SELECT 'non_key_declared_type_conversion_preserved';
 -- Physical `r.v` is UInt16(250), declared UInt8 -> bitNot(UInt8(250)) = 5 (whereas bitNot(UInt16(250)) = 65285).
@@ -303,11 +339,16 @@ DROP TABLE r_dist_secret_cluster_05978;
 DROP TABLE r_dist_ir_cluster_05978;
 DROP TABLE l_dist_multi_rep_05978;
 DROP TABLE r_dist_multi_rep_05978;
+DROP TABLE l_dist_skip_05978;
 DROP TABLE r_dist_skip_05978;
 DROP TABLE l_dist_cast_05978;
 DROP TABLE r_dist_cast_05978;
 DROP TABLE l_local_cast_05978;
 DROP TABLE r_local_cast_05978;
+DROP TABLE l_dist_ipv4_05978;
+DROP TABLE r_dist_ipv4_05978;
+DROP TABLE l_local_ipv4_05978;
+DROP TABLE r_local_ipv4_05978;
 DROP TABLE l_dist_empty_db_05978;
 DROP TABLE r_dist_empty_db_05978;
 DROP TABLE l_local_empty_db_05978;

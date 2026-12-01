@@ -191,12 +191,14 @@ static String getExplicitTimeZoneOfDateTimeArgument(const DataTypePtr & source)
 class CastOverloadResolverImpl final : public IFunctionOverloadResolver
 {
 public:
-    static const char * getNameImpl(CastType cast_type, bool internal)
+    static const char * getNameImpl(CastType cast_type, bool internal, bool default_settings = false)
     {
         if (cast_type == CastType::accurate)
             return "accurateCast";
         if (cast_type == CastType::accurateOrNull)
             return "accurateCastOrNull";
+        if (default_settings)
+            return "__castColumn";
         if (internal)
             return "_CAST";
         return "CAST";
@@ -204,7 +206,7 @@ public:
 
     String getName() const override
     {
-        return getNameImpl(cast_type, internal);
+        return getNameImpl(cast_type, internal, default_settings);
     }
 
     size_t getNumberOfArguments() const override { return 2; }
@@ -235,20 +237,32 @@ public:
         return "(Any, const t String) -> typeFromString(t)";
     }
 
-    explicit CastOverloadResolverImpl(ContextPtr context_, CastType cast_type_, bool internal_, std::optional<CastDiagnostic> diagnostic_, bool keep_nullable_, const DataTypeValidationSettings & data_type_validation_settings_)
+    explicit CastOverloadResolverImpl(
+        ContextPtr context_,
+        CastType cast_type_,
+        bool internal_,
+        std::optional<CastDiagnostic> diagnostic_,
+        bool keep_nullable_,
+        const DataTypeValidationSettings & data_type_validation_settings_,
+        bool default_settings_ = false)
         : cast_type(cast_type_)
         , internal(internal_)
+        , default_settings(default_settings_)
         , diagnostic(std::move(diagnostic_))
         , keep_nullable(keep_nullable_)
         , data_type_validation_settings(data_type_validation_settings_)
-        , convert_settings(createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Ignore))
+        , convert_settings(createFunctionConvertSettings(
+            default_settings_ ? nullptr : context_,
+            default_settings_ ? FormatSettings::DateTimeOverflowBehavior::Saturate : FormatSettings::DateTimeOverflowBehavior::Ignore))
     {
     }
 
-    static FunctionOverloadResolverPtr create(ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic)
+    static FunctionOverloadResolverPtr create(
+        ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic, bool default_settings = false)
     {
         if (internal)
-            return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
+            return std::make_unique<CastOverloadResolverImpl>(
+                context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{}, default_settings);
 
         const auto & settings_ref = context_->getSettingsRef();
         return std::make_unique<CastOverloadResolverImpl>(
@@ -284,7 +298,7 @@ protected:
     {
         return createFunctionBaseCast(
             convert_settings,
-            getNameImpl(cast_type, internal),
+            getNameImpl(cast_type, internal, default_settings),
             arguments,
             return_type,
             diagnostic,
@@ -350,6 +364,7 @@ protected:
 private:
     CastType cast_type;
     bool internal;
+    bool default_settings;
     std::optional<CastDiagnostic> diagnostic;
     bool keep_nullable;
     DataTypeValidationSettings data_type_validation_settings;
@@ -375,6 +390,8 @@ FunctionBasePtr createInternalCast(
 REGISTER_FUNCTION(CastOverloadResolvers)
 {
     factory.registerFunction("_CAST", [](ContextPtr context){ return CastOverloadResolverImpl::create(context, CastType::nonAccurate, true, {}); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Insensitive);
+    /// Context-independent internal cast matching `castColumn` (used by `RemoteQueryExecutor::adaptBlockStructure`).
+    factory.registerFunction("__castColumn", [](ContextPtr){ return CastOverloadResolverImpl::create(nullptr, CastType::nonAccurate, true, {}, /*default_settings=*/ true); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Sensitive);
     /// Note: "internal" (not affected by null preserving setting) versions of accurate cast functions are unneeded.
 
     /// CAST documentation
