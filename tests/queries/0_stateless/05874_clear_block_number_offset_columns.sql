@@ -3,6 +3,10 @@
 -- `ALTER TABLE ... CLEAR COLUMN _block_number | _block_offset` resets both columns: a part then reads
 -- `_block_number` as its `min_block` and `_block_offset` as `_part_offset`.
 
+-- `_block_offset` after `CLEAR COLUMN` is `_part_offset`, the physical row position. A descending key
+-- (`force_primary_key_reverse_order`) reverses it relative to `id`, so keep the key ascending.
+SET force_primary_key_reverse_order = 0;
+
 SET mutations_sync = 2;
 SET alter_sync = 2;
 

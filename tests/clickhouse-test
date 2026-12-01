@@ -2137,6 +2137,7 @@ class SettingsRandomizer:
         "query_plan_max_limit_for_top_k_optimization": lambda: random.choice([0, 1, 10, 100, 1000, 100000]),
         "query_plan_read_in_order_through_join": lambda: random.randint(0, 1),
         "read_in_order_use_virtual_row": lambda: random.randint(0, 1),
+        "force_primary_key_reverse_order": lambda: random.randint(0, 1),
         "short_circuit_function_evaluation_for_nulls_threshold": lambda: random.random() * 1.1,
         "automatic_parallel_replicas_mode": lambda: 2 if random.random() < 0.25 else 0,
         "temporary_files_buffer_size": lambda: random.randint(800 * 1024, 1200 * 1024),
@@ -2999,6 +3000,41 @@ class TestCase:
             ]
         )
 
+    # The settings the server refuses to combine with use_query_cache when they are not
+    # 'throw' (QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE), because a non-throw mode
+    # can truncate the result. Keep in sync with executeQuery.cpp.
+    OVERFLOW_MODE_SETTINGS = (
+        "read_overflow_mode",
+        "read_overflow_mode_leaf",
+        "group_by_overflow_mode",
+        "sort_overflow_mode",
+        "result_overflow_mode",
+        "timeout_overflow_mode",
+        "set_overflow_mode",
+        "join_overflow_mode",
+        "transfer_overflow_mode",
+        "distinct_overflow_mode",
+    )
+
+    def has_non_throw_overflow_mode_in_test(self):
+        # Matches a SQL assignment and a command line flag, which may separate the value with a
+        # space. Any value but a literal 'throw' or DEFAULT counts, e.g. a shell variable.
+        names = "|".join(self.OVERFLOW_MODE_SETTINGS)
+        pattern = re.compile(
+            r"(?:\b(?:%s)\s*=|--(?:%s)\s)\s*(?!\\?['\"]?(?:throw|default)\b)\S" % (names, names),
+            re.IGNORECASE,
+        )
+        # A comment starts at `--` or `#` only when it is not part of a `--setting` flag.
+        comment = re.compile(r"(?<![-\w])--(?![-\w])|(?<!\w)#")
+        with open(self.case_file, "r", errors="replace") as handle:
+            for line in handle:
+                found = comment.search(line)
+                if found:
+                    line = line[: found.start()]
+                if pattern.search(line):
+                    return True
+        return False
+
     def add_effective_settings(self, client_options):
         new_options = ""
         if self.effective_settings:
@@ -3029,6 +3065,20 @@ class TestCase:
 
         current_value = os.environ.get("CLICKHOUSE_CLIENT_OPT", "")
         os.environ["CLICKHOUSE_CLIENT_OPT"] = f"{current_value} --allow_repeated_settings".strip()
+
+        # Must precede the `feature_tag_overrides` block below, which returns early.
+        if "use_query_cache=1" in os.environ["CLICKHOUSE_CLIENT_OPT"] and (
+            self.has_non_throw_overflow_mode_in_test()
+        ):
+            os.environ["CLICKHOUSE_CLIENT_OPT"] += " --use_query_cache=0"
+            client_options += " --use_query_cache=0"
+            # In cloud mode the same option is also carried over HTTP, where a
+            # repeated parameter likewise takes its last value.
+            url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
+            if "use_query_cache=1" in url_params:
+                os.environ["CLICKHOUSE_URL_PARAMS"] = (
+                    url_params + "&use_query_cache=0" if url_params else "use_query_cache=0"
+                )
 
         # Last, so that it beats an externally supplied --client-option that enabled the
         # feature: with --allow_repeated_settings the last occurrence takes effect. A SET
@@ -3489,6 +3539,13 @@ class TestCase:
                 base_settings["force_read_through_distributed_cache"] = 0
                 base_settings["force_write_through_distributed_cache"] = 0
             self.apply_random_settings_limits(base_settings)
+            # `force_primary_key_reverse_order` changes the table definition (and the
+            # physical order of data) like a MergeTree setting does, so it is randomized
+            # only when MergeTree settings are. It also rewrites the stored `CREATE`
+            # query text (including hidden inner tables, e.g. of `TimeSeries`), so it is
+            # not randomized for tests that observe that text.
+            if not allow_random_mt_settings or self.test_observes_create_query_text():
+                base_settings.pop("force_primary_key_reverse_order", None)
 
         base_mt_settings = {}
         if allow_random_mt_settings:
@@ -6401,7 +6458,7 @@ def check_server_started(args):
 
     sys.stdout.flush()
     retry_count = args.server_check_retries
-    query = "SELECT version(), (SELECT value FROM system.build_options WHERE name = 'GIT_HASH'), (SELECT value FROM system.build_options WHERE name = 'GIT_BRANCH')"
+    query = "SELECT version(), (SELECT value FROM system.build_options WHERE name = 'GIT_HASH')"
     while retry_count > 0:
         try:
             res = (
