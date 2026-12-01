@@ -299,6 +299,7 @@ public:
         sampled.reserve_exact(std::min(sampled_len, buf.available() / serialized_stats_size));
 
         UInt64 sum_of_g = 0;
+        UInt64 nan_g = 0;
         for (size_t i = 0; i < sampled_len; ++i)
         {
             Stats stats;
@@ -309,10 +310,17 @@ public:
             if (stats.g < 0 || stats.delta < 0 || static_cast<UInt64>(stats.delta) > 2 * count
                 || common::addOverflow(sum_of_g, static_cast<UInt64>(stats.g), sum_of_g) || sum_of_g > count)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid ranks of a sample in quantileGK deserialization");
+            /// States of older versions can hold NaN samples, which break the order `merge` and `query` rely on.
+            if (isNaN(stats.value))
+            {
+                nan_g += stats.g;
+                continue;
+            }
             if (sampled.size() == sampled.capacity())
                 sampled.reserve_exact(std::min(sampled_len, std::max<size_t>(2 * sampled.capacity(), 1)));
             sampled.push_back(stats);
         }
+        count -= nan_g;
         /// A valid state holds the capacity it serialized, whatever the payload arrived in.
         chassert(sampled.capacity() <= sampled_len);
     }

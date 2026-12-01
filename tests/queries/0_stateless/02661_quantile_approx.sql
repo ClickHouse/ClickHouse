@@ -58,4 +58,7 @@ SELECT quantilesGK(100, 0, 0.5, 1)(toFloat32(x)) FROM (SELECT arrayJoin([0., -0.
 SELECT count() FROM (SELECT quantileGKState(3)(x) FROM (SELECT arrayJoin([nan, 1., reinterpretAsFloat64(toUInt64('18444492273895866368')), 2., 3.]) AS x) INTERSECT DISTINCT SELECT quantileGKState(3)(x) FROM (SELECT arrayJoin([3., 2., 1., nan]) AS x));
 SELECT count() FROM (SELECT quantileGKState(100, 0.5)(x) FROM (SELECT arrayJoin([-0., 0., 1., 2.]) AS x) INTERSECT DISTINCT SELECT quantileGKState(100, 0.5)(x) FROM (SELECT arrayJoin([0., -0., 1., 2.]) AS x));
 SELECT quantileGK(100, 0.5)(x), quantilesGK(100, 0.1, 0.9)(x), quantileGKOrNull(100, 0.5)(x) FROM (SELECT arrayJoin([nan, reinterpretAsFloat64(toUInt64('18444492273895866368'))]) AS x);
+-- A NaN sample in a state written by an older version is dropped when the state is read.
+SELECT finalizeAggregation(CAST(unhex('10270000000000007B14AE47E17A843F01000000000000000100000000000000000000000000F87F01000000000000000000000000000000'), 'AggregateFunction(quantileGK(100, 0.5), Float64)'));
+SELECT quantileGKMerge(100, 0.5)(s) FROM (SELECT arrayJoin([CAST(unhex('10270000000000007B14AE47E17A843F01000000000000000100000000000000000000000000F87F01000000000000000000000000000000'), 'AggregateFunction(quantileGK(100, 0.5), Float64)'), quantileGKState(100, 0.5)(1.)]) AS s);
 -- { echoOff }
