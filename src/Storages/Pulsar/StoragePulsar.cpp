@@ -732,27 +732,29 @@ bool StoragePulsar::checkDependencies(const StorageID & table_id)
         return false;
 
     /// An insert is pushed further, to the views of the target tables, so wait for all of them as well.
-    NameSet views;
+    DependentViews views;
     return collectDependentViews(table_id, views);
 }
 
-NameSet StoragePulsar::getDependentViewNames(const StorageID & table_id) const
+StoragePulsar::DependentViews StoragePulsar::getDependentViewsOfInsert(const StorageID & table_id) const
 {
-    NameSet views;
+    DependentViews views;
     collectDependentViews(table_id, views);
     return views;
 }
 
-bool StoragePulsar::collectDependentViews(const StorageID & table_id, NameSet & views) const
+bool StoragePulsar::collectDependentViews(const StorageID & table_id, DependentViews & views) const
 {
     bool all_attached = true;
     for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table_id))
     {
         /// The dependencies may form a cycle, so a view is visited once.
-        if (!views.insert(view_id.getFullTableName()).second)
+        auto [it, inserted] = views.try_emplace(view_id.getFullTableName());
+        if (!inserted)
             continue;
 
         auto view = DatabaseCatalog::instance().tryGetTable(view_id, getContext());
+        it->second.view = view.get();
         if (!view)
         {
             all_attached = false;
@@ -763,6 +765,7 @@ bool StoragePulsar::collectDependentViews(const StorageID & table_id, NameSet & 
         if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(view.get()))
         {
             auto target = materialized_view->tryGetTargetTable();
+            it->second.target = target.get();
             if (!target || !collectDependentViews(target->getStorageID(), views))
                 all_attached = false;
         }
@@ -882,13 +885,15 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     /// The cycle keeps the views it inserts into in use (and locked) until it ends, so a synchronous `DROP`
     /// or `DETACH` of such a view waits for the cycle, which may itself be waiting for messages from an idle
     /// topic for as long as `pulsar_poll_timeout_ms`. A view that is being removed leaves the dependencies
-    /// right away, so the sources compare the dependencies with the ones seen here while they read, and
-    /// return what they have read once the two differ. The dependencies are taken before the chain is
-    /// resolved: a change in between only ends the cycle earlier, while a snapshot taken after the
-    /// resolution would miss a view removed in between.
-    auto views_changed = [this, table_id, views = getDependentViewNames(table_id)]
+    /// right away, so the sources compare the views with the ones seen here while they read, and return
+    /// what they have read once the two differ. The views are compared as storages, not only by name: a
+    /// view created again under the same name, or a replaced target table, is a change too, and the cycle
+    /// must not go on writing to what was there before. The views are taken before the chain is resolved:
+    /// a change in between only ends the cycle earlier, while a snapshot taken after the resolution would
+    /// miss a view removed in between.
+    auto views_changed = [this, table_id, views = getDependentViewsOfInsert(table_id)]
     {
-        return getDependentViewNames(table_id) != views;
+        return getDependentViewsOfInsert(table_id) != views;
     };
 
     // Only insert into dependent views and expect that input blocks contain virtual columns

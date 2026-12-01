@@ -9,6 +9,7 @@
 #include <Poco/Semaphore.h>
 
 #include <atomic>
+#include <map>
 #include <mutex>
 
 namespace DB
@@ -145,12 +146,26 @@ private:
     /// tables, and every view that an insert into the table is pushed to is attached together with
     /// its target table.
     bool checkDependencies(const StorageID & table_id);
-    /// The names of the views that an insert into the table is pushed to: its dependent views and,
-    /// through the target tables of the materialized ones, their dependent views as well.
-    NameSet getDependentViewNames(const StorageID & table_id) const;
-    /// Adds these names to `views`. Returns false if one of the views, or the target table of
+    /// A view that an insert into the table is pushed to: the storages that are attached now under
+    /// the name of the view and as the target table of a materialized view (null if there is none).
+    /// The pointers are only compared, to tell whether the same storages are still there, and are
+    /// never dereferenced.
+    struct DependentView
+    {
+        const IStorage * view = nullptr;
+        const IStorage * target = nullptr;
+
+        bool operator==(const DependentView &) const = default;
+    };
+    /// By the name of the view.
+    using DependentViews = std::map<String, DependentView>;
+
+    /// The views that an insert into the table is pushed to: its dependent views and, through the
+    /// target tables of the materialized ones, their dependent views as well.
+    DependentViews getDependentViewsOfInsert(const StorageID & table_id) const;
+    /// Adds these views to `views`. Returns false if one of the views, or the target table of
     /// a materialized one, is not attached.
-    bool collectDependentViews(const StorageID & table_id, NameSet & views) const;
+    bool collectDependentViews(const StorageID & table_id, DependentViews & views) const;
     bool streamToViews(UInt64 cycle_epoch);
 
     ContextMutablePtr addSettings(ContextPtr local_context) const;

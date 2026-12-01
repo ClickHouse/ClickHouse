@@ -2277,3 +2277,77 @@ def test_view_drop_interrupts_long_poll(pulsar_cluster):
         # Shutting the table down ends a cycle that is still waiting, so a failure
         # here does not leave the other tables of the test in use.
         instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
+
+
+def test_view_replaced_during_long_poll(pulsar_cluster):
+    # A view that is dropped and created again at once has the same name before and
+    # after, but the streaming cycle that is waiting for messages still inserts into
+    # the dropped one. The cycle has to notice that and end, writing what it has read,
+    # so that the next cycle uses the new view.
+    suffix = uuid.uuid4().hex[:8]
+    table = f"pulsar_view_replace_{suffix}"
+    topic = f"view_replace_long_poll_topic_{suffix}"
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    instance.query(
+        pulsar_table(
+            f"test.{table}",
+            topic,
+            f"view_replace_long_poll_group_{suffix}",
+            extra_settings=LONG_POLL_SETTINGS,
+        )
+    )
+    try:
+        instance.query(
+            pulsar_table(
+                "test.pulsar_writer",
+                topic,
+                f"view_replace_long_poll_writer_group_{suffix}",
+            )
+        )
+        for target in ["test.view", "test.view_replaced"]:
+            instance.query(
+                f"CREATE TABLE {target} (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key"
+            )
+        instance.query(
+            f"""
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT key, value FROM test.{table}
+            """
+        )
+
+        # The cycle reads the only message and waits for the next one.
+        instance.query("INSERT INTO test.pulsar_writer VALUES (1, 1)")
+        instance.wait_for_log_line(
+            rf"Storage Pulsar\({table}\).*Polled messages: 1",
+            timeout=120,
+        )
+
+        # Both statements are sent together, so the set of the view names is the same
+        # the next time the cycle looks at it.
+        instance.query(
+            f"""
+            DROP TABLE test.consumer;
+            CREATE MATERIALIZED VIEW test.consumer TO test.view_replaced AS
+            SELECT key, value FROM test.{table};
+            """
+        )
+
+        # The cycle of the dropped view ends and writes the message it has read.
+        wait_query_result("1\t1", "SELECT key, value FROM test.view", timeout=60)
+
+        # The next cycle uses the new view: it reads the second message and waits again,
+        # and dropping the view makes it write what it has read.
+        instance.query("INSERT INTO test.pulsar_writer VALUES (2, 2)")
+        instance.wait_for_log_line(
+            rf"Storage Pulsar\({table}\).*Polled messages: 1",
+            timeout=120,
+            repetitions=2,
+        )
+        instance.query("DROP TABLE test.consumer SYNC", timeout=60)
+        assert instance.query("SELECT key, value FROM test.view_replaced") == "2\t2\n"
+        assert instance.query("SELECT key, value FROM test.view") == "1\t1\n"
+    finally:
+        # Shutting the table down ends a cycle that is still waiting, so a failure
+        # here does not leave the other tables of the test in use.
+        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
+        instance.query("DROP TABLE IF EXISTS test.view_replaced SYNC")
