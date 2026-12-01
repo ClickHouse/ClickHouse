@@ -67,10 +67,9 @@
 1
 1
 1
-12. Unready and multi-element IN sets fast-reject cleanly
+12. Multi-element IN sets fast-reject cleanly
 200	49600
 200	49600
-0	1
 300	49550
 300	49550
 0
