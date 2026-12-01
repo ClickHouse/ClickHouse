@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnConst.h>
 #include <Common/SipHash.h>
@@ -9,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace DB
 {
@@ -39,13 +41,38 @@ public:
     /// `now() - INTERVAL 1 DAY` to another value. The plan refers to a constant through headers and the names of
     /// subquery columns, which keep the value but not the expression, so it is looked up by the value.
     ///
-    /// `source` is the expression as it is written, whose hash is the same in every execution.
-    void recordSource(const ColumnConst & value, const IAST & source)
+    /// `source` is the expression as it is written, whose hash is the same in every execution, and `resolved` is what
+    /// the analyzer resolved it to. The constants `resolved` reads count as well: `now() - toIntervalHour(hours)` is
+    /// another expression with `WITH 24 AS hours` than with `WITH 1 AS hours`. Each of them counts by its own source
+    /// if it has one, otherwise by its value.
+    void recordSource(const ColumnConst & value, const IAST & source, const IQueryTreeNode & resolved)
     {
         if (!value.getDataColumn().valuesHaveFixedSize())
             return;
+
+        SipHash hash;
+        const auto source_hash = source.getTreeHash(/*ignore_aliases=*/true);
+        hash.update(source_hash.low64);
+        hash.update(source_hash.high64);
+        std::vector<const IQueryTreeNode *> stack{&resolved};
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (const auto * constant = node->as<ConstantNode>())
+            {
+                /// A long tuple of literals keeps a `Field` until its column is needed, and is never folded.
+                const UInt64 constant_source = constant->tryGetDeferredField() ? 0 : tryGetSource(*constant->getColumn());
+                hash.update(constant_source ? constant_source : constant->getTreeHash().low64);
+                continue;
+            }
+            for (const auto & child : node->getChildren())
+                if (child)
+                    stack.push_back(child.get());
+        }
+
         std::lock_guard lock(mutex);
-        sources.try_emplace(hashValue(value), source.getTreeHash(/*ignore_aliases=*/true).low64);
+        sources.try_emplace(hashValue(value), hash.get64());
     }
 
     /// The hash of the `source` recorded for a constant equal to `value`, or zero. Two expressions folded to the same

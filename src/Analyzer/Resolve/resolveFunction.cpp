@@ -3916,7 +3916,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// is deterministic within the query, but it can be `(SELECT now())`, so its source counts too.
                     const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
                     if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
-                        folded_constants->recordSource(*value, *node->getOriginalAST());
+                        folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
                 }
 
                 /// Replace function node with result constant node

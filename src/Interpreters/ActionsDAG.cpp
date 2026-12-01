@@ -486,7 +486,33 @@ void ActionsDAG::Node::updateOwnHash(
                 updateHashWithString(hash_state, argument.name);
                 updateHashWithString(hash_state, argument.type->getName());
             }
-            lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values, folded_constants);
+            if (!folded_constants)
+            {
+                lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values, folded_constants);
+                return;
+            }
+
+            /// The inputs of the body are the captured columns and the arguments. The name of a captured column is
+            /// composed from its expression, which the planner can hoist out of the body: `ts > now() - 1` is captured
+            /// as `greater(ts, <value>)`. So an input is identified by where it is among the inputs instead.
+            std::unordered_map<const Node *, UInt128> hashes;
+            const auto & lambda_inputs = lambda_dag.getInputs();
+            for (size_t i = 0; i < lambda_inputs.size(); ++i)
+            {
+                const auto & input = *lambda_inputs[i];
+                SipHash input_hash;
+                input_hash.update(i);
+                /// The name of an input holding a constant is left out too, see `name_spells_constant`.
+                if (input.column)
+                    input.updateOwnHash(input_hash, build_independent, nullptr, with_variable_size_constant_values, folded_constants);
+                else
+                    updateHashWithString(input_hash, input.result_type->getName());
+                hashes.emplace(&input, input_hash.get128());
+            }
+            hash_state.update(lambda_dag.getOutputs().size());
+            for (const auto * output : lambda_dag.getOutputs())
+                hash_state.update(
+                    getSubtreeHash(output, hashes, build_independent, input_header, with_variable_size_constant_values, folded_constants));
         };
 
         if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
@@ -556,7 +582,8 @@ void ActionsDAG::Node::updateOwnHash(
     }
 }
 
-UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header, const SerializedSetsRegistry & registry) const
+UInt64 ActionsDAG::getOutputIdentity(
+    const std::string & name, const Block * input_header, const QueryFoldedConstantsCache * folded_constants) const
 {
     const auto * node = tryFindInOutputs(name);
     /// Every caller names an output of its own DAG - a filter column, an array-joined column - so a
@@ -567,7 +594,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     if (node)
     {
         node->updateHash(
-            hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false, registry.folded_constants);
+            hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false, folded_constants);
     }
     else
     {
@@ -5202,7 +5229,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, registry, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header);
+        function_expression->getAcionsDAG().serialize(out, registry, input_header, /*is_lambda_body=*/true);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5448,7 +5475,7 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
+void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header, bool is_lambda_body) const
 {
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
@@ -5476,8 +5503,9 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         /// inputs apart - see `Node::updateHash`, which this mirrors.
         if (registry.for_cache_key)
         {
-            /// See `Node::updateHash` for the name of an INPUT holding a constant.
-            if (node.type == ActionType::INPUT && !(registry.folded_constants && node.column))
+            /// See `Node::updateHash` for the name of an INPUT holding a constant and the inputs of a lambda: these are
+            /// told apart by the list of inputs written below.
+            if (node.type == ActionType::INPUT && !(registry.folded_constants && (node.column || is_lambda_body)))
                 writeCacheKeyColumnName(node.result_name, input_header, out);
             else
                 writeStringBinary(String{}, out);
@@ -5567,7 +5595,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, registry, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header);
+                function_capture->getAcionsDAG().serialize(out, registry, input_header, /*is_lambda_body=*/true);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)

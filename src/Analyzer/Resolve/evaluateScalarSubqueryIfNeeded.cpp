@@ -448,7 +448,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
         /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`.
         if (const auto & folded_constants = context->getQueryFoldedConstantsCache(); folded_constants && node->hasOriginalAST())
-            folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST());
+            folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST(), *node);
 
         if (scalar_column_with_type.column->isNullAt(0))
         {

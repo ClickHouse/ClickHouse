@@ -182,8 +182,9 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    /// `registry` is that serialization's: it says how the constants are taken.
-    UInt64 getOutputIdentity(const std::string & name, const Block * input_header, const SerializedSetsRegistry & registry) const;
+    /// `folded_constants` is that serialization's (`SerializedSetsRegistry::folded_constants`), as for `updateHash`.
+    UInt64 getOutputIdentity(
+        const std::string & name, const Block * input_header = nullptr, const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
     /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `folded_constants` is as for
     /// `updateHash`.
@@ -204,7 +205,10 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// `is_lambda_body`: this is the DAG of a lambda, whose inputs a cache key with `registry.folded_constants` identifies
+    /// by position, see `Node::updateHash`.
+    void serialize(
+        WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr, bool is_lambda_body = false) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
