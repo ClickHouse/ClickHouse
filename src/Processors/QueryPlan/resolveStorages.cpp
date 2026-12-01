@@ -78,9 +78,12 @@ std::shared_ptr<TableNode> resolveTable(const Identifier & identifier, const Con
     /// The plan names a resolved table: `db`.`table` is read as written, not as a table path in the current database.
     auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(
         identifier, context, /*allow_compound_table_identifier_qualification=*/ false);
-    /// The text is matched by `isTableMissingOnShard`.
     if (!resolve_result)
-        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
+    {
+        auto exception = Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
+        IdentifierResolver::setMissingTable(exception, identifier, context);
+        throw exception; /// NOLINT
+    }
 
     return resolve_result;
 }

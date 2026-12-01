@@ -1,84 +1,88 @@
 #include <gtest/gtest.h>
 
+#include <Core/ProtocolDefines.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
 #include <QueryPipeline/UnavailableShardTracker.h>
 #include <Common/Exception.h>
+#include <Common/SensitiveDataMasker.h>
+
+#include <Poco/AutoPtr.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 using namespace DB;
 
 namespace DB::ErrorCodes
 {
-    extern const int UNKNOWN_IDENTIFIER;
     extern const int UNKNOWN_TABLE;
 }
 
 namespace
 {
 
-bool isMissing(const String & message, const StorageID & table = {"db", "t"}, const String & default_database = "", int code = ErrorCodes::UNKNOWN_TABLE)
+Exception missing(const String & database, const String & table, bool in_current_database = false)
 {
-    return isTableMissingOnShard(Exception::createRuntime(code, "Received from host:9000. DB::Exception: " + message), table, default_database);
+    Exception e(ErrorCodes::UNKNOWN_TABLE, "Unknown table");
+    e.setMissingTable(database, table, in_current_database);
+    return e;
 }
 
+String serialize(const Exception & e, UInt64 client_revision)
+{
+    WriteBufferFromOwnString out;
+    writeException(e, out, /*with_stack_trace=*/ false, client_revision, "current");
+    return out.str();
 }
 
-TEST(IsTableMissingOnShard, Messages)
+Exception send(const Exception & e)
 {
-    for (const auto * message : {
-             "Table db.t does not exist.",
-             "Table db.t does not exist. Maybe you meant db.t2?. Stack trace:\n\n0. ...",
-             "Table db.t does not exist: While processing x.",
-             "Table db.t (6e2a3b1c-0000-4000-8000-000000000001) does not exist.",
-             "Table 'db.t (6e2a3b1c-0000-4000-8000-000000000001)' doesn't exists..",
-             "Table 'db.t' doesn't exists..",
-             "Database db does not exist.",
-             "Database db does not exist. Maybe you meant db2?.",
-             "Unknown table expression identifier 'db.t'. In scope SELECT 1 FROM db.t.",
-             "Unknown table expression identifier 'db.t'. Maybe you meant db.t2? In scope SELECT 1 FROM db.t.",
-             "Unknown table expression identifier 'db.t' in scope SELECT 1 FROM db.t.", /// Before 26.10
-             "Unknown table db.t.",
-             "Unknown table db.t. Stack trace:\n\n0. ...",
-         })
-        EXPECT_TRUE(isMissing(message)) << message;
+    ReadBufferFromOwnString in(serialize(e, DBMS_TCP_PROTOCOL_VERSION));
+    auto received = readException(in, "", /*remote_exception=*/ true);
+    EXPECT_TRUE(in.eof());
+    return received;
+}
 
-    for (const auto * message : {
-             "Table db.t2 does not exist. Maybe you meant db.t?.",
-             "Table db2.t does not exist.",
-             "Table db.`.inner_id.6e2a3b1c-0000-4000-8000-000000000001` does not exist.",
-             "Target table 'db.t' of view 'db.t2' doesn't exists..",
-             "Database db2 does not exist. Maybe you meant db?.",
-             "Unknown table expression identifier 'db.t2'. In scope SELECT 1 FROM db.t, db.t2.",
-             "Unknown table expression identifier 'db.t'2'. In scope SELECT 1 FROM db.`t'2`.",
-             "Unknown table expression identifier 't'. In scope SELECT 1 FROM t.",
-             "Unknown table db.t. 2.",
-             "Received from another:9000. DB::Exception: Table db.t does not exist.",
-         })
-        EXPECT_FALSE(isMissing(message)) << message;
-
-    EXPECT_FALSE(isMissing("Table db.t does not exist.", {"db", "t"}, "", ErrorCodes::UNKNOWN_IDENTIFIER));
 }
 
 TEST(IsTableMissingOnShard, Names)
 {
-    EXPECT_TRUE(isMissing("Table db.values does not exist.", {"db", "values"}));
-    EXPECT_TRUE(isMissing("Table db.`values` does not exist.", {"db", "values"}));
-    EXPECT_TRUE(isMissing("Table `d(b`.`t\\`` does not exist.", {"d(b", "t`"}));
-    EXPECT_TRUE(isMissing("Unknown table expression identifier 'd(b.t`'. In scope x.", {"d(b", "t`"}));
+    EXPECT_TRUE(isTableMissingOnShard(send(missing("db", "t")), {"db", "t"}));
+    EXPECT_TRUE(isTableMissingOnShard(send(missing("db", "")), {"db", "t"}));
+    EXPECT_FALSE(isTableMissingOnShard(send(missing("db", "t2")), {"db", "t"}));
+    EXPECT_FALSE(isTableMissingOnShard(send(missing("db2", "t")), {"db", "t"}));
 
-    EXPECT_TRUE(isMissing("Table a.`b.c` does not exist.", {"a", "b.c"}));
-    EXPECT_FALSE(isMissing("Table `a.b`.c does not exist.", {"a", "b.c"}));
-    EXPECT_FALSE(isMissing("Unknown table expression identifier 'a.b.c'. In scope x.", {"a", "b.c"}));
-    EXPECT_FALSE(isMissing("Unknown table a.b.c.", {"a.b", "c"}));
+    EXPECT_TRUE(isTableMissingOnShard(send(missing("current", "t")), {"", "t"}));
+    EXPECT_TRUE(isTableMissingOnShard(send(missing("current", "")), {"", "t"}));
+    EXPECT_FALSE(isTableMissingOnShard(send(missing("db", "t")), {"", "t"}));
 }
 
-TEST(IsTableMissingOnShard, DefaultDatabase)
+TEST(IsTableMissingOnShard, NotSent)
 {
-    EXPECT_TRUE(isMissing("Unknown table expression identifier 't'. In scope x.", {"", "t"}, "db"));
-    EXPECT_TRUE(isMissing("Table db.t does not exist.", {"", "t"}, "db"));
-    EXPECT_TRUE(isMissing("Database db does not exist.", {"", "t"}, "db"));
-    EXPECT_FALSE(isMissing("Table db2.t does not exist.", {"", "t"}, "db"));
-    EXPECT_FALSE(isMissing("Database db2 does not exist.", {"db", "t"}, "db2"));
+    const auto plain = serialize(Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table"), DBMS_TCP_PROTOCOL_VERSION);
 
-    EXPECT_TRUE(isMissing("Table db2.t does not exist.", {"", "t"}));
-    EXPECT_FALSE(isMissing("Database db2 does not exist.", {"", "t"}));
+    EXPECT_EQ(serialize(missing("db", "t"), DBMS_MIN_REVISION_WITH_MISSING_TABLE_IN_EXCEPTION - 1), plain);
+    EXPECT_EQ(serialize(missing("db", "t", /*in_current_database=*/ true), DBMS_TCP_PROTOCOL_VERSION), plain);
+
+    /// It is missing on a third server, or on this one.
+    EXPECT_FALSE(isTableMissingOnShard(send(send(missing("db", "t"))), {"db", "t"}));
+    EXPECT_FALSE(isTableMissingOnShard(missing("db", "t"), {"db", "t"}));
+}
+
+TEST(IsTableMissingOnShard, Masked)
+{
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration();
+    auto masker = std::make_unique<SensitiveDataMasker>(*config, "");
+    masker->addMaskingRule("name", "secret", "[hidden]", /*throw_on_match=*/ false);
+    masker->addMaskingRule("full name", R"(db\.t\b)", "[hidden]", /*throw_on_match=*/ false);
+    SensitiveDataMasker::setInstance(std::move(masker));
+
+    EXPECT_FALSE(missing("secret", "").getMissingTable());
+    EXPECT_FALSE(missing("db", "secret").getMissingTable());
+    EXPECT_FALSE(missing("db", "t").getMissingTable());
+    EXPECT_TRUE(missing("db", "t2").getMissingTable());
+
+    SensitiveDataMasker::setInstance(std::make_unique<SensitiveDataMasker>(*config, ""));
 }

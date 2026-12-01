@@ -110,7 +110,7 @@ namespace
 /// according to `skip_unavailable_shards` and `skip_unavailable_shards_mode`.
 /// This is checked while establishing the connection and sending the query to the shard,
 /// i.e. before any data has been pushed, so `unavailable_or_exception_before_processing` applies here.
-bool shouldSkipShardOnInsert(const Settings & settings, const Exception & e, const StorageID & remote_table, const String & default_database)
+bool shouldSkipShardOnInsert(const Settings & settings, const Exception & e, const StorageID & remote_table)
 {
     if (!settings[Setting::skip_unavailable_shards])
         return false;
@@ -129,7 +129,7 @@ bool shouldSkipShardOnInsert(const Settings & settings, const Exception & e, con
             return false;
         case SkipUnavailableShardsMode::UNAVAILABLE_OR_TABLE_MISSING:
             /// If another table is missing, such as the target of a materialized view, the shard is healthy.
-            return isTableMissingOnShard(e, remote_table, default_database);
+            return isTableMissingOnShard(e, remote_table);
         case SkipUnavailableShardsMode::UNAVAILABLE_OR_EXCEPTION_BEFORE_PROCESSING:
             return true;
     }
@@ -514,11 +514,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                 }
                 catch (const Exception & e)
                 {
-                    const String & default_database = job.connection_entry.isNull()
-                        ? addresses.at(job.shard_index).at(job.replica_index).default_database
-                        : job.connection_entry->getDefaultDatabase();
-
-                    if (!shouldSkipShardOnInsert(settings, e, storage.remote_storage, default_database))
+                    if (!shouldSkipShardOnInsert(settings, e, storage.remote_storage))
                         throw;
 
                     LOG_WARNING(log,

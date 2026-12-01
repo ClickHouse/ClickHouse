@@ -1605,8 +1605,7 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(const Exception & e) const
             return false;
         case SkipUnavailableShardsMode::UNAVAILABLE_OR_TABLE_MISSING:
             /// If another table is missing, the shard is healthy and it is an error in the query.
-            return std::ranges::any_of(
-                shard_tables, [&](const auto & table) { return isTableMissingOnShard(e, table, shard_default_database); });
+            return std::ranges::any_of(shard_tables, [&](const auto & table) { return isTableMissingOnShard(e, table); });
         case SkipUnavailableShardsMode::UNAVAILABLE_OR_EXCEPTION_BEFORE_PROCESSING:
             /// Ignore only an exception that arrived before the shard returned any data; once some data
             /// was returned, an exception means partial results and must not be silently accepted.

@@ -248,9 +248,6 @@ public:
             shard_tables.push_back(table);
     }
 
-    /// Where the shard looks for a table without a database.
-    void setShardDefaultDatabase(String database) { shard_default_database = std::move(database); }
-
     /// Must be called before sending the query.
     void setShardScope(ShardScope shard_scope_) { chassert(!sent_query); shard_scope = std::move(shard_scope_); }
 
@@ -418,7 +415,6 @@ private:
     PoolMode pool_mode = PoolMode::GET_MANY;
     StorageID main_table = StorageID::createEmpty();
     VectorWithMemoryTracking<StorageID> shard_tables;
-    String shard_default_database;
 
     LoggerPtr log = getLogger("RemoteQueryExecutor");
 

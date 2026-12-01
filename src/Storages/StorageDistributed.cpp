@@ -1504,15 +1504,12 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
                     shard_info.shard_num);
             }
 
-            String default_database = connections.front()->getDefaultDatabase();
-
             ///  INSERT SELECT query returns empty block
             auto remote_query_executor
                 = std::make_shared<RemoteQueryExecutor>(
                     std::move(connections), new_query_str, std::make_shared<Block>(Block{}), query_context,
                     /*throttler=*/nullptr, Scalars{}, Tables{}, QueryProcessingStage::Complete,
                     /*query_plan=*/nullptr, /*extension=*/std::nullopt, shard_info.pool);
-            remote_query_executor->setShardDefaultDatabase(std::move(default_database));
             remote_query_executor->addShardTable(src_distributed.remote_storage);
             remote_query_executor->addShardTable(remote_storage);
             /// With `parallel_distributed_insert_select = 1` it is this table, the shard writes through it.
@@ -1695,7 +1692,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
                 nullptr,
                 RemoteQueryExecutor::Extension{.task_iterator = extension.task_iterator, .replica_info = std::move(replica_info)},
                 replicas.pool);
-            remote_query_executor->setShardDefaultDatabase(try_result->getDefaultDatabase());
             remote_query_executor->addShardTable(src_storage_cluster.getStorageID());
             remote_query_executor->addShardTable(remote_storage);
             remote_query_executor->addShardTable(new_query->table_id);

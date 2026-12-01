@@ -1630,12 +1630,12 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;
     if (!lock)
     {
-        /// The text is matched by `isTableMissingOnShard`.
         if (current == init_table_id)
-            throw Exception(
-                ErrorCodes::UNKNOWN_TABLE,
-                "Table '{}' doesn't exists.",
-                init_table_id);
+        {
+            auto exception = Exception(ErrorCodes::UNKNOWN_TABLE, "Table '{}' doesn't exists.", init_table_id);
+            exception.setMissingTable(init_table_id.database_name, init_table_id.table_name);
+            throw exception; /// NOLINT
+        }
 
         if (isView(parent))
         {
