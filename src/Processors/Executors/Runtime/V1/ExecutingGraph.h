@@ -19,7 +19,6 @@ namespace DB
 {
 
 struct MemoryReservation;
-class MemorySpillScheduler;
 
 namespace Runtime::V1
 {
@@ -196,7 +195,6 @@ private:
         std::mutex spillables_mutex;
         UnorderedMapWithMemoryTracking<ISpillable *, absl::InlinedVector<Node *, 2>> spillable_owners;
         MemoryReservation * memory_reservation = nullptr;
-        std::shared_ptr<MemorySpillScheduler> memory_spill_scheduler;
     };
 
     /// Append a processor to the graph's processors list, create its Node, assign a stable id,

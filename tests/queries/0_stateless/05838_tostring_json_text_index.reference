@@ -8,7 +8,7 @@ results: toString-wrapped (brute force, no skip indexes)
 [1,4]
 [2,6]
 index condition: plain subcolumn, absent value
-['      Parts: 0 | Granules: 0','      Prewhere filter column:  data.host = \'absent\' AND __text_index_vals_equals_bc25aef04973703196e08c36fc2a6e9e','          Condition: true','          Granules: 4/4','          Name: vals','          Condition: (mode: All; tokens: ["absent"])','          Granules: 0/4']
+['      Parts: 0 | Granules: 0','      Prewhere filter column:  data.host = \'absent\' AND nullIf(__text_index_vals_equals_bc25aef04973703196e08c36fc2a6e9e, 0)','          Condition: true','          Granules: 4/4','          Name: vals','          Condition: (mode: All; tokens: ["absent"])','          Granules: 0/4']
 results: toString-wrapped non-string value
 [7]
 [7]

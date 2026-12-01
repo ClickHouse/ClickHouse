@@ -1,6 +1,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
 #include <Databases/DataLake/DataLakeConstants.h>
+#include <Databases/DataLake/DatabaseDataLake.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -699,6 +700,7 @@ The following settings can be specified in configuration file for given endpoint
 - `use_insecure_imds_request` — If set to `true`, S3 client will use insecure IMDS request while obtaining credentials from Amazon EC2 metadata. Optional, default value is `false`.
 - `expiration_window_seconds` — Grace period for checking if expiration-based credentials have expired. Optional, default value is `120`.
 - `no_sign_request` - Ignore all the credentials so requests are not signed. Useful for accessing public buckets.
+- `request_payer` - Set to `requester` to access a requester-pays bucket: every request to the given endpoint carries the header `x-amz-request-payer: requester`. Optional. Takes precedence over the [`s3_request_payer`](/reference/settings/session-settings/s3#s3_request_payer) setting.
 - `header` —  Adds specified HTTP header to a request to given endpoint. Optional, can be specified multiple times.
 - `access_header` - Adds specified HTTP header to a request to given endpoint, in cases where there are no other credentials from another source.
 - `server_side_encryption_customer_key_base64` — If specified, required headers for accessing S3 objects with SSE-C encryption will be set. Optional.
@@ -1146,6 +1148,24 @@ void registerStorageObjectStorage(StorageFactory & factory)
 
 #if USE_AVRO /// StorageIceberg depending on Avro to parse metadata with Avro format.
 
+/// A table created in a `DataLakeCatalog` database takes the settings of the database, like all its tables, unless the
+/// query sets them. For example, the storage factory creates the table when the location is in the engine arguments.
+static DataLakeStorageSettingsPtr getIcebergStorageSettings(const StorageFactory::Arguments & args)
+{
+    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
+#if USE_PARQUET
+    if (args.mode == LoadingStrictnessLevel::CREATE)
+    {
+        const String database_name = args.table_id.hasDatabase() ? args.table_id.database_name : args.getLocalContext()->getCurrentDatabase();
+        if (const auto datalake_database = std::dynamic_pointer_cast<DatabaseDataLake>(DatabaseCatalog::instance().tryGetDatabase(database_name)))
+            storage_settings->loadFromSettingsChanges(datalake_database->getSettingsForTables());
+    }
+#endif
+    if (args.storage_def->settings)
+        storage_settings->loadFromQuery(*args.storage_def->settings);
+    return storage_settings;
+}
+
 void registerStorageIceberg(StorageFactory & factory);
 void registerStorageIceberg(StorageFactory & factory)
 {
@@ -1153,7 +1173,7 @@ void registerStorageIceberg(StorageFactory & factory)
         IcebergDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1386,8 +1406,7 @@ ClickHouse supports reading Iceberg tables that use the following deletion metho
 - [Equality deletes](https://iceberg.apache.org/spec/#equality-delete-files) (supported from version 25.8+)
 - [Deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3)
 
-Deletion vector support is read-only. ClickHouse does not write, update, or compact deletion vectors.
-`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` are not supported for Iceberg format-version 3 tables.
+`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` of an Iceberg format-version 3 table write deletion vectors, because format-version 3 forbids new position delete files. A snapshot holds at most one deletion vector per data file, so a mutation of a data file that already has deleted rows writes a new deletion vector with all of them, including the rows deleted by the position delete files of a table upgraded from format-version 2, and removes the previous deletion vector. The rows changed by `ALTER TABLE ... UPDATE` keep their `_row_id`. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 ```sql
@@ -1618,7 +1637,7 @@ The settings which are stored only in the table definition, and not in the Icebe
 - the lookup of the metadata file: `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` and `iceberg_metadata_async_prefetch_period_ms`;
 - the background compaction and the cleanup after it: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` and `iceberg_compaction_max_rows_to_merge`.
 
-The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not support modifying settings.
+The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not support modifying settings: set them for the database instead, see [table settings](/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
@@ -1638,7 +1657,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergS3Definition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1678,7 +1697,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergAzureDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1718,7 +1737,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergHDFSDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             auto configuration = std::make_shared<StorageHDFSIcebergConfiguration>(storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
@@ -1739,7 +1758,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergLocalDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";

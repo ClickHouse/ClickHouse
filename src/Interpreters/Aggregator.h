@@ -186,9 +186,22 @@ public:
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
 
+        /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
+        /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
+        /// Zero disables. Kept out of the constructor and off the wire, like `bucket_top_k`.
+        size_t result_bucket_top_k = 0;
+        int result_bucket_top_k_direction = 1;
+        int result_bucket_top_k_nulls_direction = 1;
+        size_t result_bucket_top_k_rank_index = 0;
+
         /// The largest `bucket_top_k` the plan optimization sets. The per-bucket selection scans every cell anyway; past
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
+
+        /// `result_bucket_top_k` selects in every bucket up to this n, and above it only in a bucket with at least
+        /// `result_bucket_top_k_min_groups_per_row` groups per selected row. A smaller bucket converts as usual.
+        static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
+        static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
@@ -598,6 +611,8 @@ public:
         bool can_optimize_equal_keys_ranges = true;
         /// The only argument is a `LowCardinality` column whose used values are added once (aggregation without keys).
         bool has_low_cardinality_argument = false;
+        /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
+        size_t constant_argument_rows = 0;
     };
 
     /// Used for optimize_aggregation_in_order:
@@ -663,6 +678,15 @@ public:
     /// rows from `claimed_partitions` of the `partitions` ends.
     static bool singleLevelPartitionChunkEndsForFanOut(size_t rows, size_t claimed_partitions, size_t partitions, size_t output_streams);
 
+    /// The adaptive verdict of a finished run (see `adaptiveStagingVerdict`) with the kind of run that it
+    /// holds for: a run with a lone producer, which thaws by a bound of its own, or a run with several (see
+    /// `AggregationEntry`).
+    struct AdaptiveStagingVerdict
+    {
+        bool lone_producer;
+        bool repeat_dominated;
+    };
+
     /// Records the adaptive verdict of the run in the hash-table statistics when the run measured one (see
     /// `adaptiveStagingVerdict`). The in-memory merge records it inside `prepareVariantsToMerge`; the external merge
     /// never reaches that, so its finish path calls this instead.
@@ -720,11 +744,12 @@ public:
     /// itself takes, as with the 16 bytes of a `-ForEach` state over such a function.
     bool hasHeavyStates() const { return has_heavy_states; }
 
-    /// The pool threshold of a merge while its workers are busy (see `ParallelMergeThreshold`): a worker's share of the
-    /// merge work that the producers of `session` estimated, within fixed bounds, or the upper bound without a session.
-    /// The session's producers have finished. Once the workers run out of work, any group above the lower bound takes
-    /// the pool.
-    ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session) const;
+    /// The pool threshold of a merge while its workers are busy (see `ParallelMergeThreshold`): the share of
+    /// one of the merge's `workers` in the merge work that the producers of `session` estimated, within fixed
+    /// bounds, or the upper bound without a session. The caller guarantees that the merge has at least one
+    /// worker and that the session's producers have finished. Once the workers run out of work, any group
+    /// above the lower bound takes the pool.
+    ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const;
 
     using BucketToChunks = std::map<Int32, AggregatedChunks>;
     /// Merge partially aggregated chunks separated to buckets into one data structure.
@@ -1012,7 +1037,7 @@ private:
     };
 
     template <typename Method>
-    void trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const;
+    [[gnu::hot]] void trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const;
 
     /// A set method has no aggregate states: the batch only registers the keys.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
@@ -1029,6 +1054,30 @@ private:
         bool all_keys_are_const,
         bool use_compiled_functions,
         AggregateDataPtr overflow_row) const;
+
+    /// The map methods' batch when the only aggregate is `count()`, kept in the hash table cell.
+    template <bool prefetch, bool top_k, typename Method, typename State>
+    void executeImplBatchSimpleCount(
+        Method & method,
+        State & state,
+        const ColumnRawPtrs & key_columns,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row) const;
+
+    template <bool prefetch, typename Method, typename State>
+    void executeImplBatchCountPositions(
+        Method & method,
+        State & state,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        bool no_more_keys,
+        AggregateDataPtr overflow_row,
+        size_t prefetch_look_ahead) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.
@@ -1106,9 +1155,9 @@ private:
         std::atomic<bool> & is_cancelled) const;
 
     /// The adaptive verdict of a finished run: whether at least half of the producers whose tables froze
-    /// thawed, so that later runs of the query should not engage the adaptive aggregation, or nothing when
-    /// the run measured nothing.
-    std::optional<bool> adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
+    /// thawed, so that later runs of the same kind should not engage the adaptive aggregation, or nothing
+    /// when the run measured nothing.
+    std::optional<AdaptiveStagingVerdict> adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
 
     /// Whether a frozen producer thaws, checked between blocks: its own staged stream repeats its misses so
     /// much that its table would do better absorbing them in place (see the tuning constants in
@@ -1765,6 +1814,16 @@ private:
         UntruncatedAggregationKeys * untruncated_keys,
         bool keep_table_buffer,
         std::optional<UInt64> top_k_threshold) const;
+
+    /// See `Params::result_bucket_top_k`. Destroys the states of the groups it does not select.
+    template <typename Method>
+    requires MapAggregationMethod<Method>
+    AggregatedChunk convertOneBucketToChunkResultTopK(
+        Method & method,
+        Arena * arena,
+        Arenas & pools_for_output,
+        Int32 bucket,
+        bool keep_table_buffer) const;
 
     /// The rank count of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact` or
     /// `uniqExactIf`: the aggregate's result, finalized into `scratch`, a `ColumnUInt64` emptied first.
