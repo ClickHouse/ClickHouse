@@ -327,7 +327,9 @@ void registerStorageKafka(StorageFactory & factory)
         // - with Atomic database only with ON CLUSTER queries, otherwise it is easy to misuse: each replica would have separate uuid generated.
         // - with Replicated database
         // - with attach queries, as those are used on server startup
-        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach; // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        // - on RESTORE, which assigns the UUID of the table itself
+        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach // STYLE_CHECK_ALLOW_ATTACH_FLAG
+            || args.mode == LoadingStrictnessLevel::RESTORE;
 
         auto context = args.getContext();
         // Unfold {database} and {table} macro on table creation, so table can be renamed.
