@@ -1,3 +1,6 @@
+/// Sanitizer runtimes replace `operator new`, so it never throws `MEMORY_LIMIT_EXCEEDED` there.
+#if !defined(SANITIZER)
+
 #include <gtest/gtest.h>
 
 #include <DataTypes/Serializations/SerializationNumber.h>
@@ -90,3 +93,5 @@ TEST(SerializationObjectPool, ControlBlockAllocationFailureDoesNotDeadlock)
     EXPECT_TRUE(created);
     EXPECT_NE(res, nullptr);
 }
+
+#endif
