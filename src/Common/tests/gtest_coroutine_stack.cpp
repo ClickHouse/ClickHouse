@@ -65,7 +65,8 @@ bool kernelHasGuardInstall()
         return false;
     }
 
-    const bool supported = 0 == ::madvise(page, page_size, madv_guard_install);
+    /// An emulator can accept the advice and do nothing, so look at the effect as well.
+    const bool supported = 0 == ::madvise(page, page_size, madv_guard_install) && !isAccessible(static_cast<const char *>(page));
     ::munmap(page, page_size);
     return supported;
 #else
