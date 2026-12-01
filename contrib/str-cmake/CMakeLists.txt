@@ -1,7 +1,7 @@
 set (STR_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/str")
 
-if (NOT OS_LINUX OR NOT (ARCH_AMD64 OR ARCH_AARCH64) OR SANITIZE OR SANITIZE_COVERAGE OR WITH_COVERAGE OR ENABLE_FUZZING OR FUZZER OR ENABLE_CLICKHOUSE_PGO_GENERATE)
-    message (FATAL_ERROR "pg83/str requires an x86-64 or AArch64 Linux build without sanitizer, coverage, fuzzer or PGO-generation instrumentation")
+if (NOT OS_LINUX OR NOT (ARCH_AMD64 OR ARCH_AARCH64) OR SANITIZE OR ENABLE_CFI OR SANITIZE_COVERAGE OR WITH_COVERAGE OR ENABLE_FUZZING OR FUZZER OR ENABLE_CLICKHOUSE_PGO_GENERATE)
+    message (FATAL_ERROR "pg83/str requires an x86-64 or AArch64 Linux build without sanitizer, CFI, coverage, fuzzer or PGO-generation instrumentation")
 endif ()
 
 if (NOT OBJCOPY_PATH)
@@ -36,9 +36,16 @@ set (str_contract_sources
     "${STR_SOURCE_DIR}/tst/cached_bulk.c"
     "${STR_SOURCE_DIR}/tst/dispatch_threads.c"
     "${STR_SOURCE_DIR}/tst/aarch64_selected.c")
+add_custom_target (str_native_contracts
+    COMMAND ${str_contract_command}
+    DEPENDS ${str_contract_sources}
+    COMMENT "Validating the pg83str archive against the native host libc"
+    VERBATIM
+    USES_TERMINAL)
 
 if (ARCH_AARCH64)
     include (aarch64.cmake)
+    add_dependencies (str_native_contracts str_archive)
     return ()
 endif ()
 
@@ -95,13 +102,13 @@ add_custom_command (
         --report "${CMAKE_CURRENT_BINARY_DIR}/post/report.txt"
         --passes fold,rename,tail,hot,thread,ktest,kor,kfirst,lea,copy,tramp,vzu
         ${str_objects}
-    COMMAND ${str_contract_command}
     COMMAND "${OBJCOPY_PATH}" ${str_rename_options}
         "${CMAKE_CURRENT_BINARY_DIR}/libstr-prefixed.a" "${str_archive}"
-    DEPENDS ${str_objects} ${str_post_sources} ${str_contract_sources} "${STR_SOURCE_DIR}/dev/phases.json"
+    DEPENDS ${str_objects} ${str_post_sources} "${STR_SOURCE_DIR}/dev/phases.json"
     COMMAND_EXPAND_LISTS
     VERBATIM)
 add_custom_target (str_archive DEPENDS "${str_archive}")
 add_library (ch_contrib::str STATIC IMPORTED GLOBAL)
 set_target_properties (ch_contrib::str PROPERTIES IMPORTED_LOCATION "${str_archive}")
 add_dependencies (ch_contrib::str str_archive)
+add_dependencies (str_native_contracts str_archive)

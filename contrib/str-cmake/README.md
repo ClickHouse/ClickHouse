@@ -3,7 +3,7 @@
 `ENABLE_PG83_STR=ON` replaces the libc entry points for `memcpy`, `memmove`,
 `memset`, `memcmp`, `strlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`,
 and `memchr` with the [ClickHouse fork of pg83/str](https://github.com/ClickHouse/pg83str).
-The option defaults to on for Linux x86-64 and AArch64 without sanitizer,
+The option defaults to on for Linux x86-64 and AArch64 without sanitizer, CFI,
 coverage, fuzzing or PGO-generation instrumentation, so release performance CI exercises the
 provider. It defaults to off elsewhere; explicitly enabling it on an unsupported
 configuration is an error. Set `ENABLE_PG83_STR=OFF` to restore the previous
@@ -40,14 +40,21 @@ remap it to the rewritten code. Function symbols remain available. Native
 profiling must also verify stacks through the actual linked provider.
 
 Archive generation round-trips the actual x86 compiler objects before applying
-the rewriting passes. On target-native Linux builds it also runs contracts
-against the actual prefixed archive and independent host libc before publishing
-the public archive. The x86 checks cover every executable ISA configuration,
-one-slot mixes, cached-copy/fill thresholds and overlapping ranges, and
+the rewriting passes. The exhaustive runtime contracts are a separate target,
+outside the default build dependency path, including when `ENABLE_TESTS=OFF`:
+
+```sh
+cmake --build build --target str_native_contracts
+```
+
+Run this target on target-native Linux to validate the actual prefixed archive
+against the independent host libc. The x86 checks cover every executable ISA
+configuration, one-slot mixes, cached-copy/fill thresholds and overlapping ranges, and
 publication with an early constructor worker. ARM checks run
-both the selected hardware path and forced NEON. Cross builds explicitly skip
-execution; they do not report a native contract pass. Logs and the archive hash
-are retained below the build directory's `contract-tests` directory.
+both the selected hardware path and forced NEON. Requesting this target in a cross
+build fails explicitly; ordinary archive generation does not execute target code.
+Logs and the archive hash are retained below the build directory's
+`contract-tests` directory.
 
 ## Experimental AArch64 provider
 

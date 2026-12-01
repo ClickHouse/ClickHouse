@@ -8,8 +8,7 @@ foreach (required STR_CONTRACT_NATIVE STR_CONTRACT_ARCH STR_CONTRACT_CC
 endforeach ()
 
 if (NOT STR_CONTRACT_NATIVE)
-    message (STATUS "pg83str native archive contracts skipped: target-native Linux execution is unavailable")
-    return ()
+    message (FATAL_ERROR "pg83str native archive contracts require a target-native Linux build")
 endif ()
 
 string (TIMESTAMP contract_time "%Y-%m-%dT%H-%M-%SZ" UTC)
