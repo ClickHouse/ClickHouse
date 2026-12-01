@@ -1,9 +1,9 @@
 -- `GROUP BY` the current time computed for every block uses aggregation in order and emits every group as soon as the time changes.
 
-SET enable_analyzer = 1;
 SET optimize_aggregation_in_order_by_current_time = 1;
--- The aggregation in order is not used with other keys if the external aggregation is enabled, see below.
-SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+-- The aggregation in order is not used with other keys if the external aggregation or `max_rows_to_group_by` is enabled
+-- (the test configuration sets the latter), see below.
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, max_rows_to_group_by = 0;
 
 SELECT '-- plain';
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM numbers(10) GROUP BY t)
