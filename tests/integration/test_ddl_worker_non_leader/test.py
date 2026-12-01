@@ -4,6 +4,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
@@ -129,3 +130,44 @@ def test_leader_only_ddl_with_inactive_replica(started_cluster):
         zk.close()
         for node in (node1, node2):
             node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_inactive_replica_does_not_skip_later_ddl_steps(started_cluster):
+    src = "ddl_move_src"
+    dst = "ddl_move_dst"
+    settings = {
+        "alter_sync": 2,
+        "mutations_sync": 2,
+        "replication_wait_for_inactive_replica_timeout": 0,
+        "distributed_ddl_task_timeout": 10,
+    }
+    try:
+        for table in (src, dst):
+            node1.query(
+                f"CREATE TABLE {table} ON CLUSTER test_cluster (id UInt64) "
+                f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/{table}', '{{instance}}') "
+                "PARTITION BY id % 2 ORDER BY id"
+            )
+        node1.query(f"INSERT INTO {src} VALUES (2), (4)")
+        node2.query(f"SYSTEM SYNC REPLICA {src}")
+        node2.query(f"DETACH TABLE {dst} SYNC")
+        try:
+            for query in (
+                f"ALTER TABLE {src} ON CLUSTER node1_only MOVE PARTITION 0 TO TABLE {dst}",
+                f"ALTER TABLE {dst} ON CLUSTER node1_only ADD COLUMN c UInt8, DELETE WHERE id = 2",
+            ):
+                error = node1.query_and_get_error(query, settings=settings, timeout=30)
+                assert "(UNFINISHED)" in error
+                assert "replicas are inactive right now" in error
+        finally:
+            node2.query(f"ATTACH TABLE {dst}")
+
+        for node in (node1, node2):
+            node.query(f"SYSTEM SYNC REPLICA {src}", timeout=30)
+            node.query(f"SYSTEM SYNC REPLICA {dst}", timeout=30)
+            assert node.query(f"SELECT count() FROM {src}") == "0\n"
+            assert_eq_with_retry(node, f"SELECT id, c FROM {dst} ORDER BY id", "4\t0\n")
+    finally:
+        for node in (node1, node2):
+            for table in (src, dst):
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")

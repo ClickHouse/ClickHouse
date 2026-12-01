@@ -742,6 +742,15 @@ bool StorageReplicatedMergeTree::checkFixedGranularityInZookeeper(const ZooKeepe
 }
 
 
+/// Single-replica DDL must finish enqueueing the query even when a replica cannot confirm a log entry.
+static void reportInactiveReplicas(const Exception & exception)
+{
+    auto query_context = CurrentThread::tryGetQueryContext();
+    if (query_context && query_context->tryDeferDDLReplicaWait(exception))
+        return;
+    exception.rethrow();
+}
+
 void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
     const Strings & replicas, const String & mutation_id, bool only_active) const
 {
@@ -969,9 +978,10 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
             return;
         }
 
-        throw Exception(ErrorCodes::UNFINISHED,
-                        "Mutation is not finished because some replicas are inactive right now: {}. Mutation will be done asynchronously",
-                        boost::algorithm::join(inactive_replicas, ", "));
+        reportInactiveReplicas(Exception(
+            ErrorCodes::UNFINISHED,
+            "Mutation is not finished because some replicas are inactive right now: {}. Mutation will be done asynchronously",
+            boost::algorithm::join(inactive_replicas, ", ")));
     }
 }
 
@@ -8261,12 +8271,13 @@ void StorageReplicatedMergeTree::waitForAllReplicasToProcessLogEntry(
 
     if (!is_dropped && all_unfinished_replicas_are_inactive)
     {
-        throw Exception(
+        reportInactiveReplicas(Exception(
             ErrorCodes::UNFINISHED,
             "{}Log entry {} is not finished because replicas are inactive right now: {}. It will be processed asynchronously",
             error_context,
             entry.znode_name,
-            fmt::join(unfinished_replicas, ", "));
+            fmt::join(unfinished_replicas, ", ")));
+        return;
     }
 
     throw Exception(ErrorCodes::UNFINISHED, "{}Timeout exceeded while waiting for replicas {} to process entry {}. "

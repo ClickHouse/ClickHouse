@@ -866,6 +866,9 @@ private:
     /// ContextData mutex
     mutable ContextSharedMutex mutex;
 
+    /// Only the root query context of a single-replica DDL attempt owns this status.
+    std::unique_ptr<ExecutionStatus> ddl_replica_wait_status;
+
     /// Held across the blocking allocation, so separate from `mutex`.
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
@@ -2237,6 +2240,11 @@ public:
     ///     If the query already started execution, interruption won't happen, and the query will complete normally.
     void setDDLQueryCancellation(StopToken cancel);
     StopToken getDDLQueryCancellation() const;
+
+    void enableDeferredDDLReplicaWait();
+    bool tryDeferDDLReplicaWait(const Exception & exception) const;
+    ExecutionStatus getDDLReplicaWaitStatus() const;
+
     /// Allows adding extra zookeeper operations to the transaction that enqueues a DDL query in DatabaseReplicated.
     void setDDLAdditionalChecksOnEnqueue(Coordination::Requests requests);
     Coordination::Requests getDDLAdditionalChecksOnEnqueue() const;

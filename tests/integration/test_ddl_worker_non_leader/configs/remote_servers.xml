@@ -13,5 +13,13 @@
                 </replica>
             </shard>
         </test_cluster>
+        <node1_only>
+            <shard>
+                <replica>
+                    <host>node1</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </node1_only>
     </remote_servers>
 </clickhouse>

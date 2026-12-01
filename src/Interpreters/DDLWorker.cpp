@@ -94,17 +94,6 @@ constexpr const char * TASK_PROCESSED_OUT_REASON = "Task has been already proces
 
 static constexpr int MAX_TRIES_TO_EXECUTE = 3;
 
-/// These operations are already queued for replication. Keep `UNFINISHED` for the client and stop retrying the DDL.
-static bool isAsynchronousReplicatedOperation(const Exception & exception)
-{
-    if (exception.code() != ErrorCodes::UNFINISHED)
-        return false;
-
-    auto message_format = exception.tryGetMessageFormatString();
-    return message_format == "Mutation is not finished because some replicas are inactive right now: {}. Mutation will be done asynchronously"
-        || message_format == "{}Log entry {} is not finished because replicas are inactive right now: {}. It will be processed asynchronously";
-}
-
 
 DDLWorker::DDLWorker(
     int pool_size_,
@@ -617,6 +606,8 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        if (task.execute_on_single_replica && dynamic_cast<DDLTask *>(&task))
+            query_context->enableDeferredDDLReplicaWait();
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
@@ -656,6 +647,10 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
             if (!txn->isExecuted())
                 txn->commit();
         }
+
+        /// A partition move or a multi-command `ALTER` can submit more work after a replica wait.
+        /// The client receives the deferred error only after the entire statement has been submitted.
+        task.execution_status = query_context->getDDLReplicaWaitStatus();
     }
     catch (const DB::Exception & e)
     {
@@ -663,12 +658,6 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
             throw;
 
         task.execution_status = ExecutionStatus::fromCurrentException();
-
-        if (isAsynchronousReplicatedOperation(e))
-        {
-            LOG_WARNING(log, "Query {} will be completed asynchronously: {}", query_to_show_in_logs, e.message());
-            return true;
-        }
 
         /// We use return value of tryExecuteQuery(...) in tryExecuteQueryOnSingleReplica(...) to determine
         /// if replica has stopped being leader and we should retry query.
@@ -704,7 +693,6 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         return false;
     }
 
-    task.execution_status = ExecutionStatus(0);
     LOG_DEBUG(log, "Executed query: {}", query_to_show_in_logs);
 
     return true;
