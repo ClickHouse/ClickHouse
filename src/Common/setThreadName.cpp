@@ -235,8 +235,11 @@ std::optional<ThreadNamePair> saveThreadName()
     char comm[THREAD_COMM_SIZE] = {};
     if (readThreadComm(comm))
         snapshot.comm = comm;
+#if !defined(OS_SUNOS) && !defined(OS_WASM)
+    /// Where the OS-level name is never set, the cached one is all there is, and any of its values can be put back.
     if (!snapshot.comm && snapshot.cached == ThreadName::UNKNOWN)
         return std::nullopt;
+#endif
     return snapshot;
 }
 
