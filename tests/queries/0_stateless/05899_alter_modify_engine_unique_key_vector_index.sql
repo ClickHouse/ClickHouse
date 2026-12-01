@@ -30,7 +30,9 @@ ENGINE = MergeTree ORDER BY id;
 
 -- An existing index.
 ALTER TABLE t_modify_engine_vec MODIFY ENGINE = ReplacingMergeTree; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE t_modify_engine_vec MODIFY ENGINE = ReplacingMergeTree, MODIFY SETTING allow_vector_similarity_index_in_specialized_merge_tree = 1;
+-- Two statements: a Replicated database refuses MODIFY ENGINE and MODIFY SETTING in one ALTER.
+ALTER TABLE t_modify_engine_vec MODIFY SETTING allow_vector_similarity_index_in_specialized_merge_tree = 1;
+ALTER TABLE t_modify_engine_vec MODIFY ENGINE = ReplacingMergeTree;
 -- The setting cannot be dropped while the engine change is pending.
 ALTER TABLE t_modify_engine_vec RESET SETTING allow_vector_similarity_index_in_specialized_merge_tree; -- { serverError SUPPORT_IS_DISABLED }
 DETACH TABLE t_modify_engine_vec;

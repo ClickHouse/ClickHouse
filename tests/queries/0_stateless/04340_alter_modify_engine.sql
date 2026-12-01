@@ -90,8 +90,9 @@ ALTER TABLE t_tea MODIFY ENGINE = SummingMergeTree; -- { serverError NOT_IMPLEME
 DROP TABLE t_tea;
 
 -- (b) setting flipped on in the same statement: validated against the in-flight value.
+-- A Replicated database refuses the mixed statement before the storage sees it, hence the second error code.
 CREATE TABLE t_tea (k Tuple(UInt32, UInt32), v UInt64) ENGINE = MergeTree ORDER BY k;
-ALTER TABLE t_tea MODIFY ENGINE = AggregatingMergeTree, MODIFY SETTING allow_tuple_element_aggregation = 1; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_tea MODIFY ENGINE = AggregatingMergeTree, MODIFY SETTING allow_tuple_element_aggregation = 1; -- { serverError NOT_IMPLEMENTED, QUERY_IS_PROHIBITED }
 DROP TABLE t_tea;
 
 -- (c) the flag is ignored for non-aggregating engines, so switching to Replacing stays allowed.
@@ -187,9 +188,10 @@ SELECT 'pending reset guard', engine FROM system.tables WHERE database = current
 DROP TABLE t_pending;
 
 -- (l) MODIFY ENGINE and RESET SETTING in the same statement: validated against the reset (default) value.
+-- The second error code is the Replicated database refusing the mixed statement, as in (b).
 CREATE TABLE t_pending (k UInt32, v UInt64) ENGINE = MergeTree ORDER BY (k, v)
     SETTINGS allow_summing_columns_in_partition_or_order_key = 1;
-ALTER TABLE t_pending MODIFY ENGINE = SummingMergeTree(v), RESET SETTING allow_summing_columns_in_partition_or_order_key; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_pending MODIFY ENGINE = SummingMergeTree(v), RESET SETTING allow_summing_columns_in_partition_or_order_key; -- { serverError BAD_ARGUMENTS, QUERY_IS_PROHIBITED }
 DETACH TABLE t_pending;
 ATTACH TABLE t_pending;
 SELECT 'reset same stmt guard', engine FROM system.tables WHERE database = currentDatabase() AND name = 't_pending';
