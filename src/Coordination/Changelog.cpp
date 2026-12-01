@@ -4275,7 +4275,8 @@ void Changelog::writeThread()
 
         {
             std::lock_guard lock{durable_idx_mutex};
-            last_durable_idx = flush.index;
+            if (flush.epoch == durable_idx_epoch)
+                last_durable_idx = flush.index;
         }
 
         pending_appends = 0;
@@ -4540,6 +4541,7 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
 
     {
         std::lock_guard lock{durable_idx_mutex};
+        ++durable_idx_epoch;
         last_durable_idx = std::min(last_durable_idx, last_log_index);
     }
 
@@ -4759,7 +4761,12 @@ std::shared_ptr<bool> Changelog::flushAsync()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before flushing records");
 
     auto failed = std::make_shared<bool>(false);
-    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed});
+    uint64_t epoch = 0;
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        epoch = durable_idx_epoch;
+    }
+    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed, epoch});
 
     if (!pushed)
     {

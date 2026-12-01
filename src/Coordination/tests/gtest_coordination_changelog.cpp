@@ -739,6 +739,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
     DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
     discarder.join();
     EXPECT_TRUE(discarded);
+    EXPECT_EQ(changelog.last_durable_index(), 5);
 
     {
         auto crash_context = this->makeKeeperContext();

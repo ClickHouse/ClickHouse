@@ -772,6 +772,8 @@ private:
     {
         uint64_t index;
         std::shared_ptr<bool> failed;
+        /// `durable_idx_epoch` when the flush was requested
+        uint64_t epoch;
     };
 
     using WriteOperation = std::variant<AppendLog, Flush>;
@@ -794,6 +796,8 @@ private:
     mutable std::mutex durable_idx_mutex;
     std::condition_variable durable_idx_cv;
     uint64_t last_durable_idx{0};
+    /// Incremented by `discardAllEntries`: a flush requested before a discard does not set `last_durable_idx`
+    uint64_t durable_idx_epoch{0};
 
     nuraft::wptr<nuraft::raft_server> raft_server;
 
