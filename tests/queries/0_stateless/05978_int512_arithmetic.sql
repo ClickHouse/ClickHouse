@@ -105,6 +105,19 @@ SELECT
 SELECT materialize(toInt512(-1)) < materialize(toUInt8(0)), materialize(toUInt512(300)) > toInt16(-300), toInt8(5) = materialize(toUInt512(5)), toFloat32(0.5) < materialize(toInt512(1)),
     [toUInt512(1), toUInt512(2)] = [toUInt8(1), toUInt8(2)], (toInt512(1), 'a') < (toInt8(2), 'a');
 
+-- A `DateTime64` and a `Time64` are compared as numbers of seconds. An integer of any size is compared exactly,
+-- the result does not depend on the order of the arguments, and nothing overflows.
+WITH toDateTime64('2020-01-01 00:00:01.500', 3, 'UTC') AS t, bitNot(toUInt512(0)) AS big, bitShiftLeft(toInt512(1), 510) AS huge
+SELECT big > t, t < big, t > big, big <= t, huge > t, t < huge, -huge < t, t > -huge, t = big, big != t,
+    toInt512(1577836801) < t, t > toInt512(1577836801), toUInt512(1577836802) > t, t < toUInt512(1577836802), toInt512(-1) < t, t > toInt512(-1);
+WITH toDateTime64(1, 6, 'UTC') AS t
+SELECT t < bitNot(toUInt512(0)), bitNot(toUInt512(0)) > t, t = toInt512(1), toUInt512(1) = t, materialize(t) = materialize(toUInt512(1)), materialize(toInt512(2)) > materialize(t)
+SETTINGS decimal_check_overflow = 0;
+SELECT number, toDateTime64(number, 3, 'UTC') < if(number % 2 = 0, bitNot(toUInt512(0)), toUInt512(1)), if(number % 2 = 0, bitShiftLeft(toInt512(1), 300), toInt512(1)) >= toDateTime64(number, 3, 'UTC')
+FROM numbers(4) ORDER BY number;
+WITH toTime64('10:00:00.5', 3) AS t
+SELECT t > toInt512(36000), toInt512(36001) > t, t < bitNot(toUInt512(0)), bitNot(toUInt512(0)) > t, t = toUInt512(36000), materialize(toInt512(-1)) < materialize(t);
+
 SELECT '-- conditional functions';
 SELECT if(number = 0, toInt512(1), toUInt8(2)) AS x, toTypeName(x), multiIf(number = 0, toInt512(-1), number = 1, toInt512(-2), toInt512(-3)) AS y, toTypeName(y) FROM numbers(3);
 SELECT ifNull(CAST(NULL AS Nullable(UInt512)), toUInt512(7)), coalesce(NULL, toInt512(-7)), nullIf(toInt512(1), toInt512(1));

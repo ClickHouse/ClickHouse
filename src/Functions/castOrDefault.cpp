@@ -979,9 +979,9 @@ If no `default` value is passed then `0` is returned in case of an error.
     )";
     FunctionDocumentation::Syntax toDecimal512OrDefault_syntax = "toDecimal512OrDefault(expr, S[, default])";
     FunctionDocumentation::Arguments toDecimal512OrDefault_arguments = {
-        {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*", "Decimal*"}},
-        {"S", "Scale of the resulting type, between 0 and 153."},
-        {"default", "Optional. The default value to return if parsing is unsuccessful.", {"Decimal512(S)"}}
+        {"expr", "A String representation of a number.", {"String"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}},
+        {"default", "Optional. The default value to return if parsing to type Decimal512(S) is unsuccessful.", {"Decimal512(S)"}}
     };
     FunctionDocumentation::ReturnedValue toDecimal512OrDefault_returned_value = {"Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not.", {"Decimal512(S)"}};
     FunctionDocumentation::Examples toDecimal512OrDefault_examples = {

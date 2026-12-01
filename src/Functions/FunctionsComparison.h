@@ -205,13 +205,13 @@ static inline bool callOnAtLeastOneDecimalType(TypeIndex type_num1, TypeIndex ty
 
 /** The kernels for every pair of a 512-bit type with another numeric type would take a lot of code for the types
   * that are rarely used. So only a few pairs have a kernel of their own: a 512-bit integer with a 512-bit integer
-  * and with `Float64`, `Int512` with `DateTime64` and `Time64`, and `Decimal512` with itself, `DateTime64` and `Time64`.
+  * and with `Float64`, and `Decimal512` with itself, `DateTime64` and `Time64`.
   * For the other pairs, an argument is converted in advance (see `convertArgumentsFor512BitKernels.h`).
   * The conversions keep the value of every row and the scale of a decimal, and a comparison depends on nothing else,
   * so the result is identical.
   * An integer and a decimal, if either of them is a 512-bit one, are compared by `compare512BitIntegerWithDecimalColumns`,
-  * which is exact for every pair of values and has no kernels. A `UInt512` is compared with `DateTime64` and `Time64`
-  * by the kernels of `Int512` (`limit512BitIntegerForComparisonWithTime`).
+  * which is exact for every pair of values and has no kernels. So is a 512-bit integer with a `DateTime64` or a `Time64`,
+  * whose values are decimals of the scale of the type: the result does not depend on the order of the arguments.
   */
 template <typename T>
 constexpr bool is_512_bit_integer = std::is_same_v<T, Int512> || std::is_same_v<T, UInt512>;
@@ -226,26 +226,20 @@ constexpr bool is_widened_for_comparison_with_decimal_512
     = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64> || std::is_same_v<T, Decimal128> || std::is_same_v<T, Decimal256>
     || (is_integer<T> && sizeof(T) < sizeof(Int512));
 
-template <typename T>
-constexpr bool is_decimal_narrower_than_512
-    = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64> || std::is_same_v<T, Decimal128> || std::is_same_v<T, Decimal256>;
-
 template <typename T0, typename T1>
 constexpr bool has_decimal_comparison_kernel
     = !(std::is_same_v<T0, Decimal512> && is_widened_for_comparison_with_decimal_512<T1>)
     && !(std::is_same_v<T1, Decimal512> && is_widened_for_comparison_with_decimal_512<T0>)
-    && !(is_512_bit_integer<T0> && (is_decimal_narrower_than_512<T1> || std::is_same_v<T1, Decimal512>))
-    && !(is_512_bit_integer<T1> && (is_decimal_narrower_than_512<T0> || std::is_same_v<T0, Decimal512>))
-    && !std::is_same_v<T0, UInt512> && !std::is_same_v<T1, UInt512>;
+    && !is_512_bit_integer<T0> && !is_512_bit_integer<T1>;
 
-/// Compares a column of 512-bit integers with a column of decimals of any width, row by row
-/// with `compare512BitIntegerWithDecimal`, which is exact for every pair of values.
+/// Compares a column of 512-bit integers with a column of decimals of any width, of `DateTime64` or of `Time64`,
+/// row by row with `compare512BitIntegerWithDecimal`, which is exact for every pair of values.
 template <template <typename, typename> class Operation, typename Integer>
 ColumnPtr compare512BitIntegerWithDecimalColumns(
     const ColumnWithTypeAndName & integer_argument, const ColumnWithTypeAndName & decimal_argument, bool integer_is_left)
 {
     const Int512 scale_multiplier = common::exp10_i512(static_cast<int>(getDecimalScale(*decimal_argument.type)));
-    const ColumnWithTypeAndName decimal_512 = widenDecimalTo512(decimal_argument);
+    const ColumnWithTypeAndName decimal_512 = decimalValuesTo512(decimal_argument);
 
     const bool integer_is_const = isColumnConst(*integer_argument.column);
     const bool decimal_is_const = isColumnConst(*decimal_512.column);
@@ -286,22 +280,17 @@ ColumnPtr executeDecimal(
         col_right = widenArgumentForDecimal512(col_right);
     }
 
+    /// The other argument of a 512-bit integer here is a decimal, a `DateTime64` or a `Time64`.
     const WhichDataType which_left(col_left.type);
     const WhichDataType which_right(col_right.type);
-    if (which_left.isInt512() && which_right.isDecimal())
+    if (which_left.isInt512())
         return compare512BitIntegerWithDecimalColumns<Operation, Int512>(col_left, col_right, true);
-    if (which_left.isUInt512() && which_right.isDecimal())
+    if (which_left.isUInt512())
         return compare512BitIntegerWithDecimalColumns<Operation, UInt512>(col_left, col_right, true);
-    if (which_right.isInt512() && which_left.isDecimal())
+    if (which_right.isInt512())
         return compare512BitIntegerWithDecimalColumns<Operation, Int512>(col_right, col_left, false);
-    if (which_right.isUInt512() && which_left.isDecimal())
+    if (which_right.isUInt512())
         return compare512BitIntegerWithDecimalColumns<Operation, UInt512>(col_right, col_left, false);
-
-    /// What is left for a 512-bit integer is a `DateTime64` or a `Time64`.
-    if (which_left.isInt512() || which_left.isUInt512())
-        col_left = limit512BitIntegerForComparisonWithTime(col_left, getDecimalScale(*col_right.type));
-    else if (which_right.isInt512() || which_right.isUInt512())
-        col_right = limit512BitIntegerForComparisonWithTime(col_right, getDecimalScale(*col_left.type));
 
     TypeIndex left_number = col_left.type->getTypeId();
     TypeIndex right_number = col_right.type->getTypeId();

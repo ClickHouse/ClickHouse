@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
@@ -57,40 +58,36 @@ inline ColumnWithTypeAndName widenArgumentForDecimal512(const ColumnWithTypeAndN
     return widenDecimalTo512(argument);
 }
 
-/// Converts a 512-bit integer that is compared with a `DateTime64` or a `Time64` of the scale `scale` to `Int512`,
-/// limiting it to the range from -10^(153 - scale) to 10^(153 - scale). These types hold 64-bit values, so every
-/// value of them is strictly inside the range, and an integer outside of it compares with them as the bound does.
-/// The comparison brings the integer to the scale of the other argument, multiplying it by 10^scale, and the bound
-/// multiplied by it still fits into `Int512`. So the comparison cannot overflow, and it does not matter that half of
-/// the values of `UInt512` are above the maximum of `Int512`.
-/// It is not for the decimals: a `Decimal512` can hold a value that takes all the 512 bits.
-inline ColumnWithTypeAndName limit512BitIntegerForComparisonWithTime(const ColumnWithTypeAndName & argument, UInt32 scale)
+/// Converts an argument that holds decimal values, a decimal of any width, a `DateTime64` or a `Time64`, to `Decimal512`
+/// of the same scale. A `DateTime64` and a `Time64` hold a number of ticks, which is the number of seconds as a decimal
+/// of the scale of the type, so the result compares with a number as the argument does.
+inline ColumnWithTypeAndName decimalValuesTo512(const ColumnWithTypeAndName & argument)
 {
-    const Int512 bound = common::exp10_i512(static_cast<int>(DecimalUtils::max_precision<Decimal512> - scale));
+    const WhichDataType which(argument.type);
+    if (!which.isDateTime64() && !which.isTime64())
+        return widenDecimalTo512(argument);
 
+    const UInt32 scale = getDecimalScale(*argument.type);
     const bool is_const = isColumnConst(*argument.column);
     const IColumn & source = is_const ? assert_cast<const ColumnConst &>(*argument.column).getDataColumn() : *argument.column;
 
-    auto limited = ColumnVector<Int512>::create(source.size());
-    auto & to = limited->getData();
-    if (const auto * unsigned_column = typeid_cast<const ColumnVector<UInt512> *>(&source))
+    auto widened = ColumnDecimal<Decimal512>::create(source.size(), scale);
+    auto & to = widened->getData();
+    const auto copy = [&](const auto & from)
     {
-        const UInt512 unsigned_bound = static_cast<UInt512>(bound);
-        const auto & from = unsigned_column->getData();
         for (size_t i = 0; i < from.size(); ++i)
-            to[i] = from[i] > unsigned_bound ? bound : static_cast<Int512>(from[i]);
-    }
-    else
-    {
-        const auto & from = assert_cast<const ColumnVector<Int512> &>(source).getData();
-        for (size_t i = 0; i < from.size(); ++i)
-            to[i] = from[i] > bound ? bound : (from[i] < -bound ? -bound : from[i]);
-    }
+            to[i] = Decimal512(static_cast<Int512>(from[i].value));
+    };
 
-    ColumnPtr column = std::move(limited);
+    if (which.isDateTime64())
+        copy(assert_cast<const ColumnDecimal<DateTime64> &>(source).getData());
+    else
+        copy(assert_cast<const ColumnDecimal<Time64> &>(source).getData());
+
+    ColumnPtr column = std::move(widened);
     if (is_const)
         column = ColumnConst::create(column, argument.column->size());
-    return {column, std::make_shared<DataTypeInt512>(), argument.name};
+    return {column, std::make_shared<DataTypeDecimal<Decimal512>>(DecimalUtils::max_precision<Decimal512>, scale), argument.name};
 }
 
 /// Converts a 512-bit integer to the 256-bit integer of the same signedness, for an operation with a narrower
