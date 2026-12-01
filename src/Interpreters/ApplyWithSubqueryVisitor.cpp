@@ -167,8 +167,12 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
             {
                 if (!new_data)
                     new_data = scope;
+                /// A copy of the body of a recursive common table expression with `USING KEY` would lose the key:
+                /// it is declared by the `WITH` element, not by the body, so the copy would be evaluated as an
+                /// ordinary recursive common table expression. Keep the references to it as they are, but still let
+                /// the name hide a common table expression of the same name of an enclosing query.
                 if (ast_with_elem)
-                    new_data->subqueries[ast_with_elem->name] = ast_with_elem->subquery;
+                    new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
                 else
                 {
                     new_data->literals[child_alias] = child;
@@ -203,7 +207,7 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
         if (table_id.database_name.empty())
         {
             auto subquery_it = data.subqueries.find(table_id.table_name);
-            if (subquery_it != data.subqueries.end())
+            if (subquery_it != data.subqueries.end() && subquery_it->second)
             {
                 auto old_alias = table.database_and_table_name->tryGetAlias();
                 /// The table name is still part of the query here, as `replace` expects: it may count the query
@@ -237,6 +241,9 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 auto subquery_it = data.subqueries.find(name);
                 if (subquery_it != data.subqueries.end())
                 {
+                    /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
+                    if (!subquery_it->second)
+                        return;
                     auto old_alias = func.arguments->children[1]->tryGetAlias();
                     func.arguments->children[1] = data.budget->replace(func.arguments->children[1], subquery_it->second);
                     func.arguments->children[1]->as<ASTSubquery>()->cte_name = name;

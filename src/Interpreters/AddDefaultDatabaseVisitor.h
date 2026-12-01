@@ -23,6 +23,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/misc.h>
 #include <Poco/String.h>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -139,6 +140,9 @@ private:
         /// Whether a bare name that refers to the declaration is left unqualified.
         bool hides_table = false;
         bool is_recursive = false;
+        /// A recursive common table expression with `USING KEY`: its recursive members may also read
+        /// the accumulated state as the table `<name>_settled`, which must not be qualified either.
+        bool is_keyed = false;
     };
 
     /// The declarations of the common table expressions of the enclosing select queries by name,
@@ -211,11 +215,16 @@ private:
         {
             if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
             {
+                const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
+                const bool is_keyed = is_recursive && with_element->key_columns;
                 with_aliases[with_element->name].push_back(
                 {
                     .hides_table = select.recursive_with,
-                    .is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery),
+                    .is_recursive = is_recursive,
+                    .is_keyed = is_keyed,
                 });
+                if (is_keyed)
+                    with_aliases[with_element->name + "_settled"].push_back({.hides_table = true});
             }
         }
     }
@@ -272,9 +281,20 @@ private:
         const WithDeclaration declaration = declarations.back();
         ASTs * branches = declaration.is_recursive ? getRecursiveBodyBranches(subquery) : nullptr;
 
+        /// `<name>_settled` is visible only in the recursive members, like `name` itself.
+        std::optional<WithDeclaration> settled_declaration;
+        if (declaration.is_keyed)
+        {
+            auto & settled_declarations = with_aliases[name + "_settled"];
+            settled_declaration = settled_declarations.back();
+            settled_declarations.pop_back();
+        }
+
         declarations.pop_back();
         visit_child(branches ? branches->front() : node);
         with_aliases[name].push_back(declaration);
+        if (settled_declaration)
+            with_aliases[name + "_settled"].push_back(*settled_declaration);
 
         if (branches)
         {
