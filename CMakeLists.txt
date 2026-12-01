@@ -34,6 +34,24 @@ endif()
 include (cmake/arch.cmake)
 include (cmake/target.cmake)
 include (cmake/tools.cmake)
+
+if (NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "None")
+    set (CMAKE_BUILD_TYPE "RelWithDebInfo")
+    message (STATUS "CMAKE_BUILD_TYPE is not set, set to default = ${CMAKE_BUILD_TYPE}")
+endif ()
+message (STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
+
+string (TOUPPER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_UC)
+
+# Reproducible builds.
+if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
+    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT OFF)
+else ()
+    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT ON)
+endif ()
+
+option (ENABLE_BUILD_PATH_MAPPING "Enable remapping of file source paths in debug info, predefined preprocessor macros, and __builtin_FILE(). It's used to generate reproducible builds. See https://reproducible-builds.org/docs/build-path" ${ENABLE_BUILD_PATH_MAPPING_DEFAULT})
+
 include (cmake/ccache.cmake)
 include (cmake/clang_tidy.cmake)
 include (cmake/git.cmake)
@@ -60,14 +78,6 @@ option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile t
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
-
-if (NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "None")
-    set (CMAKE_BUILD_TYPE "RelWithDebInfo")
-    message (STATUS "CMAKE_BUILD_TYPE is not set, set to default = ${CMAKE_BUILD_TYPE}")
-endif ()
-message (STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
-
-string (TOUPPER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_UC)
 
 list(REVERSE CMAKE_FIND_LIBRARY_SUFFIXES)
 
@@ -180,8 +190,16 @@ if (OS_LINUX)
 
     if (LINKER_NAME MATCHES "lld" AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
         # Fold identical code and data sections to reduce binary size.
-        # `safe` keeps address-taken functions distinct, as C and C++ require.
-        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--icf=safe")
+        # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
+        # This only matters for code that compares the addresses of two different functions with identical bodies.
+        # zlib-ng did so (`zfree == zcfree`, and gRPC's `zfree_gpr` is folded with `zcfree`), which corrupted the heap
+        # in gRPC compression; our fork of zlib-ng no longer compares the allocation callbacks.
+        # Most of what `all` adds are instances of one template whose address is stored and called, never compared
+        # (`IAggregateFunctionHelper<T>::addFree`, the type-erased thunks of `std::function`), and the whole Rust
+        # library, whose address-significance table is lost when its symbols are stripped. Data is not affected:
+        # the table produced by `-faddrsig` still keeps the data with a significant address (type tags) unique.
+        # The cost is in diagnostics: a stack trace or a profile attributes a folded function to one of its copies.
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--icf=all")
     endif ()
 
     # In Release builds, strip residual debug sections that may come from contrib
@@ -353,21 +371,30 @@ if (NOT OS_DARWIN)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fasynchronous-unwind-tables")
 endif()
 
-# Reproducible builds.
-if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
-    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT OFF)
-else ()
-    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT ON)
-endif ()
-
-option (ENABLE_BUILD_PATH_MAPPING "Enable remapping of file source paths in debug info, predefined preprocessor macros, and __builtin_FILE(). It's used to generate reproducible builds. See https://reproducible-builds.org/docs/build-path" ${ENABLE_BUILD_PATH_MAPPING_DEFAULT})
-
 if (ENABLE_BUILD_PATH_MAPPING)
     # Fix DW_AT_comp_dir to "." regardless of the build directory location, then strip the source
     # directory prefix from all file paths (trailing slash ensures the separator is stripped too,
     # leaving bare relative paths like "src/Foo.cpp" that the symbolizer resolves to "./src/Foo.cpp").
-    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
-    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
+    # Then strip the build directory prefix (later maps take precedence), so that files generated in the build directory
+    # have the same paths wherever it is, such as "src/Common/config_version.cpp".
+    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
+    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
+
+    # `-ffile-prefix-map` does not apply to the paths of the source file and of the headers that Clang writes into the
+    # module, which go into the hashes of ThinLTO, so the compiler gets them relative to the build directory, the paths in
+    # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
+    file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
+    file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
+    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
+        set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
+        set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
+        # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
+        # when it is switched off for the contrib libraries (`disable_heavy_build_check_if_needed`).
+        if (USING_HEAVY_BUILD_CHECK_LAUNCHER)
+            set (HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER})
+        endif ()
+    endif ()
 endif ()
 
 option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
@@ -406,8 +433,8 @@ if (NOT SANITIZE_COVERAGE AND (NOT WITH_COVERAGE OR FUZZER))
     set(COMPILER_FLAGS "${COMPILER_FLAGS} -ffunction-sections -fdata-sections")
     # -faddrsig emits an address-significance table that lets lld's ICF
     # distinguish address-taken symbols from non-address-taken ones.
-    # Only useful on Linux where we use lld with --icf=safe; Darwin's ld64
-    # does not consume these sections.
+    # With `--icf=all` it decides which data sections may be folded (code is folded regardless).
+    # Only useful on Linux where we use lld; Darwin's ld64 does not consume these sections.
     if (OS_LINUX)
         set(COMPILER_FLAGS "${COMPILER_FLAGS} -faddrsig")
     endif ()
@@ -652,6 +679,9 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
     # ThinLTO instead of being optimized in one serial regular LTO module. The name must be unique in a link.
     string (APPEND CMAKE_CXX_COMPILE_OBJECT " -funique-source-file-names -funique-source-file-identifier=<OBJECT>")
     set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -flto=thin -fwhole-program-vtables")
+    # For sources that many modules import from and that change often (see src/CMakeLists.txt): the key of a module
+    # in the ThinLTO cache includes the hash of every module it imports from, and native objects are not imported.
+    set (NO_LTO_COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables)
 
     if(LINKER_NAME MATCHES "lld")
         # Do not verify every module with debug info again on each load and import; the LTO pipeline still verifies each module.
@@ -690,6 +720,9 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
+        # NO_LTO_COMPILE_OPTIONS is only for sources that define data and no functions or classes: CFI has nothing to
+        # check in them, and they have no vtable that whole-program devirtualization would miss.
+        list (APPEND NO_LTO_COMPILE_OPTIONS -fno-sanitize=cfi)
         if (GLIBC_COMPATIBILITY)
             # Rust std finds `__pthread_get_minstack` with `dlsym` (see base/glibc-compatibility/pthread_get_minstack.c).
             set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--export-dynamic-symbol=__pthread_get_minstack")
@@ -1084,14 +1117,22 @@ if (NATIVE_BUILD_TARGETS
 
     disable_dummy_launchers_if_needed()
 
+    # The nested build adds the launcher for relative source paths itself, after its compiler cache.
+    set (NATIVE_C_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
+    set (NATIVE_CXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
+    if (RELATIVE_SOURCE_PATH_LAUNCHER)
+        list (REMOVE_ITEM NATIVE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}")
+        list (REMOVE_ITEM NATIVE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}")
+    endif ()
+
     execute_process(
         COMMAND ${CMAKE_COMMAND}
             "-G${CMAKE_GENERATOR}"
             "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-            "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
-            "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
+            "-DCMAKE_C_COMPILER_LAUNCHER=${NATIVE_C_COMPILER_LAUNCHER}"
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=${NATIVE_CXX_COMPILER_LAUNCHER}"
             "-DCMAKE_BUILD_TYPE=Release"
             # Avoid overriding .cargo/config.toml with native toolchain.
             "-DENABLE_RUST=OFF"
