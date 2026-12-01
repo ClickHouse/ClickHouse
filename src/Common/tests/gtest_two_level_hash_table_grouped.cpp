@@ -51,11 +51,24 @@ std::vector<UInt64> randomKeys(size_t n, UInt64 seed)
     return keys;
 }
 
+/// The buckets in the shared area have the same size. A bucket that reached its fill limit before the table as a whole
+/// grows on its own and leaves the area, but that happens only to the buckets with more elements than average,
+/// so most of the buckets stay in the area.
 template <typename TwoLevel>
-void checkSameBufferSize(TwoLevel & map)
+void checkSharedArea(TwoLevel & map)
 {
-    for (size_t i = 1; i < TwoLevel::NUM_BUCKETS; ++i)
-        ASSERT_EQ(map.impls[i].getBufferSizeInCells(), map.impls[0].getBufferSizeInCells());
+    size_t in_arena = 0;
+    size_t cells = 0;
+    for (size_t i = 0; i < TwoLevel::NUM_BUCKETS; ++i)
+    {
+        if (!map.bucketInArena(i))
+            continue;
+        if (in_arena == 0)
+            cells = map.impls[i].getBufferSizeInCells();
+        ASSERT_EQ(map.impls[i].getBufferSizeInCells(), cells) << i;
+        ++in_arena;
+    }
+    ASSERT_GE(in_arena, TwoLevel::NUM_BUCKETS / 2);
 }
 
 }
@@ -91,11 +104,7 @@ void testInsertFindIterate(std::initializer_list<size_t> sizes)
         ASSERT_EQ(iterated, reference.size());
 
         if (n >= 100'000)
-        {
-            checkSameBufferSize(map);
-            for (size_t i = 0; i < Map::NUM_BUCKETS; ++i)
-                ASSERT_TRUE(map.bucketInArena(i));
-        }
+            checkSharedArea(map);
     }
 }
 
@@ -121,12 +130,13 @@ TEST(TwoLevelHashTableGrouped, Set)
     ASSERT_EQ(set.size(), reference.size());
     for (UInt64 key : reference)
         ASSERT_NE(set.find(key), nullptr);
-    checkSameBufferSize(set);
+    checkSharedArea(set);
 }
 
 namespace
 {
 
+/// Right after the buckets were moved into the shared area, or while they are far from their fill limit.
 bool allBucketsInArenaWithSameSize(Map & map)
 {
     for (size_t i = 0; i < Map::NUM_BUCKETS; ++i)
@@ -177,7 +187,7 @@ TEST(TwoLevelHashTableGrouped, ConvertFromSingleLevel)
     for (UInt64 key = 1; key <= 2'000'000; ++key)
         (*map)[(1ULL << 40) + key] = key;
     ASSERT_EQ(map->size(), single_level.size() + 2'000'000);
-    ASSERT_TRUE(allBucketsInArenaWithSameSize(*map));
+    checkSharedArea(*map);
     ASSERT_EQ(map->find(0)->getMapped(), 1);
 }
 
@@ -298,7 +308,7 @@ TEST(TwoLevelHashTableGrouped, ExistingKeyAtFillLimitDoesNotGrow)
     ASSERT_EQ(bucket.begin().getPtr(), buf);
     ASSERT_EQ(map->size(), bucket_keys.size());
 
-    /// A new key still grows all buckets together.
+    /// A new key grows the bucket. The other buckets are almost empty, so it grows on its own.
     for (UInt64 key = (1ULL << 40);; ++key)
     {
         size_t hash_value = map->hash(key);
@@ -308,7 +318,42 @@ TEST(TwoLevelHashTableGrouped, ExistingKeyAtFillLimitDoesNotGrow)
         break;
     }
     ASSERT_GT(bucket.getBufferSizeInCells(), cells);
-    checkSameBufferSize(*map);
+    ASSERT_EQ(map->impls[4].getBufferSizeInCells(), cells);
+    ASSERT_FALSE(map->bucketInArena(3));
+}
+
+/// The number of elements in the buckets varies. When it is a bit below the fill limit on average, a few buckets
+/// reach the limit first. Only these buckets grow, as with independent growth: growing all buckets for them would
+/// multiply the memory of the whole table, and external aggregation would spill it.
+TEST(TwoLevelHashTableGrouped, FewFullBucketsGrowOnTheirOwn)
+{
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
+    auto map = std::make_unique<Map>();
+
+    /// Fill every bucket to just below its fill limit, then the buckets are in the shared area with the same size.
+    UInt64 key = 1;
+    for (; map->size() < Map::NUM_BUCKETS * 1500; ++key)
+        (*map)[key] = key;
+    ASSERT_TRUE(allBucketsInArenaWithSameSize(*map));
+    const size_t cells = map->impls[0].getBufferSizeInCells();
+
+    /// Fill one bucket over its limit.
+    while (map->impls[7].getBufferSizeInCells() == cells)
+    {
+        size_t hash_value = map->hash(key);
+        if (Map::getBucketFromHash(hash_value) == 7)
+            (*map)[key] = key;
+        ++key;
+    }
+    ASSERT_FALSE(map->bucketInArena(7));
+    for (size_t i = 0; i < Map::NUM_BUCKETS; ++i)
+    {
+        if (i == 7)
+            continue;
+        ASSERT_TRUE(map->bucketInArena(i)) << i;
+        ASSERT_EQ(map->impls[i].getBufferSizeInCells(), cells) << i;
+    }
 }
 
 

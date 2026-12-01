@@ -148,7 +148,8 @@ protected:
     /// Whether one more element in `bucket` would make it grow.
     [[nodiscard]] bool ALWAYS_INLINE isBucketAtFillLimit(size_t bucket) const { return impls[bucket].grower.overflow(impls[bucket].m_size + 1); }
 
-    /// Called before an insert into `bucket`. Grows all buckets at once, so that `bucket` does not grow on its own.
+    /// Called before an insert into `bucket`. Grows all buckets at once if the table as a whole is full,
+    /// so that `bucket` does not grow on its own, see `growAllBuckets`.
     void ALWAYS_INLINE prepareInsertIntoBucket(size_t bucket)
     {
         if constexpr (supports_grouped_growth)
@@ -168,9 +169,27 @@ protected:
     /// and the table continues as a table with independent buckets: they leave the shared area one by one as they grow,
     /// and each gives its part of the area back (see `TwoLevelHashTableBucketAllocator`). Otherwise a query that worked under
     /// a memory limit (for example, with external aggregation that spills at a smaller threshold) could fail
-    /// with `MEMORY_LIMIT_EXCEEDED`. The grouped growth is also disabled without transparent huge pages. Returns whether the buckets were moved.
+    /// with `MEMORY_LIMIT_EXCEEDED`. The grouped growth is also disabled without transparent huge pages.
+    ///
+    /// For an insert, the buckets grow together only when the table as a whole is at its fill limit: when the average
+    /// number of elements in a bucket reaches the fill limit of `bucket`. Before that, `bucket` grows on its own
+    /// (and leaves the shared area), as with independent growth. The number of elements in the buckets varies, and when
+    /// it is a bit below the fill limit on average, a few buckets reach it first. Growing all buckets for them would
+    /// multiply the memory of the whole table (by 4 times while the buckets are small), while independent growth
+    /// grows only these few buckets. That is enough to cross the threshold of external aggregation
+    /// (`max_bytes_before_external_group_by`) and to spill a table that otherwise stays in memory.
+    /// Returns whether the buckets were moved.
     [[nodiscard]] NO_INLINE bool growAllBuckets(size_t bucket, std::optional<BucketGrower> min_grower = {})
     {
+        if (bucket < NUM_BUCKETS && !min_grower)
+        {
+            size_t total_size = 1;
+            for (size_t i = 0; i < NUM_BUCKETS; ++i)
+                total_size += impls[i].m_size;
+            if (!impls[bucket].grower.overflow((total_size + NUM_BUCKETS - 1) / NUM_BUCKETS))
+                return false;
+        }
+
         BucketGrower new_grower = min_grower ? *min_grower : impls[bucket < NUM_BUCKETS ? bucket : 0].grower;
         if (!min_grower)
             new_grower.increaseSize();

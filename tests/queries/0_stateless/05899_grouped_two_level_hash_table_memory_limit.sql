@@ -19,3 +19,15 @@ FROM
     GROUP BY k
 )
 SETTINGS max_threads = 1, max_block_size = 8192, max_bytes_before_external_group_by = 33554432, max_memory_usage = 88080384, max_bytes_ratio_before_external_group_by = 0, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, enable_adaptive_aggregator = 0;
+
+-- 500000 keys are a bit below the fill limit of the buckets on average, so a few buckets reach it first.
+-- Only these buckets must grow, not all of them: otherwise the table crosses the threshold of external aggregation
+-- and is spilled again and again, which exceeds the limit on the temporary data.
+SELECT count(), sum(s)
+FROM
+(
+    SELECT toLowCardinality(cityHash64(number % 500000)) AS k, sum(number) AS s
+    FROM numbers(5000000)
+    GROUP BY k
+)
+SETTINGS max_threads = 1, max_block_size = 8192, max_bytes_before_external_group_by = 33554432, max_bytes_ratio_before_external_group_by = 0, max_memory_usage = 536870912, max_temporary_data_on_disk_size_for_query = 1048576, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000;
