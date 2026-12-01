@@ -7,3 +7,7 @@ SELECT least(tuple(number % 3, 'x'), tuple(1, 'y'), tuple(1, 'x')), greatest(tup
 SELECT least(if(number % 2 = 0, NULL, toString(number)), '1'), greatest(if(number % 2 = 0, NULL, toString(number)), '1') FROM numbers(4);
 SELECT least(toLowCardinality(toString(number)), 'a', '2'), toTypeName(least(toLowCardinality(toString(number)), 'a')) FROM numbers(3);
 SELECT sum(cityHash64(least(toString(number), 'b', 'a', 'c'))), sum(cityHash64(greatest(toString(number), 'b', '5', 'c'))) FROM numbers(10000);
+
+-- Arrays of fixed-size values are copied without temporary columns, so these fit in the memory limit.
+SELECT sum(length(greatest(arrayWithConstant(number % 2, toUInt8(0)), arrayWithConstant(64, toUInt8(1))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 16777216;
+SELECT sum(length(greatest(arrayWithConstant(number % 2, toNullable(toUInt8(0))), arrayWithConstant(64, toNullable(toUInt8(1)))))) FROM numbers(65536) SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 25165824;
