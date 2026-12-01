@@ -66,15 +66,23 @@ Case 15 new subfields readable:
 100	100	100	100
 Case 15 whole tuple read works:
 100
-Case 16a (subcolumn in ORDER BY rejected):
-Case 16b (subcolumn in PARTITION BY rejected):
+Case 16a (subcolumn in ORDER BY allowed, type unchanged):
+mutations:	0
+1	(10,20,0)	10	20	0
+Case 16b (subcolumn in PARTITION BY allowed, type unchanged):
+mutations:	0
+1	(10,20,0)	10	20	0
 Case 16c (whole Tuple in ORDER BY rejected):
 Case 16d (Tuple not in any key still works):
 mutations:	0
 10	20	\N
-Case 17a (nested addition, subcolumn under it in ORDER BY rejected):
+Case 17a (nested addition, subcolumn under it in ORDER BY allowed, type unchanged):
+mutations:	0
+1	10	100	0
 Case 17b (nested addition with whole Tuple in ORDER BY rejected):
-Case 17c (nested addition, sibling subcolumn in ORDER BY rejected):
+Case 17c (nested addition, sibling subcolumn in ORDER BY allowed, type unchanged):
+mutations:	0
+1	10	100	0
 Case 17d (nested addition, no key dep, succeeds as metadata-only):
 mutations:	0
 10	100	\N
@@ -89,3 +97,19 @@ mutations:	1
 Case 19b (insertion preserving order is metadata-only):
 mutations:	0
 10	20	\N
+Case 20a (projection on whole Tuple column rejected):
+Case 20b (Tuple not in projection still works):
+mutations:	0
+10	20	\N
+Case 20c (skip index on unchanged subcolumn allows metadata-only):
+mutations:	0
+1	10	20	0
+Case 21 (Nullable(Tuple) triggers mutation):
+mutations:	1
+1	(10,0)	10	0
+2	\N	\N	\N
+3	(30,0)	30	0
+Case 22 (setting disables optimization):
+mutations:	1
+1	(10,0)	10	0
+2	(20,0)	20	0

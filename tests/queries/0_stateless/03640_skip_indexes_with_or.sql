@@ -1,10 +1,14 @@
 -- Tags: no-parallel-replicas
+-- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
+SET force_primary_key_reverse_order = 0;
+
 -- no-parallel-replicas: funny EXPLAIN PLAN output
 -- add_minmax_index_for_numeric_columns=0: Different plan
 
 -- Test that the skip indexes are utilized for AND and OR connected filter conditions
 
 -- Settings needed to achieve stable EXPLAIN PLAN output
+SET explain_query_plan_default = 'legacy';
 SET parallel_replicas_local_plan = 1;
 SET use_query_condition_cache = 0;
 SET use_skip_indexes_on_data_read = 0;
@@ -38,22 +42,22 @@ SELECT 'Test without utilizing skip indexes for disjunctions';
 SET use_skip_indexes_for_disjunctions = 0;
 
 SELECT '-- Simple OR condition'; -- surviving granules: 159
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (v1 = 111 OR v2 = 111)
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- Mixed AND/OR condition'; -- 79
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (id >= 5000 AND (v1 = 111 OR v2 = 111))
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- Mixed _part_offset / OR condition'; -- 79
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (_part_offset >= 5000 AND (v1 = 111 OR v2 = 111))
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- No skip index on v3'; -- 159
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE v1 = 111 OR v2 = 111 OR v3 = 90000
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
@@ -61,27 +65,27 @@ SELECT 'Test with utilizing skip indexes for disjunctions';
 SET use_skip_indexes_for_disjunctions = 1;
 
 SELECT '-- Simple OR condition'; -- 2
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (v1 = 111 OR v2 = 111)
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- Mixed AND/OR condition'; -- 1
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (id >= 5000 AND (v1 = 111 OR v2 = 111))
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- Mixed _part_offset / OR condition'; -- 1
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (_part_offset >= 5000 AND (v1 = 111 OR v2 = 111))
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- No skip index on v3'; -- 157
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE v1 = 111 OR v2 = 111 OR v3 = 90000
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
 SELECT '-- Complex condition'; -- 0
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT id FROM tab WHERE (v1 BETWEEN 10 AND 20 AND v2 BETWEEN 10 AND 20) OR (v1 BETWEEN 100 AND 2000 AND v2 BETWEEN 100 AND 2000) OR (v1 > 9000 AND v2 > 9000)
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 
@@ -113,7 +117,7 @@ SETTINGS
 INSERT INTO tab SELECT (number + 1) / 10, (number + 1) % 100, number + 1, (10000 - number), (number * 5) FROM numbers(1000);
 
 -- 1
-SELECT explain AS explain FROM (
+SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes = 1 SELECT x, y, v1, v2 FROM tab WHERE (x < 100 AND y < 20) AND (v1 = 111 OR v2 = 111)
 ) WHERE explain LIKE '%Granules%' OR explain LIKE '%PrimaryKey%' OR explain LIKE '%Name%';
 

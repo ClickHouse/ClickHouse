@@ -4,6 +4,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnTuple.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -147,6 +148,13 @@ ColumnPtr recursiveRemoveLowCardinality(const ColumnPtr & column)
     {
         res = column_low_cardinality->convertToFullColumn();
     }
+    else if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    {
+        const auto & nested = column_replicated->getNestedColumn();
+        auto nested_no_lc = recursiveRemoveLowCardinality(nested);
+        if (nested.get() != nested_no_lc.get())
+            res = ColumnReplicated::create(nested_no_lc, column_replicated->getIndexesColumn());
+    }
 
     if (res != column)
     {
@@ -243,7 +251,8 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
 
     if (const auto * from_tuple_type = typeid_cast<const DataTypeTuple *>(from_type.get()))
     {
-        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get()))
+        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get());
+            to_tuple_type && to_tuple_type->getElements().size() == from_tuple_type->getElements().size())
         {
             const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get());
             if (!column_tuple)
@@ -259,7 +268,9 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
             {
                 auto & element = columns[i];
                 auto element_no_lc = recursiveLowCardinalityTypeConversion(element, from_elements.at(i), to_elements.at(i));
-                if (element.get() != element_no_lc.get())
+                /// Only compare pointer identity here: go through the const `get` so a shared
+                /// tuple element is not treated as mutable (`assumeMutableRef`) just for a read.
+                if (std::as_const(element).get() != element_no_lc.get())
                 {
                     element = element_no_lc;
                     has_converted = true;
@@ -270,6 +281,29 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
                 return column;
 
             return ColumnTuple::create(columns);
+        }
+    }
+
+    if (const auto * from_map_type = typeid_cast<const DataTypeMap *>(from_type.get()))
+    {
+        if (const auto * to_map_type = typeid_cast<const DataTypeMap *>(to_type.get()))
+        {
+            const auto * column_map = typeid_cast<const ColumnMap *>(column.get());
+            if (!column_map)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} for type {}", column->getName(), from_type->getName());
+
+            /// A Map is stored as Array(Tuple(key, value)); delegate to that nested
+            /// representation so the Array/Tuple/LowCardinality branches above rebuild
+            /// the key and value types (recursing through nested Maps as well).
+            const auto & nested_from = from_map_type->getNestedType();
+            const auto & nested_to = to_map_type->getNestedType();
+
+            auto nested_result = recursiveLowCardinalityTypeConversion(column_map->getNestedColumnPtr(), nested_from, nested_to);
+
+            if (nested_result.get() == column_map->getNestedColumnPtr().get())
+                return column;
+
+            return ColumnMap::create(nested_result);
         }
     }
 

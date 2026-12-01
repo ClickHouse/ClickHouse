@@ -96,6 +96,7 @@ MutableSerializationInfoPtr narrowSerializationInfo(
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsMergeTreeSerializationInfoVersion serialization_info_version;
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
@@ -118,6 +119,7 @@ IMergedBlockOutputStream::IMergedBlockOutputStream(
     {
         static_cast<double>((*storage_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
+        (*storage_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
         (*storage_settings)[MergeTreeSetting::serialization_info_version],
         (*storage_settings)[MergeTreeSetting::string_serialization_version],
         (*storage_settings)[MergeTreeSetting::nullable_serialization_version],
@@ -144,68 +146,64 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
     if ((empty_columns.empty() && expired_subfields_by_column_in.empty()) || isCompactPart(data_part))
         return {};
 
-    /// `empty_columns` contains top-level column names whose entire contents should be
-    /// removed (TTL whole-column expiry, horizontal-merge missing-column). Sanity-check
-    /// against the current `columns` list so a stray name does not silently slip through.
-    NameSet column_name_set;
-    for (const auto & column : columns)
-        column_name_set.insert(column.name);
+    auto find_column = [&](const String & name)
+    {
+        return std::find_if(columns.begin(), columns.end(), [&](const NameAndTypePair & column) { return column.name == name; });
+    };
 
-    NameSet empty_top_columns;
+    /// A column the part does not hold has no files to remove. Its serialization must not be
+    /// looked up by name either: a column named like a subcolumn of another column (`a.size0`
+    /// next to an `Array` column `a`) resolves to that subcolumn's serialization once the column
+    /// itself is gone from the part, and the streams enumerated from it are the other column's -
+    /// removing them would take the array's offsets away and leave the part unreadable.
+    NameSet columns_to_remove;
     for (const auto & name : empty_columns)
     {
-        if (column_name_set.contains(name))
-            empty_top_columns.insert(name);
-        else
-            LOG_TRACE(data_part->storage.log,
-                "Unknown empty column {} for part {}, ignoring",
-                name, data_part->name);
+        if (find_column(name) != columns.end())
+            columns_to_remove.insert(name);
     }
 
-    /// Keep only the per-column subfield entries whose top-level column actually exists
-    /// in `columns` (defensive — INSERT/merge contributors should already guarantee this).
-    std::unordered_map<String, NameSet> expired_subfields_by_column;
-    for (const auto & [col_name, paths] : expired_subfields_by_column_in)
+    /// Compute the narrowed types for columns with subfield prunings (named-`Tuple` subfields
+    /// whose values in the part are all type-defaults), and promote fully-pruned columns into
+    /// the top-level removal set. Columns whose type does not change are left untouched.
+    std::map<String, DataTypePtr> narrowed_types;
+    for (const auto & [column_name, expired_subfields] : expired_subfields_by_column_in)
     {
-        if (column_name_set.contains(col_name) && !paths.empty())
-            expired_subfields_by_column.emplace(col_name, paths);
-    }
+        if (expired_subfields.empty() || columns_to_remove.contains(column_name))
+            continue;
 
-    if (empty_top_columns.empty() && expired_subfields_by_column.empty())
-        return {};
-
-    for (const auto & column : empty_top_columns)
-        LOG_TRACE(data_part->storage.log, "Skipping expired/empty column {} for part {}", column, data_part->name);
-    for (const auto & [col, subfields] : expired_subfields_by_column)
-    {
-        for (const auto & sub : subfields)
-            LOG_TRACE(data_part->storage.log, "Pruning expired subfield {} from column {} for part {}",
-                sub, col, data_part->name);
-    }
-
-    /// Compute the narrowed types for columns with subfield prunings, and promote
-    /// fully-pruned columns into the top-level removal set.
-    std::unordered_map<String, DataTypePtr> narrowed_types;
-    for (auto & [col_name, expired_subfields] : expired_subfields_by_column)
-    {
-        auto column_it = std::find_if(columns.begin(), columns.end(),
-            [&](const NameAndTypePair & nt) { return nt.name == col_name; });
+        auto column_it = find_column(column_name);
         if (column_it == columns.end())
             continue;
-        auto narrowed = narrowDataTypeByExpiredSubstreams(column_it->type, col_name, expired_subfields);
+
+        auto narrowed = narrowDataTypeByExpiredSubstreams(column_it->type, column_name, expired_subfields);
         if (!narrowed)
-        {
-            /// All leaves expired: promote to top-level removal.
-            empty_top_columns.insert(col_name);
-        }
+            columns_to_remove.insert(column_name);
         else if (!narrowed->equals(*column_it->type))
-        {
-            narrowed_types.emplace(col_name, std::move(narrowed));
-        }
+            narrowed_types.emplace(column_name, std::move(narrowed));
     }
 
-    /// Collect counts for shared streams of different columns. Use the ORIGINAL serialization
-    /// (pre-narrowing) so we count every stream that physically exists on disk.
+    /// A part must keep at least one physical column: `loadColumns` and `loadIndexGranularity`
+    /// throw NO_FILE_IN_DATA_PART "No columns in part" for a zero-column part.
+    size_t columns_kept = 0;
+    for (const auto & column : columns)
+        columns_kept += !columns_to_remove.contains(column.name);
+
+    if (columns_kept == 0 && !columns.empty())
+        columns_to_remove.erase(columns.back().name);
+
+    if (columns_to_remove.empty() && narrowed_types.empty())
+        return {};
+
+    for (const auto & column : columns_to_remove)
+        LOG_TRACE(data_part->storage.log, "Skipping expired/empty column {} for part {}", column, data_part->name);
+
+    for (const auto & [column_name, narrowed_type] : narrowed_types)
+        LOG_TRACE(data_part->storage.log, "Narrowing column {} to type {} for part {} by pruning all-default subfields",
+            column_name, narrowed_type->getName(), data_part->name);
+
+    /// Collect counts for shared streams of different columns. As an example, Nested columns have shared stream with array sizes.
+    /// Use the original serialization (before narrowing) so we count every stream that physically exists on disk.
     std::map<String, size_t> stream_counts;
     for (const auto & column : columns)
     {
@@ -224,13 +222,15 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
     auto mark_for_removal = [&](const String & owner_column_name, const ISerialization::SubstreamPath & substream_path)
     {
         auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(owner_column_name, substream_path, ".bin", checksums, data_part->storage.getSettings());
+
+        /// Delete files if they are no longer shared with another column.
         if (stream_name && --stream_counts[*stream_name] == 0)
         {
             remove_files.emplace(*stream_name + ".bin");
             remove_files.emplace(*stream_name + mrk_extension);
             if (removed_unhashed_stream_names)
             {
-                /// columns_substreams.txt records the unhashed name; compute it directly.
+                /// `columns_substreams.txt` records the unhashed name; compute it directly.
                 ISerialization::StreamFileNameSettings stream_file_name_settings(*data_part->storage.getSettings());
                 removed_unhashed_stream_names->insert(
                     ISerialization::getFileNameForStream(owner_column_name, substream_path, stream_file_name_settings));
@@ -238,80 +238,75 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
         }
     };
 
-    /// Whole-column removal: enumerate ALL substreams of the column, mark all for removal.
-    for (const auto & column_name : empty_top_columns)
+    auto get_serialization = [&](const NameAndTypePair & column)
     {
-        auto serialization = data_part->tryGetSerialization(column_name);
+        auto info_it = serialization_infos.find(column.name);
+        return info_it == serialization_infos.end()
+            ? IDataType::getSerialization(column, serialization_infos.getSettings())
+            : IDataType::getSerialization(column, *info_it->second);
+    };
+
+    /// Whole-column removal: enumerate all substreams of the column and mark them for removal.
+    for (const auto & column_name : columns_to_remove)
+    {
+        auto column_it = find_column(column_name);
+        if (column_it == columns.end())
+            continue;
+
+        auto serialization = get_serialization(*column_it);
         if (!serialization)
             continue;
-        serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path)
-        {
-            mark_for_removal(column_name, path);
-        });
+
+        serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path) { mark_for_removal(column_name, path); });
         serialization_infos.erase(column_name);
     }
 
-    /// Subfield-only removal: enumerate substreams of the ORIGINAL type and the NARROWED
-    /// type. Any stream present in the original but absent from the narrowed type — including
-    /// wrapper streams like `Array.size0` or `Nullable.null` whose owning subtree was
-    /// dropped entirely — is removed. Comparing by enumerated dotted path catches these
-    /// wrapper streams that a literal "leaf in expired set" check would miss.
-    for (const auto & [col_name, expired_subfields] : expired_subfields_by_column)
+    /// Subfield-only removal: enumerate substreams of the original type and of the narrowed
+    /// type. Any stream present in the original but absent from the narrowed type - including
+    /// wrapper streams like `Array.size0` or `Nullable.null` whose owning subtree was dropped
+    /// entirely - is removed.
+    ///
+    /// The narrowed serialization must mirror the part's actual on-disk encoding for every kept
+    /// leaf - including `String` with `with_size_stream` (which adds a `.size` substream) and
+    /// per-element `Sparse` / `Nullable` wrappers. We get this by narrowing the old
+    /// `SerializationInfo` (which keeps each element's `KindStack` and the container's settings)
+    /// and calling `getSerialization` of the narrowed type with it.
+    std::map<String, MutableSerializationInfoPtr> narrowed_infos;
+    for (const auto & [column_name, narrowed_type] : narrowed_types)
     {
-        if (empty_top_columns.contains(col_name))
-            continue;  /// Already handled as a whole-column removal above.
+        if (columns_to_remove.contains(column_name))
+            continue;
 
-        auto serialization = data_part->tryGetSerialization(col_name);
+        auto column_it = find_column(column_name);
+        if (column_it == columns.end())
+            continue;
+
+        auto serialization = get_serialization(*column_it);
         if (!serialization)
             continue;
 
-        /// Collect dotted stream paths that the narrowed type still produces. The narrowed
-        /// serialization must mirror the part's actual on-disk encoding for every leaf —
-        /// including `String` with `with_size_stream` (which adds a `.size` substream) and
-        /// per-element Sparse / Nullable wrappers. We get this by:
-        ///   * pre-narrowing the old `SerializationInfo` (which keeps each element's
-        ///     `KindStack` and the container's settings), then
-        ///   * calling `narrowed_type->getSerialization(narrowed_info)` so `DataTypeTuple`'s
-        ///     per-element `getSerialization` path wraps each kept element exactly as the
-        ///     writer did.
-        /// Falling back to `getSerialization(settings)` (no info) loses the per-element
-        /// Sparse kind; falling back to `getDefaultSerialization()` loses both settings
-        /// and Sparse. Either fallback would forget streams the part actually wrote, and
-        /// we would mark them for removal.
-        NameSet kept_streams;
-        auto narrowed_it = narrowed_types.find(col_name);
-        if (narrowed_it != narrowed_types.end())
+        SerializationPtr narrowed_serialization;
+        if (auto info_it = serialization_infos.find(column_name); info_it != serialization_infos.end())
         {
-            auto old_info_it = serialization_infos.find(col_name);
-            auto old_column_it = std::find_if(columns.begin(), columns.end(),
-                [&](const NameAndTypePair & nt) { return nt.name == col_name; });
-            DataTypePtr old_type = old_column_it != columns.end() ? old_column_it->type : nullptr;
-            auto narrowed_info = (old_info_it != serialization_infos.end() && old_type)
-                ? narrowSerializationInfo(old_info_it->second, old_type, narrowed_it->second)
-                : MutableSerializationInfoPtr{};
-
-            SerializationPtr narrowed_serialization;
-            if (narrowed_info)
-                narrowed_serialization = narrowed_it->second->getSerialization(*narrowed_info);
-            else
-                narrowed_serialization = narrowed_it->second->getSerialization(serialization_infos.getSettings());
-
-            narrowed_serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path)
-            {
-                auto subcolumn_part = ISerialization::getSubcolumnNameForStream(path);
-                kept_streams.insert(subcolumn_part.empty() ? col_name : col_name + "." + subcolumn_part);
-            });
+            auto narrowed_info = narrowSerializationInfo(info_it->second, column_it->type, narrowed_type);
+            narrowed_serialization = narrowed_type->getSerialization(*narrowed_info);
+            narrowed_infos.emplace(column_name, std::move(narrowed_info));
         }
+        else
+        {
+            narrowed_serialization = narrowed_type->getSerialization(serialization_infos.getSettings());
+        }
+
+        NameSet kept_streams;
+        narrowed_serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path)
+        {
+            kept_streams.insert(ISerialization::getSubcolumnNameForStream(path));
+        });
 
         serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path)
         {
-            /// Compute the dotted subcolumn name represented by this substream path.
-            /// Example: column "data" with path -> "c2s.gold" -> dotted "data.c2s.gold";
-            /// for `Array.size0` wrapper stream the subcolumn name is `arr.size0` etc.
-            auto subcolumn_part = ISerialization::getSubcolumnNameForStream(path);
-            String dotted = subcolumn_part.empty() ? col_name : col_name + "." + subcolumn_part;
-            if (!kept_streams.contains(dotted))
-                mark_for_removal(col_name, path);
+            if (!kept_streams.contains(ISerialization::getSubcolumnNameForStream(path)))
+                mark_for_removal(column_name, path);
         });
     }
 
@@ -330,41 +325,30 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
         }
     }
 
-    /// Remove fully-expired columns from the columns array.
-    for (const String & empty_column_name : empty_top_columns)
+    /// Remove columns from columns array
+    for (const String & empty_column_name : columns_to_remove)
     {
-        auto find_func = [&empty_column_name](const auto & pair) -> bool
-        {
-            return pair.name == empty_column_name;
-        };
-        auto remove_it
-            = std::find_if(columns.begin(), columns.end(), find_func);
-
+        auto remove_it = find_column(empty_column_name);
         if (remove_it != columns.end())
             columns.erase(remove_it);
     }
 
-    /// For columns that had only some subfields pruned, replace the entry's type with
-    /// the narrowed type, and update the serialization info to match.
-    for (auto & [col_name, narrowed_type] : narrowed_types)
+    /// For columns that had only some subfields pruned, replace the type with the narrowed
+    /// type, and the serialization info with the narrowed one.
+    for (const auto & [column_name, narrowed_type] : narrowed_types)
     {
-        if (empty_top_columns.contains(col_name))
+        if (columns_to_remove.contains(column_name))
             continue;
-        DataTypePtr old_type;
-        for (auto & nt : columns)
+
+        auto column_it = find_column(column_name);
+        if (column_it == columns.end())
+            continue;
+
+        column_it->type = narrowed_type;
+        if (auto info_it = narrowed_infos.find(column_name); info_it != narrowed_infos.end())
         {
-            if (nt.name == col_name)
-            {
-                old_type = nt.type;
-                nt.type = narrowed_type;
-                break;
-            }
-        }
-        if (auto it = serialization_infos.find(col_name); it != serialization_infos.end())
-        {
-            auto new_info = narrowSerializationInfo(it->second, old_type, narrowed_type);
-            serialization_infos.erase(it);
-            serialization_infos.emplace(col_name, std::move(new_info));
+            serialization_infos.erase(column_name);
+            serialization_infos.emplace(column_name, info_it->second);
         }
     }
 

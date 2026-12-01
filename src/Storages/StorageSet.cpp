@@ -1,26 +1,32 @@
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
-#include <Storages/SetSettings.h>
-#include <Storages/StorageSet.h>
-#include <Storages/StorageFactory.h>
-#include <Compression/CompressedReadBuffer.h>
-#include <IO/WriteBufferFromFile.h>
-#include <Compression/CompressedWriteBuffer.h>
-#include <Formats/NativeWriter.h>
-#include <Formats/NativeReader.h>
-#include <QueryPipeline/ProfileInfo.h>
-#include <Disks/IDisk.h>
-#include <Common/CurrentThread.h>
-#include <Common/formatReadable.h>
-#include <Common/StringUtils.h>
-#include <Interpreters/Context.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <Common/logger_useful.h>
-#include <Interpreters/Set.h>
-#include <Processors/Sinks/SinkToStorage.h>
-#include <Parsers/ASTCreateQuery.h>
 #include <filesystem>
 #include <optional>
+#include <Access/Common/AccessFlags.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Compression/CompressedReadBuffer.h>
+#include <Compression/CompressedWriteBuffer.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
+#include <Disks/IDisk.h>
+#include <Formats/NativeReader.h>
+#include <Formats/NativeWriter.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <IO/WriteBufferFromFile.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/Set.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Processors/Sinks/SinkToStorage.h>
+#include <QueryPipeline/ProfileInfo.h>
+#include <Storages/SetSettings.h>
+#include <Storages/StorageFactory.h>
+#include <Storages/StorageSet.h>
+#include <Common/CurrentThread.h>
+#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerUtils.h>
+#include <Common/StringUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
+#include <IO/ReadHelpers.h>
 
 namespace fs = std::filesystem;
 
@@ -36,6 +42,7 @@ namespace SetSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int INCORRECT_FILE_NAME;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
@@ -52,6 +59,7 @@ public:
     String getName() const override { return "SetOrJoinSink"; }
     void consume(Chunk & chunk) override;
     void onFinish() override;
+    void onPipelineFinished() override;
 
 private:
     void cancelBuffers() noexcept;
@@ -104,6 +112,7 @@ void SetOrJoinSink::cancelBuffers() noexcept
 
 void SetOrJoinSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::consume");
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     table.insertBlock(block, getContext());
@@ -121,7 +130,9 @@ void SetOrJoinSink::consume(Chunk & chunk)
 
 void SetOrJoinSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::onFinish");
     table.finishInsert();
+    setCurrentQueryMemoryDriftExpected();
     if (backup_buf)
     {
         backup_stream->flush();
@@ -129,7 +140,18 @@ void SetOrJoinSink::onFinish()
         backup_buf->finalize();
 
         table.disk->replaceFile(fs::path(backup_tmp_path) / backup_file_name, fs::path(backup_path) / backup_file_name);
+
+        backup_stream.reset();
+        compressed_backup_buf.reset();
+        backup_buf.reset();
     }
+}
+
+void SetOrJoinSink::onPipelineFinished()
+{
+    /// A `timeout_overflow_mode = 'break'` stop cancels the sink before `onFinish` but is a successful exit.
+    if (isCancelled() && stage != Stage::Exception)
+        onFinish();
 }
 
 
@@ -184,7 +206,8 @@ StorageSet::StorageSet(
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
     , set(std::make_shared<Set>(SizeLimits(), 0, true))
 {
-    Block header = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false)->getSampleBlock();
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    Block header = metadata_snapshot->getSampleBlock();
     set->setHeader(header.getColumnsWithTypeAndName());
 
     restore();
@@ -195,6 +218,24 @@ SetPtr StorageSet::getSet() const
 {
     std::lock_guard lock(mutex);
     return set;
+}
+
+
+void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
+{
+    auto storage_id = getStorageID();
+    auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
+    context->checkAccess(AccessType::SELECT, storage_id, metadata_snapshot->getColumns().getNamesOfPhysical());
+
+    auto row_policy_filter
+        = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot use table {} on the right side of IN because a row policy applies to it. "
+            "The Set engine has no read path that could filter the rows",
+            storage_id.getNameForLogs());
 }
 
 
@@ -250,6 +291,7 @@ std::optional<UInt64> StorageSet::totalBytes(ContextPtr) const
 
 void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSet::truncate");
     if (disk->existsDirectory(path))
         disk->removeRecursive(path);
     else
@@ -265,6 +307,8 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
     auto new_set = std::make_shared<Set>(SizeLimits(), 0, true);
     new_set->setHeader(header.getColumnsWithTypeAndName());
     {
+        /// Table data belongs to the server, not to the query releasing it.
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = new_set;
     }
@@ -273,6 +317,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
 void StorageSetOrJoinBase::restore()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
     if (!disk->existsDirectory(fs::path(path) / "tmp"))
     {
         disk->createDirectories(fs::path(path) / "tmp");
@@ -359,10 +404,44 @@ void registerStorageSet(StorageFactory & factory)
         if (has_settings)
             set_settings.loadFromQuery(*args.storage_def);
 
-        DiskPtr disk = args.getContext()->getDisk(set_settings[SetSetting::disk]);
+        DiskPtr disk = args.getDisk(set_settings[SetSetting::disk]);
         return std::make_shared<StorageSet>(
             disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment, set_settings[SetSetting::persistent]);
-    }, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, });
+    }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, .stores_data_on_disk = true, .supports_temporary = true, },
+    Documentation{
+        .description = R"DOCS_MD(
+<Note>
+In ClickHouse Cloud, if your service was created with a version earlier than 25.4, you will need to set the compatibility to at least 25.4 using  `SET compatibility=25.4`.
+</Note>
+
+A data set that is always in RAM. It is intended for use on the right side of the `IN` operator (see the section "IN operators").
+
+You can use `INSERT` to insert data in the table. New elements will be added to the data set, while duplicates will be ignored.
+But you can't perform `SELECT` from the table. The only way to retrieve data is by using it in the right half of the `IN` operator.
+
+Data is always located in RAM. For `INSERT`, the blocks of inserted data are also written to the directory of tables on the disk. When starting the server, this data is loaded to RAM. In other words, after restarting, the data remains in place.
+
+For a rough server restart, the block of data on the disk might be lost or damaged. In the latter case, you may need to manually delete the file with damaged data.
+
+### Limitations and settings {#join-limitations-and-settings}
+
+When creating a table, the following settings are applied:
+
+#### Persistent {#persistent}
+
+Disables persistency for the Set and [Join](/reference/engines/table-engines/special/join) table engines.
+
+Reduces the I/O overhead. Suitable for scenarios that pursue performance and do not require persistence.
+
+Possible values:
+
+- 1 — Enabled.
+- 0 — Disabled.
+
+Default value: `1`.
+)DOCS_MD",
+        .syntax = "ENGINE = Set",
+        .related = {"Join"}});
 }
 
 

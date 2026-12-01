@@ -1,7 +1,8 @@
 import base64
-import concurrent
 import errno
+import glob
 import http.client
+import io
 import json
 import logging
 import os
@@ -23,12 +24,16 @@ import uuid
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
-from typing import Any, List, Sequence, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import requests
 import urllib3
 
 temp_dir = "../../ci/tmp"
+
+# Emitted once per RabbitMQ container recreation. ci/jobs/integration_test_job.py
+# matches this literal, so it is an interface: renaming it zeroes the reported count.
+RABBITMQ_RECREATE_TOKEN = "RABBITMQ_RECREATE"
 
 try:
     # Please, add modules that required for specific tests only here.
@@ -42,7 +47,6 @@ try:
     import pymongo
     import pymysql
     import nats
-    from filelock import FileLock, Timeout
     from confluent_kafka.avro.cached_schema_registry_client import CachedSchemaRegistryClient
     # Not an easy dep
     import cassandra.cluster
@@ -53,22 +57,151 @@ except Exception as e:
 
 import docker
 from dict2xml import dict2xml
+from filelock import FileLock, Timeout
 from docker.models.containers import Container
 from kazoo.exceptions import KazooException
 from minio import Minio
 
-from . import pytest_xdist_logging_to_separate_files
-from .client import Client, QueryRuntimeException
-from .config_cluster import *
+from . import ci_logs_export, pytest_xdist_logging_to_separate_files
+from .redact import is_secret_env_name, redact_docker_inspect, redact_env
+from .client import Client, QueryRuntimeException, set_transport_error_describer
+from .hdfs_api import HDFSApi
+from .config_cluster import (
+    dremio_pass,
+    dremio_user,
+    elasticsearch_pass,
+    elasticsearch_user,
+    minio_access_key,
+    minio_secret_key,
+    mongo_pass,
+    mongo_user,
+    mysql_pass,
+    mysql_user,
+    nats_pass,
+    nats_user,
+    odbc_mysql_db,
+    odbc_mysql_uid,
+    odbc_psql_db,
+    odbc_psql_user,
+    pg_db,
+    pg_pass,
+    pg_user,
+)
 from .kazoo_client import KazooClientWithImplicitRetries
 from .random_settings import write_random_settings_config
 from .retry_decorator import retry
-from .test_tools import assert_eq_with_retry, exec_query_with_retry
+from .test_tools import exec_query_with_retry
 
 HELPERS_DIR = p.dirname(__file__)
 CLICKHOUSE_ROOT_DIR = p.join(p.dirname(__file__), "../../..")
 LOCAL_DOCKER_COMPOSE_DIR = p.join(CLICKHOUSE_ROOT_DIR, "tests/integration/compose/")
 DEFAULT_ENV_NAME = ".env"
+# `temp_dir` is relative to tests/integration; anchoring it here makes it independent of
+# the cwd, which differs between a CI job and a native pytest run.
+TEMP_ABS_DIR = p.abspath(p.join(HELPERS_DIR, "..", temp_dir))
+
+# Per-module coverage (a `WITH_COVERAGE_DEPTH` build). When this is set, every ClickHouse
+# process of a cluster (servers, Keeper, bridges) gets `CLICKHOUSE_COVERAGE_TEST_NAME` = the
+# running test module, arms coverage for it at startup, and appends every flush (exit, crash,
+# `SYSTEM SET COVERAGE TEST`) to `coverage/` next to its log; see `initCoverageFromEnvironment`.
+# No SQL is needed for that, so a protected `default` user, a failing startup or any kind of
+# restart does not lose coverage. The cluster moves the files here on shutdown, and the CI job
+# exports them into the same CIDB tables as the stateless per-test coverage.
+PER_TEST_COVERAGE_DIR = os.environ.get("CLICKHOUSE_TESTS_PER_TEST_COVERAGE_DIR")
+# The harness queries must not show up in `system.query_log`, which some tests count.
+COVERAGE_QUERY_SETTINGS = {"log_queries": 0}
+
+# Marker of the one docker failure mode that looks exactly like a broken server: the
+# container keeps running but has no network interface at all, so every connection to it
+# fails with `No route to host` and every connection out of it with `Network is unreachable`
+# until the module ends.
+#
+# Docker picks the name of a new endpoint's host-side `veth` by generating a random
+# `veth<7 hex digits>` and checking that no interface of that name exists in the *host*
+# network namespace. The peer name it hands to a container comes from the same space, but it
+# is invisible to that check once the container has renamed it to `eth0`. So a new endpoint
+# can legitimately be given the name that a live container's interface will revert to, and
+# when that older container is destroyed the bridge driver deletes the interface *by name* -
+# unregistering the host-side `veth` of the unrelated running container instead. Present at
+# least up to moby 28.3.3 (`endpoint.srcName = containerIfName` in `CreateEndpoint`, deleted
+# through `LinkByName(ep.srcName)` in `DeleteEndpoint`).
+#
+# We cannot fix moby from here, but the resulting state is unambiguous and cheap to
+# recognise, so the harness says so instead of blaming the server. The CI job matches this
+# marker to label such results as infrastructure errors, so it is part of the contract with
+# `ci/jobs/integration_test_job.py` - see `LOST_NETWORK_INTERFACE_ERROR` there.
+LOST_NETWORK_INTERFACE_ERROR = "Docker removed the network interface of the container"
+
+# Echoed by the interface probe below so a `docker exec` that never ran is told apart from
+# one that ran and found nothing. Without it a dead container or a busy daemon would read as
+# "the interface is gone".
+NETWORK_INTERFACE_PROBE_TOKEN = "__INTERFACE_PROBE_OK__"
+
+# The probe lists the network namespace's devices straight out of sysfs: no `iproute2` in the
+# image to depend on, and nothing to parse. A trailing slash in the glob keeps it to
+# directories, so the plain files that also live there (`bonding_masters`) are not mistaken
+# for interfaces; an unmatched glob yields the pattern itself, which reads as "something is
+# there" and so withholds the verdict rather than inventing one.
+NETWORK_INTERFACE_PROBE = (
+    'for d in /sys/class/net/*/; do d="${d%/}"; echo "${d##*/}"; done; '
+    f"echo {NETWORK_INTERFACE_PROBE_TOKEN}"
+)
+
+# Interface names that do not connect a container to anything, so a container left with only
+# these has been cut off from its network.
+DISCONNECTED_INTERFACE_NAMES = frozenset(["lo"])
+
+# The probe reads one directory of kernel state, so it either answers at once or the docker
+# daemon is not answering at all. Far below `RUN_AND_CHECK_DEFAULT_TIMEOUT`, because it runs
+# inside retry loops of failing queries and must not extend them noticeably.
+NETWORK_INTERFACE_PROBE_TIMEOUT = 30
+
+# The errors the lost-interface state produces on the client side. Kept narrow on purpose:
+# the probe below only runs when a query has already failed with one of these, so the normal
+# path costs nothing and an ordinary refused connection is not investigated.
+UNREACHABLE_ADDRESS_ERRORS = ("No route to host", "Network is unreachable")
+
+# Every `ClickHouseInstance` that currently holds an address, keyed by that address.
+#
+# A request names the server it is aimed at by address and by nothing else, so the address
+# is all there is to lead a failed request back to the container that has to be probed. That
+# matters for the two ways a request reaches a server the harness did not build a client
+# for: `query(host=...)` re-aims an existing client at another node, and tests construct a
+# `Client` straight against a node's IP (`test_system_start_stop_listen`,
+# `test_server_reload`, `test_introspection_port`, `test_accept_invalid_certificate`,
+# `test_composable_protocol_without_global_ssl`). Both land here, and so will the clients
+# written next, which auditing today's call sites would not cover.
+#
+# Maintained by the `ip_address` setter, the single place an instance's address is
+# established or cleared.
+_INSTANCES_BY_ADDRESS = {}
+
+
+def describe_transport_error_for_host(host, error_text):
+    """The cause of a failed request to `host` that the client cannot see, or "".
+
+    Installed into `helpers/client.py` below, so every request made through any `Client`
+    consults it. An address that belongs to no instance - a proxy, a Keeper node, a
+    loopback client for a manually launched server - is not ours to explain, and says
+    nothing.
+    """
+    instance = _INSTANCES_BY_ADDRESS.get(host)
+    if instance is None:
+        return ""
+    return instance.describe_transport_error(error_text)
+
+
+set_transport_error_describer(describe_transport_error_for_host)
+
+
+def describe_lost_network_interfaces():
+    """The verdicts of the instances that already reported a lost interface and still have none, or ""."""
+    verdicts = [
+        instance.describe_lost_network_interface()
+        for instance in list(_INSTANCES_BY_ADDRESS.values())
+        if instance.reported_lost_network_interface
+    ]
+    return " ".join(verdict for verdict in verdicts if verdict)
 
 
 def find_default_config_path():
@@ -107,7 +240,10 @@ DEFAULT_THREAD_FUZZER_SETTINGS = {
 
 DOCKER_BASE_TAG = os.environ.get("DOCKER_BASE_TAG", "latest")
 
-SANITIZER_SIGN = "=================="
+# ASan, MSan and TSan reports start with a `=====` banner; UBSan and CFI diagnostics reports have none.
+SANITIZER_SIGNS = ("==================", ": runtime error: ")
+# For `zgrep` (basic regex alternation).
+SANITIZER_SIGN = "\\|".join(SANITIZER_SIGNS)
 
 CLICKHOUSE_START_COMMAND = (
     "clickhouse server --config-file=/etc/clickhouse-server/{main_config_file}"
@@ -117,15 +253,37 @@ CLICKHOUSE_LOG_FILE = "/var/log/clickhouse-server/clickhouse-server.log"
 
 CLICKHOUSE_ERROR_LOG_FILE = "/var/log/clickhouse-server/clickhouse-server.err.log"
 
+CLICKHOUSE_GDB_LOG_FILE = "/var/log/clickhouse-server/gdb.log"
+
+# Dolor runs its servers and Keepers in the foreground, where `BaseDaemon` does not chdir to `core_path`,
+# so a relative `kernel.core_pattern` writes a core to the working directory. Keep that on the host mount.
+DOLOR_CORE_DIR = "/var/log/clickhouse-server/cores"
+DOLOR_KEEPER_CORE_DIR = "/var/log/clickhouse-keeper/cores"
+
+# A backtrace is also taken on restarts in the middle of a run, so it is bounded.
+GDB_BACKTRACE_TIMEOUT_SECONDS = 300
+
+# A sanitizer keeps its `llvm-symbolizer` alive as long as the server, so waiting for a report
+# to finish must be bounded: a server hung after a report would make the wait endless.
+SANITIZER_REPORT_WAIT_SECONDS = 300
+
 # Minimum version we use in integration tests to check compatibility with old releases
 # Keep in mind that we only support upgrading between releases that are at most 1 year different.
 # This means that this minimum need to be, at least, 1 year older than the current release
-CLICKHOUSE_CI_MIN_TESTED_VERSION = "23.3"
+CLICKHOUSE_CI_MIN_TESTED_VERSION = "25.3"
 
 # `Nullable(Tuple)` experimental feature is introduced in 26.1. This has lead to changes in the output return type
 # of many aggregate functions from `Tuple(...)` to `Nullable(Tuple(...))`. This version can be used as baseline to do
 # compatibility checks for features that are affected by this experimental feature.
 CLICKHOUSE_CI_PRE_NULLABLE_TUPLE_VERSION = "25.12"
+
+# Since 26.10 `arrayCount` returns `UInt64` (`UInt32` before, see the
+# `array_count_legacy_uint32_result` compatibility setting). This pre-change
+# version is the baseline for compatibility checks of the `arrayCount` result
+# type (any released pre-`26.10` server works); unlike
+# `CLICKHOUSE_CI_MIN_TESTED_VERSION` it must not advance past the `26.10`
+# boundary, or the checks stop exercising the pre-change coordinator.
+CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
@@ -138,11 +296,15 @@ except Exception:
 
 # to create docker-compose env file
 def _create_env_file(path, variables):
-    logging.debug("Env %s stored in %s", variables, path)
+    logging.debug("Env %s stored in %s", redact_env(variables), path)
     with open(path, "w") as f:
         for var, value in list(variables.items()):
             f.write("=".join([var, value]) + "\n")
     return path
+
+
+# The python-side budget a command gets when its caller forwards none.
+RUN_AND_CHECK_DEFAULT_TIMEOUT = 300
 
 
 def run_and_check(
@@ -152,7 +314,7 @@ def run_and_check(
     input=None,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
-    timeout=300,
+    timeout=RUN_AND_CHECK_DEFAULT_TIMEOUT,
     nothrow=False,
     detach=False,
 ) -> str:
@@ -202,10 +364,11 @@ def run_and_check(
     if res.returncode != 0:
         logging.debug("Exitcode:%s", res.returncode)
         if env:
-            logging.debug("Env:%s", env)
+            # The logs are collected as CI artifacts, do not expose secrets
+            logging.debug("Env:%s", redact_env(env))
         if not nothrow:
             raise Exception(
-                f"Command [{shell_args}] return non-zero code {res.returncode}: {res.stderr.decode('utf-8')}"
+                f"Command [{shell_args}] return non-zero code {res.returncode}: {err}"
             )
     return out
 
@@ -400,45 +563,49 @@ def check_rabbitmq_is_available(rabbitmq_id, cookie):
 
 
 def rabbitmq_debuginfo(rabbitmq_id, cookie):
-    p = subprocess.Popen(
-        docker_exec(
-            "-e",
-            f"RABBITMQ_ERLANG_COOKIE={cookie}",
-            rabbitmq_id,
-            "rabbitmq-diagnostics",
-            "status",
-        ),
-        stdout=subprocess.PIPE,
+    # The container state shows whether it is still running and whether it was OOM-killed,
+    # and the process list shows where the entrypoint is stuck if the node never came up.
+    run_and_check(
+        ["docker", "inspect", "--format", "{{json .State}}", rabbitmq_id],
+        nothrow=True,
     )
-    p.communicate()
+    run_and_check(docker_exec(rabbitmq_id, "ps"), nothrow=True)
 
-    p = subprocess.Popen(
-        docker_exec(
-            "-e",
-            f"RABBITMQ_ERLANG_COOKIE={cookie}",
-            rabbitmq_id,
-            "rabbitmq-diagnostics",
-            "listeners",
-        ),
-        stdout=subprocess.PIPE,
-    )
-    p.communicate()
-
-    p = subprocess.Popen(
-        docker_exec(
-            "-e",
-            f"RABBITMQ_ERLANG_COOKIE={cookie}",
-            rabbitmq_id,
-            "rabbitmq-diagnostics",
-            "environment",
-        ),
-        stdout=subprocess.PIPE,
-    )
-    p.communicate()
+    for diagnostic in ("status", "listeners", "environment"):
+        run_and_check(
+            docker_exec(
+                "-e",
+                f"RABBITMQ_ERLANG_COOKIE={cookie}",
+                rabbitmq_id,
+                "rabbitmq-diagnostics",
+                diagnostic,
+            ),
+            nothrow=True,
+        )
 
 
-async def check_nats_is_available(cluster):
-    nc = await nats_connect_ssl(cluster, max_reconnect_attempts=1)
+async def check_nats_is_available(cluster, connect_timeout=10):
+    # `nats.connect` reports a TLS or an authentication failure through its error callback
+    # and then keeps retrying, so an unbounded await hangs until the pytest timeout instead
+    # of telling us what went wrong. Bound the attempt and log what the client saw.
+    client_errors = []
+
+    async def collect_error(error):
+        client_errors.append(error)
+
+    try:
+        nc = await asyncio.wait_for(
+            nats_connect_ssl(cluster, max_reconnect_attempts=1, error_cb=collect_error),
+            connect_timeout,
+        )
+    except asyncio.TimeoutError:
+        logging.warning(
+            "Cannot connect to NATS in %s seconds, client errors: %s",
+            connect_timeout,
+            client_errors,
+        )
+        return False
+
     available = nc.is_connected
     await nc.close()
     return available
@@ -474,6 +641,31 @@ def get_instances_dir(name):
     return instances_dir_name
 
 
+_CLEARED_PREV_LOGS_DIRS = set()
+
+
+def preserve_docker_log(instances_dir: str, retention_dir: str) -> Optional[str]:
+    """Moves `<instances_dir>/docker.log` to `<retention_dir>/docker.<N>.log`.
+
+    The retained copy is the only record of the previous incarnation's container output
+    and exit codes; `N` increments, so no earlier incarnation is ever overwritten.
+    """
+    src = p.join(instances_dir, "docker.log")
+    if not p.exists(src) or os.path.getsize(src) == 0:
+        return None
+
+    os.makedirs(retention_dir, exist_ok=True)
+    kept = sum(
+        1
+        for f in os.listdir(retention_dir)
+        if f.startswith("docker.") and f.endswith(".log")
+    )
+    dst = p.join(retention_dir, f"docker.{kept + 1}.log")
+    shutil.move(src, dst)
+    logging.debug(f"Preserved {src} as {dst}")
+    return dst
+
+
 def extract_test_name(base_path):
     """Extracts the name of the test based to a path to its test*.py file
     Must be unique in each test directory (because it's used to make instances dir and to stop docker containers from previous run)
@@ -484,6 +676,35 @@ def extract_test_name(base_path):
     elif name.startswith("test_") and name.endswith(".py"):
         name = name[len("test_") : (len(name) - len(".py"))]
     return name
+
+
+def escape_sql_string(value):
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+# Started clusters, so that clusters shared between modules (e.g. created in `conftest.py`)
+# can be re-armed when the next module starts; see `arm_per_test_coverage_for_module`.
+started_clusters = []
+
+
+def current_coverage_test_name():
+    """The running test module relative to tests/integration, e.g. `test_storage_s3/test.py`.
+
+    Not the cluster's `base_path`: a cluster may be created in `conftest.py` and serve
+    several modules, and some tests pass an arbitrary `base_path`.
+    """
+    current = os.environ.get("PYTEST_CURRENT_TEST")
+    return current.split("::")[0] if current else None
+
+
+def arm_per_test_coverage_for_module():
+    """Attribute the coverage of the already running servers to the module that starts now."""
+    if not PER_TEST_COVERAGE_DIR:
+        return
+    for cluster in started_clusters:
+        for instance in cluster.instances.values():
+            if instance.coverage_test_name is not None:
+                instance.arm_per_test_coverage(restarted=False)
 
 
 def find_binary(name):
@@ -542,9 +763,14 @@ class ClickHouseCluster:
         azurite_default_port=0,
         server_binaries=[],
         with_dolor=False,
+        s3_server="minio",
     ):
         for param in list(os.environ.keys()):
-            logging.debug("ENV %40s %s" % (param, os.environ[param]))
+            # The logs are collected as CI artifacts, do not expose secrets
+            if is_secret_env_name(param):
+                logging.debug("ENV %40s [MASKED]" % param)
+            else:
+                logging.debug("ENV %40s %s" % (param, os.environ[param]))
         self.base_path = base_path
         self.base_dir = p.dirname(base_path)
         self.name = name if name is not None else extract_test_name(base_path)
@@ -584,6 +810,8 @@ class ClickHouseCluster:
         # docker-compose removes everything non-alphanumeric from project names so we do it too.
         self.project_name = re.sub(r"[^a-z0-9]", "", project_name.lower())
         self.instances_dir_name = get_instances_dir(self.name)
+        # The module whose name the processes arm themselves with; see `PER_TEST_COVERAGE_DIR`.
+        self.coverage_env_test_name = None
         xdist_worker = os.getenv("PYTEST_XDIST_WORKER")
         if xdist_worker:
             self.project_name += f"-{xdist_worker}"
@@ -592,6 +820,9 @@ class ClickHouseCluster:
         self.docker_net_lock = None
 
         self.instances_dir = p.join(self.base_dir, self.instances_dir_name)
+        self.prev_logs_dir = p.join(
+            self.base_dir, self.instances_dir_name + "-prev-logs"
+        )
         self.docker_logs_path = p.join(self.instances_dir, "docker.log")
         self.env_file = p.join(self.instances_dir, DEFAULT_ENV_NAME)
         self.env_variables = {}
@@ -600,7 +831,7 @@ class ClickHouseCluster:
         #    [1]: https://github.com/ClickHouse/ClickHouse/issues/43426#issuecomment-1368512678
         self.env_variables["ASAN_OPTIONS"] = "use_sigaltstack=0"
         # In integration tests we spawn multiple servers, so let's aim to not more then 5GiB
-        self.env_variables["TSAN_OPTIONS"] = f"use_sigaltstack=0 memory_limit_mb=5120"
+        self.env_variables["TSAN_OPTIONS"] = "use_sigaltstack=0 memory_limit_mb=5120"
         self.env_variables["CLICKHOUSE_WATCHDOG_ENABLE"] = "0"
         self.env_variables["CLICKHOUSE_NATS_TLS_SECURE"] = "0"
 
@@ -611,6 +842,7 @@ class ClickHouseCluster:
                 self.env_variables[key] = value
 
         self.up_called = False
+        self.kazoo_clients = []
 
         custom_dockerd_host = custom_dockerd_host or os.environ.get(
             "CLICKHOUSE_TESTS_DOCKERD_HOST"
@@ -642,8 +874,10 @@ class ClickHouseCluster:
         self.base_postgres_cmd = []
         self.base_mongo_cmd = []
         self.base_redis_cmd = []
+        self.base_elasticsearch_cmd = []
         self.base_azurite_cmd = []
         self.base_nginx_cmd = []
+        self.base_hdfs_cmd = []
         self.base_prometheus_cmd = []
         self.pre_zookeeper_commands = []
         self.instances: dict[str, ClickHouseInstance] = {}
@@ -670,9 +904,11 @@ class ClickHouseCluster:
         self.with_rabbitmq = False
         self.with_nats = False
         self.with_odbc_drivers = False
+        self.with_hdfs = False
         self.with_mongo = False
         self.with_net_trics = False
         self.with_redis = False
+        self.with_elasticsearch = False
         self.with_cassandra = False
         self.with_ldap = False
         self.with_jdbc_bridge = False
@@ -687,13 +923,17 @@ class ClickHouseCluster:
         self.minio_dir = os.path.join(self.instances_dir, "minio")
         self.minio_certs_dir = None  # source for certificates
         self.minio_data_dir = p.join(self.minio_dir, "data")
-        self.minio_host = "minio1"
+        # The S3 server behind `with_minio`: "minio" or "seaweedfs"
+        assert s3_server in ("minio", "seaweedfs"), f"Unknown s3_server {s3_server}"
+        self.s3_server = s3_server
+        self.minio_host = "seaweedfs1" if s3_server == "seaweedfs" else "minio1"
         self.minio_ip = None
         self.minio_bucket = "root"
         self.minio_bucket_2 = "root2"
         self.minio_bucket_db_disk = "root-db-disk"
         self.minio_s3_port = 9000
         self.minio_port = 9001
+        self.hms_catalog_port = 9083
         self.minio_client = None  # type: Minio
         self.minio_redirect_host = "proxy1"
         self.minio_redirect_ip = None
@@ -711,7 +951,6 @@ class ClickHouseCluster:
         self.with_glue_catalog = False
         self._glue_catalog_port = None
         self.with_hms_catalog = False
-        self._hms_catalog_port = None
 
         self.with_azurite = False
         self.azurite_container = "azurite-container"
@@ -786,6 +1025,8 @@ class ClickHouseCluster:
         self.rabbitmq_cookie_file = os.path.join(self.rabbitmq_dir, "erlang.cookie")
         self.rabbitmq_logs_dir = os.path.join(self.rabbitmq_dir, "logs")
         self.rabbitmq_cookie = "CLICKHOUSETESTCOOKIE"
+        # Counts calls to wait_rabbitmq_to_start; `attempt` restarts at 0 in each one.
+        self.rabbitmq_wait_calls = 0
 
         self.nats_host = "nats1"
         self._nats_port = 0
@@ -793,6 +1034,15 @@ class ClickHouseCluster:
         self.nats_dir = p.abspath(p.join(self.instances_dir, "nats"))
         self.nats_cert_dir = os.path.join(self.nats_dir, "cert")
         self.nats_ssl_context = None
+
+        # available when with_hdfs == True
+        self.hdfs_host = "hdfs1"
+        self.hdfs_ip = None
+        self.hdfs_name_port = 50070
+        self.hdfs_data_port = 50075
+        self.hdfs_dir = p.abspath(p.join(self.instances_dir, "hdfs"))
+        self.hdfs_logs_dir = os.path.join(self.hdfs_dir, "logs")
+        self.hdfs_api = None
 
         # available when with_nginx == True
         self.nginx_host = "nginx"
@@ -803,6 +1053,10 @@ class ClickHouseCluster:
         # available when with_redis == True
         self.redis_host = "redis1"
         self._redis_port = 0
+
+        # available when with_elasticsearch == True
+        self.elasticsearch_host = "elasticsearch1"
+        self._elasticsearch_port = 0
 
         # available when with_postgres == True
         self.postgres_host = "postgres1"
@@ -909,6 +1163,8 @@ class ClickHouseCluster:
         self.prometheus_servers = set()
         self.prometheus_remote_write_handlers = []
         self.prometheus_remote_read_handlers = []
+        # Whether the "writer" Prometheus scrapes native histograms and sends them over remote-write.
+        self.prometheus_writer_native_histograms = False
 
         # available when with_ytsaurus = True
         self._ytsaurus_port = None
@@ -923,12 +1179,19 @@ class ClickHouseCluster:
         self.is_up = False
         self.env = os.environ.copy()
         logging.debug(f"CLUSTER INIT base_config_dir:{self.base_config_dir}")
+        if self.prev_logs_dir not in _CLEARED_PREV_LOGS_DIRS:
+            # A leftover retention directory belongs to a previous process, so it is
+            # discarded here rather than filed as one of this session's incarnations.
+            _CLEARED_PREV_LOGS_DIRS.add(self.prev_logs_dir)
+            shutil.rmtree(self.prev_logs_dir, ignore_errors=True)
+        elif p.exists(self.instances_dir):
+            preserve_docker_log(self.instances_dir, self.prev_logs_dir)
         if p.exists(self.instances_dir):
             shutil.rmtree(self.instances_dir, ignore_errors=True)
             logging.debug(f"Removed :{self.instances_dir}")
 
         if with_spark:
-            import pyspark
+            pass
 
             # (
             #     pyspark.sql.SparkSession.builder.appName("spark_test")
@@ -1042,18 +1305,18 @@ class ClickHouseCluster:
         return self._glue_catalog_port
 
     @property
-    def hms_catalog_port(self):
-        if self._hms_catalog_port:
-            return self._hms_catalog_port
-        self._hms_catalog_port = self.port_pool.get_port()
-        return self._hms_catalog_port
-
-    @property
     def redis_port(self):
         if self._redis_port:
             return self._redis_port
         self._redis_port = self.port_pool.get_port()
         return self._redis_port
+
+    @property
+    def elasticsearch_port(self):
+        if self._elasticsearch_port:
+            return self._elasticsearch_port
+        self._elasticsearch_port = self.port_pool.get_port()
+        return self._elasticsearch_port
 
     @property
     def ldap_external_port(self):
@@ -1184,7 +1447,7 @@ class ClickHouseCluster:
                 if unstopped_containers:
                     logging.debug(f"Left unstopped containers: {unstopped_containers}")
                 else:
-                    logging.debug(f"Unstopped containers killed.")
+                    logging.debug("Unstopped containers killed.")
             else:
                 logging.debug(f"No running containers for project: {self.project_name}")
         except Exception as ex:
@@ -1360,6 +1623,7 @@ class ClickHouseCluster:
         env_variables["image"] = "clickhouse/integration-test:" + DOCKER_BASE_TAG
         env_variables["user"] = str(os.getuid())
         env_variables["keeper_fs"] = "bind"
+        env_variables["keeper_workdir"] = DOLOR_KEEPER_CORE_DIR if self.with_dolor else "/"
         for i in range(1, 4):
             keeper_instance_dir = self.keeper_instance_dir_prefix + f"{i}"
             logs_dir = os.path.join(keeper_instance_dir, "log")
@@ -1369,6 +1633,8 @@ class ClickHouseCluster:
             env_variables[f"keeper_config_dir{i}"] = configs_dir
             env_variables[f"keeper_db_dir{i}"] = coordination_dir
             self.zookeeper_dirs_to_create += [logs_dir, configs_dir, coordination_dir]
+            if self.with_dolor:
+                self.zookeeper_dirs_to_create.append(os.path.join(logs_dir, "cores"))
 
         self.with_zookeeper = True
         self.base_cmd.extend(["--file", keeper_docker_compose_path])
@@ -1689,6 +1955,23 @@ class ClickHouseCluster:
         )
         return self.base_redis_cmd
 
+    def setup_elasticsearch_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_elasticsearch = True
+        env_variables["ELASTICSEARCH_HOST"] = self.elasticsearch_host
+        env_variables["ELASTICSEARCH_EXTERNAL_PORT"] = str(self.elasticsearch_port)
+        env_variables["ELASTICSEARCH_INTERNAL_PORT"] = "9200"
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_elasticsearch.yml")]
+        )
+        self.base_elasticsearch_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_elasticsearch.yml"),
+        )
+        return self.base_elasticsearch_cmd
+
     def setup_rabbitmq_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_rabbitmq = True
         env_variables["RABBITMQ_HOST"] = self.rabbitmq_host
@@ -1797,14 +2080,17 @@ class ClickHouseCluster:
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
 
-        self.base_cmd.extend(
-            ["--file", p.join(docker_compose_yml_dir, "docker_compose_minio.yml")]
+        compose_file = p.join(
+            docker_compose_yml_dir,
+            (
+                "docker_compose_seaweedfs.yml"
+                if self.s3_server == "seaweedfs"
+                else "docker_compose_minio.yml"
+            ),
         )
+        self.base_cmd.extend(["--file", compose_file])
         self.base_minio_cmd = self.compose_cmd(
-            "--env-file",
-            instance.env_file,
-            "--file",
-            p.join(docker_compose_yml_dir, "docker_compose_minio.yml"),
+            "--env-file", instance.env_file, "--file", compose_file
         )
         return self.base_minio_cmd
 
@@ -1827,7 +2113,6 @@ class ClickHouseCluster:
 
     def setup_hms_catalog_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_hms_catalog = True
-        env_variables["HMS_CATALOG_PORT"] = str(self.hms_catalog_port)
         env_variables["ICEBERG_HMS_CORE_SITE"] = p.join(
             docker_compose_yml_dir, "hms_core_site_minio1.xml"
         )
@@ -1938,6 +2223,24 @@ class ClickHouseCluster:
         )
         return self.base_jdbc_bridge_cmd
 
+    def setup_hdfs_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_hdfs = True
+        env_variables["HDFS_HOST"] = self.hdfs_host
+        env_variables["HDFS_NAME_PORT"] = str(self.hdfs_name_port)
+        env_variables["HDFS_DATA_PORT"] = str(self.hdfs_data_port)
+        env_variables["HDFS_LOGS"] = self.hdfs_logs_dir
+        env_variables["HDFS_FS"] = "bind"
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_hdfs.yml")]
+        )
+        self.base_hdfs_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_hdfs.yml"),
+        )
+        return self.base_hdfs_cmd
+
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2018,12 +2321,21 @@ class ClickHouseCluster:
         self.with_prometheus = True
         return self.base_prometheus_cmd
 
+    def setup_prometheus_writer_native_histograms(self, env_variables):
+        # Prometheus before 3.9 (the compose file pins 3.7.3) scrapes native histograms only with this feature flag, 3.9 and later
+        # use the `scrape_native_histograms` scrape option instead; it then prefers the protobuf scrape format, so the classic
+        # `_bucket` series of a metric which also has a native histogram are no longer scraped. Native histograms with custom
+        # buckets are not sent by Prometheus 3.7 and later over remote-write 1.0, so classic histograms are not converted to them here.
+        self.prometheus_writer_native_histograms = True
+        env_variables["PROMETHEUS_WRITER_EXTRA_FLAGS"] = "--enable-feature=native-histograms"
+
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
         handler_urls = []
         for host, port, path in self.prometheus_remote_write_handlers:
             handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'}}" for url in handler_urls]) + ']'
+        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2064,9 +2376,11 @@ class ClickHouseCluster:
         clickhouse_log_file=CLICKHOUSE_LOG_FILE,
         clickhouse_error_log_file=CLICKHOUSE_ERROR_LOG_FILE,
         with_arrowflight=False,
+        with_hdfs=False,
         with_mongo=False,
         with_nginx=False,
         with_redis=False,
+        with_elasticsearch=False,
         with_minio=False,
         # The config is defined in tests/integration/helpers/remote_database_disk.xml
         # However, some tests cannot use with_remote_database_disk by their configs: e.g using secure keeper
@@ -2079,6 +2393,7 @@ class ClickHouseCluster:
         with_hive=False,
         with_coredns=False,
         with_prometheus_writer=False,
+        prometheus_writer_native_histograms=False,
         with_prometheus_reader=False,
         with_prometheus_receiver=False,
         with_iceberg_catalog=False,
@@ -2088,7 +2403,6 @@ class ClickHouseCluster:
         with_letsencrypt_pebble=False,
         handle_prometheus_remote_write=None,
         handle_prometheus_remote_read=None,
-        use_old_analyzer=None,
         use_distributed_plan=None,
         hostname=None,
         env_variables=None,
@@ -2104,6 +2418,7 @@ class ClickHouseCluster:
         tmpfs=None,
         mem_limit=None,
         cpu_limit=None,
+        cpuset=None,
         pids_limit=None,
         zookeeper_docker_compose_path=None,
         minio_certs_dir=None,
@@ -2122,8 +2437,15 @@ class ClickHouseCluster:
         use_docker_init_flag=False,
         clickhouse_start_cmd=CLICKHOUSE_START_COMMAND,
         extra_parameters=None,
+        with_ci_logs_export=True,
     ) -> "ClickHouseInstance":
         """Add an instance to the cluster.
+
+        with_ci_logs_export - whether the system log tables of the server are
+        exported to the CI Logs cluster in CI (see helpers/ci_logs_export.py).
+        Turn it off for a server whose memory or CPU budget the test measures:
+        the export materialises every log table at startup and keeps a sender
+        per table running.
 
         name - the name of the instance directory and the value of the 'instance' macro in ClickHouse.
         base_config_dir - a directory with config.xml and users.xml files which will be copied to /etc/clickhouse-server/ directory
@@ -2165,9 +2487,15 @@ class ClickHouseCluster:
         self.keeper_required_feature_flags = keeper_required_feature_flags
 
         # Code coverage files will be placed in database directory
-        # (affect only WITH_COVERAGE=1 build)
+        # (affect only WITH_COVERAGE=1 build).
+        # %c enables continuous mode: counters are memory-mapped into the file,
+        # so the profile survives SIGKILL / `docker kill` intact instead of being
+        # lost or half-written by an exit-time dump interrupted by the kill.
+        # Continuous mode releases the static counter section that per-module
+        # coverage reads inside the server, so the two are mutually exclusive.
+        # Per-module coverage merges no profile, so it writes none.
         env_variables["LLVM_PROFILE_FILE"] = (
-            "/debug/it-%4m.profraw"
+            "/dev/null" if PER_TEST_COVERAGE_DIR else "/debug/it-%c%4m.profraw"
         )
 
         clickhouse_start_command = clickhouse_start_cmd
@@ -2209,6 +2537,7 @@ class ClickHouseCluster:
             or with_kafka_sasl,
             with_mongo=with_mongo,
             with_redis=with_redis,
+            with_elasticsearch=with_elasticsearch,
             with_minio=with_minio,
             with_remote_database_disk=with_remote_database_disk,
             with_azurite=with_azurite,
@@ -2220,7 +2549,6 @@ class ClickHouseCluster:
             with_iceberg_catalog=with_iceberg_catalog,
             with_glue_catalog=with_glue_catalog,
             with_hms_catalog=with_hms_catalog,
-            use_old_analyzer=use_old_analyzer,
             use_distributed_plan=use_distributed_plan,
             server_bin_path=self.server_bin_path,
             clickhouse_path_dir=clickhouse_path_dir,
@@ -2249,12 +2577,14 @@ class ClickHouseCluster:
             tmpfs=tmpfs or [],
             mem_limit=mem_limit,
             cpu_limit=cpu_limit,
+            cpuset=cpuset,
             pids_limit=pids_limit,
             config_root_name=config_root_name,
             extra_configs=extra_configs,
             randomize_settings=randomize_settings,
             use_docker_init_flag=use_docker_init_flag,
             extra_parameters=extra_parameters,
+            with_ci_logs_export=with_ci_logs_export,
         )
 
         docker_compose_yml_dir = get_docker_compose_path()
@@ -2404,6 +2734,11 @@ class ClickHouseCluster:
                 self.setup_nats_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
+        if with_hdfs and not self.with_hdfs:
+            cmds.append(
+                self.setup_hdfs_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
         if with_nginx and not self.with_nginx:
             cmds.append(
                 self.setup_nginx_cmd(instance, env_variables, docker_compose_yml_dir)
@@ -2427,6 +2762,13 @@ class ClickHouseCluster:
         if with_redis and not self.with_redis:
             cmds.append(
                 self.setup_redis_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_elasticsearch and not self.with_elasticsearch:
+            cmds.append(
+                self.setup_elasticsearch_cmd(
+                    instance, env_variables, docker_compose_yml_dir
+                )
             )
 
         # Iceberg/Glue/HMS catalogs use the standard MinIO (minio1) for S3 storage.
@@ -2465,6 +2807,7 @@ class ClickHouseCluster:
             )
 
         if minio_certs_dir is not None:
+            assert self.s3_server == "minio", "TLS for the S3 server needs s3_server='minio'"
             if self.minio_certs_dir is None:
                 self.minio_certs_dir = minio_certs_dir
             else:
@@ -2514,6 +2857,8 @@ class ClickHouseCluster:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'writer')
             )
+            if prometheus_writer_native_histograms:
+                self.setup_prometheus_writer_native_histograms(env_variables)
         if with_prometheus_reader:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'reader')
@@ -2670,16 +3015,24 @@ class ClickHouseCluster:
             exec_id = self.docker_client.api.exec_create(container_id, cmd, **kwargs)
             output = self.docker_client.api.exec_start(exec_id, detach=detach)
 
+            if detach:
+                # A detached exec is left running, so docker reports `ExitCode: None` for it; a
+                # value here would only mean it happened to finish first, which was not waited for.
+                return exec_id if get_exec_id else output
+
             exit_code = self.docker_client.api.exec_inspect(exec_id)["ExitCode"]
             if exit_code:
                 container_info = self.docker_client.api.inspect_container(container_id)
                 image_id = container_info.get("Image")
                 image_info = self.docker_client.api.inspect_image(image_id)
                 logging.debug("Command failed in container %s: ", container_id)
-                pprint.pprint(container_info)
+                # The output is collected as a CI artifact, and `Config.Env`
+                # holds the secrets passed to the container, e.g. the
+                # credentials of the CI Logs cluster
+                pprint.pprint(redact_docker_inspect(container_info))
                 logging.debug("")
                 logging.debug("Container %s uses image %s: ", container_id, image_id)
-                pprint.pprint(image_info)
+                pprint.pprint(redact_docker_inspect(image_info))
                 logging.debug("")
                 message = (
                     f'Cmd "{" ".join(cmd)}" failed in container {container_id}. '
@@ -2689,10 +3042,8 @@ class ClickHouseCluster:
                     logging.debug(message)
                 else:
                     raise Exception(message)
-            if not detach:
-                assert not get_exec_id
-                return output.decode()
-            return exec_id if get_exec_id else output
+            assert not get_exec_id
+            return output.decode()
 
     def copy_file_to_container(self, container_id, local_path, dest_path):
         with open(local_path, "rb") as fdata:
@@ -2870,6 +3221,7 @@ class ClickHouseCluster:
     def wait_mysql8_to_start(self, timeout=180):
         self.mysql8_ip = self.get_instance_ip("mysql80")
         start = time.time()
+        errors = []
         while time.time() - start < timeout:
             try:
                 conn = pymysql.connect(
@@ -2882,10 +3234,11 @@ class ClickHouseCluster:
                 logging.debug("Mysql 8 Started")
                 return
             except Exception as ex:
-                logging.debug("Can't connect to MySQL 8 " + str(ex))
+                errors += [str(ex)]
                 time.sleep(0.5)
 
         run_and_check(["docker", "ps", "--all"])
+        logging.error("Can't connect to MySQL 8:{}".format(errors))
         raise Exception("Cannot wait MySQL 8 container")
 
     def wait_mysql_cluster_to_start(self, timeout=180):
@@ -3080,33 +3433,80 @@ class ClickHouseCluster:
                 time.sleep(0.5)
         raise Exception("Cannot wait MySQL C# Client container")
 
-    def wait_rabbitmq_to_start(self, timeout=120):
+    def wait_rabbitmq_to_start(self, timeout=120, retries=2):
         self.print_all_docker_pieces()
-        self.rabbitmq_ip = self.get_instance_ip(self.rabbitmq_host)
+        self.rabbitmq_wait_calls += 1
+        call = self.rabbitmq_wait_calls
 
-        start = time.time()
-        while time.time() - start < timeout:
-            try:
-                if check_rabbitmq_is_available(
-                    self.rabbitmq_docker_id, self.rabbitmq_cookie
-                ):
-                    logging.debug("RabbitMQ is available")
-                    return True
-            except Exception as ex:
-                logging.debug("RabbitMQ await_startup failed, %s:", ex)
-                time.sleep(1)
+        for attempt in range(retries):
+            if attempt > 0:
+                # The container occasionally hangs on startup: the entrypoint produces
+                # no output at all and the Erlang node never registers with epmd, while
+                # a fresh container on the same host starts in seconds. Recreate it and
+                # wait again instead of failing the whole test module.
+                #
+                # The broker log is copied out first: it lives under `instances_dir`,
+                # which is removed on teardown and on a second `start()`. S3 upload keys
+                # are built from the basename alone, so it must be unique along every
+                # axis that can produce two copies in one job: the pytest process, the
+                # cluster, the waiter call and the attempt.
+                #
+                # Only that name is logged, never the directory: `project_name` is
+                # stripped of everything non-alphanumeric so the name holds no
+                # whitespace, while the directory above it may.
+                name = (
+                    f"rabbit-{self.project_name}-pid{os.getpid()}"
+                    f"-call{call}-attempt{attempt}.log"
+                )
+                snapshot = name
+                try:
+                    os.makedirs(TEMP_ABS_DIR, exist_ok=True)
+                    shutil.copyfile(
+                        os.path.join(self.rabbitmq_logs_dir, "rabbit.log"),
+                        os.path.join(TEMP_ABS_DIR, name),
+                    )
+                except Exception as ex:
+                    logging.debug("Unable to preserve the RabbitMQ log: %s", ex)
+                    snapshot = ""
+                logging.warning(
+                    "%s attempt=%s snapshot=%s RabbitMQ did not start in %s seconds,"
+                    " recreating the container",
+                    RABBITMQ_RECREATE_TOKEN,
+                    attempt,
+                    snapshot,
+                    timeout,
+                )
+                run_and_check(
+                    ["docker", "rm", "-f", "-v", self.rabbitmq_docker_id],
+                    nothrow=True,
+                )
+                run_and_check(
+                    self.base_rabbitmq_cmd + ["up", "-d", "--renew-anon-volumes"]
+                )
+                self.rabbitmq_docker_id = self.get_instance_docker_id("rabbitmq1")
 
-        start = time.time()
-        while time.time() - start < timeout:
+            self.rabbitmq_ip = self.get_instance_ip(self.rabbitmq_host)
+
+            start = time.time()
+            while time.time() - start < timeout:
+                try:
+                    if check_rabbitmq_is_available(
+                        self.rabbitmq_docker_id, self.rabbitmq_cookie
+                    ):
+                        logging.debug("RabbitMQ is available")
+                        return True
+                except Exception as ex:
+                    logging.debug("RabbitMQ await_startup failed, %s:", ex)
+                    time.sleep(1)
+
             try:
-                with open(os.path.join(self.rabbitmq_dir, "docker.log"), "w+") as f:
+                with open(os.path.join(self.rabbitmq_dir, "docker.log"), "a+") as f:
                     subprocess.check_call(  # STYLE_CHECK_ALLOW_SUBPROCESS_CHECK_CALL
                         self.base_rabbitmq_cmd + ["logs"], stdout=f
                     )
                 rabbitmq_debuginfo(self.rabbitmq_docker_id, self.rabbitmq_cookie)
             except Exception as ex:
                 logging.debug("Unable to get logs from docker: %s:", ex)
-                time.sleep(0.5)
 
         raise RuntimeError("Cannot wait RabbitMQ container")
 
@@ -3190,6 +3590,32 @@ class ClickHouseCluster:
             "Cannot wait ZooKeeper container (probably it's a `iptables-nft` issue, you may try to `sudo iptables -P FORWARD ACCEPT`)"
         ) from err
 
+    def make_hdfs_api(self, timeout=180):
+        self.hdfs_ip = self.get_instance_ip(self.hdfs_host)
+        self.hdfs_api = HDFSApi(
+            user="root",
+            timeout=timeout,
+            host=self.hdfs_host,
+            data_port=self.hdfs_data_port,
+            proxy_port=self.hdfs_name_port,
+            hdfs_ip=self.hdfs_ip,
+        )
+
+    def wait_hdfs_to_start(self, timeout=300):
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                self.hdfs_api.write_data("/somefilewithrandomname222", "1")
+                logging.debug("Connected to HDFS and SafeMode disabled! ")
+                return
+            except Exception as ex:
+                logging.exception(
+                    "Can't connect to HDFS or preparations are not done yet " + str(ex)
+                )
+                time.sleep(1)
+
+        raise Exception("Can't wait HDFS to start")
+
     def wait_kafka_is_available(self, kafka_docker_id, kafka_port, max_retries=120):
         retries = 0
         while True:
@@ -3207,7 +3633,7 @@ class ClickHouseCluster:
                 subprocess.check_call(  # STYLE_CHECK_ALLOW_SUBPROCESS_CHECK_CALL
                     self.base_kafka_cmd + ["logs"], stdout=f
                 )
-        except Exception as e:
+        except Exception:
             logging.debug("Unable to get logs from docker.")
         raise Exception("Kafka is not available")
 
@@ -3245,6 +3671,14 @@ class ClickHouseCluster:
                 logging.debug("Can't connect to Mongo " + str(ex))
                 time.sleep(1)
 
+    def wait_elasticsearch_to_start(self, timeout=180):
+        password = urllib.parse.quote_plus(elasticsearch_pass)
+        self.wait_for_url(
+            f"http://{elasticsearch_user}:{password}@localhost:{self.elasticsearch_port}"
+            "/_cluster/health?wait_for_status=yellow",
+            timeout=timeout,
+        )
+
     def wait_custom_minio_to_start(self, buckets, host, port, timeout=180):
         ip = self.get_instance_ip(host)
         minio_client = Minio(
@@ -3271,9 +3705,35 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Minio to start")
 
+    def wait_seaweedfs_writable(self, deadline):
+        # SeaweedFS fails writes until it has allocated its first volume
+        minio_client = Minio(
+            f"{self.minio_ip}:{self.minio_port}",
+            access_key=minio_access_key,
+            secret_key=minio_secret_key,
+            secure=False,
+            # Bounded calls, so that a server that never answers cannot outlast the deadline
+            http_client=urllib3.PoolManager(
+                timeout=urllib3.Timeout(connect=5, read=10), retries=False
+            ),
+        )
+        while True:
+            try:
+                minio_client.put_object(
+                    self.minio_bucket, "write_probe", io.BytesIO(b"ready"), 5
+                )
+                minio_client.remove_object(self.minio_bucket, "write_probe")
+                return
+            except Exception as ex:
+                if time.time() >= deadline:
+                    raise
+                logging.debug("SeaweedFS is not writable yet: %s", str(ex))
+                time.sleep(1)
+
     def wait_minio_to_start(self, timeout=180, secure=False):
         self.minio_ip = self.get_instance_ip(self.minio_host)
-        self.minio_redirect_ip = self.get_instance_ip(self.minio_redirect_host)
+        if self.s3_server == "minio":
+            self.minio_redirect_ip = self.get_instance_ip(self.minio_redirect_host)
 
         os.environ["SSL_CERT_FILE"] = p.join(
             self.base_dir, self.minio_dir, "certs", "public.crt"
@@ -3313,6 +3773,10 @@ class ClickHouseCluster:
                     minio_client.make_bucket(bucket)
                     logging.debug("S3 bucket '%s' created", bucket)
 
+                if self.s3_server == "seaweedfs":
+                    # Own retry: re-running this loop fails on the created buckets
+                    self.wait_seaweedfs_writable(start + timeout)
+
                 self.minio_client = minio_client
                 return
             except Exception as ex:
@@ -3324,7 +3788,7 @@ class ClickHouseCluster:
                 subprocess.check_call(  # STYLE_CHECK_ALLOW_SUBPROCESS_CHECK_CALL
                     self.base_minio_cmd + ["logs"], stdout=f
                 )
-        except Exception as e:
+        except Exception:
             logging.debug("Unable to get logs from docker.")
 
         raise Exception("Can't wait Minio to start")
@@ -3430,7 +3894,6 @@ class ClickHouseCluster:
 
             start = time.time()
             sr_started = False
-            sr_auth_started = False
             while time.time() - start < timeout:
                 try:
                     sr_client._send_request(sr_client.url)
@@ -3537,6 +4000,30 @@ class ClickHouseCluster:
                             input=password.encode(),
                         )
 
+    def _images_prefetched_and_present(self) -> bool:
+        """Whether this job pulled every image of this project and each is still in the daemon.
+
+        A reference this job did not pull may be a floating tag whose local copy is stale, and a
+        reference it did pull can still be gone (the image store is shared with everything else on
+        this daemon), so both questions are asked.
+
+        `docker image inspect` prints one id per reference it finds and nothing for one it does
+        not, so an equal count means none is missing. A non-zero exit or an empty enumeration
+        answers False.
+        """
+        prefetched = set(os.environ.get("CLICKHOUSE_TESTS_PREFETCHED_IMAGES", "").split())
+        if not prefetched:
+            return False
+        images = set(run_and_check(self.base_cmd + ["config", "--images"], nothrow=True).split())
+        if not images:
+            return False
+        if not images <= prefetched:
+            return False
+        found = run_and_check(
+            ["docker", "image", "inspect", "--format", "{{.Id}}"] + sorted(images), nothrow=True
+        ).split()
+        return len(found) == len(images)
+
     def start(self, connection_timeout=None):
         pytest_xdist_logging_to_separate_files.setup()
         logging.info("Running tests in {}".format(self.base_path))
@@ -3552,6 +4039,7 @@ class ClickHouseCluster:
             logging.warning(
                 "Instance directory already exists. Did you call cluster.start() for second time?"
             )
+            preserve_docker_log(self.instances_dir, self.prev_logs_dir)
             # Remove and recreate so that create_dir() gets a clean slate.
             # This happens when --dist=each causes module-scoped fixtures to be torn down
             # and re-set-up within the same pytest session (e.g. tests from different modules
@@ -3576,8 +4064,17 @@ class ClickHouseCluster:
 
         try:
             self.cleanup()
-        except Exception as e:
+        except Exception:
             logging.warning("Cleanup failed:{e}")
+
+        if PER_TEST_COVERAGE_DIR:
+            # The processes arm themselves with it on every start. A cluster that outlives
+            # the module is re-armed over SQL; see `arm_per_test_coverage_for_module`.
+            self.coverage_env_test_name = current_coverage_test_name()
+            coverage_env = {"CLICKHOUSE_COVERAGE_TEST_NAME": self.coverage_env_test_name or ""}
+            self.env_variables.update(coverage_env)
+            for instance in self.instances.values():
+                instance.env_variables.update(coverage_env)
 
         try:
             for instance in list(self.instances.values()):
@@ -3593,9 +4090,6 @@ class ClickHouseCluster:
 
             common_opts = ["--verbose", "up", "-d"]
 
-            images_pull_cmd = self.base_cmd + ["pull"]
-            # sometimes dockerhub/proxy can be flaky
-
             def logging_pulling_images(**kwargs):
                 if "exception" in kwargs:
                     logging.info(
@@ -3603,13 +4097,25 @@ class ClickHouseCluster:
                     )
 
             self.login_to_ecr()
-            retry(log_function=logging_pulling_images, retries=3, delay=8, jitter=8)(run_and_check, images_pull_cmd, timeout=180)
+            # `docker compose pull` re-verifies every service image against the registry even when
+            # it is cached, so a transient registry failure fails a module that needed no download.
+            if self._images_prefetched_and_present():
+                logging.debug("Skipping `docker compose pull`: all images are present locally")
+            else:
+                # sometimes dockerhub/proxy can be flaky
+                images_pull_cmd = self.base_cmd + ["pull"]
+                retry(log_function=logging_pulling_images, retries=3, delay=8, jitter=8)(run_and_check, images_pull_cmd, timeout=180)
 
             def logging_compose_up(**kwargs):
                 if "exception" in kwargs:
                     logging.info(
                         "Got exception in docker compose up: %s", kwargs["exception"]
                     )
+
+            def compose_up(cmd, **kwargs):
+                retry(log_function=logging_compose_up, retries=3, delay=3, jitter=2)(
+                    run_and_check, cmd, **kwargs
+                )
 
             if self.with_zookeeper_secure and self.base_zookeeper_cmd:
                 logging.debug("Setup ZooKeeper Secure")
@@ -3621,9 +4127,7 @@ class ClickHouseCluster:
                         shutil.rmtree(self.zookeeper_instance_dir_prefix + f"{i}", ignore_errors=True)
                 for dir in self.zookeeper_dirs_to_create:
                     os.makedirs(dir)
-                retry(log_function=logging_compose_up, retries=3, delay=3, jitter=2)(
-                    run_and_check, self.base_zookeeper_cmd + common_opts, env=self.env
-                )
+                compose_up(self.base_zookeeper_cmd + common_opts, env=self.env)
                 self.up_called = True
 
                 self.wait_zookeeper_secure_to_start()
@@ -3728,9 +4232,7 @@ class ClickHouseCluster:
                                 ),
                             )
 
-                retry(log_function=logging_compose_up, retries=3, delay=3, jitter=2)(
-                    run_and_check, self.base_zookeeper_cmd + common_opts, env=self.env
-                )
+                compose_up(self.base_zookeeper_cmd + common_opts, env=self.env)
                 self.up_called = True
 
                 self.wait_zookeeper_to_start()
@@ -3917,7 +4419,7 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.rabbitmq_docker_id = self.get_instance_docker_id("rabbitmq1")
                 time.sleep(2)
-                logging.debug(f"RabbitMQ checking container try")
+                logging.debug("RabbitMQ checking container try")
                 self.wait_rabbitmq_to_start()
 
             if self.with_nats and self.base_nats_cmd:
@@ -3936,10 +4438,25 @@ class ClickHouseCluster:
                 self.nats_ssl_context.load_verify_locations(
                     p.join(self.nats_cert_dir, "ca", "ca-cert.pem")
                 )
+                # A broker started with `--tlsverify` demands a client certificate, including from
+                # the availability probe in `wait_nats_is_available`. One started without ignores it.
+                self.nats_ssl_context.load_cert_chain(
+                    p.join(self.nats_cert_dir, "client", "client-cert.pem"),
+                    p.join(self.nats_cert_dir, "client", "client-key.pem"),
+                )
                 subprocess_check_call(self.base_nats_cmd + common_opts)
                 self.nats_docker_id = self.get_instance_docker_id("nats1")
                 self.up_called = True
                 self.wait_nats_is_available()
+
+            if self.with_hdfs and self.base_hdfs_cmd:
+                logging.debug("Setup HDFS")
+                os.makedirs(self.hdfs_logs_dir)
+                os.chmod(self.hdfs_logs_dir, stat.S_IRWXU | stat.S_IRWXO)
+                subprocess_check_call(self.base_hdfs_cmd + common_opts)
+                self.up_called = True
+                self.make_hdfs_api()
+                self.wait_hdfs_to_start()
 
             if self.with_nginx and self.base_nginx_cmd:
                 logging.debug("Setup nginx")
@@ -3951,7 +4468,7 @@ class ClickHouseCluster:
 
             if self.with_mongo and self.base_mongo_cmd:
                 logging.debug("Setup Mongo")
-                run_and_check(self.base_mongo_cmd + common_opts)
+                compose_up(self.base_mongo_cmd + common_opts)
                 self.up_called = True
                 self.wait_mongo_to_start(30)
 
@@ -3966,6 +4483,12 @@ class ClickHouseCluster:
                 subprocess_check_call(self.base_redis_cmd + common_opts)
                 self.up_called = True
                 time.sleep(10)
+
+            if self.with_elasticsearch and self.base_elasticsearch_cmd:
+                logging.debug("Setup Elasticsearch")
+                subprocess_check_call(self.base_elasticsearch_cmd + common_opts)
+                self.up_called = True
+                self.wait_elasticsearch_to_start()
 
             if self.with_hive and self.base_hive_cmd:
                 logging.debug("Setup hive")
@@ -3996,7 +4519,7 @@ class ClickHouseCluster:
                     "Trying to create Minio instance by command %s",
                     " ".join(map(str, minio_start_cmd)),
                 )
-                run_and_check(minio_start_cmd)
+                compose_up(minio_start_cmd)
                 self.up_called = True
                 logging.info("Trying to connect to Minio...")
                 self.wait_minio_to_start(secure=self.minio_certs_dir is not None)
@@ -4104,10 +4627,6 @@ class ClickHouseCluster:
                 self.wait_ytsaurus_to_start()
 
             if self.with_letsencrypt_pebble and self.base_letsencrypt_pebble_cmd:
-                letsencrypt_pebble_pull_cmd = self.base_letsencrypt_pebble_cmd + ["pull"]
-                retry(log_function=logging_pulling_images, retries=3, delay=8, jitter=8)(
-                    run_and_check, letsencrypt_pebble_pull_cmd, timeout=180
-                )
                 letsencrypt_pebble_start_cmd = self.base_letsencrypt_pebble_cmd + common_opts
                 run_and_check(letsencrypt_pebble_start_cmd)
                 self.wait_letsencrypt_pebble_to_start()
@@ -4121,7 +4640,7 @@ class ClickHouseCluster:
                 )
                 run_and_check(arrowflight_start_cmd)
 
-                logging.error(f'Trying to connect to Arrowflight...')
+                logging.error('Trying to connect to Arrowflight...')
                 self.wait_arrowflight_to_start()
 
             clickhouse_start_cmd = self.base_cmd + ["up", "-d", "--no-recreate"]
@@ -4133,7 +4652,7 @@ class ClickHouseCluster:
             )
             self.up_called = True
 
-            run_and_check(clickhouse_start_cmd)
+            compose_up(clickhouse_start_cmd)
             logging.debug("ClickHouse instance created")
 
             if self.with_dolor:
@@ -4165,10 +4684,13 @@ class ClickHouseCluster:
                     self.exec_in_container(
                         instance.docker_id, ["chmod", "+777", "/usr/bin/clickhouse"]
                     )
-                    instance.exec_in_container(
+                    instance.clickhouse_exec_id = instance.exec_in_container(
                         ["bash", "-c", instance.clickhouse_start_command],
                         user=str(os.getuid()),
                         detach=True,
+                        use_cli=False,
+                        get_exec_id=True,
+                        workdir=DOLOR_CORE_DIR,
                     )
 
             start_timeout = 300.0  # seconds
@@ -4199,8 +4721,14 @@ class ClickHouseCluster:
                 instance.client = Client(
                     instance.ip_address, command=self.client_bin_path
                 )
+                instance.arm_per_test_coverage()
+
+            for instance in self.instances.values():
+                if instance.ci_logs_export_enabled:
+                    ci_logs_export.setup_for_instance(self, instance)
 
             self.is_up = True
+            started_clusters.append(self)
             self.save_logs()
 
         except BaseException as e:
@@ -4210,6 +4738,24 @@ class ClickHouseCluster:
             self.save_logs()
             self.shutdown()
             raise
+
+    def collect_per_test_coverage(self) -> None:
+        """Move the coverage files of all processes of this cluster to `PER_TEST_COVERAGE_DIR`.
+
+        They lie in `coverage/` next to the log of each process (`<instance>/logs`,
+        `keeper<N>/log`), and the next start of the cluster wipes these directories.
+        """
+        if not PER_TEST_COVERAGE_DIR:
+            return
+        os.makedirs(PER_TEST_COVERAGE_DIR, exist_ok=True)
+        for path in glob.glob(p.join(self.instances_dir, "*", "*", "coverage", "*.tsv")):
+            process_dir = p.basename(p.dirname(p.dirname(p.dirname(path))))
+            target = p.join(
+                PER_TEST_COVERAGE_DIR, f"{self.project_name}_{process_dir}_{p.basename(path)}"
+            )
+            with open(path, "rb") as source, open(target, "ab") as destination:
+                shutil.copyfileobj(source, destination)
+            os.remove(path)
 
     def save_logs(self) -> None:
         # Launch the `docker-compose logs` in background to collect all the logs
@@ -4225,11 +4771,32 @@ class ClickHouseCluster:
             bufsize=0,
         )
 
-    def shutdown(self, kill=True, ignore_fatal=False, ignore_logical_errors=False):
+    def shutdown(
+        self,
+        kill=True,
+        ignore_fatal=False,
+        ignore_logical_errors=False,
+        ignore_sanitizer=False,
+    ):
+        # A client left running reconnects to whichever cluster gets these addresses next.
+        for zk in self.kazoo_clients:
+            try:
+                zk.stop()
+                zk.close()
+            except Exception as e:
+                logging.warning("Failed to stop a Kazoo client: %s", repr(e))
+        self.kazoo_clients = []
+
         sanitizer_assert_instance = None
         failure_logs = []
 
         if self.up_called:
+            if self.is_up:
+                for instance in self.instances.values():
+                    ci_logs_export.flush_before_shutdown(instance)
+
+            if self in started_clusters:
+                started_clusters.remove(self)
             if kill:
                 try:
                     # NOTE: no --timeout, rely on stop_grace_period
@@ -4239,19 +4806,23 @@ class ClickHouseCluster:
                         "Kill command failed during shutdown. {}".format(repr(e))
                     )
                     logging.debug("Trying to kill forcefully")
-                    run_and_check(self.base_cmd + ["kill"])
+
+                    def logging_compose_kill(**kwargs):
+                        if "exception" in kwargs:
+                            logging.info(
+                                "Got exception in docker compose kill: %s", kwargs["exception"]
+                            )
+
+                    # `kill` fails on a container that exits after it is listed as running; a retry lists
+                    # only the containers that are still running.
+                    retry(log_function=logging_compose_kill, retries=3, delay=3, jitter=2)(
+                        run_and_check, self.base_cmd + ["kill"]
+                    )
 
             # Check server logs for Fatal messages and sanitizer failures.
             # NOTE: we cannot do this via docker since in case of Fatal message container may already die.
             for name, instance in self.instances.items():
-                # Collect exit codes for later inspection
-                if self.with_dolor:
-                    container = self.docker_client.containers.get(instance.docker_id)
-                    res = container.wait()
-                    exit_code = res["StatusCode"]
-                    logging.info(f"The server {name} exited with code: {exit_code}")
-
-                if instance.contains_in_log(
+                if not ignore_sanitizer and instance.contains_in_log(
                     SANITIZER_SIGN, from_host=True, filename="stderr.log"
                 ):
                     sanitizer_assert_instance = instance.grep_in_log(
@@ -4287,17 +4858,43 @@ class ClickHouseCluster:
                     "Down + remove orphans failed during shutdown. {}".format(repr(e))
                 )
 
+            # The processes have exited, which flushed their coverage.
+            self.collect_per_test_coverage()
+
             # Finish `docker compose logs --follow` process, just in case
             # It should be already finished because of the `docker compose down`
             if self.docker_logs_proc is not None:
                 self.docker_logs_proc.kill()
 
-            if not sanitizer_assert_instance:
+            if not sanitizer_assert_instance and not ignore_sanitizer:
                 # Search for sinitizer signs in docker.log if it's still empty
-                with open(self.docker_logs_path, "r") as f:
+                with open(self.docker_logs_path, "r", errors="replace") as f:
                     for line in f:
-                        if SANITIZER_SIGN in line:
+                        # Only the banner: other containers log Go panics with `runtime error:`.
+                        if SANITIZER_SIGNS[0] in line:
                             sanitizer_assert_instance = line.split("|")[0].strip()
+                            break
+
+            if not sanitizer_assert_instance and not ignore_sanitizer and self.use_keeper:
+                # Keeper (zooN) containers are not in self.instances, so the per-instance
+                # scan above never covers them. Sanitizers write to raw stderr, which the
+                # keeper entrypoint redirects (via --logger.stderr) to a host-mounted
+                # stderr.log; scan it so a Keeper sanitizer report is detected reliably
+                # and ends up in the collected logs.
+                for i in range(1, 4):
+                    keeper_stderr = os.path.join(
+                        self.keeper_instance_dir_prefix + f"{i}", "log", "stderr.log"
+                    )
+                    if not os.path.exists(keeper_stderr):
+                        continue
+                    with open(keeper_stderr, "r", errors="replace") as f:
+                        if any(sign in line for line in f for sign in SANITIZER_SIGNS):
+                            sanitizer_assert_instance = f"zoo{i}"
+                            logging.error(
+                                "Sanitizer in Keeper instance zoo%s log %s",
+                                i,
+                                keeper_stderr,
+                            )
                             break
         else:
             logging.warning(
@@ -4344,10 +4941,32 @@ class ClickHouseCluster:
     def _unpause_container(self, instance_name):
         subprocess_check_call(self.base_cmd + ["unpause", instance_name])
 
+    def _signal_clickhouse_in_container(self, instance_name, signal_name):
+        # Returns True if a `clickhouse` process was signaled inside the
+        # container; False if no such process exists so callers can fall
+        # back to signaling the container's main process.
+        container_id = self.get_container_id(instance_name)
+        result = self.exec_in_container(
+            container_id,
+            ["bash", "-c", "pkill -{} clickhouse; echo $?".format(signal_name)],
+            nothrow=True,
+            user="root",
+        )
+        last_line = (result or "").strip().splitlines()[-1] if result else ""
+        return last_line == "0"
+
     def _pause_container_using_signal(self, instance_name):
+        # ClickHouse runs as a child of the bash entrypoint at PID 1, and
+        # bash does not propagate uncatchable signals to children, so we
+        # must target the `clickhouse` process directly. For non-ClickHouse
+        # containers (Kafka, MongoDB, etc.) PID 1 is the service itself.
+        if self._signal_clickhouse_in_container(instance_name, "STOP"):
+            return
         subprocess_check_call(self.base_cmd + ["kill", "--signal=SIGSTOP", instance_name])
 
     def _unpause_container_using_signal(self, instance_name):
+        if self._signal_clickhouse_in_container(instance_name, "CONT"):
+            return
         subprocess_check_call(self.base_cmd + ["kill", "--signal=SIGCONT", instance_name])
 
     def _wait_for_pause_effective(self, instance_name, timeout):
@@ -4591,6 +5210,7 @@ class ClickHouseCluster:
             certfile=self.zookeeper_certfile,
             keyfile=self.zookeeper_keyfile,
         )
+        self.kazoo_clients.append(zk)
         zk.start(timeout=timeout)
         return zk
 
@@ -4618,26 +5238,46 @@ class ClickHouseCluster:
     def add_zookeeper_startup_command(self, command):
         self.pre_zookeeper_commands.append(command)
 
+    def wait_integration_nodes_stopped(self, nodes, timeout: float = 30) -> None:
+        # Docker Engine before 28.3 returns from `stop` and `kill` before its container list shows the container
+        # stopped (moby/moby#50133), and `docker compose start` skips every container that list shows as running.
+        names = {"/" + self.get_instance_docker_id(node) for node in nodes}
+        deadline = time.monotonic() + timeout
+        while True:
+            running = sorted(
+                name
+                for container in self.docker_client.api.containers(
+                    all=True,
+                    filters={"label": f"com.docker.compose.project={self.project_name}"},
+                )
+                if container["State"] == "running"
+                for name in container["Names"]
+                if name in names
+            )
+            if not running:
+                return
+            if time.monotonic() > deadline:
+                raise Exception(
+                    f"Containers {running} are still listed as running {timeout}s after being stopped"
+                )
+            time.sleep(0.1)
+
     def stop_zookeeper_nodes(self, zk_nodes):
         for n in zk_nodes:
             logging.info("Stopping zookeeper node: %s", n)
             subprocess_check_call(self.base_zookeeper_cmd + ["stop", n])
+        self.wait_integration_nodes_stopped(zk_nodes)
 
     def process_integration_nodes(self, integration: str, nodes: list, action: str):
         base_cmd = getattr(self, f"base_{integration}_cmd")
-
-        def process_single_node(node):
-            logging.info("%sing %s node: %s", action.capitalize(), integration, node)
-            subprocess_check_call(base_cmd + [action, node])
-            logging.info("%sed %s node: %s", action.capitalize(), integration, node)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as executor:
-            futures = []
-            for n in nodes:
-                futures += [executor.submit(process_single_node, n)]
-
-            for future in concurrent.futures.as_completed(futures):
-                future.result()
+        # One `docker compose` invocation for all nodes: concurrent compose commands on
+        # the same project race on shared project state and can silently drop a node's
+        # action. compose parallelizes the services internally.
+        logging.info("%sing %s nodes: %s", action.capitalize(), integration, nodes)
+        subprocess_check_call(base_cmd + [action] + list(nodes))
+        if action in ("stop", "kill"):
+            self.wait_integration_nodes_stopped(nodes)
+        logging.info("%sed %s nodes: %s", action.capitalize(), integration, nodes)
 
     # Faster than waiting for clean stop
     def kill_zookeeper_nodes(self, zk_nodes):
@@ -4685,6 +5325,7 @@ services:
         tmpfs: {tmpfs}
         {mem_limit}
         {cpu_limit}
+        {cpuset}
         {pids_limit}
         cap_add:
             - SYS_PTRACE
@@ -4697,6 +5338,7 @@ services:
         user: '{user}'
         env_file:
             - {env_file}
+        {ci_logs_env}
         security_opt:
             - label:disable
             - seccomp:unconfined
@@ -4718,6 +5360,28 @@ services:
 
 
 class ClickHouseInstance:
+    # The address an instance is reachable at, mirrored into `_INSTANCES_BY_ADDRESS` so a
+    # failed request can be traced back from the address it named to the container behind
+    # it. A property because the address is assigned from several places - `start`, a
+    # restart with an address change, `shutdown` - and the mirror must not depend on
+    # remembering to update it at each of them.
+    _ip_address = None
+
+    @property
+    def ip_address(self):
+        return self._ip_address
+
+    @ip_address.setter
+    def ip_address(self, address):
+        if self._ip_address is not None:
+            # Only if it is still ours: a restarted container can be handed the address a
+            # stopped one used to have, and that entry now belongs to the new holder.
+            if _INSTANCES_BY_ADDRESS.get(self._ip_address) is self:
+                del _INSTANCES_BY_ADDRESS[self._ip_address]
+        self._ip_address = address
+        if address is not None:
+            _INSTANCES_BY_ADDRESS[address] = self
+
     def __init__(
         self,
         cluster,
@@ -4746,6 +5410,7 @@ class ClickHouseInstance:
         with_secrets,
         with_mongo,
         with_redis,
+        with_elasticsearch,
         with_minio,
         with_remote_database_disk,
         with_azurite,
@@ -4757,7 +5422,6 @@ class ClickHouseInstance:
         with_iceberg_catalog,
         with_glue_catalog,
         with_hms_catalog,
-        use_old_analyzer,
         use_distributed_plan,
         server_bin_path,
         clickhouse_path_dir,
@@ -4786,16 +5450,21 @@ class ClickHouseInstance:
         tmpfs=None,
         mem_limit=None,
         cpu_limit=None,
+        cpuset=None,
         pids_limit=None,
         config_root_name="clickhouse",
         extra_configs=[],
         randomize_settings=True,
         use_docker_init_flag=False,
         extra_parameters=None,
+        with_ci_logs_export=True,
     ):
         self.name = name
         self.base_cmd = cluster.base_cmd
         self.docker_id = cluster.get_instance_docker_id(self.name)
+        # The module the server attributes its coverage to, None when it is not armed.
+        # See `arm_per_test_coverage`.
+        self.coverage_test_name = None
         self.cluster = cluster  # type: ClickHouseCluster
         self.hostname = hostname if hostname is not None else self.name
 
@@ -4813,10 +5482,13 @@ class ClickHouseInstance:
         else:
             self.cpu_limit = f"cpus: {cpu_limit}"
 
+        # CPUs the container may run on, e.g. "0-1" (the `--cpuset-cpus` option of `docker run`).
+        self.cpuset = f'cpuset: "{cpuset}"' if cpuset is not None else ""
+
         if pids_limit is not None:
             self.pids_limit = f"pids_limit: {pids_limit}"
         else:
-            self.pids_limit = f"pids_limit: 5000"
+            self.pids_limit = "pids_limit: 5000"
 
         self.base_config_dir = (
             p.abspath(p.join(base_path, base_config_dir)) if base_config_dir else None
@@ -4874,6 +5546,7 @@ class ClickHouseInstance:
         )
         self.with_arrowflight = with_arrowflight
         self.with_redis = with_redis
+        self.with_elasticsearch = with_elasticsearch
         self.with_minio = with_minio
         self.with_remote_database_disk = with_remote_database_disk
         self.with_azurite = with_azurite
@@ -4883,7 +5556,6 @@ class ClickHouseInstance:
         self.with_hive = with_hive
         self.with_coredns = with_coredns
         self.coredns_config_dir = p.abspath(p.join(base_path, "coredns_config"))
-        self.use_old_analyzer = use_old_analyzer
         self.use_distributed_plan = use_distributed_plan
         self.randomize_settings = randomize_settings
 
@@ -4909,8 +5581,18 @@ class ClickHouseInstance:
         # and there is no other way to kill clickhouse properly (easily), since
         # clickhosue is spawned with --daemon, and it is not a child neither in
         # the same session.
-        self.clickhouse_stay_alive_command = "bash -c \"trap 'pkill tail; pkill clickhouse' INT TERM; {}; coproc tail -f /dev/null; wait $$!\"".format(
-            self.clickhouse_start_command_in_daemon
+        #
+        # With per-module coverage the trap waits for the server to exit: otherwise this shell,
+        # and with it the container, exits right after the signal, the kernel kills the server
+        # in the middle of its shutdown, and the coverage it flushes at exit is lost. That was
+        # the whole coverage of every module whose `stay_alive` servers are only stopped by the
+        # cluster shutdown. `docker compose stop` still escalates after `stop_grace_period`.
+        # The watchdog renames itself, so `clickhouse` matches only the server.
+        wait_for_server = (
+            "; while pkill -0 clickhouse; do sleep 0.1; done" if PER_TEST_COVERAGE_DIR else ""
+        )
+        self.clickhouse_stay_alive_command = "bash -c \"trap 'pkill clickhouse{}; pkill tail' INT TERM; {}; coproc tail -f /dev/null; wait $$!\"".format(
+            wait_for_server, self.clickhouse_start_command_in_daemon
         )
 
         self.path = p.join(self.cluster.instances_dir, name)
@@ -4946,6 +5628,7 @@ class ClickHouseInstance:
 
         self.docker_client = None
         self.ip_address = None
+        self.reported_lost_network_interface = False
         self.client = None
         self.image = image
         self.tag = tag
@@ -4953,14 +5636,45 @@ class ClickHouseInstance:
         self.ipv4_address = ipv4_address
         self.ipv6_address = ipv6_address
         self.with_installed_binary = with_installed_binary
+        # The value of `seccomp` stripped from the main config for the old version, see `create_dir`.
+        self.seccomp_config_for_latest_version = None
         self.is_up = False
         self.config_root_name = config_root_name
         self.docker_init_flag = use_docker_init_flag
+        self.clickhouse_exec_id = ""
+        # How the last server exited, kept once its exec id is dropped; every start clears them.
+        self.clickhouse_last_exit_code = None
+        self.clickhouse_forced_stop = False
+
+        # Export of the system log tables to the CI Logs cluster, see
+        # helpers/ci_logs_export.py. Only for servers that run - or, for a
+        # `with_installed_binary` instance, can be switched to - the binary
+        # under test: a server of an old release may not support the configs
+        # and the DDL that the export needs. A test can opt a server out, see
+        # add_instance.
+        self.ci_logs_export_supported = (
+            ci_logs_export.is_enabled()
+            and with_ci_logs_export
+            and not cluster.with_dolor
+            and ci_logs_export.supports_export(image, tag, with_installed_binary)
+            and config_root_name == "clickhouse"
+        )
+        # `with_installed_binary` starts the container with an old release
+        # installed over the image, so the export is off until (and unless) the
+        # instance switches to the binary under test, see
+        # restart_with_latest_version.
+        self.ci_logs_export_enabled = (
+            self.ci_logs_export_supported and not with_installed_binary
+        )
 
     def is_built_with_sanitizer(self, sanitizer_name=""):
         build_opts = self.query(
             "SELECT value FROM system.build_options WHERE name = 'CXX_FLAGS'"
         )
+        if not sanitizer_name:
+            # A runtime sanitizer build is marked with -DSANITIZER (cmake/sanitize.cmake). -fsanitize=
+            # also matches CFI, which traps on a bad vcall or cast with no sanitizer runtime attached.
+            return "-DSANITIZER" in build_opts
         return "-fsanitize={}".format(sanitizer_name) in build_opts
 
     def is_debug_build(self):
@@ -4975,6 +5689,44 @@ class ClickHouseInstance:
         )
         return "ON" in with_coverage.upper()
 
+    def arm_per_test_coverage(self, restarted=True):
+        """Attribute the coverage of this server to the running test module.
+
+        A server arms itself on every start with the module the cluster was started in.
+        This switches it over SQL when a cluster serves several modules (`restarted=False`
+        at the start of the next one, or after a restart, which reverts to the first
+        module); the switch flushes the counters of the previous module.
+        """
+        if not PER_TEST_COVERAGE_DIR:
+            return
+        if restarted:
+            self.coverage_test_name = self.cluster.coverage_env_test_name
+        test_name = current_coverage_test_name()
+        if not test_name or test_name == self.coverage_test_name:
+            return
+        try:
+            self.query(
+                f"SYSTEM SET COVERAGE TEST {escape_sql_string(test_name)}",
+                timeout=300,
+                settings=COVERAGE_QUERY_SETTINGS,
+            )
+            self.coverage_test_name = test_name
+        except Exception as e:
+            logging.warning(f"Cannot switch per-module coverage of {self.name} to {test_name}: {e}")
+
+    def flush_per_test_coverage(self):
+        """Flush the coverage of a server that is about to be killed, which skips the flush at exit."""
+        if not PER_TEST_COVERAGE_DIR or self.coverage_test_name is None:
+            return
+        try:
+            self.query(
+                f"SYSTEM SET COVERAGE TEST {escape_sql_string(self.coverage_test_name)}",
+                timeout=300,
+                settings=COVERAGE_QUERY_SETTINGS,
+            )
+        except Exception as e:
+            logging.warning(f"Cannot flush per-module coverage of {self.name}: {e}")
+
     def is_built_with_thread_sanitizer(self):
         return self.is_built_with_sanitizer("thread")
 
@@ -4983,6 +5735,106 @@ class ClickHouseInstance:
 
     def is_built_with_memory_sanitizer(self):
         return self.is_built_with_sanitizer("memory")
+
+    def describe_lost_network_interface(self):
+        """Whether docker removed this container's network interface behind our back.
+
+        Returns the message to report, or an empty string when the interface is in place -
+        so a caller can use the result as the condition itself.
+
+        The verdict needs both sides to disagree: docker attached the container to the
+        cluster network - which is why the harness has an address to aim every connection in
+        this module at - yet the still-running container holds no interface that could carry
+        it. Nothing a test does produces that: `PartitionManager` only adds `iptables` rules
+        and leaves the interface in place, a stopped server does not touch it either, and no
+        test takes an interface down. So a match is always
+        `LOST_NETWORK_INTERFACE_ERROR`.
+
+        A state that answers only one half reports nothing rather than guessing: before
+        `start` and after `shutdown` there is no attachment to contradict, and a `docker
+        exec` that never ran (container gone, daemon busy) leaves the inside unknown - which
+        is why the probe echoes a token instead of trusting empty output.
+        """
+        expected_ip = self.ip_address
+        if not expected_ip:
+            return ""
+
+        try:
+            probe = self.exec_in_container(
+                ["bash", "-c", NETWORK_INTERFACE_PROBE],
+                nothrow=True,
+                user="root",
+                timeout=NETWORK_INTERFACE_PROBE_TIMEOUT,
+            )
+        except Exception as ex:
+            # Not a fallback path: this is a diagnostic about an error that has already
+            # happened, and every caller reports that error next. Letting the probe's own
+            # failure out would replace the failure under investigation with a note about
+            # the investigation, so it is logged and the verdict is withheld.
+            logging.warning(
+                "Cannot probe the interfaces of %s, not classifying its network error: %s",
+                self.name,
+                ex,
+            )
+            return ""
+
+        if NETWORK_INTERFACE_PROBE_TOKEN not in probe:
+            return ""
+
+        interfaces = set(probe.split()) - {NETWORK_INTERFACE_PROBE_TOKEN}
+        if interfaces - DISCONNECTED_INTERFACE_NAMES:
+            return ""
+
+        self.reported_lost_network_interface = True
+        return (
+            f"{LOST_NETWORK_INTERFACE_ERROR} {self.docker_id}: docker attached it to the "
+            f"cluster network with address {expected_ip}, but the running container is "
+            f"left with no network interface at all (/sys/class/net holds "
+            f"{sorted(interfaces)}). The server under test did not fail - this is the moby "
+            "veth name collision."
+        )
+
+    def describe_transport_error(self, error_text):
+        """The cause of a failed request to this instance that the client cannot see, or "".
+
+        Reached for every request whose address resolves to this instance, through
+        `describe_transport_error_for_host` - the ones that raise, the ones that hand the
+        error back for the test to assert on, and the handles a test collects later - and
+        directly by the HTTP helpers, which do not go through `Client` at all.
+        `CommandRequest` prepends whatever comes back to the text it was going to report
+        anyway, so a caller that catches the error and matches on it keeps working.
+
+        The probe only runs once the client has already reported one of
+        `UNREACHABLE_ADDRESS_ERRORS`, which nothing in the suite produces deliberately -
+        `PartitionManager` drops or resets connections, it does not unplug interfaces. So
+        the normal path costs one substring check, and an ordinary refused connection is
+        not investigated.
+        """
+        if not error_text:
+            return ""
+        if not any(error in error_text for error in UNREACHABLE_ADDRESS_ERRORS):
+            return ""
+        return self.describe_lost_network_interface()
+
+    def _http_request_naming_transport_error(self, request):
+        """Run an HTTP request, naming a lost interface if that is what it ran into.
+
+        The HTTP helpers reach the server directly rather than through `Client`, so the
+        gate has to be applied to them here. The exception keeps its class and its
+        `request`/`response`, because tests catch `requests.exceptions.ConnectionError`
+        and read those; only the message gains the cause.
+        """
+        try:
+            return request()
+        except requests.exceptions.ConnectionError as ex:
+            cause = self.describe_transport_error(str(ex))
+            if not cause:
+                raise
+            raise requests.exceptions.ConnectionError(
+                f"{cause} HTTP request failed with: {ex}",
+                request=ex.request,
+                response=ex.response,
+            ) from ex
 
     # Connects to the instance via clickhouse-client, sends a query (1st argument) and returns the answer
     def query(
@@ -5222,6 +6074,14 @@ class ClickHouseInstance:
 
         return error
 
+    def get_cache_size(self, cache_path) -> int:
+        exec_str = f"find {cache_path}  -mindepth 3 -maxdepth 3 -type f -print0 " + "| xargs --no-run-if-empty --null du -B 1 | cut -f 1 | awk 'BEGIN {s=0} {s+=$1} END {print s}'"
+        return int(self.exec_in_container(
+            (["bash", "-c", exec_str]),
+            privileged=True,
+            user="root",
+        ).rstrip())
+
     def append_hosts(self, name, ip):
         self.exec_in_container(
             (["bash", "-c", "echo '{}' {} >> /etc/hosts".format(ip, name)]),
@@ -5282,7 +6142,11 @@ class ClickHouseInstance:
         if method is None:
             method = "POST" if data else "GET"
 
-        r = requester.request(method, url, data=data, auth=auth, timeout=timeout)
+        r = self._http_request_naming_transport_error(
+            lambda: requester.request(
+                method, url, data=data, auth=auth, timeout=timeout
+            )
+        )
         # Force encoding to UTF-8
         r.encoding = "UTF-8"
 
@@ -5297,9 +6161,84 @@ class ClickHouseInstance:
     def http_request(self, url, method="GET", params=None, data=None, headers=None, *args, **kwargs):
         logging.debug(f"Sending HTTP request '{url}' to {self.name}")
         url = f"http://{self.ip_address}:8123/{url}"
-        return requests.request(
-            method=method, url=url, params=params, data=data, headers=headers, *args, **kwargs
+        return self._http_request_naming_transport_error(
+            lambda: requests.request(
+                method=method, url=url, params=params, data=data, headers=headers, *args, **kwargs
+            )
         )
+
+    def get_server_exec_exit_code(self):
+        """Exit code of the foreground server exec if it has finished, otherwise None.
+        Only with `with_dolor`, where the container's entrypoint does not run the server and the exec
+        id is always that of the current server: in other setups the container can be restarted
+        or recreated behind the harness's back, leaving a stale exec id."""
+        if not self.cluster.with_dolor or not self.clickhouse_exec_id:
+            return None
+        try:
+            info = self.cluster.docker_client.api.exec_inspect(self.clickhouse_exec_id)
+        except Exception as e:
+            logging.warning(f"Could not inspect exec of {self.name}: {e}")
+            return None
+        if info["Running"]:
+            return None
+        # Docker fills in the exit code asynchronously; report the exit even before it does.
+        return info["ExitCode"] if info["ExitCode"] is not None else "unknown"
+
+    def tail_server_logs(self, lines=50):
+        """The last lines of the server's error log and stderr, to explain why it went away."""
+        result = ""
+        for filename in ("clickhouse-server.err.log", "stderr.log"):
+            path = os.path.join(self.logs_dir, filename)
+            try:
+                with open(path, "rb") as f:
+                    tail = f.read().decode("utf-8", errors="replace").splitlines()[-lines:]
+            except OSError:
+                continue
+            if tail:
+                result += f"Last lines of {filename}:\n" + "\n".join(tail) + "\n"
+        return result
+
+    def capture_clickhouse_exit(self, timeout_sec=10):
+        """Record the exit code of the server exec. Docker fills it in asynchronously, so the
+        process can be gone while the exec still reads as running: wait for it, bounded."""
+        if not self.clickhouse_exec_id:
+            return
+        deadline = time.time() + timeout_sec
+        while True:
+            try:
+                info = self.cluster.docker_client.api.exec_inspect(self.clickhouse_exec_id)
+            except Exception as e:
+                logging.warning(f"Could not inspect exec of {self.name}: {e}")
+                return
+            if not info["Running"] and info["ExitCode"] is not None:
+                self.clickhouse_last_exit_code = info["ExitCode"]
+                return
+            if time.time() >= deadline:
+                logging.warning(f"Exec of {self.name} has no exit code after {timeout_sec}s")
+                return
+            time.sleep(0.2)
+
+    def dump_backtrace(self, occasion: str) -> bool:
+        """Append `thread apply all backtrace` of the running server to gdb.log, headed by
+        the occasion and time, as `stop_server` in `tests/docker_scripts/stress_tests.lib`
+        does. Returns False when there is no process left to dump."""
+        pid = self.get_process_pid("clickhouse")
+        if pid is None:
+            return False
+        self.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f'echo "thread apply all backtrace ({occasion}) at $(date -u +%FT%TZ)"'
+                f" >> {CLICKHOUSE_GDB_LOG_FILE}; "
+                f"timeout {GDB_BACKTRACE_TIMEOUT_SECONDS}"
+                f" gdb -batch -ex 'thread apply all bt' -p {pid}"
+                f" >> {CLICKHOUSE_GDB_LOG_FILE} 2>&1",
+            ],
+            user="root",
+            nothrow=True,
+        )
+        return True
 
     def stop_clickhouse(self, stop_wait_sec=30, kill=False):
         if not self.stay_alive:
@@ -5314,6 +6253,18 @@ class ClickHouseInstance:
             if not ps_clickhouse:
                 logging.warning("ClickHouse process already stopped")
                 return False
+
+            # A graceful stop is not a crash simulation, so push the tail of the
+            # system logs out to the CI Logs cluster first: the rows still in the
+            # buffers of the log tables, in the asynchronous insert queue and in
+            # the `_sender` queues would otherwise be lost. restart_clickhouse()
+            # delegates here, so restarts are covered too. A hard kill keeps its
+            # semantics: nothing is sent to the server before it is killed.
+            if not kill:
+                ci_logs_export.flush_before_shutdown(self)
+
+            if kill:
+                self.flush_per_test_coverage()
 
             # Under LLVM coverage the server runs several times slower and writes its
             # .profraw only on a graceful shutdown (the libprofile atexit handler, or
@@ -5344,12 +6295,21 @@ class ClickHouseInstance:
             while time.time() <= start_time + stop_wait_sec:
                 pid = self.get_process_pid("clickhouse")
                 if pid is None:
+                    self.capture_clickhouse_exit()
+                    # Kept until a code is recorded, so a later capture can still read it
+                    if self.clickhouse_last_exit_code is not None:
+                        self.clickhouse_exec_id = ""
                     return True
                 else:
                     time.sleep(1)
 
-            # Some sanitizer report in progress?
-            while self.get_process_pid("llvm-symbolizer") is not None:
+            # Some sanitizer report in progress? Bounded, see `SANITIZER_REPORT_WAIT_SECONDS`.
+            report_deadline = time.monotonic() + SANITIZER_REPORT_WAIT_SECONDS
+            while (
+                time.monotonic() < report_deadline
+                and self.get_process_pid("llvm-symbolizer") is not None
+                and self.get_process_pid("clickhouse") is not None
+            ):
                 time.sleep(1)
 
             pid = self.get_process_pid("clickhouse")
@@ -5357,14 +6317,10 @@ class ClickHouseInstance:
                 logging.warning(
                     f"Force kill clickhouse in stop_clickhouse. ps:{pid}"
                 )
-                self.exec_in_container(
-                    [
-                        "bash",
-                        "-c",
-                        f"gdb -batch -ex 'thread apply all bt' -p {pid} > /var/log/clickhouse-server/stdout.log",
-                    ],
-                    user="root",
-                )
+                # Appended to gdb.log rather than written over the server's stdout.log
+                self.dump_backtrace("on stop")
+                # Only a graceful stop that timed out gets here, never a kill=True call
+                self.clickhouse_forced_stop = True
                 self.stop_clickhouse(kill=True)
             else:
                 ps_all = self.exec_in_container(
@@ -5377,7 +6333,13 @@ class ClickHouseInstance:
             logging.warning(f"Stop ClickHouse raised an error {e}")
 
     def start_clickhouse(
-        self, start_wait_sec=60, retry_start=True, expected_to_fail=False
+        self,
+        start_wait_sec=60,
+        retry_start=True,
+        expected_to_fail=False,
+        environment=None,
+        wait_start=True,
+        daemon=False
     ):
         if not self.stay_alive:
             raise Exception(
@@ -5393,26 +6355,50 @@ class ClickHouseInstance:
             pid = self.get_process_pid("clickhouse")
             if pid is None:
                 logging.debug("No clickhouse process running. Start new one.")
+                self.clickhouse_last_exit_code = None
+                self.clickhouse_forced_stop = False
+                # Cleared first, so a start that throws leaves no exec of the previous server
+                self.clickhouse_exec_id = ""
                 exec_id = self.exec_in_container(
-                    ["bash", "-c", self.clickhouse_start_command],
+                    [
+                        "bash",
+                        "-c",
+                        (
+                            self.clickhouse_start_command_in_daemon
+                            if daemon
+                            else self.clickhouse_start_command
+                        ),
+                    ],
                     user=str(os.getuid()),
                     detach=True,
                     use_cli=False,
                     get_exec_id=True,
+                    environment=environment,
+                    **({"workdir": DOLOR_CORE_DIR} if self.cluster.with_dolor else {}),
                 )
+                # With `--daemon` the exec is a launcher that exits 0 once it has forked,
+                # so only a foreground start's exec says how the server went away.
+                self.clickhouse_exec_id = "" if daemon else exec_id
+                if not wait_start:
+                    return exec_id
                 if expected_to_fail:
+                    # The exec is detached, so the server process may not exist yet. Without
+                    # waiting for the exec, `wait_start_failed` could see no process and
+                    # return before the server has started, let alone failed.
+                    self.wait_exec_finished(
+                        exec_id, start_wait_sec + start_time - time.time()
+                    )
                     self.wait_start_failed(start_wait_sec + start_time - time.time())
                     return
                 time.sleep(1)
                 continue
             else:
-                logging.debug("Clickhouse process running.")
+                logging.debug("ClickHouse process running.")
                 if expected_to_fail:
                     raise Exception("ClickHouse was expected not to be running.")
                 try:
                     self.wait_start(start_wait_sec + start_time - time.time())
-                    return exec_id
-                except Exception as e:
+                except Exception:
                     logging.warning(
                         f"Current start attempt failed. Will kill {pid} just in case."
                     )
@@ -5422,8 +6408,20 @@ class ClickHouseInstance:
                     if not retry_start:
                         raise
                     time.sleep(time_to_sleep)
+                    continue
+                # A restart may have changed the structure of a log table, see
+                # helpers/ci_logs_export.py
+                if self.ci_logs_export_enabled:
+                    ci_logs_export.refresh_after_start(self.cluster, self)
+                return exec_id
 
-        raise Exception("Cannot start ClickHouse, see additional info in logs")
+        # Every attempt above fails the same way when docker removed the container's interface;
+        # say so, the CI job reports that as an infrastructure error.
+        lost_interface = self.describe_lost_network_interface()
+        raise Exception(
+            (f"{lost_interface} " if lost_interface else "")
+            + "Cannot start ClickHouse, see additional info in logs"
+        )
 
     def stop_clickhouse_client(self, signal="INT"):
         client_pid = self.get_process_pid("clickhouse client")
@@ -5441,6 +6439,7 @@ class ClickHouseInstance:
                 if pid is None:
                     raise Exception("ClickHouse server is not running. Check logs.")
                 exec_query_with_retry(self, "select 20", retry_count=10, silent=True)
+                self.arm_per_test_coverage()
                 return
             except QueryRuntimeException as err:
                 last_err = err
@@ -5452,20 +6451,25 @@ class ClickHouseInstance:
             if time.time() > start_time + start_wait_sec:
                 break
         logging.error(
-            f"No time left to start. But process is still running. Will dump threads."
+            "No time left to start. But process is still running. Will dump threads."
         )
         ps_clickhouse = self.exec_in_container(
             ["bash", "-c", "ps -C clickhouse"], nothrow=True, user="root"
         )
         logging.info(f"PS RESULT:\n{ps_clickhouse}")
-        pid = self.get_process_pid("clickhouse")
-        if pid is not None:
-            self.exec_in_container(
-                ["bash", "-c", f"gdb -batch -ex 'thread apply all bt' -p {pid}"],
-                user="root",
-            )
+        self.dump_backtrace("on start timeout")
         if last_err is not None:
             raise last_err
+
+    def wait_exec_finished(self, exec_id, timeout_sec):
+        """Wait until the exec is no longer running. Returns False on timeout."""
+        deadline = time.time() + timeout_sec
+        while True:
+            if not self.cluster.docker_client.api.exec_inspect(exec_id)["Running"]:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def wait_start_failed(self, start_wait_sec):
         start_time = time.time()
@@ -5475,7 +6479,7 @@ class ClickHouseInstance:
                 return
             time.sleep(1)
         logging.error(
-            f"No time left to shutdown. Process is still running. Will dump threads."
+            "No time left to shutdown. Process is still running. Will dump threads."
         )
         ps_clickhouse = self.exec_in_container(
             ["bash", "-c", "ps -C clickhouse"], nothrow=True, user="root"
@@ -5491,9 +6495,9 @@ class ClickHouseInstance:
             "ClickHouse server is still running, but was expected to shutdown. Check logs."
         )
 
-    def restart_clickhouse(self, stop_start_wait_sec=60, kill=False):
+    def restart_clickhouse(self, stop_start_wait_sec=60, kill=False, daemon=False):
         self.stop_clickhouse(stop_start_wait_sec, kill)
-        self.start_clickhouse(stop_start_wait_sec)
+        self.start_clickhouse(stop_start_wait_sec, daemon=daemon)
 
     def exec_in_container(
         self,
@@ -5547,7 +6551,7 @@ class ClickHouseInstance:
     def grep_in_log(
         self, substring, from_host=False, filename="clickhouse-server.log", after=None, only_latest=False
     ):
-        logging.debug(f"grep in log called %s", substring)
+        logging.debug("grep in log called %s", substring)
         if after is not None:
             after_opt = "-A{}".format(after)
         else:
@@ -5612,12 +6616,18 @@ class ClickHouseInstance:
         look_behind_lines=10000,
     ):
         start_time = time.time()
+        # The outer (python) budget must exceed the container-side `timeout` below, so
+        # that one expires first and the pipeline can exit with the lines it collected.
+        # It is also never shorter than the default: the container-side `timeout` signals
+        # only its direct child, while `docker exec` returns once the whole pipeline has
+        # exited, so a short inner value does not bound the outer wait.
         result = self.exec_in_container(
             [
                 "bash",
                 "-c",
                 f"timeout {timeout} stdbuf -o0 -e0 tail -Fn{look_behind_lines} {shlex.quote(filename)} | stdbuf -o0 -e0 tee -a {filename}.wait_for_log_line | grep -Em {repetitions} {shlex.quote(regexp)}",
-            ]
+            ],
+            timeout=max(timeout + 60, RUN_AND_CHECK_DEFAULT_TIMEOUT),
         )
 
         # if repetitions>1 grep will return success even if not enough lines were collected,
@@ -5703,6 +6713,13 @@ class ClickHouseInstance:
         begin_time = time.time()
         if not self.stay_alive:
             raise Exception("Cannot restart not stay alive container")
+        # The old release the server is about to become may not know the
+        # settings of the `ci_logs_sender` profile nor be able to run the
+        # `_watcher` views, see helpers/ci_logs_export.py
+        if self.ci_logs_export_enabled:
+            ci_logs_export.teardown_for_instance(self)
+            ci_logs_export.remove_instance_config(self.config_d_dir, self.users_d_dir)
+            self.ci_logs_export_enabled = False
         self.exec_in_container(
             ["bash", "-c", "pkill -{} clickhouse".format(signal)], user="root"
         )
@@ -5744,14 +6761,25 @@ class ClickHouseInstance:
                 "echo 'restart_with_original_version: From version' && /usr/bin/clickhouse server --version && echo 'To version' && /usr/share/clickhouse_original server --version",
             ]
         )
+        # Unlink first: a process that is still exiting may keep the old file busy (ETXTBSY).
         self.exec_in_container(
             [
                 "bash",
                 "-c",
-                "cp /usr/share/clickhouse_original /usr/bin/clickhouse && chmod 777 /usr/bin/clickhouse",
+                "rm -f /usr/bin/clickhouse && cp /usr/share/clickhouse_original /usr/bin/clickhouse && chmod 777 /usr/bin/clickhouse",
             ],
             user="root",
         )
+        if self.seccomp_config_for_latest_version is not None:
+            # The old version does not know `seccomp`, see `create_dir`.
+            latest_version_seccomp_config_path = self.latest_version_seccomp_config_path()
+            if p.exists(latest_version_seccomp_config_path):
+                os.remove(latest_version_seccomp_config_path)
+        delay_merges_after_startup_config_path = (
+            self.delay_merges_after_startup_config_path()
+        )
+        if p.exists(delay_merges_after_startup_config_path):
+            os.remove(delay_merges_after_startup_config_path)
         self.exec_in_container(
             ["bash", "-c", self.clickhouse_start_command_in_daemon],
             user=str(os.getuid()),
@@ -5760,9 +6788,24 @@ class ClickHouseInstance:
         # wait start
         time_left = begin_time + stop_start_wait_sec - time.time()
         if time_left <= 0:
-            raise Exception(f"No time left during restart")
+            raise Exception("No time left during restart")
         else:
             self.wait_start(time_left)
+
+    def latest_version_seccomp_config_path(self):
+        return p.join(self.config_d_dir, "zz_seccomp_latest_version.xml")
+
+    def delay_merges_after_startup_config_path(self):
+        return p.join(self.config_d_dir, "0_common_delay_merges_after_startup.xml")
+
+    def write_delay_merges_after_startup_config(self):
+        # Tests expect background merges right after a restart. Older versions do not know the setting,
+        # so it is written only for the server built from these sources.
+        with open(self.delay_merges_after_startup_config_path(), "w") as f:
+            f.write(
+                f"<{self.config_root_name}><merge_tree><delay_merges_after_startup_seconds>0"
+                f"</delay_merges_after_startup_seconds></merge_tree></{self.config_root_name}>\n"
+            )
 
     def restart_with_latest_version(
         self,
@@ -5797,15 +6840,23 @@ class ClickHouseInstance:
 
         if callback_onstop:
             callback_onstop(self)
+        if self.seccomp_config_for_latest_version is not None:
+            with open(self.latest_version_seccomp_config_path(), "w") as f:
+                f.write(
+                    f"<{self.config_root_name}><seccomp>{self.seccomp_config_for_latest_version}</seccomp></{self.config_root_name}>\n"
+                )
+        if self.copy_common_configs:
+            self.write_delay_merges_after_startup_config()
         self.exec_in_container(
             ["bash", "-c", "cp /usr/bin/clickhouse /usr/share/clickhouse_original"],
             user="root",
         )
+        # Unlink first: a process that is still exiting may keep the old file busy (ETXTBSY).
         self.exec_in_container(
             [
                 "bash",
                 "-c",
-                "cp /usr/share/clickhouse_fresh /usr/bin/clickhouse && chmod 777 /usr/bin/clickhouse",
+                "rm -f /usr/bin/clickhouse && cp /usr/share/clickhouse_fresh /usr/bin/clickhouse && chmod 777 /usr/bin/clickhouse",
             ],
             user="root",
         )
@@ -5816,6 +6867,18 @@ class ClickHouseInstance:
                 "echo 'restart_with_latest_version: From version' && /usr/share/clickhouse_original server --version && echo 'To version' && /usr/share/clickhouse_fresh server --version",
             ]
         )
+        # From here on the container runs the binary under test, so it can carry
+        # the export even if it was started from an installed old release, see
+        # helpers/ci_logs_export.py. The configs are written before the server
+        # starts, so it picks them up without a reload.
+        enable_ci_logs_export = (
+            self.ci_logs_export_supported and not self.ci_logs_export_enabled
+        )
+        if enable_ci_logs_export:
+            ci_logs_export.write_instance_config(self.config_d_dir)
+            ci_logs_export.write_instance_users_config(self.users_d_dir)
+            self.ci_logs_export_enabled = True
+
         if fix_metadata:
             # Versions older than 20.7 might not create .sql file for system and default database
             # Create it manually if upgrading from older version
@@ -5841,9 +6904,16 @@ class ClickHouseInstance:
         # wait start
         time_left = begin_time + stop_start_wait_sec - time.time()
         if time_left <= 0:
-            raise Exception(f"No time left during restart")
+            raise Exception("No time left during restart")
         else:
             self.wait_start(time_left)
+
+        if enable_ci_logs_export:
+            # The log tables still hold the rows of the old release
+            ci_logs_export.setup_for_instance(self.cluster, self, only_since_start=True)
+        elif self.ci_logs_export_enabled:
+            # The binary under test may have log tables of another structure
+            ci_logs_export.refresh_after_start(self.cluster, self)
 
     def get_docker_handle(self) -> Container:
         return self.cluster.get_docker_handle(self.docker_id)
@@ -5868,6 +6938,9 @@ class ClickHouseInstance:
             ports = [9000]
         self.wait_until_any_port_is_ready(ports, timeout=start_timeout, connection_timeout=connection_timeout)
         self.is_up = True
+        # On the first start the cluster creates the client and arms the server itself.
+        if self.client is not None:
+            self.arm_per_test_coverage()
 
     def wait_until_any_port_is_ready(self, ports, timeout=None, connection_timeout=None):
         if not ports:
@@ -5930,7 +7003,17 @@ class ClickHouseInstance:
             status = handle.status
             if status == "exited":
                 raise Exception(
-                    f"Instance `{self.name}' failed to start. Container status: {status}, logs: {handle.logs().decode('utf-8')}"
+                    f"Instance `{self.name}' failed to start. Container status: {status}, logs: {handle.logs().decode('utf-8', errors='replace')}"
+                )
+
+            # When the server runs as a foreground exec in a container that stays alive on its own
+            # (e.g. `with_dolor`), the container status does not change when the server dies.
+            # Without this check a server that exits on startup is waited for until the deadline.
+            server_exit_code = self.get_server_exec_exit_code()
+            if server_exit_code is not None:
+                raise Exception(
+                    f"Instance `{self.name}' failed to start: the server exited with code {server_exit_code}.\n"
+                    + self.tail_server_logs()
                 )
 
             deadline = start_time + timeout
@@ -5941,9 +7024,16 @@ class ClickHouseInstance:
 
             current_time = time.time()
             if current_time >= deadline:
+                # `EHOSTUNREACH` is retried below, so a container whose interface docker
+                # removed spins here until the deadline and then reports a timeout that
+                # reads like a slow server. Name the real cause while the evidence is
+                # still there - this is the path that loses a whole test module.
+                lost_interface = self.describe_lost_network_interface()
                 raise Exception(
                     f"Timed out while waiting for instance `{self.name}' with ip address {self.ip_address} to start. "
-                    f"Container status: {status}, logs: {handle.logs().decode('utf-8')}"
+                    f"Container status: {status}, "
+                    + (f"{lost_interface} " if lost_interface else "")
+                    + f"logs: {handle.logs().decode('utf-8', errors='replace')}"
                 )
 
             socket_timeout = min(timeout, deadline - current_time)
@@ -6059,7 +7149,7 @@ class ClickHouseInstance:
                 delimiter = d
                 break
         else:
-            raise Exception(f"Couldn't find a suitable delimiter")
+            raise Exception("Couldn't find a suitable delimiter")
         replace = shlex.quote(replace)
         replacement = shlex.quote(replacement)
         self.exec_in_container(
@@ -6086,6 +7176,42 @@ class ClickHouseInstance:
             p.join(self.base_config_dir, self.main_config_name),
             p.join(instance_config_dir, self.main_config_name),
         )
+        # The isolation of the filesystem of the server depends on whether the container allows namespaces, and,
+        # when it is in force, hides what the tests use outside the paths of the server, such as the ODBC drivers
+        # and the interpreters of the scripts, so it is left at its default, `disabled`. An older server version
+        # would not know the element anyway. The stateless tests cover the isolation.
+        main_config_path = p.join(instance_config_dir, self.main_config_name)
+        with open(main_config_path, "r") as f:
+            main_config = f.read()
+        main_config = re.sub(
+            r"\n[ \t]*<filesystem_isolation>[^<]*</filesystem_isolation>|\nfilesystem_isolation:[^\n]*",
+            "",
+            main_config,
+        )
+        with open(main_config_path, "w") as f:
+            f.write(main_config)
+        if self.with_installed_binary:
+            # The main config.xml comes from the current sources, and an older server version refuses
+            # to start on a top-level element it does not know yet, such as `seccomp`. Only the old
+            # version needs it removed: `restart_with_latest_version` puts it back into `config.d`.
+            main_config_path = p.join(instance_config_dir, self.main_config_name)
+            with open(main_config_path, "r") as f:
+                main_config = f.read()
+            if self.main_config_name.endswith(".xml"):
+                seccomp_pattern = r"\n[ \t]*<seccomp>([^<]*)</seccomp>"
+            elif self.main_config_name.endswith((".yaml", ".yml")):
+                # Only a top-level key, without indentation.
+                seccomp_pattern = r"\nseccomp:[ \t]*([^\s#]*)[^\n]*"
+            else:
+                raise Exception(
+                    f"with_installed_binary does not support the main config {self.main_config_name}"
+                )
+            seccomp_match = re.search(seccomp_pattern, main_config)
+            if seccomp_match:
+                self.seccomp_config_for_latest_version = seccomp_match.group(1).strip()
+            main_config = re.sub(seccomp_pattern, "", main_config)
+            with open(main_config_path, "w") as f:
+                f.write(main_config)
         shutil.copyfile(
             p.join(self.base_config_dir, self.users_config_name),
             p.join(instance_config_dir, self.users_config_name),
@@ -6101,6 +7227,7 @@ class ClickHouseInstance:
         self.config_d_dir = p.abspath(p.join(instance_config_dir, "config.d"))
         os.mkdir(self.config_d_dir)
         users_d_dir = p.abspath(p.join(instance_config_dir, "users.d"))
+        self.users_d_dir = users_d_dir
         os.mkdir(users_d_dir)
         dictionaries_dir = p.abspath(p.join(instance_config_dir, "dictionaries"))
         os.mkdir(dictionaries_dir)
@@ -6124,6 +7251,12 @@ class ClickHouseInstance:
                 self.config_d_dir,
                 self.with_installed_binary,
             )
+        if (
+            self.copy_common_configs
+            and not self.with_installed_binary
+            and not self.cluster.with_dolor
+        ):
+            self.write_delay_merges_after_startup_config()
 
         if not self.cluster.with_dolor:
             write_embedded_config("0_common_instance_users.xml", users_d_dir)
@@ -6133,30 +7266,30 @@ class ClickHouseInstance:
                     "0_common_min_cpu_busy_time.xml", self.config_d_dir
                 )
 
-        use_old_analyzer = os.environ.get("CLICKHOUSE_USE_OLD_ANALYZER") is not None
         use_distributed_plan = (
             os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") is not None
         )
 
-        # If specific version was used there can be no
-        # enable_analyzer setting, so do this only if it was
-        # explicitly requested.
-        if self.tag:
-            use_old_analyzer = False
+        # If specific version was used there can be no such setting,
+        # so do this only if it was explicitly requested.
         if self.tag != "latest":
             use_distributed_plan = False
         # Prefer specified in the test option:
-        if self.use_old_analyzer is not None:
-            use_old_analyzer = self.use_old_analyzer
         if self.use_distributed_plan is not None:
             use_distributed_plan = self.use_distributed_plan
 
-        write_embedded_config("0_common_masking_rules.xml", self.config_d_dir)
+        if not self.cluster.with_dolor:
+            # The `Detect passwords in tests` rule throws when a password reaches the logs.
+            # La Casa del Dolor generates DDL with the integration-test credentials, and a
+            # query that fails to parse is logged before its arguments are masked, so the
+            # rule would turn fuzzer noise into a logical error.
+            write_embedded_config("0_common_masking_rules.xml", self.config_d_dir)
         write_embedded_config("0_common_disable_crash_writer.xml", self.config_d_dir)
         write_embedded_config("0_common_enforce_zookeeper_component_name.xml", self.config_d_dir)
 
-        if use_old_analyzer:
-            write_embedded_config("0_common_enable_old_analyzer.xml", users_d_dir)
+        if self.ci_logs_export_enabled:
+            ci_logs_export.write_instance_config(self.config_d_dir)
+            ci_logs_export.write_instance_users_config(users_d_dir)
 
         if use_distributed_plan:
             write_embedded_config("0_common_enable_distributed_plan.xml", users_d_dir)
@@ -6173,10 +7306,9 @@ class ClickHouseInstance:
             # If custom main config is used, do not apply random settings to it
             write_random_settings_config(Path(users_d_dir) / "0_random_settings.xml")
 
-        version = None
         version_parts = self.tag.split(".")
         if version_parts[0].isdigit() and version_parts[1].isdigit():
-            version = {"major": int(version_parts[0]), "minor": int(version_parts[1])}
+            {"major": int(version_parts[0]), "minor": int(version_parts[1])}
 
         logging.debug("Generate and write macros file")
         macros = self.macros.copy()
@@ -6251,6 +7383,8 @@ class ClickHouseInstance:
         logging.debug(f"Setup logs dir {logs_dir}")
         os.mkdir(logs_dir)
         self.logs_dir = logs_dir
+        if self.cluster.with_dolor:
+            os.mkdir(p.join(logs_dir, "cores"))
 
         depends_on = []
 
@@ -6303,7 +7437,7 @@ class ClickHouseInstance:
             depends_on += list(ZOOKEEPER_CONTAINERS)
 
         if self.with_minio:
-            depends_on.append("minio1")
+            depends_on.append(self.cluster.minio_host)
 
         if self.with_azurite:
             depends_on.append("azurite1")
@@ -6329,7 +7463,7 @@ class ClickHouseInstance:
 
         if self.cluster.with_dolor:
             entrypoint_cmd = "bash -c 'coproc tail -f /dev/null; wait $!'"
-        if self.stay_alive:
+        elif self.stay_alive:
             entrypoint_cmd = self.clickhouse_stay_alive_command
         else:
             entrypoint_cmd = self.clickhouse_start_command
@@ -6405,6 +7539,17 @@ class ClickHouseInstance:
 
         is_priv = os.environ.get("KEEPER_PRIVILEGED", "") == "1"
 
+        # Keyed on `ci_logs_export_supported`, not on `ci_logs_export_enabled`:
+        # the variables have to be in the container from the start, because a
+        # `with_installed_binary` instance enables the export only after
+        # `restart_with_latest_version`, and the config written then references
+        # them with `from_env` - a server whose `from_env` variable does not
+        # exist refuses to start. Passing them to a container that never
+        # enables the export costs nothing, the config is what uses them.
+        ci_logs_env = ""
+        if self.ci_logs_export_supported:
+            ci_logs_env = ci_logs_export.docker_compose_environment_section()
+
         with open(self.docker_compose_path, "w") as docker_compose:
             docker_compose.write(
                 DOCKER_COMPOSE_TEMPLATE.format(
@@ -6421,6 +7566,7 @@ class ClickHouseInstance:
                     tmpfs=str(self.tmpfs),
                     mem_limit=self.mem_limit,
                     cpu_limit=self.cpu_limit,
+                    cpuset=self.cpuset,
                     pids_limit=self.pids_limit,
                     logs_dir=logs_dir,
                     depends_on=str(depends_on),
@@ -6440,6 +7586,7 @@ class ClickHouseInstance:
                     init_flag="true" if self.docker_init_flag else "false",
                     HELPERS_DIR=HELPERS_DIR,
                     CLICKHOUSE_ROOT_DIR=CLICKHOUSE_ROOT_DIR,
+                    ci_logs_env=ci_logs_env,
                     privileged="true" if is_priv else "false",
                     dev_mount=(
                         "- /dev:/dev" if is_priv else ""

@@ -111,11 +111,6 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         // with topics/partitions we were working with before rebalance
         LOG_TRACE(log, "Rebalance initiated. Revoking partitions: {}", topic_partitions);
 
-        if (!topic_partitions.empty())
-        {
-            CurrentMetrics::sub(CurrentMetrics::KafkaConsumersWithAssignment, 1);
-        }
-
         // we can not flush data to target from that point (it is pulled, not pushed)
         // so the best we can now it to
         // 1) repeat last commit in sync mode (async could be still in queue, we need to be sure is is properly committed before rebalance)
@@ -124,6 +119,7 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         //     * set flag / flush
 
         cleanUnprocessed();
+        cleanBlockStartOffsets();
 
         stalled_status = REBALANCE_HAPPENED;
         last_rebalance_timestamp = timeInSeconds(std::chrono::system_clock::now());
@@ -233,11 +229,11 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/edenhill/librdkafka/issues/1470
+                // See https://github.com/confluentinc/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
-                consumer->commit();
+                consumer->commit(StorageKafkaUtils::COMMIT_TIMEOUT_MS);
                 committed = true;
                 print_offsets("Committed offset", consumer->get_offsets_committed(consumer->get_assignment()));
                 last_commit_timestamp = timeInSeconds(std::chrono::system_clock::now());
@@ -363,6 +359,10 @@ void KafkaConsumer::cleanUnprocessed()
     offsets_stored = 0;
 }
 
+/// Sole owner of the decrements for `KafkaAssignedPartitions` and `KafkaConsumersWithAssignment`.
+/// Every path that drops an assignment reaches it - the revocation callback, `moveConsumer` and
+/// `KafkaConsumer`'s destructor - so a caller that also decrements on its own makes the gauge drift
+/// by one per rebalance until it passes zero.
 void KafkaConsumer::cleanAssignment()
 {
     if (assignment.has_value())
@@ -394,6 +394,46 @@ void KafkaConsumer::resetToLastCommitted(const char * msg)
     auto committed_offset = consumer->get_offsets_committed(consumer->get_assignment());
     consumer->assign(committed_offset);
     LOG_TRACE(log, "{} Returned to committed position: {}", msg, committed_offset);
+}
+
+void KafkaConsumer::rewindToLastCommitted()
+{
+    cleanUnprocessed();
+
+    if (block_start_offsets.empty() || !assignment.has_value() || assignment->empty())
+    {
+        /// No mid-block commits to undo (e.g. `kafka_commit_every_batch` is off)
+        cleanBlockStartOffsets();
+        resetToLastCommitted("Aborted in-flight block.");
+        return;
+    }
+
+    /// Rewind to where the in-flight block started. Re-commit the block partitions
+    size_t max_retries = 5;
+    while (max_retries > 0)
+    {
+        try
+        {
+            auto positions = consumer->get_offsets_committed(consumer->get_assignment());
+            for (auto & tp : positions)
+                for (const auto & start : block_start_offsets)
+                    if (tp.get_partition() == start.get_partition() && tp.get_topic() == start.get_topic())
+                        tp.set_offset(start.get_offset());
+
+            consumer->assign(positions);
+            consumer->commit(block_start_offsets, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+            LOG_TRACE(log, "Aborted in-flight block, rewound to block start: {}", block_start_offsets);
+            cleanBlockStartOffsets();
+            return;
+        }
+        catch (const cppkafka::HandleException & e)
+        {
+            --max_retries;
+            LOG_WARNING(log, "Exception while rewinding to block start (attempts left: {}): {}", max_retries, e.what());
+            if (max_retries == 0)
+                throw;
+        }
+    }
 }
 
 
@@ -547,9 +587,18 @@ void KafkaConsumer::storeLastReadMessageOffset()
 {
     if (!isStalled())
     {
+        trackCurrentBlockStart(*(current - 1));
         consumer->store_offset(*(current - 1));
         ++offsets_stored;
     }
+}
+
+void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
+{
+    for (const auto & tp : block_start_offsets)
+        if (tp.get_partition() == message.get_partition() && tp.get_topic() == message.get_topic())
+            return;
+    block_start_offsets.emplace_back(message.get_topic(), message.get_partition(), message.get_offset());
 }
 
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
@@ -583,7 +632,16 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
 
     if (consumer)
     {
-        cpp_assignments = consumer->get_assignment();
+        try
+        {
+            cpp_assignments = consumer->get_assignment();
+        }
+        catch (const cppkafka::HandleException & e)
+        {
+            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
+            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
+                throw;
+        }
         cpp_offsets = consumer->get_offsets_position(cpp_assignments);
     }
 

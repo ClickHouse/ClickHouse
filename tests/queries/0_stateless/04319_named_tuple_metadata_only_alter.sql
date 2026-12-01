@@ -1,6 +1,6 @@
--- Tags: long, no-fasttest
--- Tags: no-random-settings, no-random-merge-tree-settings
--- ^ random settings can change part_type to Compact, but we want to exercise the Wide path.
+-- Tags: long, no-fasttest, no-msan
+
+SET allow_metadata_only_named_tuple_alter = 1;
 
 -- Metadata-only ALTER MODIFY COLUMN for named Tuple: appending subfields at any position
 -- should not trigger a mutation and should not rewrite any existing parts.
@@ -16,8 +16,7 @@ DROP TABLE IF EXISTS t_named_tuple_alter;
 -- Case 1: flat named Tuple, append subfield at the end
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, toString(number)) FROM numbers(100);
 
@@ -33,8 +32,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 2: flat named Tuple, insert subfield in the middle
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, toString(number)) FROM numbers(100);
 
@@ -51,8 +49,7 @@ DROP TABLE t_named_tuple_alter;
 -- ============================================================
 CREATE TABLE t_named_tuple_alter
 (id UInt64, t Tuple(a Int64, sub Tuple(x Int64, y Int64)))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, (number * 10, number * 100)) FROM numbers(100);
 
@@ -68,8 +65,7 @@ DROP TABLE t_named_tuple_alter;
 -- ============================================================
 CREATE TABLE t_named_tuple_alter
 (id UInt64, t Array(Tuple(a Int64, b String)))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter
 SELECT number, arrayMap(x -> (x, toString(x)), range(3)) FROM numbers(100);
@@ -88,8 +84,7 @@ DROP TABLE t_named_tuple_alter;
 SET flatten_nested = 0;
 CREATE TABLE t_named_tuple_alter
 (id UInt64, items Nested(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter
 SELECT number, arrayMap(x -> (x, toString(x)), range(3)) FROM numbers(100);
@@ -108,7 +103,7 @@ SET flatten_nested = 1;
 CREATE TABLE t_named_tuple_alter
 (id UInt64, t Map(String, Tuple(a Int64, b String)))
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 
 INSERT INTO t_named_tuple_alter VALUES (1, {'k1': (10, 'x'), 'k2': (20, 'y')});
 
@@ -123,8 +118,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 7: non-Nullable new subfield (default zero value, same as top-level ADD COLUMN)
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, toString(number)) FROM numbers(100);
 
@@ -139,8 +133,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 8: multiple sequential ALTERs adding fields at varying positions
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, toString(number)) FROM numbers(100);
 
@@ -159,8 +152,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 9 (REJECT): unnamed Tuple modification still requires mutation
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(Int64, String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 'x'));
 
@@ -175,8 +167,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 10 (REJECT): subfield removal triggers a mutation
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 'x'));
 
@@ -191,8 +182,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 11 (REJECT): subfield rename triggers a mutation (handled as drop + add today)
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 'x'));
 
@@ -206,8 +196,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 12 (REJECT): incompatible subfield type change triggers a mutation
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, tuple(42));
 
@@ -222,8 +211,7 @@ DROP TABLE t_named_tuple_alter;
 -- Case 13: merge materializes the new subfield stream files for old parts
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a Int64, b String))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, toString(number)) FROM numbers(100);
 ALTER TABLE t_named_tuple_alter MODIFY COLUMN t Tuple(a Int64, b String, c Nullable(Int64));
@@ -246,8 +234,7 @@ DROP TABLE t_named_tuple_alter;
 -- ============================================================
 SET flatten_nested = 0;
 CREATE TABLE t_named_tuple_alter (id UInt64, items Nested(a Int64, b String), `items.c` Int64)
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, [(1, 'a')], 99);
 
@@ -286,7 +273,7 @@ CREATE TABLE t_named_tuple_alter
                     damage Nullable(Int64))))))
 )
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 
 -- 100 rows where every Nullable subfield is NULL, Map is empty, Array is empty.
 -- The exact values are irrelevant — Case 15 only verifies that the four metadata-only
@@ -380,42 +367,43 @@ SELECT count() FROM (SELECT data FROM t_named_tuple_alter);
 DROP TABLE t_named_tuple_alter;
 
 -- ============================================================
--- Case 16 (REJECT): key/index/projection safety checks must run even when the
--- type change would otherwise be metadata-only. If a subcolumn of the modified
--- column appears in the primary key or partition key, the ALTER must be rejected
--- to keep `primary.idx` self-consistent across parts.
+-- Case 16: key/partition safety checks. If the *specific subcolumn* referenced
+-- in ORDER BY / PARTITION BY is unchanged (same type), the ALTER is allowed as
+-- metadata-only. If the whole Tuple is referenced, it is still rejected because
+-- the serialized shape changes.
 -- ============================================================
 
 -- Subcolumn in ORDER BY.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree ORDER BY (t.a, id)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY (t.a, id);
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
-SELECT 'Case 16a (subcolumn in ORDER BY rejected):';
+SELECT 'Case 16a (subcolumn in ORDER BY allowed, type unchanged):';
 ALTER TABLE t_named_tuple_alter
-    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c UInt64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c UInt64) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t, t.a, t.b, t.c FROM t_named_tuple_alter ORDER BY id;
 
 DROP TABLE t_named_tuple_alter;
 
 -- Subcolumn in PARTITION BY.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree PARTITION BY t.a ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree PARTITION BY t.a ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
-SELECT 'Case 16b (subcolumn in PARTITION BY rejected):';
+SELECT 'Case 16b (subcolumn in PARTITION BY allowed, type unchanged):';
 ALTER TABLE t_named_tuple_alter
-    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c UInt64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c UInt64) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t, t.a, t.b, t.c FROM t_named_tuple_alter ORDER BY id;
 
 DROP TABLE t_named_tuple_alter;
 
 -- Whole Tuple column in ORDER BY (`primary.idx` would have the wrong arity).
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree ORDER BY (t, id)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY (t, id);
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
@@ -427,8 +415,7 @@ DROP TABLE t_named_tuple_alter;
 
 -- Sanity: appending a subfield to a Tuple that is NOT in any key still works.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
@@ -449,21 +436,21 @@ DROP TABLE t_named_tuple_alter;
 
 -- A subcolumn that is *underneath* the nested addition is part of ORDER BY.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, sub Tuple(x UInt64)))
-ENGINE = MergeTree ORDER BY (t.sub.x, id)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY (t.sub.x, id);
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, (100)));
 
-SELECT 'Case 17a (nested addition, subcolumn under it in ORDER BY rejected):';
+SELECT 'Case 17a (nested addition, subcolumn under it in ORDER BY allowed, type unchanged):';
 ALTER TABLE t_named_tuple_alter
-    MODIFY COLUMN t Tuple(a UInt64, sub Tuple(x UInt64, y UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+    MODIFY COLUMN t Tuple(a UInt64, sub Tuple(x UInt64, y UInt64)) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t.a, t.sub.x, t.sub.y FROM t_named_tuple_alter ORDER BY id;
 
 DROP TABLE t_named_tuple_alter;
 
 -- The whole Tuple column is in ORDER BY and a nested Tuple inside gains a field.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, sub Tuple(x UInt64)))
-ENGINE = MergeTree ORDER BY (t, id)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY (t, id);
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, (100)));
 
@@ -473,24 +460,24 @@ ALTER TABLE t_named_tuple_alter
 
 DROP TABLE t_named_tuple_alter;
 
--- A sibling subcolumn (not under the nested addition) is in ORDER BY. The check
--- still must reject because the modified column as a whole appears in keys.
+-- A sibling subcolumn (not under the nested addition) is in ORDER BY. The
+-- subcolumn t.a (UInt64) is unchanged, so the ALTER is allowed as metadata-only.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, sub Tuple(x UInt64)))
-ENGINE = MergeTree ORDER BY (t.a, id)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY (t.a, id);
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, (100)));
 
-SELECT 'Case 17c (nested addition, sibling subcolumn in ORDER BY rejected):';
+SELECT 'Case 17c (nested addition, sibling subcolumn in ORDER BY allowed, type unchanged):';
 ALTER TABLE t_named_tuple_alter
-    MODIFY COLUMN t Tuple(a UInt64, sub Tuple(x UInt64, y UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+    MODIFY COLUMN t Tuple(a UInt64, sub Tuple(x UInt64, y UInt64)) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t.a, t.sub.x, t.sub.y FROM t_named_tuple_alter ORDER BY id;
 
 DROP TABLE t_named_tuple_alter;
 
 -- Nested addition with no key dependency — must succeed and be metadata-only.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, sub Tuple(x UInt64)))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, (100)));
 
@@ -512,8 +499,7 @@ DROP TABLE t_named_tuple_alter;
 
 CREATE TABLE t_named_tuple_alter
 (id UInt64, t Tuple(a UInt64, b UInt64), INDEX idx_t t TYPE set(0) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
@@ -540,8 +526,7 @@ DROP TABLE t_named_tuple_alter;
 CREATE TABLE t_named_tuple_alter
 (id UInt64, t Tuple(a Int64, sub Tuple(x Int64)),
  INDEX idx t.sub TYPE set(0) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, tuple(number)) FROM numbers(10);
 
@@ -560,8 +545,7 @@ DROP TABLE t_named_tuple_alter;
 CREATE TABLE t_named_tuple_alter
 (id UInt64, `data` Tuple(a Int64, b Int64), `data.deeper` Int64,
  INDEX idx `data.deeper` TYPE set(0) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter SELECT number, (number, 0), number FROM numbers(10);
 
@@ -582,8 +566,7 @@ DROP TABLE t_named_tuple_alter;
 -- metadata-only path.
 -- ============================================================
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
@@ -597,8 +580,7 @@ DROP TABLE t_named_tuple_alter;
 
 -- Insertion preserving relative order is still metadata-only.
 CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
 
@@ -609,3 +591,96 @@ SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatab
 SELECT t.a, t.b, t.c FROM t_named_tuple_alter;
 
 DROP TABLE t_named_tuple_alter;
+
+-- ============================================================
+-- Case 20: Projections referencing the modified column must block the
+-- metadata-only path. The projection's primary.idx and data are serialized
+-- with the old tuple shape; without a mutation the projection part becomes
+-- stale.
+-- ============================================================
+
+-- 20a: projection on the whole Tuple column
+CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64))
+ENGINE = MergeTree ORDER BY id;
+
+ALTER TABLE t_named_tuple_alter ADD PROJECTION p (SELECT t ORDER BY t);
+INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
+
+SELECT 'Case 20a (projection on whole Tuple column rejected):';
+ALTER TABLE t_named_tuple_alter
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c Nullable(UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+DROP TABLE t_named_tuple_alter;
+
+-- 20b: Tuple column NOT in any projection still succeeds metadata-only
+CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64, b UInt64), other UInt64)
+ENGINE = MergeTree ORDER BY id;
+
+ALTER TABLE t_named_tuple_alter ADD PROJECTION p (SELECT other ORDER BY other);
+INSERT INTO t_named_tuple_alter VALUES (1, (10, 20), 99);
+
+SELECT 'Case 20b (Tuple not in projection still works):';
+ALTER TABLE t_named_tuple_alter
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c Nullable(UInt64));
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT t.a, t.b, t.c FROM t_named_tuple_alter;
+
+DROP TABLE t_named_tuple_alter;
+
+-- 20c: skip index on subcolumn whose type is unchanged still allows metadata-only
+CREATE TABLE t_named_tuple_alter
+(id UInt64, t Tuple(a UInt64, b UInt64),
+ INDEX idx t.a TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_named_tuple_alter VALUES (1, (10, 20));
+
+SELECT 'Case 20c (skip index on unchanged subcolumn allows metadata-only):';
+ALTER TABLE t_named_tuple_alter
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64, c UInt64) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t.a, t.b, t.c FROM t_named_tuple_alter ORDER BY id;
+
+DROP TABLE t_named_tuple_alter;
+
+-- ============================================================
+-- Case 21: Nullable(Tuple(...)) wrapper. Adding a subfield inside a
+-- Nullable-wrapped named Tuple triggers a full mutation because
+-- subcolumn reads of missing Nullable subfields produce all-NULL
+-- via fillMissingColumns, inconsistent with whole-column CAST defaults.
+-- ============================================================
+SET enable_nullable_tuple_type = 1;
+
+CREATE TABLE t_named_tuple_alter (id UInt64, t Nullable(Tuple(a UInt64)))
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_named_tuple_alter VALUES (1, (10,)), (2, NULL), (3, (30,));
+
+SELECT 'Case 21 (Nullable(Tuple) triggers mutation):';
+ALTER TABLE t_named_tuple_alter
+    MODIFY COLUMN t Nullable(Tuple(a UInt64, b UInt64)) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t, t.a, t.b FROM t_named_tuple_alter ORDER BY id;
+
+DROP TABLE t_named_tuple_alter;
+
+-- ============================================================
+-- Case 22: Disabling the setting disables the optimization.
+-- With allow_metadata_only_named_tuple_alter = 0,
+-- adding a subfield should trigger a full mutation.
+-- ============================================================
+SET allow_metadata_only_named_tuple_alter = 0;
+
+CREATE TABLE t_named_tuple_alter (id UInt64, t Tuple(a UInt64))
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_named_tuple_alter VALUES (1, (10,)), (2, (20,));
+
+SELECT 'Case 22 (setting disables optimization):';
+ALTER TABLE t_named_tuple_alter
+    MODIFY COLUMN t Tuple(a UInt64, b UInt64) SETTINGS alter_sync = 2;
+SELECT 'mutations:', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_tuple_alter';
+SELECT id, t, t.a, t.b FROM t_named_tuple_alter ORDER BY id;
+
+DROP TABLE t_named_tuple_alter;
+SET allow_metadata_only_named_tuple_alter = 1;

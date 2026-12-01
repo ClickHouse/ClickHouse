@@ -187,7 +187,7 @@ Case 39 (merge with wrapper-only fields pruned in all sources):
 Tuple(a Int64)
 100	99	1
 Case 40 (dotted-name Tuple element — type NOT narrowed):
-Tuple(`a.b` UInt64, a Tuple(b UInt64))
+Tuple(`a.b` UInt64, a Tuple(c UInt64))
 Case 41 (Enum subfield NOT pruned):
 Tuple(id UInt64, e Enum8(\'zero\' = 0, \'def\' = 1))
 0	(0,'zero')

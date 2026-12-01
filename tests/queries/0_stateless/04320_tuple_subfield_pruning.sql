@@ -2,6 +2,9 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
 -- ^ random settings can change part_type to Compact, but pruning only fires for Wide parts.
 
+-- Case 23 relies on the metadata-only `ALTER MODIFY COLUMN` adding a named-`Tuple` subfield.
+SET allow_metadata_only_named_tuple_alter = 1;
+
 -- Tuple subfield pruning at INSERT and merge.
 -- When all values of a named-Tuple subfield in a part are type-defaults, the writer
 -- omits its stream files and narrows the part's `columns.txt` Tuple type. Reads use
@@ -796,10 +799,11 @@ DROP TABLE t_tsp;
 -- Case 40: A `Tuple` element whose explicit name contains `.` would alias nested
 -- subtree paths under the dotted-path scheme used by the pruning helpers
 -- (e.g. element name `a.b` is indistinguishable from path `t.a.b` of element `b`
--- under element `a`). The collector must bail out for the whole `Tuple` so we
+-- under element `a`; such a pair is rejected as a stream file name collision, so
+-- the test uses a sibling element `a` with a differently named child). The collector must bail out for the whole `Tuple` so we
 -- never silently drop the nested non-default values.
 -- ============================================================
-CREATE TABLE t_tsp (id UInt64, t Tuple(`a.b` UInt64, a Tuple(b UInt64)))
+CREATE TABLE t_tsp (id UInt64, t Tuple(`a.b` UInt64, a Tuple(c UInt64)))
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 

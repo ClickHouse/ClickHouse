@@ -36,12 +36,12 @@ public:
     virtual void write(const Block & block) = 0;
     virtual void cancel() noexcept = 0;
 
-    MergeTreeIndexGranularityPtr getIndexGranularity() const
+    [[nodiscard]] MergeTreeIndexGranularityPtr getIndexGranularity() const
     {
         return writer->getIndexGranularity();
     }
 
-    MergeTreeWriterSettings getWriterSettings() const
+    [[nodiscard]] MergeTreeWriterSettings getWriterSettings() const
     {
         return writer->getWriterSettings();
     }
@@ -56,19 +56,24 @@ public:
         return writer ? writer->releaseCachedIndexMarks() : PlainMarksByName{};
     }
 
-    size_t getNumberOfOpenStreams() const
+    [[nodiscard]] size_t getNumberOfOpenStreams() const
     {
         return writer->getNumberOfOpenStreams();
     }
 
+    /// See IMergeTreeDataPartWriter::getSkipIndicesPackedWriter.
+    class PackedFilesWriter * getSkipIndicesPackedWriter()
+    {
+        return writer ? writer->getSkipIndicesPackedWriter() : nullptr;
+    }
+
 protected:
-    /// Remove columns and/or narrow named-`Tuple` types of columns. Clears matching
-    /// checksum entries and updates @columns / @serialization_infos. Returns the set
-    /// of files that should be removed from disk.
+    /// Remove all columns in @empty_columns, except that one column is always kept, because a
+    /// part with no columns cannot be loaded, and narrow named-`Tuple` types of columns.
+    /// Clears matching checksum entries and updates @columns / @serialization_infos.
+    /// Return set of removed files names.
     ///
     /// - @empty_columns: top-level column names whose entire contents should be removed.
-    ///   (Used by the TTL whole-column expiry path and by horizontal-merge missing-column
-    ///   detection.)
     /// - @expired_subfields_by_column: per-top-level-column dotted subfield paths whose
     ///   leaf streams should be removed while the surrounding `Tuple` type is narrowed.
     ///   The map key disambiguates ownership when two columns share a dotted prefix

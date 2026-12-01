@@ -32,7 +32,7 @@ public:
 
     using IAggregateFunction::argument_types;
 
-    AggregateFunctionPtr getAggregateFunctionForMergingFinal() const override
+    [[nodiscard]] AggregateFunctionPtr getAggregateFunctionForMergingFinal() const override
     {
         /// For types that are potentially large, we use SingleValueReference to avoid unnecessary memory allocations during merging final
         /// Large types are: String, FixedString (N > 20), Array, Map, Object, Variant, Dynamic
@@ -47,7 +47,12 @@ public:
         return IAggregateFunction::getAggregateFunctionForMergingFinal();
     }
 
-    String getName() const override { return "any"; }
+    [[nodiscard]] String getName() const override { return "any"; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::AnyRow};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -127,7 +132,7 @@ public:
             this->data(place).set(*columns[0], 0, arena);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         if (!this->data(place).has())
             this->data(place).set(this->data(rhs), arena);
@@ -138,12 +143,28 @@ public:
         this->data(place).write(buf, *serialization);
     }
 
+    [[nodiscard]] std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
+    {
+        return singleValueSerializedSizeBound<Data>();
+    }
+
+    char * serializeToMemory(ConstAggregateDataPtr __restrict place, char * dst, std::optional<size_t> version) const override
+    {
+        if constexpr (HasSerializedSizeBound<Data>)
+        {
+            this->data(place).write(dst, *serialization);
+            return dst;
+        }
+        else
+            return IAggregateFunction::serializeToMemory(place, dst, version);
+    }
+
     void deserialize(AggregateDataPtr place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
     {
         this->data(place).read(buf, *serialization, this->result_type, arena);
     }
 
-    bool allocatesMemoryInArena() const override { return Data::allocatesMemoryInArena(); }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return Data::allocatesMemoryInArena(); }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
@@ -151,7 +172,7 @@ public:
     }
 
 #if USE_EMBEDDED_COMPILER
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         if constexpr (!Data::is_compilable)
             return false;
@@ -218,7 +239,7 @@ public:
 
     using IAggregateFunction::argument_types;
 
-    AggregateFunctionPtr getAggregateFunctionForMergingFinal() const override
+    [[nodiscard]] AggregateFunctionPtr getAggregateFunctionForMergingFinal() const override
     {
         /// For types that are potentially large, we use SingleValueReference to avoid unnecessary memory allocations during merging final
         /// Large types are: String, FixedString (N >= 20), Array, Map, Object, Variant, Dynamic
@@ -233,7 +254,7 @@ public:
         return IAggregateFunction::getAggregateFunctionForMergingFinal();
     }
 
-    String getName() const override { return "anyLast"; }
+    [[nodiscard]] String getName() const override { return "anyLast"; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -316,7 +337,7 @@ public:
         this->data(place).set(*columns[0], 0, arena);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         this->data(place).set(this->data(rhs), arena);
     }
@@ -326,12 +347,28 @@ public:
         this->data(place).write(buf, *serialization);
     }
 
+    [[nodiscard]] std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
+    {
+        return singleValueSerializedSizeBound<Data>();
+    }
+
+    char * serializeToMemory(ConstAggregateDataPtr __restrict place, char * dst, std::optional<size_t> version) const override
+    {
+        if constexpr (HasSerializedSizeBound<Data>)
+        {
+            this->data(place).write(dst, *serialization);
+            return dst;
+        }
+        else
+            return IAggregateFunction::serializeToMemory(place, dst, version);
+    }
+
     void deserialize(AggregateDataPtr place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
     {
         this->data(place).read(buf, *serialization, this->result_type, arena);
     }
 
-    bool allocatesMemoryInArena() const override { return Data::allocatesMemoryInArena(); }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return Data::allocatesMemoryInArena(); }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
@@ -339,7 +376,7 @@ public:
     }
 
 #if USE_EMBEDDED_COMPILER
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         if constexpr (!Data::is_compilable)
             return false;
@@ -398,9 +435,9 @@ void registerAggregateFunctionsAny(AggregateFunctionFactory & factory)
     FunctionDocumentation::Description description = R"(
 Selects the first encountered value of a column.
 
-:::warning
+<Warning>
 As a query can be executed in arbitrary order, the result of this function is non-deterministic. If you need an arbitrary but deterministic result, use functions min or max.
-:::
+</Warning>
 
 By default, the function never returns NULL, i.e. ignores NULL values in the input column.
 However, if the function is used with the `RESPECT NULLS` modifier, it returns the first value reads no matter if NULL or not.
@@ -414,11 +451,11 @@ When a `SELECT` query has the `GROUP BY` clause or at least one aggregate functi
 In other words, each column selected from the table must be used either in keys or inside aggregate functions.
 To get behavior like in MySQL, you can put the other columns in the `any` aggregate function.
 
-:::note
+<Note>
 The return type of the function is the same as the input, except for LowCardinality which is discarded.
 This means that given no rows as input it will return the default value of that type (0 for integers, or Null for a Nullable() column).
 You might use the -OrNull combinator to modify this behaviour.
-:::
+</Note>
     )";
     FunctionDocumentation::Syntax syntax = "any(column)[ RESPECT NULLS]";
     FunctionDocumentation::Arguments arguments = {
@@ -448,20 +485,21 @@ SELECT any(city), anyRespectNulls(city) FROM tab;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    AggregateFunctionProperties default_properties = {.returns_default_when_only_null = false, .is_order_dependent = true};
+    AggregateFunctionProperties default_properties = {.returns_default_when_only_null = false, .is_order_dependent = true, .ignores_identical_values = true};
 
     factory.registerFunction("any", {createAggregateFunctionAny, documentation, default_properties});
     factory.registerAlias("any_value", "any", AggregateFunctionFactory::Case::Insensitive);
     factory.registerAlias("first_value", "any", AggregateFunctionFactory::Case::Insensitive);
+    factory.registerAlias("arbitrary", "any", AggregateFunctionFactory::Case::Insensitive);
 
     /// anyLast documentation
     FunctionDocumentation::Description anyLast_description = R"(
 Selects the last encountered value of a column.
 
-:::warning
+<Warning>
 As a query can be executed in arbitrary order, the result of this function is non-deterministic.
-If you need an arbitrary but deterministic result, use functions [min](/sql-reference/aggregate-functions/reference/min) or [max](/sql-reference/aggregate-functions/reference/max).
-:::
+If you need an arbitrary but deterministic result, use functions [min](/reference/functions/aggregate-functions/min) or [max](/reference/functions/aggregate-functions/max).
+</Warning>
 
 By default, the function never returns NULL, i.e. ignores NULL values in the input column.
 However, if the function is used with the `RESPECT NULLS` modifier, it returns the last value reads no matter if NULL or not.
@@ -490,7 +528,7 @@ SELECT anyLast(city), anyLastRespectNulls(city) FROM tab;
     FunctionDocumentation::Category anyLast_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation anyLast_documentation = {anyLast_description, anyLast_syntax, anyLast_arguments, {}, anyLast_returned_value, anyLast_examples, anyLast_introduced_in, anyLast_category};
 
-    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, default_properties}, AggregateFunctionFactory::Case::Sensitive);
+    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, {.returns_default_when_only_null = false, .is_order_dependent = true}}, AggregateFunctionFactory::Case::Sensitive);
     factory.registerAlias("last_value", "anyLast", AggregateFunctionFactory::Case::Insensitive);
 }
 }

@@ -8,12 +8,28 @@
 #include <Interpreters/Context.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Storages/NATS/INATSConsumer.h>
+#include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
+#include <Common/logger_useful.h>
+#include <base/sleep.h>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsMilliseconds rabbitmq_max_wait_ms;
+    extern const SettingsUInt64 interactive_delay;
+}
+
+namespace ErrorCodes
+{
+    extern const int CANNOT_CONNECT_NATS;
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char nats_fail_resubscribe_within_query[];
 }
 
 static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_snapshot)
@@ -39,8 +55,9 @@ NATSSource::NATSSource(
     ContextPtr context_,
     const Names & columns,
     size_t max_block_size_,
-    StreamingHandleErrorMode handle_error_mode_)
-    : NATSSource(storage_, storage_snapshot_, getHeaders(storage_snapshot_), context_, columns, max_block_size_, handle_error_mode_)
+    StreamingHandleErrorMode handle_error_mode_,
+    std::optional<UInt64> cancel_epoch_)
+    : NATSSource(storage_, storage_snapshot_, getHeaders(storage_snapshot_), context_, columns, max_block_size_, handle_error_mode_, cancel_epoch_)
 {
 }
 
@@ -51,16 +68,19 @@ NATSSource::NATSSource(
     ContextPtr context_,
     const Names & columns,
     size_t max_block_size_,
-    StreamingHandleErrorMode handle_error_mode_)
+    StreamingHandleErrorMode handle_error_mode_,
+    std::optional<UInt64> cancel_epoch_)
     : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
     , context(context_)
+    , log(getLogger("NATSSource (" + storage_.getStorageID().getFullTableName() + ")"))
     , column_names(columns)
     , max_block_size(max_block_size_)
     , handle_error_mode(handle_error_mode_)
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
+    , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
 {
 }
 
@@ -70,10 +90,46 @@ NATSSource::~NATSSource()
     if (!consumer)
         return;
 
-    if (unsubscribe_on_destroy)
-        consumer->unsubscribe();
+    std::unique_lock consumer_lock = consumer->lockForUse();
 
+    /// What a direct `SELECT` committed is acknowledged by `generate` already, so whatever it still
+    /// holds goes back to the broker while the subscription is alive; otherwise the broker hides it
+    /// until the ACK deadline.
+    if (unsubscribe_on_destroy)
+    {
+        /// The subscription of a direct `SELECT` ends with it, together with its local queue.
+        consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::ReturnToBroker);
+        consumer->unsubscribe();
+        consumer->discardUnreadCoreMessages();
+    }
+    else if (!background_streaming)
+    {
+        /// A direct `SELECT` that got a consumer still subscribed by the streaming task leaves it
+        /// subscribed, and its local queue to whoever takes the consumer next. The table has no views,
+        /// so the subscription is replaced when the streaming starts again.
+        consumer->returnConsumed();
+        consumer->markSubscriptionStale();
+    }
+    else
+    {
+        /// A streaming cycle keeps the subscription and the local queue for the next cycle. Its
+        /// insert failed if it did not acknowledge, and the messages are redelivered.
+        consumer->dropConsumed();
+    }
+
+    /// Released before the consumer is given back, which takes the lock of the pool.
+    consumer_lock.unlock();
     storage.pushConsumer(consumer);
+}
+
+void NATSSource::waitBeforeReconnect()
+{
+    /// In short slices, to notice that the query is cancelled or the table is stopped.
+    Stopwatch watch;
+    const auto reconnect_wait = static_cast<UInt64>(std::max(consumer->getReconnectWait(), 0));
+    while (watch.elapsedMilliseconds() < reconnect_wait && checkTimeLimit() && !isCancelled()
+           && !storage.isConsumeCancelRequested(cancel_epoch) && !consumer->isConsumerStopped())
+        sleepForMilliseconds(std::min<UInt64>(100, reconnect_wait - watch.elapsedMilliseconds()));
 }
 
 bool NATSSource::checkTimeLimit() const
@@ -82,7 +138,8 @@ bool NATSSource::checkTimeLimit() const
     {
         auto elapsed_ns = total_stopwatch.elapsed();
 
-        if (elapsed_ns > static_cast<UInt64>(max_execution_time.totalMicroseconds()) * 1000)
+        /// Compare in whole microseconds: converting the timeout to nanoseconds overflows for huge values.
+        if (elapsed_ns / 1000 > static_cast<UInt64>(max_execution_time.totalMicroseconds()))
             return false;
     }
 
@@ -95,29 +152,51 @@ Chunk NATSSource::generate()
     {
         auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::rabbitmq_max_wait_ms].totalMilliseconds());
         consumer = storage.popConsumer(timeout);
-
-        if (consumer && !consumer->isSubscribed())
-        {
-            consumer->subscribe();
-            unsubscribe_on_destroy = true;
-        }
+        if (!consumer)
+            return {};
     }
 
-    if (!consumer || is_finished)
+    /// Between the calls (e.g. while the rest of the pipeline processes the block), the storage keeps the connection alive.
+    auto consumer_lock = consumer->lockForUse();
+    auto chunk = generateImpl(consumer_lock);
+
+    if (!chunk && commit_on_select && !consumption_aborted && consumer)
+        consumer->ackConsumed();
+
+    return chunk;
+}
+
+Chunk NATSSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
+{
+    if (is_finished)
         return {};
+
+    if (!consumer->isSubscribed() && !unsubscribe_on_destroy)
+    {
+        consumer->subscribe();
+        unsubscribe_on_destroy = true;
+    }
 
     is_finished = true;
 
+    /// Give this consumer its flush-time budget starting from when consumption actually begins,
+    /// rather than letting the budget expire while waiting for a pipeline CPU slot under constrained concurrency.
+    total_stopwatch.restart();
+
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
     EmptyReadBuffer empty_buf;
-    auto input_format = FormatFactory::instance().getInput(
-        storage.getFormatName(),
-        empty_buf,
-        non_virtual_header,
-        context,
-        max_block_size,
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
+    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
+    auto create_format = [&]
+    {
+        return FormatFactory::instance().getInput(
+            storage.getFormatName(),
+            empty_buf,
+            non_virtual_header,
+            context,
+            max_block_size,
+            std::nullopt,
+            parser_shared_resources);
+    };
     std::optional<String> exception_message;
     size_t total_rows = 0;
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
@@ -131,7 +210,7 @@ Chunk NATSSource::generate()
                 result_columns[i]->rollback(*checkpoints[i]);
 
                 // All data columns will get default value in case of error.
-                result_columns[i]->insertDefault();
+                non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
             }
 
             return 1;
@@ -140,23 +219,110 @@ Chunk NATSSource::generate()
         throw std::move(e);
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, input_format, on_error);
+    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), on_error);
+
+    const Field table_name = storage.getStorageID().getTableName();
 
     while (true)
     {
-        if (consumer->queueEmpty())
+        if (isCancelled() || storage.isConsumeCancelRequested(cancel_epoch))
+        {
+            consumption_aborted = true;
+            return {};
+        }
+
+        /// A direct read holds its consumer until it ends, so a subscription that stopped consuming
+        /// is recovered here rather than by `StorageNATS::maintainIdleConsumers`. Only a
+        /// consumer that holds no message which may still owe rows is recovered, because the
+        /// recovery returns everything it holds to the broker. A skipped message owes nothing:
+        /// a streaming cycle acknowledges it, as its skip is final, while a direct `SELECT` has not
+        /// reached its commit point in `generate` yet and returns it.
+        /// `unsubscribe_on_destroy` is kept: a streaming consumer stays subscribed for the next cycle.
+        if (total_rows == 0 && !consumer->hasConsumedMessages() && consumer->queueEmpty() && consumer->needsResubscribe())
+        {
+            LOG_INFO(log, "A subscription stopped consuming from the NATS server, resubscribing within a running query");
+            consumer->finishAndReturnUnprocessed(
+                background_streaming ? INATSConsumer::SkippedMessages::Acknowledge
+                                     : INATSConsumer::SkippedMessages::ReturnToBroker);
+            consumer->unsubscribe();
+            resubscribe_pending = true;
+        }
+
+        if (resubscribe_pending)
+        {
+            try
+            {
+                fiu_do_on(FailPoints::nats_fail_resubscribe_within_query,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of resubscribing within a running query");
+                });
+                consumer->subscribe();
+                resubscribe_pending = false;
+            }
+            catch (...)
+            {
+                /// A consumer the streaming task subscribed no longer reports that it needs to be
+                /// recovered once it is unsubscribed, so `subscribeConsumers` has to subscribe it.
+                if (!unsubscribe_on_destroy)
+                    storage.markConsumersNotReady();
+
+                if (background_streaming)
+                {
+                    /// Let the other sources of the cycle insert what they have.
+                    tryLogCurrentException(log, "Cannot resubscribe a NATS consumer");
+                    return {};
+                }
+
+                /// The server is restarting: a direct `SELECT` waits for it within its time limit, as with the previous
+                /// client, which reconnected in the background. Other errors (e.g. a missing stream) are final.
+                if (getCurrentExceptionCode() != ErrorCodes::CANNOT_CONNECT_NATS || !checkTimeLimit())
+                    throw;
+                LOG_INFO(log, "Cannot connect to NATS, retrying: {}", getCurrentExceptionMessage(false));
+                waitBeforeReconnect();
+                continue;
+            }
+        }
+
+        if (consumer->isConsumerStopped() || !checkTimeLimit())
             break;
 
         exception_message.reset();
         size_t new_rows = 0;
-        if (auto buf = consumer->consume())
-            new_rows = executor.execute(*buf);
+
+        ReadBufferPtr buf;
+        if (wait_for_flush_interval)
+            buf = consumer->consume(std::max<UInt64>(100, context->getSettingsRef()[Setting::interactive_delay] / 1000));
+        else
+            buf = consumer->consume();
+
+        if (buf)
+        {
+            /// Parsing can take long (e.g. a slow schema registry, a large message), and it uses only the message that
+            /// `consume` returned, which the storage does not touch: meanwhile it keeps the connection alive.
+            consumer_lock.unlock();
+            try
+            {
+                new_rows = executor.execute(*buf);
+            }
+            catch (...)
+            {
+                consumer_lock.lock();
+                throw;
+            }
+            consumer_lock.lock();
+
+            /// Passed over by `nats_skip_broken_messages`.
+            if (new_rows == 0)
+                consumer->markLastConsumedSkipped();
+        }
+        else if (!wait_for_flush_interval)
+            break;
 
         if (new_rows)
         {
             auto subject = consumer->getSubject();
             virtual_columns[0]->insertMany(subject, new_rows);
-            virtual_columns[1]->insertMany(storage.getStorageID().getTableName(), new_rows);
+            virtual_columns[1]->insertMany(table_name, new_rows);
             if (handle_error_mode == StreamingHandleErrorMode::STREAM)
             {
                 if (exception_message)
@@ -167,16 +333,24 @@ Chunk NATSSource::generate()
                 }
                 else
                 {
-                    virtual_columns[2]->insertDefault();
-                    virtual_columns[3]->insertDefault();
+                    /// A good message can hold many rows, so these two columns need one
+                    /// NULL per row, same as `_subject` and `_table` above.
+                    virtual_columns[2]->insertManyDefaults(new_rows);
+                    virtual_columns[3]->insertManyDefaults(new_rows);
                 }
             }
 
             total_rows = total_rows + new_rows;
         }
 
-        if (total_rows >= max_block_size || consumer->queueEmpty() || consumer->isConsumerStopped() || !checkTimeLimit())
+        if (total_rows >= max_block_size)
             break;
+    }
+
+    if (isCancelled() || storage.isConsumeCancelRequested(cancel_epoch))
+    {
+        consumption_aborted = true;
+        return {};
     }
 
     if (total_rows == 0)
