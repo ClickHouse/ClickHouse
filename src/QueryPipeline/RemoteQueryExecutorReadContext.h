@@ -50,7 +50,6 @@ public:
 
     bool isQuerySent() const { return is_query_sent;  }
 
-    /// Whether `cancel` already sent `Cancel` to the replicas.
     bool isCancelSent() const { return cancel_sent; }
 
     int getFileDescriptor() const { return epoll.getFileDescriptor(); }

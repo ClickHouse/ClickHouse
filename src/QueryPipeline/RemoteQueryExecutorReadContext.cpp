@@ -158,16 +158,14 @@ void RemoteQueryExecutorReadContext::cancelBefore()
 
         /// Wait for current pending packet, to avoid leaving connection in unsynchronised state.
         /// Unless the caller told us not to, because the connection will be disconnected rather than
-        /// reused, so it cannot be left unsynchronised for anyone else. The query itself is always
-        /// sent in full first, so that `Cancel` never lands in the middle of it.
+        /// reused. The query is still sent in full, so that `Cancel` never lands in the middle of it.
         while (is_in_progress.load(std::memory_order_relaxed) && !(is_query_sent && skip_drain_on_cancel.load(std::memory_order_relaxed)))
         {
             checkTimeout(/* blocking= */ true);
             resumeUnlocked();
         }
 
-        /// Still waiting here means the wait was skipped. Destroying the coroutine in the middle of a packet
-        /// disconnects the connection, so send `Cancel` first, while the coroutine is suspended.
+        /// The wait was skipped: destroying the coroutine mid-packet disconnects the connection, so send `Cancel` now.
         if (is_in_progress.load(std::memory_order_relaxed) && !cancel_sent)
         {
             cancel_sent = true;

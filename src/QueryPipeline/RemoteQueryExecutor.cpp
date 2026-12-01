@@ -1543,8 +1543,7 @@ void RemoteQueryExecutor::tryCancel(const char * reason, bool wait_for_packet_in
 
     was_cancelled = true;
 
-    /// An explicit cancel disconnects the connections instead of reusing them, so it does not wait for the
-    /// packet in flight: a replica that stopped answering would hold it until `receive_timeout`.
+    /// An explicit cancel disconnects the connections rather than reusing them, so it does not wait for the packet in flight.
     ///
     /// A parallel-replicas follower that has not announced yet is still planning, and the only packet
     /// it owes us is the announcement itself - which is worthless once we are cancelling, because it
