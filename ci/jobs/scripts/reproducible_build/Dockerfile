@@ -1,12 +1,12 @@
 # The image of the second build of the reproducibility check (see ci/jobs/reproducible_build.py): another Linux
 # distribution than the builder image (Debian instead of Ubuntu), with the toolchain of the builder image.
 #
-# The compiler, CMake, the assemblers, Rust and the PGO and BOLT profiles are copied from the builder image to the same
-# paths: they are inputs of the build (their versions and paths are in the binary, for example in `system.build_options`),
-# and the packages of another distribution would be other versions. Everything else comes from Debian: the C library, the
-# shell and the core utilities, Ninja, Perl, Python and Git. The shared libraries of the copied tools are found through a
-# directory that `ld.so` searches after the ones of Debian, so that the programs of Debian keep using the libraries of
-# Debian.
+# The compilers (the optimized toolchain in /usr/local and the LLVM of the distribution), CMake, the assemblers, Rust and
+# the PGO and BOLT profiles are copied from the builder image to the same paths: they are inputs of the build (their
+# versions and paths are in the binary, for example in `system.build_options`), and the packages of another distribution
+# would be other versions. Everything else comes from Debian: the C library, the shell and the core utilities, Ninja,
+# Perl, Python and Git. The shared libraries of the copied tools are found through a directory that `ld.so` searches
+# after the ones of Debian, so that the programs of Debian keep using the libraries of Debian.
 ARG BUILDER
 FROM ${BUILDER} AS builder
 
@@ -20,9 +20,14 @@ RUN set -e \
            fi; \
        done \
     && mkdir -p /opt/clickhouse-profiles && cp -a /opt/clickhouse-profiles /export/opt/ \
+    && cd /usr/local \
+    && find bin lib -maxdepth 1 \( -name 'clang*' -o -name 'ld*.lld' -o -name 'lld*' -o -name 'llvm-*' -o -name 'merge-fdata' \
+           -o -name 'perf2bolt' -o -name 'wasm-ld' -o -name 'libbolt_rt_*' \) -print0 \
+       | xargs -0 --no-run-if-empty cp -a --parents -t /export/usr/local \
+    && cd / \
     && cp -a /usr/bin/cmake /usr/bin/nasm /usr/bin/yasm /export/usr/bin/ \
     && cp -a /usr/share/cmake-* /export/usr/share/ \
-    && for binary in /usr/lib/llvm-*/bin/* /usr/bin/cmake /usr/bin/nasm /usr/bin/yasm; do \
+    && for binary in /usr/lib/llvm-*/bin/* /export/usr/local/bin/* /usr/bin/cmake /usr/bin/nasm /usr/bin/yasm; do \
            ldd "$binary" 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3}'; \
        done | sort -u \
        | grep -v -E '/(libc|libm|libpthread|libdl|librt|libresolv|ld-linux[^/]*)\.so' \
