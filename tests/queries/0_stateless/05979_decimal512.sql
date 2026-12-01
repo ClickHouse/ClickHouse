@@ -74,6 +74,13 @@ SELECT toDecimal64('1.5', 2) * toInt512(2) AS a, toTypeName(a), toUInt512(3) + t
 SELECT toDecimal32('1', 0) + bitShiftLeft(toInt512(1), 300); -- { serverError DECIMAL_OVERFLOW }
 SELECT toDecimal32('1', 0) + toInt256('10000000000'); -- { serverError DECIMAL_OVERFLOW }
 SELECT toDecimal32('1', 0) + bitShiftLeft(toInt512(1), 300) SETTINGS decimal_check_overflow = 0;
+-- A row where the divisor is NULL is not calculated, so the integer in it does not have to fit, as with the 256-bit integers.
+SELECT bitShiftLeft(toInt512(1), 300) / CAST(NULL AS Nullable(Decimal(76, 0))), materialize(bitShiftLeft(toInt512(1), 300)) / materialize(CAST(NULL AS Nullable(Decimal(76, 0)))),
+    bitShiftLeft(toInt512(1), 300) / materialize(CAST(NULL AS Nullable(Decimal(76, 0)))), materialize(bitShiftLeft(toUInt512(1), 300)) % CAST(NULL AS Nullable(Decimal(9, 2))),
+    positiveModulo(materialize(bitShiftLeft(toInt512(1), 300)), materialize(CAST(NULL AS Nullable(Decimal(18, 2))))),
+    intDiv(materialize(bitShiftLeft(toInt512(1), 300)), materialize(CAST(NULL AS Nullable(Decimal(38, 0)))));
+SELECT number, if(number % 2 = 0, bitShiftLeft(toInt512(1), 300), toInt512(7)) / if(number % 2 = 0, NULL, toDecimal32(2, 0)) FROM numbers(4) ORDER BY number;
+SELECT number, if(number % 2 = 0, bitShiftLeft(toInt512(1), 300), toInt512(7)) / if(number % 2 = 1, NULL, toDecimal32(2, 0)) FROM numbers(4) ORDER BY number; -- { serverError DECIMAL_OVERFLOW }
 -- A 512-bit integer is compared with a decimal exactly, whatever the values are: an integer above the maximum of `Int512`,
 -- an integer that does not fit into the decimal, a decimal of a large scale. It does not depend on the check of overflows.
 SELECT

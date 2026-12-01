@@ -3306,7 +3306,8 @@ template <typename LeftColumnType, typename A, typename B>
         {
             /// See `IsPairOfNarrowerDecimalAnd512BitInteger`.
             const ColumnsWithTypeAndName narrowed_arguments{
-                narrowIntegerFrom512(arguments[0], check_decimal_overflow), narrowIntegerFrom512(arguments[1], check_decimal_overflow)};
+                narrowIntegerFrom512(arguments[0], check_decimal_overflow, right_nullmap),
+                narrowIntegerFrom512(arguments[1], check_decimal_overflow, right_nullmap)};
             return executeNumeric(
                 narrowed_arguments,
                 assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),
