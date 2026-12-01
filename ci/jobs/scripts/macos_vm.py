@@ -118,9 +118,12 @@ class VM:
         return cls(name)
 
     def start(self, dirs=()):
-        # Virtualization.framework needs the user's launchd session to read its host key; `asuser` needs root
+        # Virtualization.framework reads its host key from an unlocked login keychain of the user's session; `asuser` needs root
+        as_user = ["sudo", "launchctl", "asuser", str(os.getuid()), "sudo", "-u", getpass.getuser(), "-H", "env", f"TART_HOME={self.home}"]
+        keychain = 'security show-keychain-info login.keychain-db || security create-keychain -p "" login.keychain-db; security default-keychain -s login.keychain-db; security unlock-keychain -p "" login.keychain-db'
+        subprocess.run([*as_user, "bash", "-c", keychain], check=True)
         logf = open(self.home / f"{self.name}.log", "w")
-        self.proc = subprocess.Popen(["sudo", "launchctl", "asuser", str(os.getuid()), "sudo", "-u", getpass.getuser(), "env", f"TART_HOME={self.home}", tart_bin(), "run", "--no-graphics", *[a for d in dirs for a in ("--dir", d)], self.name], stdout=logf, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen([*as_user, tart_bin(), "run", "--no-graphics", *[a for d in dirs for a in ("--dir", d)], self.name], stdout=logf, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             assert self.proc.poll() is None, f"`tart run {self.name}` exited with {self.proc.returncode}:\n{self.run_log()}"
