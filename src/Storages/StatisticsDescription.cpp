@@ -7,6 +7,7 @@
 #include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/Statistics/StatisticsHistogram.h>
 #include <Interpreters/IdentifierSemantic.h>
 
 
@@ -61,8 +62,10 @@ StatisticsType stringToStatisticsType(String type)
         return StatisticsType::Basic;
     if (type == "uniq_v2")
         return StatisticsType::UniqV2;
+    if (type == "histogram")
+        return StatisticsType::Histogram;
 
-    throw Exception(ErrorCodes::INCORRECT_QUERY, "Unknown statistics type: {}. Supported statistics types are 'basic', 'countmin', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'", type);
+    throw Exception(ErrorCodes::INCORRECT_QUERY, "Unknown statistics type: {}. Supported statistics types are 'basic', 'countmin', 'histogram', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'", type);
 }
 
 String statisticsTypeToString(StatisticsType type)
@@ -81,13 +84,17 @@ String statisticsTypeToString(StatisticsType type)
             return "basic";
         case StatisticsType::UniqV2:
             return "uniq_v2";
+        case StatisticsType::Histogram:
+            return "histogram";
         default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown statistics type: {}. Supported statistics types are 'basic', 'countmin', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'", type);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown statistics type: {}. Supported statistics types are 'basic', 'countmin', 'histogram', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'", type);
     }
 }
 
 String SingleStatisticsDescription::getTypeName() const
 {
+    if (type == StatisticsType::Histogram && ast && ast->as<ASTFunction>())
+        return ast->formatForErrorMessage();
     return statisticsTypeToString(type);
 }
 
@@ -141,7 +148,13 @@ size_t SingleStatisticsDescription::allocatedBytes() const
 
 bool SingleStatisticsDescription::operator==(const SingleStatisticsDescription & other) const
 {
-    return type == other.type && is_implicit == other.is_implicit;
+    if (type != other.type || is_implicit != other.is_implicit)
+        return false;
+    if (type != StatisticsType::Histogram)
+        return true;
+
+    /// Both parameters of histogram(N, M) matter. Invalid descriptions compare equal only to each other.
+    return StatisticsHistogram::tryGetParametersFromDescription(*this) == StatisticsHistogram::tryGetParametersFromDescription(other);
 }
 
 bool ColumnStatisticsDescription::operator==(const ColumnStatisticsDescription & other) const

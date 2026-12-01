@@ -18,6 +18,7 @@ enum class StatisticsType : UInt8
     MinMax = 3,
     Basic = 4,
     UniqV2 = 5,
+    Histogram = 6,
 
     Max = 63,
 };

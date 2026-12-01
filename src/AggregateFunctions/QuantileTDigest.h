@@ -153,6 +153,74 @@ private:
         return l_mean == static_cast<BetterFloat>(r_mean) || (!std::isinf(l_mean) && !std::isinf(static_cast<BetterFloat>(r_mean)));
     }
 
+    /// The compression pass of `compress`: merges neighbouring centroids, at least one, in the order of their means.
+    /// `count` must be the sum of their counts.
+    void compressSortedCentroids()
+    {
+        /// A pair of consecutive bars of the histogram.
+        auto l = centroids.begin();
+        auto r = std::next(l);
+
+        const BetterFloat count_epsilon_4 = count * static_cast<BetterFloat>(params.epsilon) * 4; // Compiler is unable to do this optimization
+        BetterFloat sum = 0;
+        BetterFloat l_mean = static_cast<BetterFloat>(l->mean); // We have high-precision temporaries for numeric stability
+        BetterFloat l_count = static_cast<BetterFloat>(l->count);
+        while (r != centroids.end())
+        {
+            /// N.B. We cannot merge all the same values into single centroids because this will lead to
+            /// unbalanced compression and wrong results.
+            /// For more information see: https://arxiv.org/abs/1902.04023
+
+            /// The ratio of the part of the histogram to l, including the half l to the entire histogram. That is, what level quantile in position l.
+            BetterFloat ql = (sum + l_count * 0.5) / count;
+            BetterFloat err = ql * (1 - ql);
+
+            /// The ratio of the portion of the histogram to l, including l and half r to the entire histogram. That is, what level is the quantile in position r.
+            BetterFloat qr = (sum + l_count + static_cast<BetterFloat>(r->count) * 0.5) / count;
+            BetterFloat err2 = qr * (1 - qr);
+
+            err = std::min(err, err2);
+
+            BetterFloat k = count_epsilon_4 * err;
+
+            /** The ratio of the weight of the glued column pair to all values is not greater,
+              *  than epsilon multiply by a certain quadratic coefficient, which in the median is 1 (4 * 1/2 * 1/2),
+              *  and at the edges decreases and is approximately equal to the distance to the edge * 4.
+              */
+
+            if (l_count + static_cast<BetterFloat>(r->count) <= k && canBeMerged(l_mean, r->mean))
+            {
+                // it is possible to merge left and right
+                /// The left column "eats" the right.
+                l_count += static_cast<BetterFloat>(r->count);
+                if (static_cast<BetterFloat>(r->mean) != l_mean) /// Handling infinities of the same sign well.
+                {
+                    l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
+                }
+                l->mean = static_cast<Value>(l_mean);
+                l->count = static_cast<Count>(l_count);
+            }
+            else
+            {
+                // not enough capacity, check the next pair
+                sum += static_cast<BetterFloat>(l->count); // Not l_count, otherwise actual sum of elements will be different
+                ++l;
+
+                /// We skip all the values "eaten" earlier.
+                if (l != r)
+                    *l = *r;
+                l_mean = static_cast<BetterFloat>(l->mean);
+                l_count = static_cast<BetterFloat>(l->count);
+            }
+            ++r;
+        }
+        count = sum + l_count; // Update count, it might be different due to += inaccuracy
+
+        /// At the end of the loop, all values to the right of l were "eaten".
+        centroids.resize(l - centroids.begin() + 1);
+        unmerged = 0;
+    }
+
     void compressBrute()
     {
         if (centroids.size() <= params.max_centroids)
@@ -217,6 +285,9 @@ public:
     /// The maximum number of centroids after `compress`.
     [[nodiscard]] static constexpr size_t getMaxCentroids() { return params.max_centroids; }
 
+    /// The centroids as they are, without compressing them.
+    [[nodiscard]] std::span<const Centroid> getCentroids() const { return {centroids.data(), centroids.size()}; }
+
     /// The centroids after `compress`, in the order of their means, without modifying the digest: the centroids
     /// that `serialize` writes.
     [[nodiscard]] Centroids getCompressedCentroids() const
@@ -264,74 +335,54 @@ public:
     {
         if (unmerged > 0 || centroids.size() > params.max_centroids)
         {
-            // unmerged > 0 implies centroids.size() > 0, hence *l is valid below
+            // unmerged > 0 implies centroids.size() > 0, hence *l is valid in compressSortedCentroids
             RadixSort<RadixSortTraits>::executeLSD(centroids.data(), centroids.size());
-
-            /// A pair of consecutive bars of the histogram.
-            auto l = centroids.begin();
-            auto r = std::next(l);
-
-            const BetterFloat count_epsilon_4 = count * static_cast<BetterFloat>(params.epsilon) * 4; // Compiler is unable to do this optimization
-            BetterFloat sum = 0;
-            BetterFloat l_mean = static_cast<BetterFloat>(l->mean); // We have high-precision temporaries for numeric stability
-            BetterFloat l_count = static_cast<BetterFloat>(l->count);
-            while (r != centroids.end())
-            {
-                /// N.B. We cannot merge all the same values into single centroids because this will lead to
-                /// unbalanced compression and wrong results.
-                /// For more information see: https://arxiv.org/abs/1902.04023
-
-                /// The ratio of the part of the histogram to l, including the half l to the entire histogram. That is, what level quantile in position l.
-                BetterFloat ql = (sum + l_count * 0.5) / count;
-                BetterFloat err = ql * (1 - ql);
-
-                /// The ratio of the portion of the histogram to l, including l and half r to the entire histogram. That is, what level is the quantile in position r.
-                BetterFloat qr = (sum + l_count + static_cast<BetterFloat>(r->count) * 0.5) / count;
-                BetterFloat err2 = qr * (1 - qr);
-
-                err = std::min(err, err2);
-
-                BetterFloat k = count_epsilon_4 * err;
-
-                /** The ratio of the weight of the glued column pair to all values is not greater,
-                  *  than epsilon multiply by a certain quadratic coefficient, which in the median is 1 (4 * 1/2 * 1/2),
-                  *  and at the edges decreases and is approximately equal to the distance to the edge * 4.
-                  */
-
-                if (l_count + static_cast<BetterFloat>(r->count) <= k && canBeMerged(l_mean, r->mean))
-                {
-                    // it is possible to merge left and right
-                    /// The left column "eats" the right.
-                    l_count += static_cast<BetterFloat>(r->count);
-                    if (static_cast<BetterFloat>(r->mean) != l_mean) /// Handling infinities of the same sign well.
-                    {
-                        l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
-                    }
-                    l->mean = static_cast<Value>(l_mean);
-                    l->count = static_cast<Count>(l_count);
-                }
-                else
-                {
-                    // not enough capacity, check the next pair
-                    sum += static_cast<BetterFloat>(l->count); // Not l_count, otherwise actual sum of elements will be different
-                    ++l;
-
-                    /// We skip all the values "eaten" earlier.
-                    if (l != r)
-                        *l = *r;
-                    l_mean = static_cast<BetterFloat>(l->mean);
-                    l_count = static_cast<BetterFloat>(l->count);
-                }
-                ++r;
-            }
-            count = sum + l_count; // Update count, it might be different due to += inaccuracy
-
-            /// At the end of the loop, all values to the right of l were "eaten".
-            centroids.resize(l - centroids.begin() + 1);
-            unmerged = 0;
+            compressSortedCentroids();
         }
 
         // Ensures centroids.size() < max_centroids, independent of unprovable floating point blackbox above
+        compressBrute();
+    }
+
+    /** Merges `sorted_centroids`, which are in non-decreasing order of their means, into the digest and compresses it
+      * without sorting: the digest is compressed first, its centroids and `sorted_centroids` are merged in one pass,
+      * those of the digest first among equal means, and the result is compressed like in `compress`. If the centroids
+      * of the digest are in the order of their means, this gives the state of adding the centroids and calling
+      * `compress`, whose radix sort is stable (but orders -0.0 before +0.0). The means must not be NaN, the counts must
+      * be positive and finite, and the centroids must not be those of this digest. Throws `LOGICAL_ERROR` otherwise,
+      * before modifying the digest.
+      */
+    void mergeSortedCentroids(std::span<const Centroid> sorted_centroids)
+    {
+        for (size_t i = 0; i < sorted_centroids.size(); ++i)
+        {
+            const Centroid & c = sorted_centroids[i];
+            if (std::isnan(c.mean) || !std::isfinite(c.count) || c.count <= 0 || (i > 0 && c.mean < sorted_centroids[i - 1].mean))
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR, "Cannot merge an invalid or unordered centroid {}:{} into a t-digest", c.count, c.mean);
+        }
+
+        compress();
+        if (sorted_centroids.empty())
+            return;
+
+        /// Merge from the back, so that every centroid is moved once and only the centroids of the digest can be reallocated.
+        size_t from_digest = centroids.size();
+        size_t from_sorted = sorted_centroids.size();
+        size_t to = from_digest + from_sorted;
+        centroids.resize(to);
+        while (from_sorted > 0)
+        {
+            if (from_digest > 0 && sorted_centroids[from_sorted - 1].mean < centroids[from_digest - 1].mean)
+                centroids[--to] = centroids[--from_digest];
+            else
+                centroids[--to] = sorted_centroids[--from_sorted];
+        }
+        /// In the order in which `addCentroid` would add them.
+        for (const auto & c : sorted_centroids)
+            count += static_cast<BetterFloat>(c.count);
+
+        compressSortedCentroids();
         compressBrute();
     }
 

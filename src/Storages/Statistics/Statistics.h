@@ -129,8 +129,15 @@ public:
     /// (e.g. the value cannot be converted to the column type).
     [[nodiscard]] virtual std::optional<Float64> estimateEqual(const Field & val) const; /// cardinality of val in the column
     [[nodiscard]] virtual std::optional<Float64> estimateLess(const Field & val) const;  /// summarized cardinality of values < val in the column
+    [[nodiscard]] virtual std::optional<Float64> estimateLessOrEqual(const Field & val) const;
+    [[nodiscard]] virtual std::optional<Float64> estimateGreater(const Field & val) const;
+    [[nodiscard]] virtual std::optional<Float64> estimateGreaterOrEqual(const Field & val) const;
     [[nodiscard]] virtual Float64 estimateRange(const Range & range) const;
     [[nodiscard]] virtual String getNameForLogs() const = 0;
+
+    /// The AST that describes this statistics object in the description of the column, e.g. after it was read from a file:
+    /// the identifier of its type name by default.
+    [[nodiscard]] virtual ASTPtr getDescriptionAST() const;
 
     /// The approximate amount of memory retained by this object, including the object itself.
     /// It is the weight of the object in the statistics cache, so it must not be underestimated.
@@ -145,6 +152,12 @@ public:
     /// shifts the aggregate-function state layout) should return false so that
     /// ColumnStatistics::structureEquals routes the part to a rebuild instead of a corrupt merge.
     [[nodiscard]] virtual bool isCompatibleWith(const IStatistics &) const { return true; }
+
+    /// Returns true iff merging `other`, the statistics of a source part, into this statistics object would lose
+    /// information that building this statistics object from the rows of that part keeps, e.g. a smaller summary that
+    /// has evicted values. Merges then build the statistics from the rows instead. The estimator still merges them,
+    /// as it has no rows.
+    [[nodiscard]] virtual bool mergeLosesInformation(const IStatistics & /*other*/) const { return false; }
 
     /// Makes this empty statistics object compatible with `other` (see `isCompatibleWith`), e.g. adopts
     /// the set of sub-statistics of `other` deserialized from an older format.
@@ -199,12 +212,12 @@ public:
     void merge(const ColumnStatisticsPtr & other);
 
     [[nodiscard]] UInt64 getNumRows() const { return rows; }
-    /// Total NULL rows for a Nullable column when `Basic` statistics are present; 0 otherwise.
+    /// Total NULL rows when a statistic that counts them (`Basic` on a Nullable column, or `Histogram`) is present; 0 otherwise.
     /// Callers should consult `hasNullCount` first.
     [[nodiscard]] UInt64 getNullCount() const;
     /// Returns `rows - getNullCount()` when null-count tracking is available, else `rows`.
     [[nodiscard]] UInt64 getNonNullRowCount() const;
-    /// True iff null-count tracking is available for this column (e.g. via `Basic` on a Nullable column).
+    /// True iff null-count tracking is available for this column (via `Basic` on a Nullable column, or `Histogram`).
     [[nodiscard]] bool hasNullCount() const;
     /// Average byte size of a non-NULL `String` or `FixedString` value when `Basic` statistics are present.
     [[nodiscard]] std::optional<Float64> getAvgStringBytes() const;
@@ -228,7 +241,9 @@ public:
     [[nodiscard]] Float64 estimateIsNotNull() const;
 
     [[nodiscard]] std::optional<Float64> estimateLess(const Field & val) const;
+    [[nodiscard]] std::optional<Float64> estimateLessOrEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateGreater(const Field & val) const;
+    [[nodiscard]] std::optional<Float64> estimateGreaterOrEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateRange(const Range & range) const;
 
@@ -240,7 +255,14 @@ public:
 
     [[nodiscard]] const StatsMap & getStats() const { return stats; }
     [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
-    [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
+    /// True iff merging a statistics object of `other` into the one of the same type here would lose information that
+    /// building it from the rows keeps, see `IStatistics::mergeLosesInformation`.
+    [[nodiscard]] bool mergeLosesInformation(const ColumnStatistics & other) const;
+    /// Empty statistics of the same types, compatible with these (see `structureEquals`). The statistics of the types that
+    /// `declared` (the statistics of the column in the table definition) also has are created with the descriptions of
+    /// `declared` instead of their own, e.g. with the parameters `N` and `M` of `histogram(N, M)` after
+    /// `ALTER TABLE ... MODIFY STATISTICS`.
+    [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty(const ColumnStatisticsDescription * declared = nullptr) const;
 
 private:
     friend class MergeTreeStatisticsFactory;

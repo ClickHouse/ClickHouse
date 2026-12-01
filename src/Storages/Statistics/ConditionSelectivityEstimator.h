@@ -175,7 +175,15 @@ class ConditionSelectivityEstimatorBuilder
 {
 public:
     explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_);
-    void addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats);
+    /// `declared_statistics` are the statistics of the column in the table definition, if known. The statistics of the
+    /// parts are accumulated with their descriptions (e.g. the parameters of `histogram(N, M)`), so that a part built
+    /// before `ALTER TABLE ... MODIFY STATISTICS` does not degrade the statistics of the other parts. Otherwise, and for
+    /// the types that the definition does not have, the descriptions of the first part are used. The types of the
+    /// statistics are always those of the first part.
+    void addStatistics(
+        const String & column_name,
+        const ColumnStatisticsPtr & column_stats,
+        const ColumnStatisticsDescription * declared_statistics = nullptr);
     /// Adds the rows of a part or file, which its statistics count.
     void incrementRowCount(UInt64 rows);
     /// Removes deleted rows from the rows of the relation. The statistics still count them, so they are not subtracted

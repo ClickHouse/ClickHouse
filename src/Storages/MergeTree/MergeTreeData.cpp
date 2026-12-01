@@ -1339,6 +1339,9 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     /// from disk once, by the first query that needs them.
     auto statistics_cache = getContext()->getStatisticsCache();
     NameSet required_columns_set(required_columns.begin(), required_columns.end());
+    /// The statistics of the parts are merged with the parameters of the table definition.
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    const auto & columns = metadata_snapshot->getColumns();
 
     /// The statistics are loaded in parallel, and merged in the order of parts, so that the estimator does not depend on the scheduling.
     /// The statistics of a part are released right after merging, so only the statistics of one batch of parts are held at once.
@@ -1365,7 +1368,10 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
         {
             estimator_builder.incrementRowCount(parts[part_index].data_part->rows_count);
             for (const auto & [column_name, stat] : parts_statistics[part_index])
-                estimator_builder.addStatistics(column_name, stat);
+            {
+                const auto * column = columns.tryGet(column_name);
+                estimator_builder.addStatistics(column_name, stat, column ? &column->statistics : nullptr);
+            }
             parts_statistics[part_index] = {};
         });
 

@@ -1,0 +1,51 @@
+Accepted types and parameters
+id	UInt64	
+c01	UInt8	histogram(8, 64)
+c02	Int64	histogram(8, 64)
+c03	UInt256	histogram(8, 64)
+c04	Float32	histogram(8, 64)
+c05	Float64	histogram(8, 64)
+c06	Decimal(18, 4)	histogram(8, 64)
+c07	Decimal(76, 10)	histogram(8, 64)
+c08	Date	histogram(8, 64)
+c09	Date32	histogram(8, 64)
+c10	DateTime	histogram(8, 64)
+c11	DateTime64(9)	histogram(8, 64)
+c12	Enum8(\'a\' = 1, \'b\' = 2)	histogram(8, 64)
+c13	Bool	histogram(8, 64)
+c14	IPv4	histogram(8, 64)
+c15	Nullable(Int32)	histogram(8, 64)
+c16	LowCardinality(UInt32)	histogram(8, 64)
+c17	LowCardinality(Nullable(Float64))	histogram(8, 64)
+smallest	UInt32	histogram(2, 1)
+largest	UInt32	histogram(1024, 768)
+c01	['Histogram']
+c02	['Histogram']
+c03	['Histogram']
+c04	['Histogram']
+c05	['Histogram']
+c06	['Histogram']
+c07	['Histogram']
+c08	['Histogram']
+c09	['Histogram']
+c10	['Histogram']
+c11	['Histogram']
+c12	['Histogram']
+c13	['Histogram']
+c14	['Histogram']
+c15	['Histogram']
+c16	['Histogram']
+c17	['Histogram']
+id	[]
+largest	['Histogram']
+smallest	['Histogram']
+Rejected types
+Rejected parameters
+IPv4 and Decimal estimates
+a < toIPv4(\'0.0.0.3\')	1	20
+a = toIPv4(\'0.0.0.2\')	1	10
+a >= toIPv4(\'0.0.0.2\')	1	20
+d < toDecimal64(4.5, 2)	1	9
+d <= toDecimal64(4.5, 2)	1	12
+d = toDecimal64(4.5, 2)	1	3
+d > toDecimal64(12, 2)	1	3

@@ -1050,8 +1050,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             {
                 auto it = part_statistics.find(column_name);
 
+                /// The statistics are built from the rows of the part also when merging its statistics would lose information,
+                /// e.g. a `histogram` summary smaller than declared that has evicted rows. The decision depends only on the
+                /// statistics of the part and the table definition, so all replicas take the same one.
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
-                    || (column_stats->hasSum() && !it->second->hasSum()))
+                    || (column_stats->hasSum() && !it->second->hasSum()) || column_stats->mergeLosesInformation(*it->second))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
                 else
                     column_stats->merge(it->second);

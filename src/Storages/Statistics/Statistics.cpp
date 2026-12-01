@@ -19,6 +19,7 @@
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/Statistics/StatisticsBasic.h>
 #include <Storages/Statistics/StatisticsCountMinSketch.h>
+#include <Storages/Statistics/StatisticsHistogram.h>
 #include <Storages/Statistics/StatisticsMinMax.h>
 #include <Storages/Statistics/StatisticsTDigest.h>
 #include <Storages/Statistics/StatisticsUniq.h>
@@ -383,12 +384,33 @@ bool ColumnStatistics::structureEquals(const ColumnStatistics & other) const
     return true;
 }
 
-std::shared_ptr<ColumnStatistics> ColumnStatistics::cloneEmpty() const
+bool ColumnStatistics::mergeLosesInformation(const ColumnStatistics & other) const
 {
+    for (const auto & [type, single_stats] : stats)
+    {
+        if (auto it = other.stats.find(type); it != other.stats.end() && single_stats->mergeLosesInformation(*it->second))
+            return true;
+    }
+    return false;
+}
+
+std::shared_ptr<ColumnStatistics> ColumnStatistics::cloneEmpty(const ColumnStatisticsDescription * declared) const
+{
+    /// The types and the data type stay those of these statistics.
+    ColumnStatisticsDescription description = stats_desc;
+    if (declared)
+    {
+        for (auto & [type, single_description] : description.types_to_desc)
+        {
+            if (auto it = declared->types_to_desc.find(type); it != declared->types_to_desc.end())
+                single_description = it->second;
+        }
+    }
+
     /// The statistics are recreated from their descriptions, which does not reproduce the structure of
     /// statistics deserialized from an older format (e.g. `basic` without a default-value count), so
     /// copy it explicitly: the clone must be compatible with the original (see `structureEquals`).
-    auto result = MergeTreeStatisticsFactory::instance().get(stats_desc);
+    auto result = MergeTreeStatisticsFactory::instance().get(description);
     for (const auto & [type, single_stats] : result->stats)
     {
         if (auto it = stats.find(type); it != stats.end())
@@ -412,9 +434,29 @@ std::optional<Float64> IStatistics::estimateLess(const Field & /*val*/) const
     return std::nullopt;
 }
 
+std::optional<Float64> IStatistics::estimateLessOrEqual(const Field & /*val*/) const
+{
+    return std::nullopt;
+}
+
+std::optional<Float64> IStatistics::estimateGreater(const Field & /*val*/) const
+{
+    return std::nullopt;
+}
+
+std::optional<Float64> IStatistics::estimateGreaterOrEqual(const Field & /*val*/) const
+{
+    return std::nullopt;
+}
+
 Float64 IStatistics::estimateRange(const Range & /*range*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Range estimation is not implemented for this type of statistics");
+}
+
+ASTPtr IStatistics::getDescriptionAST() const
+{
+    return make_intrusive<ASTIdentifier>(statisticsTypeToString(stat.type));
 }
 
 /// Notes:
@@ -435,6 +477,9 @@ std::optional<Float64> ColumnStatistics::estimateLess(const Field & val) const
     if (val.isNaN())
         return 0;
 
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
+        if (auto result = it->second->estimateLess(val))
+            return result;
     if (stats.contains(StatisticsType::TDigest))
         if (auto result = stats.at(StatisticsType::TDigest)->estimateLess(val))
             return result;
@@ -447,14 +492,44 @@ std::optional<Float64> ColumnStatistics::estimateLess(const Field & val) const
     return std::nullopt;
 }
 
+std::optional<Float64> ColumnStatistics::estimateLessOrEqual(const Field & val) const
+{
+    /// Comparisons with NaN are always false, so `x <= NaN` has zero selectivity.
+    if (val.isNaN())
+        return 0;
+
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
+        if (auto result = it->second->estimateLessOrEqual(val))
+            return result;
+    /// The other statistics do not model the rows equal to `val`, so `<=` is estimated like `<`, as before.
+    return estimateLess(val);
+}
+
 std::optional<Float64> ColumnStatistics::estimateGreater(const Field & val) const
 {
     /// Comparisons with NaN are always false, so `x > NaN` has zero selectivity.
     if (val.isNaN())
         return 0;
 
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
+        if (auto result = it->second->estimateGreater(val))
+            return result;
+    if (auto less_or_equal = estimateLessOrEqual(val))
+        return std::max(0.0, static_cast<Float64>(getNonNullRowCount()) - *less_or_equal);
+    return std::nullopt;
+}
+
+std::optional<Float64> ColumnStatistics::estimateGreaterOrEqual(const Field & val) const
+{
+    /// Comparisons with NaN are always false, so `x >= NaN` has zero selectivity.
+    if (val.isNaN())
+        return 0;
+
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
+        if (auto result = it->second->estimateGreaterOrEqual(val))
+            return result;
     if (auto less = estimateLess(val))
-        return static_cast<Float64>(getNonNullRowCount()) - *less;
+        return std::max(0.0, static_cast<Float64>(getNonNullRowCount()) - *less);
     return std::nullopt;
 }
 
@@ -468,32 +543,67 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         if (auto estimate = it->second->estimateEqual(val))
             return estimate;
 
-    const IStatistics * uniq_stats = findUniqStats(stats);
-    if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
+    /// The histogram answers for its most common values (MCVs), and for values that it knows to be absent. Any other
+    /// value that it looked up is not tracked as an MCV and occurs at most `maximum_error` times.
+    std::optional<Float64> upper_bound;
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
     {
-        /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
-        if (uniq_stats->estimateCardinality() < 2048)
+        const auto & histogram = assert_cast<const StatisticsHistogram &>(*it->second);
+        const auto histogram_estimate = histogram.estimateEqualWithUpperBound(val);
+        if (histogram_estimate.rows)
+            return histogram_estimate.rows;
+
+        upper_bound = histogram_estimate.upper_bound;
+        if (upper_bound && hasCardinality())
         {
-            return stats.at(StatisticsType::TDigest)->estimateEqual(val);
+            const auto summary = histogram.getNonFrequentSummary();
+            /// PostgreSQL's estimate for values outside of the MCV list: the rows that are not certainly frequent values,
+            /// spread uniformly over the remaining distinct values.
+            const UInt64 cardinality = estimateCardinality();
+            const UInt64 remaining_values = cardinality > summary.frequent_values ? cardinality - summary.frequent_values : 0;
+            const Float64 remaining_rows = std::max(0.0, summary.finite_rows - summary.frequent_rows);
+            return std::min(remaining_rows / static_cast<Float64>(std::max<UInt64>(1, remaining_values)), *upper_bound);
         }
     }
-#if USE_DATASKETCHES
-    if (stats.contains(StatisticsType::CountMinSketch))
-    {
-        return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
-    }
-#endif
-    if (hasCardinality())
-    {
-        UInt64 distinct_values = estimateCardinality();
-        if (distinct_values == 0 || rows == 0)
-            return 0;
-        /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
-        /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
-    }
 
-    return std::nullopt;
+    auto estimate_without_histogram = [&]() -> std::optional<Float64>
+    {
+        const IStatistics * uniq_stats = findUniqStats(stats);
+        if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
+        {
+            /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
+            if (uniq_stats->estimateCardinality() < 2048)
+            {
+                return stats.at(StatisticsType::TDigest)->estimateEqual(val);
+            }
+        }
+#if USE_DATASKETCHES
+        if (stats.contains(StatisticsType::CountMinSketch))
+        {
+            return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
+        }
+#endif
+        if (hasCardinality())
+        {
+            UInt64 distinct_values = estimateCardinality();
+            if (distinct_values == 0 || rows == 0)
+                return 0;
+            /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
+            /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
+            return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
+        }
+
+        return std::nullopt;
+    };
+
+    auto estimate = estimate_without_histogram();
+    if (!upper_bound)
+        return estimate;
+    /// Without another estimate, the bound caps the default that `ConditionSelectivityEstimator::ColumnEstimator::estimateRanges`
+    /// would use, which can be far above it.
+    if (!estimate)
+        estimate = static_cast<Float64>(getNonNullRowCount()) * ConditionSelectivityEstimator::getEqualFactor(stats_desc.data_type);
+    return std::min(*estimate, *upper_bound);
 }
 
 std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) const
@@ -508,16 +618,16 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
         return estimateEqual(range.left);
 
     if (range.left.isNegativeInfinity())
-        return estimateLess(range.right);
+        return range.right_included ? estimateLessOrEqual(range.right) : estimateLess(range.right);
 
     if (range.right.isPositiveInfinity())
-        return estimateGreater(range.left);
+        return range.left_included ? estimateGreaterOrEqual(range.left) : estimateGreater(range.left);
 
-    auto right_count = estimateLess(range.right);
-    auto left_count = estimateLess(range.left);
+    auto right_count = range.right_included ? estimateLessOrEqual(range.right) : estimateLess(range.right);
+    auto left_count = range.left_included ? estimateLess(range.left) : estimateLessOrEqual(range.left);
     if (!right_count || !left_count)
         return std::nullopt;
-    return *right_count - *left_count;
+    return std::clamp(*right_count - *left_count, 0.0, static_cast<Float64>(getNonNullRowCount()));
 }
 
 bool ColumnStatistics::hasCardinality() const
@@ -540,8 +650,10 @@ UInt64 ColumnStatistics::estimateCardinality() const
 bool ColumnStatistics::hasNullCount() const
 {
     if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
-        return assert_cast<const StatisticsBasic &>(*it->second).hasNullCount();
-    return false;
+        if (assert_cast<const StatisticsBasic &>(*it->second).hasNullCount())
+            return true;
+    /// The histogram counts the non-NULL rows.
+    return stats.contains(StatisticsType::Histogram);
 }
 
 bool ColumnStatistics::hasMinMax() const
@@ -566,6 +678,11 @@ UInt64 ColumnStatistics::getNullCount() const
         const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
         if (basic.hasNullCount())
             return basic.getNullCount();
+    }
+    if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
+    {
+        const UInt64 non_null_count = assert_cast<const StatisticsHistogram &>(*it->second).getNonNullCount();
+        return non_null_count <= rows ? rows - non_null_count : 0;
     }
     return 0;
 }
@@ -852,8 +969,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
                         consumed,
                         stat_size);
 
-                auto ast = make_intrusive<ASTIdentifier>(statisticsTypeToString(type));
-                result->stats_desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, ast, false));
+                result->stats_desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, stat_ptr->getDescriptionAST(), false));
                 result->stats[type] = std::move(stat_ptr);
             }
             else
@@ -1023,6 +1139,9 @@ MergeTreeStatisticsFactory::MergeTreeStatisticsFactory()
     registerValidator(StatisticsType::UniqV2, uniqV2StatisticsValidator);
     registerCreator(StatisticsType::UniqV2, uniqV2StatisticsCreator);
 
+    registerValidator(StatisticsType::Histogram, histogramStatisticsValidator);
+    registerCreator(StatisticsType::Histogram, histogramStatisticsCreator);
+
 #if USE_DATASKETCHES
     registerValidator(StatisticsType::CountMinSketch, countMinSketchStatisticsValidator);
     registerCreator(StatisticsType::CountMinSketch, countMinSketchStatisticsCreator);
@@ -1089,7 +1208,7 @@ ColumnStatisticsPtr MergeTreeStatisticsFactory::get(const ColumnStatisticsDescri
         if (it == creators.end())
             throw Exception(
                 ErrorCodes::INCORRECT_QUERY,
-                "Unknown statistic type '{}'. Available types: 'basic', 'countmin', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'",
+                "Unknown statistic type '{}'. Available types: 'basic', 'countmin', 'histogram', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'",
                 type);
 
         auto stat_ptr = (it->second)(desc, stats_desc.data_type);
@@ -1109,7 +1228,7 @@ MergeTreeStatisticsFactory::get(const std::vector<StatisticsType> & stat_types, 
         if (it == validators.end())
             throw Exception(
                 ErrorCodes::INCORRECT_QUERY,
-                "Unknown statistic type '{}'. Available types: 'basic', 'countmin', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'",
+                "Unknown statistic type '{}'. Available types: 'basic', 'countmin', 'histogram', 'minmax', 'tdigest', 'uniq' and 'uniq_v2'",
                 type);
 
         auto ast = make_intrusive<ASTIdentifier>(statisticsTypeToString(type));

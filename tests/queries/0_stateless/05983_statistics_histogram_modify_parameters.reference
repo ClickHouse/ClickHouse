@@ -1,0 +1,11 @@
+N raised: a merged part gets the declared N, as accurate as a fresh table
+a < 2	1	1
+a < 100	1	1
+N and M raised: before a merge, a part with the old parameters does not degrade the estimates of the other parts
+a < 8	1
+a <= 7	1
+M raised: a merge builds the statistics of a part with a smaller summary that has evicted rows from the rows
+b = 7	1
+b = 50	1
+b < 50	1
+b > 90	1
