@@ -233,6 +233,8 @@ void checkNoOpenDirectories()
     SCOPE_EXIT({ ::closedir(dir); });
 
     const int own_fd = ::dirfd(dir);
+    if (own_fd < 0)
+        throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the file descriptor of /proc/self/fd");
     /// The names are kernel descriptors, see KernelFileDescriptor.h.
     const int own_kernel_fd = toKernelFileDescriptor(own_fd);
     while (const dirent * entry = ::readdir(dir)) /// NOLINT(concurrency-mt-unsafe): the directory stream is not shared.
