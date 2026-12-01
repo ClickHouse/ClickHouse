@@ -31,7 +31,6 @@ query --multiquery --query "
     CREATE TABLE fp_memory_build (k UInt64, v UInt64) ENGINE = Memory;
     CREATE TABLE fp_memory_probe (k UInt64) ENGINE = Memory;
     INSERT INTO fp_memory_build SELECT intHash64(number), number FROM numbers(65536);
-    INSERT INTO fp_memory_probe SELECT intHash64(if(number % 64 = 0, number % 65536, 65536 + number)) FROM numbers(2097152);
 "
 
 prefix=$(query --query 'SELECT generateUUIDv4()')
@@ -50,17 +49,27 @@ measure()
 
 # Measure the ordinary peak on this server. Leave room for half the tag bytes, so the join
 # can emit its payload with ordinary lookup and cannot keep the full index at the same peak.
-ordinary=$(measure ordinary 0 0)
-repeat=$(measure repeat 0 0)
-forced=$(measure forced 2 0)
-read -r peak _ <<< "$ordinary"
-read -r repeat_peak _ <<< "$repeat"
-read -r _ index <<< "$forced"
-(( index > 0 ))
-limit=$(( (peak > repeat_peak ? peak : repeat_peak) + index / 2 ))
-for mode in 0 2 4; do
-    row=$(measure "tight-$mode" "$mode" "$limit")
-    read -r _ allocated <<< "$row"
-    [[ "$allocated" == 0 ]]
+for first_block in 65536 4096; do
+    # Keep the rows and their order identical. Separate inserts preserve the first block boundary in `Memory`.
+    remaining=$((2097152 - first_block))
+    key='intHash64(if(number % 64 = 0, number % 65536, 65536 + number))'
+    query --multiquery --query "
+        TRUNCATE TABLE fp_memory_probe;
+        INSERT INTO fp_memory_probe SELECT $key FROM numbers($first_block);
+        INSERT INTO fp_memory_probe SELECT $key FROM numbers($first_block, $remaining);
+    "
+    ordinary=$(measure "$first_block-ordinary" 0 0)
+    repeat=$(measure "$first_block-repeat" 0 0)
+    forced=$(measure "$first_block-forced" 2 0)
+    read -r peak _ <<< "$ordinary"
+    read -r repeat_peak _ <<< "$repeat"
+    read -r _ index <<< "$forced"
+    (( index > 0 ))
+    limit=$(( (peak > repeat_peak ? peak : repeat_peak) + index / 2 ))
+    for mode in 0 2 4; do
+        row=$(measure "$first_block-tight-$mode" "$mode" "$limit")
+        read -r _ allocated <<< "$row"
+        [[ "$allocated" == 0 ]]
+    done
 done
 echo 'The join emitted every row within the ordinary probe budget.'

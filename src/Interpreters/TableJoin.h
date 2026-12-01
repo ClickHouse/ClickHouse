@@ -151,6 +151,7 @@ private:
     const bool join_use_nulls = false;
     const UInt64 cross_join_min_rows_to_compress = 1000;
     const UInt64 cross_join_min_bytes_to_compress = 10000;
+    const size_t max_block_size = 0;
     const size_t max_joined_block_rows = 0;
     const size_t max_joined_block_bytes = 0;
     const bool joined_block_split_single_row = false;
@@ -348,6 +349,7 @@ public:
     bool allowParallelNonJoinedRowsProcessing() const { return parallel_non_joined_rows_processing; }
     bool preferParallelHashLayout(
         HashJoinLayout layout, std::optional<UInt64> rhs_size_estimation, UInt64 parallel_hash_join_threshold) const;
+    size_t maxBlockSize() const { return max_block_size; }
     size_t maxJoinedBlockRows() const { return max_joined_block_rows; }
     size_t maxJoinedBlockBytes() const { return max_joined_block_bytes; }
     size_t maxRowsInRightBlock() const { return partial_merge_join_rows_in_right_blocks; }

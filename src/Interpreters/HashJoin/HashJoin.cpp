@@ -1806,10 +1806,10 @@ bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block) 
         return false;
     size_t remaining = *available - bytes;
 
-    /// The first probe has not allocated its row references or materialized its output yet.
-    /// Budget a block at the delivered row count. The padded arrays grow to a power of two,
-    /// so 65,536 UInt64 values can require 1 MiB even though their payload fits in 512 KiB.
-    const size_t rows = block.rows();
+    /// The index stays allocated across blocks. A short first block can precede a full one.
+    /// Allow for a normal probe block or the delivered block if it is larger. The padded arrays
+    /// grow to a power of two, so 65,536 UInt64 values can require 1 MiB.
+    const size_t rows = std::max(block.rows(), table_join->maxBlockSize());
     const auto fits_array = [&](size_t width)
     {
         constexpr size_t padding = PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right;
