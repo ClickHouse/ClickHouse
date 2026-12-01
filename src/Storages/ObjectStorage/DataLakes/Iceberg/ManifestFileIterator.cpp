@@ -794,13 +794,15 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     }
 
     const auto schema_id_opt = schema_processor_ptr->tryGetSchemaIdForSnapshot(resolved_snapshot_id);
-    if (!schema_id_opt.has_value() && !manifest_schema_covers_all_entries && resolved_snapshot_id != inherited_snapshot_id)
+    if (!schema_id_opt.has_value() && !manifest_schema_covers_all_entries && resolved_snapshot_id != inherited_snapshot_id
+        && !schema_processor_ptr->tryGetLegacyOnlySchemaId())
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Manifest file '{}' has no '{}' in its Avro metadata and the snapshot {} of its entry for data file '{}' is not in "
-            "the table metadata, so the schema of that data file is unknown",
+            "Manifest file '{}' has no '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} of its entry "
+            "for data file '{}', so the schema of that data file is unknown",
             path_to_manifest_file,
             f_schema,
+            f_schema_id,
             resolved_snapshot_id,
             parsed_entry->file_path_key);
     if (!schema_id_opt.has_value())

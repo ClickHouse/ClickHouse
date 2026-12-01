@@ -69,6 +69,10 @@ download	6
 20	10	14
 download	6
 [0]
+--- legacy, manifest without schema, existing_entry
+20	10	14
+download	6
+[0]
 --- snapshots, absent
 ok
 0	val0	0	2020-01-01	\N

@@ -94,17 +94,58 @@ json.dump(metadata, open(path, 'w'))
 done
 
 # The manifest has no `schema`, `schema-id` and `partition-spec` in its Avro header, as in the Hive + Iceberg 0.11 tables of Impala,
-# and the snapshot that added it is in the metadata without `schema-id`, or is not there at all. The legacy `schema` is the only
-# schema the table had, so its files are read with it.
-for mode in snapshot_present snapshot_missing; do
+# and the snapshot that added it is in the metadata without `schema-id`, or is not there at all, or its first entry is EXISTING
+# from a snapshot that is not in the metadata. The legacy `schema` is the only schema the table had, so its files are read with it.
+for mode in snapshot_present snapshot_missing existing_entry; do
     echo "--- legacy, manifest without schema, $mode"
     rm -rf "$TMP_DIR/no_schema"
     cp -r "$T" "$TMP_DIR/no_schema"
     python3 -c "
-import glob, json, sys
+import glob, json, sys, zlib
+
+def read_long(data, pos):
+    shift = result = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            return (result >> 1) ^ -(result & 1), pos
+
+def write_long(value):
+    value = (value << 1) ^ (value >> 63)
+    out = b''
+    while value > 0x7f:
+        out += bytes([(value & 0x7f) | 0x80])
+        value >>= 7
+    return out + bytes([value])
+
 for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
     data = open(path, 'rb').read()
-    open(path, 'wb').write(data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1))
+    data = data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1)
+    if sys.argv[2] == 'existing_entry':
+        # Skip the header map and the sync marker, then rewrite the status and snapshot_id of the first entry of the first block.
+        pos = 4
+        while True:
+            count, pos = read_long(data, pos)
+            if count == 0:
+                break
+            for _ in range(abs(count) * 2):
+                length, pos = read_long(data, pos)
+                pos += length
+        pos += 16
+        count, size_pos = read_long(data, pos)
+        size, block_pos = read_long(data, size_pos)
+        block = zlib.decompress(data[block_pos:block_pos + size], -15)
+        _, entry_pos = read_long(block, 0)
+        branch, entry_pos = read_long(block, entry_pos)
+        _, entry_pos = read_long(block, entry_pos)
+        block = write_long(0) + write_long(branch) + write_long(1234) + block[entry_pos:]
+        compressor = zlib.compressobj(-1, zlib.DEFLATED, -15)
+        block = compressor.compress(block) + compressor.flush()
+        data = data[:size_pos] + write_long(len(block)) + block + data[block_pos + size:]
+    open(path, 'wb').write(data)
 if sys.argv[2] == 'snapshot_missing':
     path = sys.argv[1] + '/metadata/v2.metadata.json'
     metadata = json.load(open(path))
