@@ -766,8 +766,6 @@ function (clickhouse_add_no_lto_sources target)
     target_compile_definitions (${check} PRIVATE $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>)
     # Here the include directories of <target> are not marked as system ones, and only the bitcode is used.
     target_compile_options (${check} PRIVATE -w)
-    # For the headers that the dependencies of <target> generate.
-    add_dependencies (${check} ${target})
 
     set (stamp "${CMAKE_CURRENT_BINARY_DIR}/${check}.stamp")
     set (script "${PROJECT_SOURCE_DIR}/cmake/check_no_lto_sources.cmake")
