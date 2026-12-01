@@ -112,11 +112,10 @@ void GPUBlockStager::addCompressedBlock(
     UInt8 method,
     std::string_view payload,
     size_t decompressed_bytes,
-    size_t expected_bytes,
     size_t skipped_bytes,
     size_t kept_bytes)
 {
-    streamOrThrow(column_index, stream).append(method, payload, decompressed_bytes, skipped_bytes, kept_bytes, expected_bytes);
+    streamOrThrow(column_index, stream).append(method, payload, decompressed_bytes, skipped_bytes, kept_bytes);
 }
 
 }

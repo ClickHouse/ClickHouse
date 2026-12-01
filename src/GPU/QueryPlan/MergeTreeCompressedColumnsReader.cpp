@@ -23,9 +23,9 @@ namespace ErrorCodes
 /// A stream of a column read by ranges of marks: of a range, from the block its first row is in, the rows before it left
 /// out. A stream of a fixed width takes the bytes of the rows of the range; that of the bytes of strings, whose rows are
 /// as long as their sizes say, the blocks up to the end of the range whole, of which the caller takes what it needs.
-struct MergeTreeCompressedColumnsReader::RangeStream
+struct MergeTreeCompressedColumnsReader::ColumnStream
 {
-    RangeStream(
+    ColumnStream(
         const IMergeTreeDataPart & data_part,
         const NameAndTypePair & column,
         const MergeTreeReaderSettings & settings,
@@ -34,36 +34,26 @@ struct MergeTreeCompressedColumnsReader::RangeStream
         std::optional<size_t> element_size_)
         : stream(openStream(data_part, column, settings, mark_ranges, path))
         , element_size(element_size_)
-        , compressed_bytes(data_part.getColumnSize(column.name).data_compressed)
-        , rows_of_part(data_part.rows_count)
     {
     }
 
     std::unique_ptr<MergeTreeReaderStream> stream;
     /// The bytes of a row, of a stream of a fixed width.
     const std::optional<size_t> element_size;
-    const size_t compressed_bytes;
-    const size_t rows_of_part;
 
     size_t range_bytes = 0;
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
-    /// What the caller is given of the stream, of its compressed file, and about what the range has. Only sizes what the
-    /// caller keeps.
-    size_t given_bytes = 0;
-    size_t expected_bytes = 0;
     bool done = false;
 
     void startRange(const MarkRange & range, size_t num_rows)
     {
         bytes_read = 0;
-        given_bytes = 0;
         done = false;
         range_bytes = num_rows * element_size.value_or(0);
         stream->adjustRightMark(range.end);
         stream->seekToMark(range.begin);
         bytes_to_skip = stream->getMark(range.begin).offset_in_decompressed_block;
-        expected_bytes = rows_of_part == 0 ? 0 : compressed_bytes * num_rows / rows_of_part + 1;
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
@@ -84,17 +74,7 @@ struct MergeTreeCompressedColumnsReader::RangeStream
 
         std::optional<ColumnBlock> result;
         if (kept != 0)
-        {
-            result = ColumnBlock{
-                .column = column,
-                .stream = which,
-                .block = *block,
-                .skipped = skipped,
-                .kept = kept,
-                .remaining_bytes = expected_bytes > given_bytes ? expected_bytes - given_bytes : 0,
-            };
-            given_bytes += block->payload.size();
-        }
+            result = ColumnBlock{.column = column, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
         bytes_read += kept;
         if (element_size && bytes_read == range_bytes)
             done = true;
@@ -131,8 +111,8 @@ struct MergeTreeCompressedColumnsReader::ColumnReader
     }
 
     const String name;
-    RangeStream values;
-    std::optional<RangeStream> sizes;
+    ColumnStream values;
+    std::optional<ColumnStream> sizes;
     size_t chars_total = 0;
     const size_t rows_of_part;
 
@@ -321,7 +301,7 @@ void MergeTreeCompressedColumnsReader::checkRowsRead(size_t num_rows) const
     /// The bytes of a `String` are as many as its sizes say, which the caller checks.
     for (const auto & reader : readers)
     {
-        const RangeStream & fixed = reader->sizes ? *reader->sizes : reader->values;
+        const ColumnStream & fixed = reader->sizes ? *reader->sizes : reader->values;
         if (fixed.bytes_read != fixed.range_bytes)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
