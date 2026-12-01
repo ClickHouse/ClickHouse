@@ -9,7 +9,9 @@ permanent. The only exception is a short fragment of debug logging (at most
 
 A "block" is a run of consecutive full-line comments (documentation comments
 `///` and `//!` are not considered). A block is reported when most of its lines
-look like code rather than prose. To fix a report, delete the code; if it is an
+look like code rather than prose. In Python, comments are found by the tokenizer (a `#` inside
+a string literal is data), and a block keeps its relative indentation, so a statement split over several
+lines, such as a multiline call, is recognized as one statement. To fix a report, delete the code; if it is an
 explanation, write it as a sentence with the code in backticks, which reads as
 prose: `// Returns a > b ? 1 : (a < b ? -1 : 0).` instead of `// a > b ? 1 : ...;`.
 
@@ -17,8 +19,11 @@ Usage: commented_code.py FILE...
 """
 
 import ast
+import io
 import re
 import sys
+import textwrap
+import tokenize
 
 MAX_DEBUG_LOGGING_LINES = 3
 
@@ -153,10 +158,13 @@ def is_label(tree):
     )
 
 
+NAME_BEFORE_PARENTHESIS = re.compile(r"^\w[\w.]* \(")
+
+
 def python_line_is_code(text):
     if not text or is_prose(text, "py"):
         return False
-    if re.match(r"^\w[\w.]* \(", text):
+    if NAME_BEFORE_PARENTHESIS.match(text):
         return False  # `Name (words)` is prose: code does not put a space before the parenthesis of a call.
     try:
         tree = ast.parse(text)
@@ -165,15 +173,60 @@ def python_line_is_code(text):
     return not is_label(tree) and any(is_code_statement(n) for n in tree.body)
 
 
-def python_block_is_code(texts):
+# A line that leaves a statement open: an unclosed bracket, a block header, a continuation.
+OPEN_STATEMENT = re.compile(r"[(\[{:,\\=]$")
+MAX_STATEMENT_LINES = 40
+
+
+def parses_to_code(raw_lines):
+    """Whether the lines, with their relative indentation, form statements that prose does not parse into."""
     try:
-        tree = ast.parse("\n".join(texts))
+        tree = ast.parse(textwrap.dedent("\n".join(raw_lines)))
     except (SyntaxError, ValueError):
-        # A fragment such as the body of an `if` does not parse alone: judge it line by line.
-        return [python_line_is_code(t) for t in texts]
-    if is_label(tree) or not any(is_code_statement(node) for node in tree.body):
-        return [False] * len(texts)
-    return [python_line_is_code(t) or (bool(t) and not is_prose(t, "py") and len(tree.body) > 1) for t in texts]
+        return None
+    return not is_label(tree) and any(is_code_statement(node) for node in tree.body)
+
+
+def python_block_is_code(raws):
+    """`raws` are the comment texts with their relative indentation, which keeps multiline statements intact."""
+    texts = [r.strip() for r in raws]
+    whole = parses_to_code(raws)
+    if whole is not None:
+        if not whole:
+            return [False] * len(texts)
+        tree = ast.parse(textwrap.dedent("\n".join(raws)))
+        # All lines of a statement are code, including the continuation lines of a multiline call.
+        in_statement = set()
+        for node in tree.body:
+            first = texts[node.lineno - 1]
+            if is_code_statement(node) and not is_prose(first, "py") and not NAME_BEFORE_PARENTHESIS.match(first):
+                in_statement.update(range(node.lineno - 1, node.end_lineno))
+        return [
+            bool(t) and not t.startswith("#")
+            and (i in in_statement or python_line_is_code(t) or (not is_prose(t, "py") and len(tree.body) > 1))
+            for i, t in enumerate(texts)
+        ]
+    # A fragment such as the body of an `if`, or code under an explanation, does not parse as a whole.
+    # Judge it statement by statement: a line that leaves a statement open is joined with the following
+    # lines until they parse, so that a call split over several lines is recognized as one statement.
+    flags = [False] * len(texts)
+    i = 0
+    while i < len(texts):
+        text = texts[i]
+        if text and not is_prose(text, "py") and OPEN_STATEMENT.search(text):
+            end = next(
+                (j for j in range(i + 2, min(len(texts), i + MAX_STATEMENT_LINES) + 1) if parses_to_code(raws[i:j]) is not None),
+                None,
+            )
+            if end is not None:
+                if parses_to_code(raws[i:end]):
+                    for k in range(i, end):
+                        flags[k] = bool(texts[k]) and not texts[k].startswith("#")
+                i = end
+                continue
+        flags[i] = python_line_is_code(text)
+        i += 1
+    return flags
 
 
 LANGS = {
@@ -196,23 +249,45 @@ DIRECTIVE = re.compile(
 )
 
 
+def python_comments(lines):
+    """Line numbers and texts of the comments that occupy whole lines, as found by the Python tokenizer:
+    a `#` inside a string literal is data, not a comment."""
+    tokens = tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline)
+    for token in tokens:
+        if token.type == tokenize.COMMENT and not token.line[: token.start[1]].strip():
+            yield token.start[0], token.string
+
+
+def full_line_comments(lines, lang):
+    if lang == "py":
+        try:
+            return list(python_comments(lines))
+        except (tokenize.TokenError, SyntaxError):
+            pass  # Not valid Python (a template or a fixture): look at every line that starts with `#`.
+    return [(number, line.strip()) for number, line in enumerate(lines, 1) if line.lstrip().startswith(COMMENT_MARKER[lang])]
+
+
+COMMENT_MARKER = {"c": "//", "py": "#", "sh": "#"}
+
+
 def comment_blocks(lines, lang):
-    marker = "//" if lang == "c" else "#"
+    """Runs of consecutive full-line comments as lists of `(line number, text after the comment marker)`.
+    The text keeps its indentation relative to the marker; the common indentation is removed later."""
+    marker = COMMENT_MARKER[lang]
     block = []
-    for number, line in enumerate(lines, 1):
-        stripped = line.strip()
-        is_comment = stripped.startswith(marker)
-        if lang == "c" and stripped.startswith(("///", "//!")):
+    previous = None
+    for number, comment in full_line_comments(lines, lang):
+        is_comment = True
+        if lang == "c" and comment.startswith(("///", "//!")):
             is_comment = False  # Documentation comments may contain examples.
-        if lang in ("py", "sh") and number == 1 and stripped.startswith("#!"):
+        if lang in ("py", "sh") and number == 1 and comment.startswith("#!"):
             is_comment = False
-        if is_comment:
-            text = stripped[len(marker):]
-            block.append((number, text.strip()))
-        else:
-            if block:
-                yield block
+        if block and (not is_comment or number != previous + 1):
+            yield block
             block = []
+        if is_comment:
+            block.append((number, comment[len(marker):].rstrip()))
+        previous = number
     if block:
         yield block
 
@@ -223,9 +298,10 @@ def find_commented_code(path, lines):
         return []
     findings = []
     for block in comment_blocks(lines, lang):
-        texts = [t for _, t in block]
+        raws = [t for _, t in block]
+        texts = [t.strip() for t in raws]
         if lang == "py":
-            flags = python_block_is_code(texts)
+            flags = python_block_is_code(raws)
         elif lang == "sh":
             flags = [sh_code_line(t) for t in texts]
         else:
