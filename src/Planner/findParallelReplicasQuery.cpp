@@ -31,6 +31,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
     extern const SettingsBool parallel_replicas_for_non_replicated_merge_tree;
     extern const SettingsBool parallel_replicas_for_queries_with_multiple_tables;
@@ -46,6 +47,31 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNSUPPORTED_METHOD;
+}
+
+bool queryTreeSetsAdditionalTableFilters(const IQueryTreeNode * query_tree_node)
+{
+    std::vector<const IQueryTreeNode *> nodes{query_tree_node};
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.back();
+        nodes.pop_back();
+
+        ContextPtr node_context;
+        if (const auto * query_node = node->as<QueryNode>())
+            node_context = query_node->getContext();
+        else if (const auto * union_node = node->as<UnionNode>())
+            node_context = union_node->getContext();
+        if (node_context && !node_context->getSettingsRef()[Setting::additional_table_filters].value.empty())
+            return true;
+
+        for (const auto & child : node->getChildren())
+        {
+            if (child)
+                nodes.push_back(child.get());
+        }
+    }
+    return false;
 }
 
 bool isTableNodeEligibleForParallelReplicas(const TableNode & table_node, const StoragePtr & storage, const ContextPtr & context)
