@@ -298,8 +298,9 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     {
         summary->set(Iceberg::f_deleted_data_files, std::to_string(removals.data_files));
         summary->set(Iceberg::f_deleted_records, std::to_string(removals.records));
-        summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
     }
+    if (removals.files_size != 0)
+        summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
     if (removals.position_delete_files != 0)
     {
         summary->set(Iceberg::f_removed_delete_files, std::to_string(removals.position_delete_files));
