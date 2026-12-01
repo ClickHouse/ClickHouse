@@ -1354,7 +1354,10 @@ void gatherJoinOutputColumns(
 
     for (auto & refs : string_refs)
         if (refs)
+        {
             finishColumnStringChars(*refs);
+            refs.reset();
+        }
 }
 
 }
