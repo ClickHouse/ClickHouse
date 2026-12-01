@@ -507,9 +507,19 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
         resolved_request.overrideURI(*regional_uri);
         auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
         auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
-        if (!resolved.IsSuccess()
-            || !remote_host_filter.checkURL(Poco::URI(resolved.GetResult().GetURL().c_str()), /*throw_on_error*/ false))
+        if (!resolved.IsSuccess())
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: cannot resolve the regional endpoint: {}",
+                bucket, resolved.GetError().GetMessage());
             return std::nullopt;
+        }
+        const Poco::URI resolved_url(resolved.GetResult().GetURL().c_str());
+        if (!remote_host_filter.checkURL(resolved_url, /*throw_on_error*/ false))
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: host {} is not allowed by remote_url_allow_hosts",
+                bucket, resolved_url.getHost());
+            return std::nullopt;
+        }
     }
 
     return regional_uri;
