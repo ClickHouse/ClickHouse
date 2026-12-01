@@ -12,6 +12,10 @@ public:
     ///
     /// Current value is just enough for all tests in our CI. It's not selected in some special
     /// way. We will have 80 pages with 4KB page size.
+    ///
+    /// There is a guard page below the stack in debug and sanitizer builds (one more page),
+    /// and in release builds where the kernel has `MADV_GUARD_INSTALL` (the lowest of these pages,
+    /// if the pages are small).
     static constexpr size_t default_stack_size = 320 * 1024; /// 64KB was not enough for tests
 
     /// Address range a coroutine's frames may occupy: the allocation minus the guard page.
