@@ -5,7 +5,6 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
-#include <Interpreters/CancellationBudget.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
@@ -182,7 +181,7 @@ void XGBoostModel::addTrainingData(const Block & batch)
     ingested_rows += batch.rows();
 }
 
-void XGBoostModel::finalizeTraining()
+void XGBoostModel::finalizeTraining(const std::function<void()> & check_cancellation)
 {
     if (ingested_rows == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No training data was provided");
@@ -208,8 +207,6 @@ void XGBoostModel::finalizeTraining()
 
     // Set the label for each row
     throwOnError(XGDMatrixSetFloatInfo(dmatrix, "label", labels.data(), ingested_rows), "XGDMatrixSetFloatInfo");
-
-    const std::function<void()> check_cancellation = makeCancellationCheck("XGBoost training");
 
     // Train the model
     for (int i = 0; i < num_iterations; ++i)

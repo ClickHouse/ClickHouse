@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
 -- no-fasttest: needs the XGBoost contrib, which is not built in the fast test.
 
--- KILL QUERY and max_execution_time stop the training of an XGBoost dictionary.
+-- max_execution_time stops the training of an XGBoost dictionary, and the failed CREATE leaves no dictionary.
 
 SET enable_xgboost = 1;
 
