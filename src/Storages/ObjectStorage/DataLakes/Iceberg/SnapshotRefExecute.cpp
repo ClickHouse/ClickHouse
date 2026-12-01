@@ -130,6 +130,36 @@ Poco::JSON::Object::Ptr refsObject(const Poco::JSON::Object::Ptr & metadata)
     return metadata->getObject(f_refs);
 }
 
+/// Legacy metadata may omit `refs`. `main` is then implied by `current-snapshot-id`, and Java Iceberg
+/// synthesizes that branch only while the map is absent. Once this writer emits an explicit map, the
+/// current snapshot must be recorded as `main` or a later `expireSnapshots` treats it as unreferenced.
+void materializeImpliedMain(Poco::JSON::Object::Ptr metadata)
+{
+    if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
+        return;
+
+    const Int64 current_snapshot_id = metadata->getValue<Int64>(f_current_snapshot_id);
+    if (current_snapshot_id < 0)
+        return;
+
+    if (!metadata->has(f_refs) || metadata->isNull(f_refs))
+        metadata->set(f_refs, Poco::JSON::Object::Ptr(new Poco::JSON::Object));
+
+    auto refs = metadata->getObject(f_refs);
+    if (!refs)
+    {
+        refs = new Poco::JSON::Object;
+        metadata->set(f_refs, refs);
+    }
+    if (refs->has(f_main))
+        return;
+
+    Poco::JSON::Object::Ptr main_ref = new Poco::JSON::Object;
+    main_ref->set(f_metadata_snapshot_id, current_snapshot_id);
+    main_ref->set(f_type, f_branch);
+    refs->set(f_main, main_ref);
+}
+
 Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, bool skipped)
 {
     Block header{
@@ -338,6 +368,7 @@ Pipe executeCreateSnapshotRef(
         }
         else
         {
+            materializeImpliedMain(metadata);
             if (!metadata->has(f_refs) || metadata->isNull(f_refs))
                 metadata->set(f_refs, Poco::JSON::Object::Ptr(new Poco::JSON::Object));
 
@@ -436,6 +467,9 @@ Pipe executeDropSnapshotRef(
         }
         else
         {
+            /// A map that already omitted `main` must gain it before the named ref is removed.
+            /// Otherwise the rewritten metadata still has no pointer at the current snapshot.
+            materializeImpliedMain(metadata);
             metadata->getObject(f_refs)->remove(options.name);
             touchLastUpdatedMs(metadata);
 

@@ -187,7 +187,8 @@ struct ResolvedSnapshotRef
 };
 
 /// Resolve an Iceberg snapshot reference (branch or tag) from table metadata.
-/// `main` falls back to `current-snapshot-id` when the `refs` map is absent.
+/// `main` falls back to a nonnegative `current-snapshot-id` when `refs` has no `main` entry.
+/// An empty table (no `main` ref and no current snapshot) is handled by the reader, not here.
 ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name);
 
 

@@ -228,6 +228,21 @@ void throwIfExplicitIcebergSnapshot(const Settings & settings, std::string_view 
             operation);
 }
 
+/// `main` with no snapshot is an empty table: `refs` has no `main`, and `current-snapshot-id` is absent, null, or `-1`.
+/// An explicit `refs.main` is a real branch even when the current snapshot is unset.
+bool mainHasNoSnapshot(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_refs) && !metadata->isNull(f_refs))
+    {
+        auto refs = metadata->getObject(f_refs);
+        if (refs && refs->has(f_main))
+            return false;
+    }
+    if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
+        return true;
+    return metadata->getValue<Int64>(f_current_snapshot_id) < 0;
+}
+
 /// Source ids of the sort fields whose null order differs from ClickHouse's (NULLs last for ASC, first for DESC).
 std::vector<Int32> getSourceIdsWithMismatchedNullOrder(const Poco::JSON::Object::Ptr & metadata_object, Int64 sort_order_id)
 {
@@ -732,7 +747,15 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, Poco::JSON::Obje
     {
         /// Iceberg reads a tag with the schema stored on its snapshot, and a branch (including `main`)
         /// with the table's current schema. See `SnapshotUtil.schemaFor`.
-        auto resolved = resolveSnapshotIdFromRef(metadata_object, local_context->getSettingsRef()[Setting::iceberg_ref]);
+        /// `iceberg_ref = 'main'` on a table that has not committed a snapshot is the same empty read
+        /// as omitting the setting. A named ref that is absent still fails in `resolveSnapshotIdFromRef`.
+        const String ref_name = local_context->getSettingsRef()[Setting::iceberg_ref];
+        if (ref_name == f_main && mainHasNoSnapshot(metadata_object))
+        {
+            auto schema_id = parseTableSchema(metadata_object, *persistent_components.schema_processor);
+            return {nullptr, schema_id};
+        }
+        auto resolved = resolveSnapshotIdFromRef(metadata_object, ref_name);
         auto data_snapshot = getIcebergDataSnapshot(metadata_object, resolved.snapshot_id, local_context);
         if (resolved.is_tag)
             return {data_snapshot, static_cast<Int32>(data_snapshot->schema_id_on_snapshot_commit)};
