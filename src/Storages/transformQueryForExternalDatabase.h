@@ -24,6 +24,7 @@ class IAST;
   *
   * `function` is the comparison: `equals`, `notEquals`, `less`, `greater`, `lessOrEquals`, `greaterOrEquals`,
   * `in` or `notIn`; for the last two the converter is called for every element of the set.
+  * It is the comparison as it reads with the column on the left: for `5 < x` the converter gets `greater`.
   * It is also called for `isNull` and `isNotNull` of a column, with a `NULL` constant: a `NULL` of the external
   * database may be read into the column as another value.
   * `negated` tells that the comparison is under an odd number of `NOT`, where a remote comparison that matches

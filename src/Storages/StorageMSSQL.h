@@ -29,6 +29,9 @@ public:
         String password;
         String schema;
         TableNameOrQuery table_or_query;
+        /// The name of the named collection that the arguments were taken from, if any: a table that is created
+        /// from the table function depends on it (see `ITableFunction::getUsedNamedCollectionName`).
+        String named_collection_name;
     };
 
     StorageMSSQL(

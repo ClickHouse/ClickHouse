@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Common/DateLUT.h>
+#include <Common/isValidUTF8.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -25,6 +26,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -403,6 +405,13 @@ std::optional<Field> convertLiteralForPushDown(
             /// A collation makes more strings equal than ClickHouse does, never fewer:
             /// the equality may be sent where the rows that it matches in addition are filtered out by ClickHouse.
             if (negated || (function != "equals" && function != "in"))
+                return {};
+
+            /// What cannot be read from SQL Server as a character - a half of a surrogate pair of UTF-16, a byte that
+            /// is not a character of its code page - is read as U+FFFD, so a string with it stands for other strings
+            /// of SQL Server too. And a string that is not UTF-8 cannot be written into a query.
+            const auto & text = literal.safeGet<String>();
+            if (text.contains("\xEF\xBF\xBD") || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(text.data()), text.size()))
                 return {};
 
             has_inexact_condition = true;
@@ -938,6 +947,9 @@ StorageMSSQL::Configuration StorageMSSQL::getConfiguration(
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             engine_args, context, /* throw_unknown_collection= */ true, /* complex_args= */ nullptr, table_id, settings_ast))
     {
+        /// A collection is found, so the first argument is its name.
+        configuration.named_collection_name = engine_args.front()->as<ASTIdentifier &>().name();
+
         ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> required_arguments = {"host", "hostname", "user", "username", "password", "database", "db"};
         /// The data is either a table or a query that is sent to SQL Server as it is.
         required_arguments.insert(named_collection->has("query") ? "query" : "table");

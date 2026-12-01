@@ -700,9 +700,23 @@ bool convertLiteralsOfComparison(
     if (!column)
         return false;
 
+    /// The converter gets the comparison as it reads with the column on the left.
+    String comparison = function.name;
+    if (column_position == 1)
+    {
+        if (comparison == "less")
+            comparison = "greater";
+        else if (comparison == "greater")
+            comparison = "less";
+        else if (comparison == "lessOrEquals")
+            comparison = "greaterOrEquals";
+        else if (comparison == "greaterOrEquals")
+            comparison = "lessOrEquals";
+    }
+
     auto convert = [&](Field & value)
     {
-        auto converted = literal_converter(function.name, negated, *column, value);
+        auto converted = literal_converter(comparison, negated, *column, value);
         if (!converted)
             return false;
         value = std::move(*converted);

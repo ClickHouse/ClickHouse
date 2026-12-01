@@ -178,7 +178,7 @@ hex(c_udt):           ᴺᵁᴸᴸ
 --- Columns of other types: the values are converted. A NULL in a column that is not Nullable
 -2147483648	-9223372036854776000	2024-02-29	2024-02-29 12:34:56	-1234567	01234567-89ab-cdef-0123-456789abcdef	1
 2147483647	9223372036854776000	9999-12-31	1970-01-01 00:00:00	0	ffffffff-ffff-ffff-ffff-ffffffffffff	0
-0	0	1970-01-01	1970-01-01 00:00:00	0	00000000-0000-0000-0000-000000000000	0
+	0		1970-01-01 00:00:00	0		0
 1	one	mssql_numbers
 2	two	mssql_numbers
 3		mssql_numbers
@@ -259,6 +259,12 @@ query: SELECT "c_datetime2_7" FROM "types"
 query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ("c_datetime2_7" < '2024-03-12T01:30:00') AND (NOT ("c_datetime2_7" < '2024-03-07T12:00:00'))
 query: SELECT "c_int", "c_datetime", "c_smalldatetime" FROM "types" WHERE ("c_datetime" >= '2024-11-01T00:00:00') AND ("c_smalldatetime" > '2024-11-02T23:59:00')
 query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ("c_datetime2_7" = '2024-06-10T01:30:00') OR ("c_datetime2_7" < '2024-03-07T01:30:00')
+query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ('2024-03-08T01:30:00' < "c_datetime2_7") AND (NOT ('2024-03-12T03:30:00' <= "c_datetime2_7"))
+--- A string that stands for other strings of the server, or that cannot be written into a query, is not compared by the server
+1
+1
+query: SELECT "name" FROM "numbers"
+query: SELECT "name" FROM "numbers"
 --- Errors of the server
 reported the error 8134 (MSSQL_ERROR)
 reported the error 0 (MSSQL_ERROR)

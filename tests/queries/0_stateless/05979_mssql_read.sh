@@ -119,7 +119,14 @@ $CLIENT -q "
     SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-03-10 01:30:00' SETTINGS session_timezone = 'America/New_York';
     SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 < '2024-03-10 01:30:00' AND NOT (c_datetime2_7 < '2024-03-09 12:00:00') LIMIT 1 SETTINGS session_timezone = 'America/New_York';
     SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime >= '2024-11-01 00:00:00' AND c_smalldatetime > '2024-11-04 23:59:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';
-    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-06-10 01:30:00' OR c_datetime2_7 < '2024-03-07 01:30:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';"
+    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-06-10 01:30:00' OR c_datetime2_7 < '2024-03-07 01:30:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';
+    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE '2024-03-10 01:30:00' < c_datetime2_7 AND NOT ('2024-03-10 03:30:00' <= c_datetime2_7) LIMIT 1 SETTINGS session_timezone = 'America/New_York';"
+mssql_new_log_lines main '^query: SELECT'
+
+echo "--- A string that stands for other strings of the server, or that cannot be written into a query, is not compared by the server"
+$CLIENT -q "
+    SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name = '\xEF\xBF\xBDA' OR name IN ('one', 'a\xEF\xBF\xBD');
+    SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name IN ('two', '\xFF');"
 mssql_new_log_lines main '^query: SELECT'
 
 echo "--- Errors of the server"

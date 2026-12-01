@@ -1030,6 +1030,8 @@ def main():
     parser.add_argument("--password", default="Pass word 😀")
     parser.add_argument("--redirect-to", type=int, default=0)
     parser.add_argument("--redirect-host", default="127.0.0.1")
+    # Takes a port and does not listen on it: connecting is refused, and nobody else gets the port meanwhile.
+    parser.add_argument("--bind-only", action="store_true")
     args = parser.parse_args()
 
     log_fd = os.open(os.path.join(args.dir, "log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
@@ -1041,11 +1043,15 @@ def main():
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
-    listener.listen(64)
+    if not args.bind_only:
+        listener.listen(64)
 
     with open(os.path.join(args.dir, "port.tmp"), "w") as f:
         f.write(str(listener.getsockname()[1]))
     os.rename(os.path.join(args.dir, "port.tmp"), os.path.join(args.dir, "port"))
+
+    if args.bind_only:
+        threading.Event().wait()
 
     while True:
         sock, _ = listener.accept()

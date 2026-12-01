@@ -39,11 +39,9 @@ REDIRECT_PORT=$MSSQL_PORT
 start_fake_mssql_server redirect_twice --redirect-to "$REDIRECT_PORT"
 REDIRECT_TWICE_PORT=$MSSQL_PORT
 
-# A server that is not there anymore.
-start_fake_mssql_server stopped
-STOPPED_PORT=$MSSQL_PORT
-kill "${MSSQL_SERVER_PIDS[-1]}"
-wait "${MSSQL_SERVER_PIDS[-1]}" 2>/dev/null
+# A port that nobody listens on. It is kept by a process, so that no other test gets it meanwhile.
+start_fake_mssql_server closed --bind-only
+CLOSED_PORT=$MSSQL_PORT
 
 echo "--- Everything is encrypted by default, also if the server would encrypt only the login"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mssql($MAIN, $LOGIN, $OPTIONS)"
@@ -95,7 +93,7 @@ echo "--- A redirect that comes outside of the encrypted channel is not followed
 errors "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS, encrypt = 'optional')"
 
 echo "--- Nobody listens"
-errors "SELECT count() FROM mssql('127.0.0.1:$STOPPED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
+errors "SELECT count() FROM mssql('127.0.0.1:$CLOSED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
 
 echo "--- A named collection"
 COLLECTION="mssql_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -110,7 +108,16 @@ errors "
     SELECT count() FROM mssql($COLLECTION, table = 'numbers', query = 'SELECT 1');
     SELECT count() FROM mssql($COLLECTION, table = 'numbers', no_such_key = 1);
     SELECT count() FROM mssql($COLLECTION);"
-$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION $COLLECTION"
+
+echo "--- A table that is created from the table function depends on its named collection"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE mssql_collection_function (id Int32) AS mssql($COLLECTION, table = 'numbers')"
+errors "DROP NAMED COLLECTION $COLLECTION"
+$CLICKHOUSE_CLIENT -q "
+    DETACH TABLE mssql_collection_function;
+    ATTACH TABLE mssql_collection_function;
+    SELECT count() FROM mssql_collection_function;
+    DROP TABLE mssql_collection_function;
+    DROP NAMED COLLECTION $COLLECTION"
 
 echo "--- Arguments and settings"
 errors "

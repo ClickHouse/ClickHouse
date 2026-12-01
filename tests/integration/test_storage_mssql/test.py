@@ -201,6 +201,8 @@ def test_conditions(started_cluster):
         "updated > '2024-03-08 12:00:00' AND updated < '2024-03-12 12:00:00'", "updated < '2024-03-09 02:30:00' OR updated > '2024-03-11 02:30:00'",
         "updated = '2024-11-03 01:30:00'", "updated > '2024-11-03 01:00:00'", "updated <= '2024-11-03 01:30:00'", "updated < '2024-11-03 02:00:00'",
         "created = '2024-03-10 01:30:00'", "created < '2024-03-10 03:00:00'", "created >= '2024-11-03 01:30:00'",
+        # The same with the constant on the left.
+        "'2024-03-10 01:30:00' < updated", "'2024-03-10 01:45:00' >= updated", "NOT ('2024-03-10 03:30:00' <= updated)", "'2024-11-03 01:30:00' > created",
         # A `NULL` is read as the default value of the type if the column is not `Nullable`: the row 3 matches then.
         "amount = 0", "amount < 1", "amount != 0", "name = ''", "name IN ('', 'one')", "name IS NULL", "name IS NOT NULL", "code = ''",
         "d = '1970-01-01'", "d < '2024-01-02'", "updated = '1970-01-01 00:00:00'", "updated < '2024-01-02 00:00:00'",
@@ -233,6 +235,32 @@ def test_conditions(started_cluster):
         result = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM conditions_not_nullable WHERE {condition} ORDER BY id)", settings=UTC)
         assert result.strip() == expected, condition
     node.query("DROP TABLE conditions_not_nullable")
+
+    # A `NULL` in a column of another type that is not `Nullable` is the default value of the type of the column,
+    # not the converted default value of the type in SQL Server.
+    node.query("DROP TABLE IF EXISTS conditions_other_types")
+    node.query(
+        f"""
+        CREATE TABLE conditions_other_types (id Int32, name Int32, amount String, d String, flag String, g String)
+        ENGINE = MSSQL('{cluster.mssql_host}:{cluster.mssql_internal_port}', '{DATABASE}', 'conditions', '{mssql_user}', '{mssql_pass}')
+        SETTINGS trust_server_certificate = 1
+        """
+    )
+    assert node.query("SELECT name, amount, d, flag, g FROM conditions_other_types WHERE id = 3 FORMAT JSONEachRow") == (
+        '{"name":0,"amount":"","d":"","flag":"","g":""}\n'
+    )
+    assert node.query("SELECT amount, d, flag FROM conditions_other_types WHERE id = 6") == "0\t2024-03-10\tfalse\n"
+    node.query("DROP TABLE conditions_other_types")
+
+    # A half of a surrogate pair of UTF-16 is read as U+FFFD, so a string with U+FFFD is not compared by SQL Server:
+    # in a binary collation it is another string there.
+    execute("IF OBJECT_ID('dbo.unpaired') IS NOT NULL DROP TABLE dbo.unpaired")
+    execute("CREATE TABLE dbo.unpaired (id int NOT NULL, s nvarchar(10) COLLATE Latin1_General_100_BIN2 NOT NULL)")
+    execute("INSERT INTO dbo.unpaired VALUES (1, NCHAR(0xD800) + N'A'), (2, NCHAR(0xFFFD) + N'A'), (3, N'A')")
+    unpaired = mssql("'unpaired'")
+    replacement = "\\xEF\\xBF\\xBD"
+    assert node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {unpaired} WHERE s = '{replacement}A' ORDER BY id)") == "[1,2]\n"
+    assert node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {unpaired} WHERE s IN ('A', '{replacement}A') ORDER BY id)") == "[1,2,3]\n"
 
 
 def test_insert(started_cluster):

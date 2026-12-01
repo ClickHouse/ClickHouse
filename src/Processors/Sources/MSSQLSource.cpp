@@ -126,6 +126,10 @@ Chunk MSSQLSource::generate()
     for (size_t i = 0; i < num_columns; ++i)
         columns[i] = readers[i].type->createColumn();
 
+    /// For the columns that are not `Nullable` and are converted to another type: which rows have a value.
+    /// A `NULL` becomes the default value of the type of the column, so it is added after the conversion.
+    VectorWithMemoryTracking<PaddedPODArray<UInt8>> value_masks(num_columns);
+
     auto & session = **connection;
     ReadBuffer & in = session.getIn();
     const size_t bytes_before = in.count();
@@ -157,6 +161,11 @@ Chunk MSSQLSource::generate()
                     column.getNestedColumn().insertDefault();
                 column.getNullMapData().push_back(!has_value);
             }
+            else if (reader.needs_conversion)
+            {
+                const bool has_value = !session.isNullInRow(i) && reader.reader->read(in, *columns[i]);
+                value_masks[i].push_back(has_value);
+            }
             else
             {
                 const bool has_value = !session.isNullInRow(i) && reader.reader->read(in, *columns[i]);
@@ -183,6 +192,24 @@ Chunk MSSQLSource::generate()
         {
             const auto & target = header.getByPosition(i);
             column = castColumn(ColumnWithTypeAndName(column, readers[i].type, target.name), target.type);
+
+            const auto & mask = value_masks[i];
+            if (std::ranges::find(mask, 0) != mask.end())
+            {
+                column = column->convertToFullColumnIfConst();
+                auto with_defaults = target.type->createColumn();
+                with_defaults->reserve(num_rows);
+
+                size_t position = 0;
+                for (const UInt8 has_value : mask)
+                {
+                    if (has_value)
+                        with_defaults->insertFrom(*column, position++);
+                    else
+                        with_defaults->insertDefault();
+                }
+                column = std::move(with_defaults);
+            }
         }
         result[i] = std::move(column);
     }
