@@ -880,8 +880,24 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
+/// Once a serial numeric map has permanently abandoned its tags, feed the original cells straight to the fused adder.
+struct InactiveSerialLookup
+{
+    static constexpr bool retires_rows_in_order = true;
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
+    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    {
+        static_assert(TYPE == HashJoin::Type::key32 || TYPE == HashJoin::Type::key64);
+        constexpr auto simd = TYPE == HashJoin::Type::key32 ? HashJoin::Type::fingerprint_key32 : HashJoin::Type::fingerprint_key64;
+        constexpr auto scalar = TYPE == HashJoin::Type::key32 ? HashJoin::Type::scalar_fingerprint_key32 : HashJoin::Type::scalar_fingerprint_key64;
+        const auto & cells = args.table.type() == simd ? args.table.mapOf<simd, Maps>().serialCells() : args.table.mapOf<scalar, Maps>().serialCells();
+        return PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, cells, std::forward<OnRow>(on_row));
+    }
+};
+
 template <typename Handling, bool fast_path>
-AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
+AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table)
 {
     switch (key_type)
     {
@@ -894,7 +910,16 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
         APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
 #undef M
             if constexpr (!std::is_same_v<typename Handling::Maps, HashJoin::MapsAsof>)
+            {
+                if (!table.activeFingerprintBuckets())
+                {
+                    if (key_type == HashJoin::Type::fingerprint_key32 || key_type == HashJoin::Type::scalar_fingerprint_key32)
+                        return &findKeysAndAddMatches<HashJoin::Type::key32, fast_path, Handling, InactiveSerialLookup>;
+                    if (key_type == HashJoin::Type::fingerprint_key64 || key_type == HashJoin::Type::scalar_fingerprint_key64)
+                        return &findKeysAndAddMatches<HashJoin::Type::key64, fast_path, Handling, InactiveSerialLookup>;
+                }
                 return &findKeysAndAddMatches<HashJoin::shared_fingerprint_probe, fast_path, Handling, FingerprintLookup>;
+            }
             UNREACHABLE();
     }
     UNREACHABLE();
@@ -907,7 +932,7 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
 /// build filled the tables.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
+Functions selectFunctions(HashJoin::Type key_type, const HashJoinTable & first_table, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
@@ -965,8 +990,8 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
-    functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type)
-                                       : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type);
+    functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type, first_table)
+                                       : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type, first_table);
     return functions;
 }
 
@@ -983,6 +1008,7 @@ size_t probeBlock(
 {
     const auto functions = selectFunctions<KIND, STRICTNESS, Maps>(
         key_type,
+        *tables.front(),
         tables.size(),
         added_columns.additional_filter_expression != nullptr,
         canUseFastPath(left_block_state),
