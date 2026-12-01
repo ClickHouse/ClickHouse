@@ -49,6 +49,9 @@
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ConstraintsDescription.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageNull.h>
 #include <TableFunctions/ITableFunction.h>
@@ -871,6 +874,67 @@ bool DatabaseDataLake::catalogConfiguresStorageAccess(const DataLake::ICatalog &
         || catalog_type == DatabaseDataLakeCatalogType::PAIMON_REST;
 }
 
+namespace
+{
+
+/// `DataLakeCatalog('url', s3_collection)`: the second argument of the engine is an identifier, the name of a named collection.
+bool isNamedCollectionArgument(const ASTPtr & arg) { return arg->as<ASTIdentifier>() != nullptr; }
+
+/// Keys of an S3 named collection that set an authentication other than the access key, see `getS3CredentialsFromNamedCollection`.
+constexpr std::array UNSUPPORTED_S3_COLLECTION_KEYS
+    = {"role_arn",
+       "role_session_name",
+       "external_id",
+       "http_client",
+       "service_account",
+       "metadata_service",
+       "request_token_path",
+       "google_adc_client_id",
+       "google_adc_client_secret",
+       "google_adc_refresh_token",
+       "google_service_account_key"};
+
+/// The storage credentials of an S3 named collection: the access key with the secret, and the session token if there is one.
+/// The tables get them as engine arguments, so the keys that authenticate in another way cannot be applied.
+/// They are refused, because they would be ignored silently otherwise.
+std::shared_ptr<DataLake::S3Credentials> getS3CredentialsFromNamedCollection(const NamedCollection & collection)
+{
+    for (const auto * key : UNSUPPORTED_S3_COLLECTION_KEYS)
+    {
+        if (collection.has(key))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The key `{}` of the named collection `{}` is not supported by the `{}` database engine: "
+                "only `access_key_id`, `secret_access_key` and `session_token` of the collection are used",
+                key,
+                collection.getName(),
+                DataLake::DATABASE_ENGINE_NAME);
+    }
+
+    if (collection.getOrDefault<bool>("no_sign_request", false) || collection.getOrDefault<UInt64>("use_environment_credentials", 0) != 0)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The keys `no_sign_request` and `use_environment_credentials` of the named collection `{}` are not supported "
+            "by the `{}` database engine: only `access_key_id`, `secret_access_key` and `session_token` of the collection are used",
+            collection.getName(),
+            DataLake::DATABASE_ENGINE_NAME);
+
+    const auto access_key_id = collection.getOrDefault<String>("access_key_id", "");
+    const auto secret_access_key = collection.getOrDefault<SecretString>("secret_access_key");
+    const auto session_token = collection.getOrDefault<SecretString>("session_token");
+    if (access_key_id.empty() || secret_access_key.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The named collection `{}` must have the keys `access_key_id` and `secret_access_key` "
+            "to be used for the storage credentials of the `{}` database engine",
+            collection.getName(),
+            DataLake::DATABASE_ENGINE_NAME);
+
+    return std::make_shared<DataLake::S3Credentials>(access_key_id, secret_access_key, session_token);
+}
+
+}
+
 DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     const DatabaseDataLakeSettings & settings,
     const DataLake::ICatalog & catalog,
@@ -906,6 +970,35 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     {
         if (table_metadata.hasLocation() || !lightweight)
             result.storage_type = table_metadata.getStorageType();
+    }
+
+    /// `DataLakeCatalog('url', s3_collection)`: the credentials are the keys of an S3 named collection.
+    /// They are read here, when a table is loaded, and not when the database is created,
+    /// so that a changed key of the collection applies to the next query. The access to the collection is checked
+    /// when the database is created, and the users of the database do not need a privilege on it.
+    /// They are the credentials of the tables on S3, so a table on another storage cannot be read with them.
+    /// The storage type is not known yet when the tables are only listed (`lightweight`), and nothing is read then.
+    if (result.args.size() == 2 && isNamedCollectionArgument(result.args[1]))
+    {
+        const String collection_name = result.args[1]->as<ASTIdentifier &>().name();
+        result.args.pop_back();
+        if (result.storage_type == DatabaseDataLakeStorageType::S3)
+        {
+            NamedCollectionFactory::instance().loadIfNot();
+            const auto collection = NamedCollectionFactory::instance().get(collection_name);
+            getS3CredentialsFromNamedCollection(*collection)->addCredentialsToEngineArgs(result.args);
+            /// As with the static credentials of the database settings, they are authoritative:
+            /// the credentials vended by the catalog must not replace them.
+            result.static_credentials_applied = true;
+        }
+        else if (!lightweight)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The named collection `{}` with S3 credentials is an argument of the database engine, "
+                "but the table is not stored on S3",
+                collection_name);
+        }
     }
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
@@ -2256,6 +2349,20 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, or `onelake` catalog type only");
         }
 
+        /// `DataLakeCatalog('url', s3_collection)`: the second argument is the name of an S3 named collection
+        /// with the storage credentials, see `buildTableEngineArgs`. It stays in the definition of the tables as written.
+        if (engine_args.size() == 2 && isNamedCollectionArgument(engine_args[1]))
+        {
+            /// A stored definition is not checked: it was checked where it was created, and the collection
+            /// may be unavailable while the server starts. The tables report it when they are loaded.
+            if (!is_stored_definition)
+            {
+                const auto collection = tryGetNamedCollectionWithOverrides(ASTs{engine_args[1]}, args.context);
+                std::ignore = getS3CredentialsFromNamedCollection(*collection);
+            }
+            engine_args.pop_back();
+        }
+
         for (auto & engine_arg : engine_args)
             engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
 
@@ -2510,7 +2617,7 @@ Databases with the `DataLakeCatalog` engine can be created using the following s
 
 ```sql
 CREATE DATABASE database_name
-ENGINE = DataLakeCatalog(catalog_endpoint[, user, password])
+ENGINE = DataLakeCatalog(catalog_endpoint[, user, password | s3_named_collection])
 SETTINGS
 catalog_type,
 [...]
@@ -2642,6 +2749,29 @@ table. Catalog objects whose native names contain literal dots cannot be told
 apart from nested paths, because the catalogs themselves spell nested namespaces
 with dots.
 
+## Using an S3 named collection for the storage credentials {#using-an-s3-named-collection}
+
+The credentials of the object storage can be taken from an existing [S3 named collection](/concepts/features/configuration/server-config/named-collections#named-collections-for-accessing-s3).
+Pass the name of the collection as the second argument of the engine instead of `user` and `password`:
+
+```sql
+CREATE NAMED COLLECTION my_s3_collection AS
+    url = 'http://minio:9002/warehouse-rest/',
+    access_key_id = 'minio',
+    secret_access_key = '<secret>';
+
+CREATE DATABASE demo
+ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', my_s3_collection)
+SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio:9002/warehouse-rest';
+```
+
+Only the keys `access_key_id`, `secret_access_key` and `session_token` of the collection are used. The other keys, including `url`, are ignored, because the location of the data comes from the catalog; use `storage_endpoint` to change its endpoint.
+The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
+The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.
+
+The privilege on the named collection is checked when the database is created, and the users of the database do not need it.
+The collection is read each time a table is loaded, so a changed key, for example a rotated secret, applies to the next query without attaching the database again.
+
 ## Examples {#examples}
 
 See below sections for examples of using the `DataLakeCatalog` engine:
@@ -2684,7 +2814,7 @@ SELECT count() from database_name.table_name;
     `onelake_client_id`/`onelake_client_secret`. ClickHouse does not refresh the token, so the
     database must be recreated after it expires.
 )DOCS_MD",
-        .syntax = "ENGINE = DataLakeCatalog('catalog_url'[, 'user', 'password']) SETTINGS catalog_type = '...'",
+        .syntax = "ENGINE = DataLakeCatalog('catalog_url'[, 'user', 'password' | s3_named_collection]) SETTINGS catalog_type = '...'",
         .related = {}});
 }
 

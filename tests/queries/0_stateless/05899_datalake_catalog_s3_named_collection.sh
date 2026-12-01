@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest, no-replicated-database
+
+# `DataLakeCatalog('url', s3_collection)` checks the named collection when the database is created,
+# before the catalog is contacted, so the checks do not need a catalog.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+NC_NAME="test_datalake_s3_nc_${CLICKHOUSE_DATABASE}"
+DB_NAME="${CLICKHOUSE_DATABASE}_datalake"
+
+# ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which can clone a statement
+# that works with the named collection.
+function create_collection()
+{
+    $CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
+    $CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "CREATE NAMED COLLECTION ${NC_NAME} AS $1"
+}
+
+# Prints OK if the error of `CREATE DATABASE` has the error code `$1` and mentions `$2`.
+function check_create_database_error()
+{
+    local error
+    error=$($CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 -q "
+        CREATE DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME})
+        SETTINGS catalog_type = 'rest', warehouse = 'demo'" 2>&1)
+    if [[ "$error" == *"$1"* && "$error" == *"$2"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
+}
+
+$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP DATABASE IF EXISTS ${DB_NAME}"
+$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
+
+echo "A collection that does not exist"
+check_create_database_error "NAMED_COLLECTION_DOESNT_EXIST" "${NC_NAME}"
+
+echo "A collection without the access key"
+create_collection "url = 'http://localhost:1/bucket/'"
+check_create_database_error "BAD_ARGUMENTS" "access_key_id"
+
+echo "A collection with a role"
+create_collection "access_key_id = 'key', secret_access_key = 'secret', role_arn = 'arn:aws:iam::123456789012:role/some_role'"
+check_create_database_error "BAD_ARGUMENTS" "role_arn"
+
+echo "A collection without signing"
+create_collection "access_key_id = 'key', secret_access_key = 'secret', no_sign_request = 1"
+check_create_database_error "BAD_ARGUMENTS" "no_sign_request"
+
+echo "A collection with the environment credentials"
+create_collection "access_key_id = 'key', secret_access_key = 'secret', use_environment_credentials = 1"
+check_create_database_error "BAD_ARGUMENTS" "use_environment_credentials"
+
+$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
