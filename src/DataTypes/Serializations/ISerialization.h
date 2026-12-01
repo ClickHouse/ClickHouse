@@ -635,6 +635,9 @@ public:
     static size_t getArrayLevel(const SubstreamPath & path, size_t prefix_len);
     static size_t getArrayLevel(const SubstreamPath & path) { return getArrayLevel(path, path.size()); }
     static bool hasSubcolumnForPath(const SubstreamPath & path, size_t prefix_len);
+    /// Two substreams are the same step only if they are the same kind and name the same element: `type` alone cannot
+    /// tell ``TupleElement(j)`` from ``TupleElement(`j.m`)``, nor one JSON path from another.
+    static bool isSameSubstream(const Substream & lhs, const Substream & rhs);
     /// `selected_terminal` names the substream that was actually selected, for the creators that specialize
     /// on it. It defaults to `path[prefix_len - 1]`; pass it explicitly when the selected leaf lives outside
     /// `path`, as it does when the rest of the name was resolved dynamically (see `makeSubcolumnInfo`).
