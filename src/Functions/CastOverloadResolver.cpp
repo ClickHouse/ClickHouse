@@ -546,7 +546,7 @@ This function combines the safety of [`accurateCast`](#accurateCast) with gracef
 
 Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
 If such a value cannot be converted, an exception is thrown.
-To get `NULL` for it instead, use a `Nullable` element type, such as `Array(Nullable(UInt8))`.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value becomes `NULL` instead.
 
 The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     )";
