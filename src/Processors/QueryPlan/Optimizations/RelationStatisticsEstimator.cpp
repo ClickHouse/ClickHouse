@@ -272,12 +272,20 @@ namespace
 /// Sets the numbers of distinct values estimated from the metadata of the parts for the columns of the read that have
 /// none measured by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator
 /// takes a fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`.
+///
+/// The metadata describes all rows of the parts, and a filter keeps at most as many distinct values as rows, so the row
+/// estimate of the read bounds these numbers. A read without a row estimate, whose filter is estimated neither by the
+/// index nor by statistics, gets none: nothing bounds a number from before the filter, and the readers of the column
+/// statistics would take it as that of the rows the filter keeps.
 void addDistinctValuesFromMetadata(
     const ReadFromMergeTree & reading,
     const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
     const ConditionSelectivityEstimator * estimator,
     RelationStats & stats)
 {
+    if (!stats.estimated_rows)
+        return;
+
     const auto & settings = reading.getContext()->getSettingsRef();
     if (!settings[Setting::use_statistics] || !settings[Setting::estimate_distinct_values_from_metadata])
         return;
@@ -292,10 +300,7 @@ void addDistinctValuesFromMetadata(
     for (const auto & [column_name, distinct_values] : reading.estimateDistinctValuesFromMetadata(column_names, analyzed_result))
     {
         auto & column_stats = stats.column_stats[column_name];
-        /// A filter keeps at most as many distinct values as rows.
-        column_stats.num_distinct_values = stats.estimated_rows
-            ? std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1))
-            : distinct_values;
+        column_stats.num_distinct_values = std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1));
         column_stats.ndv_provenance = {.origin = ColumnStatsOrigin::EstimatedFromMetadata};
     }
 }
