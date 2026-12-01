@@ -239,6 +239,7 @@ public:
             /// During constant folding (scalar queries without tables), arguments may not be
             /// wrapped in ColumnConst even if they're effectively constant (single-row columns).
             String path;
+            bool first_key_is_empty = false;
             for (size_t i = 1; i <= num_index_arguments; ++i)
             {
                 const auto & arg = arguments[i];
@@ -266,10 +267,13 @@ public:
                         String(TName::name));
                 }
 
+                if (i == 1 && key.empty())
+                    first_key_is_empty = true;
+
                 if (format_settings.json.json_type_escape_dots_in_keys)
                     key = escapeDotInJSONKey(key);
 
-                if (!path.empty())
+                if (i > 1)
                     path += '.';
                 path += key;
             }
@@ -278,8 +282,42 @@ public:
             ColumnPtr object_column = col_const ? col_const->convertToFullColumn() : first_column.column;
 
             /// Root case (no path specified) return defaults for most functions.
-            if (path.empty())
+            if (num_index_arguments == 0)
                 return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
+
+            /// The native subcolumn fast path is case-sensitive, and its generic cast does not
+            /// implement function-specific semantics for a real empty first key (for example,
+            /// `JSONLength`, `JSONKey`, `JSONType`, `JSONExtractKeys`, and `JSONExtract` with a
+            /// complex result type). Serialize the native JSON and use the regular parser path
+            /// in such cases, so the result matches the `String` overload.
+            if (first_key_is_empty || case_insensitive)
+            {
+                /// Do not let user-facing output settings change the result of the internal
+                /// round-trip, for example by quoting 64-bit integers.
+                FormatSettings serialization_settings = format_settings;
+                serialization_settings.json.quote_64bit_integers = false;
+                serialization_settings.json.quote_64bit_floats = false;
+                serialization_settings.json.quote_decimals = false;
+                serialization_settings.json.quote_denormals = false;
+                serialization_settings.json.escape_forward_slashes = false;
+
+                auto json_column = ColumnString::create();
+                json_column->reserve(input_rows_count);
+                auto serialization = data_type_object.getDefaultSerialization();
+
+                for (size_t row = 0; row < input_rows_count; ++row)
+                {
+                    WriteBufferFromOwnString buf;
+                    serialization->serializeTextJSON(*object_column, row, buf, serialization_settings);
+                    auto json = buf.str();
+                    json_column->insertData(json.data(), json.size());
+                }
+
+                auto parser_arguments = arguments;
+                parser_arguments[0].column = std::move(json_column);
+                parser_arguments[0].type = std::make_shared<DataTypeString>();
+                return run(parser_arguments, result_type, input_rows_count, format_settings);
+            }
 
             /// Use combined `@` subcolumn that merges literal value and sub-object.
             /// For typed paths getSubcolumn returns only the literal value. For non-typed paths it returns
