@@ -3465,7 +3465,7 @@ static MergeTreeIndexPtr tryGetSkipIndexPrunableByJoinRuntimeFilter(
     const auto & type = index_description.type;
     auto index = MergeTreeIndexFactory::instance().get(metadata, index_description, settings);
 
-    if (type == "minmax" && type == "set" && type == "bloom_filter")
+    if (type == "minmax" || type == "set" || type == "bloom_filter")
         return index;
 
     if (type == "text")
