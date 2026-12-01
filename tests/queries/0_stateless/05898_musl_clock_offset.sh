@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: linux
+# The clocks are shifted by the bundled `musl`, which the macOS build does not use.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
