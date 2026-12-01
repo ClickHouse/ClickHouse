@@ -121,7 +121,7 @@ static NameSet findIdentifiersOfNode(const ActionsDAG::Node * node, NameSet & im
 namespace
 {
 /// Returns true if the filter column is present in the output and it is a constant.
-/// Returns false if the the filter column removed from the output or it is not a constant.
+/// Returns false if the filter column is removed from the output or it is not a constant.
 bool isFilterColumnConst(const FilterStep & filter)
 {
     if (filter.removesFilterColumn())
