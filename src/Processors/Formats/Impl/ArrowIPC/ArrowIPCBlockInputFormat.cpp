@@ -1188,7 +1188,7 @@ Chunk ArrowIPC::buildChunk(
 
 bool ArrowIPCBlockInputFormat::readStreamBatch()
 {
-    const size_t batch_start = in->count();
+    size_t batch_bytes = 0;
 
     while (!is_stopped)
     {
@@ -1199,6 +1199,8 @@ bool ArrowIPCBlockInputFormat::readStreamBatch()
             in->eof();
             return false;
         }
+        /// Declared sizes, not `in->count()`: `readBody` seeks over unrequested buffers, which does not advance `count()`.
+        batch_bytes += static_cast<size_t>(msg.metadata_length) + static_cast<size_t>(msg.body_length);
 
         switch (msg.header->header_type())
         {
@@ -1222,7 +1224,7 @@ bool ArrowIPCBlockInputFormat::readStreamBatch()
                         *batch, body_buffer, &requested_top_level_fields, &requested_field_target_types, &reachable);
                 }
 
-                approx_bytes_read_for_chunk += in->count() - batch_start;
+                approx_bytes_read_for_chunk += batch_bytes;
                 return true;
             }
             case ArrowIPC::flatbuf::MessageHeader_DictionaryBatch:
