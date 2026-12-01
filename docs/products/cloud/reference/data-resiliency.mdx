@@ -71,8 +71,7 @@ Restores are typically slower than the equivalent backup, particularly when the 
 Because durations depend heavily on your data, schema, and backup configuration, we strongly recommend testing a restore against your own data before relying on any target recovery time.
 
 <Note>
-There is currently NO support for automatic failover between 2 ClickHouse Cloud instances whether in the same or different region.
-There is currently NO automatic syncing of data between different ClickHouse Cloud services in the same or different regions .i.e. Active-Active replication
+Standard ClickHouse Cloud services do not support automatic failover between two services in the same or different region, or active-active data synchronization. [Cross-region replication](/products/cloud/features/infrastructure/cross-region-replication) is an AWS private preview that synchronously replicates an eligible service to a second region and supports manual failover.
 </Note>
 
 ## Recovery process {#recovery-process}
@@ -110,6 +109,8 @@ Keep in mind that cross-region data transfer charges will apply.
 
 If the primary region goes down, the backup in another region can be restored to a new service in a different region.
 
+For eligible AWS services whose recovery objectives cannot be met by backup and restore, [cross-region replication](/products/cloud/features/infrastructure/cross-region-replication) provides synchronous active-passive replication to a second region and supports manual failover.
+
 Once the backup has been restored to another service, you will need to ensure that any DNS, load balancer, or connection string configurations are updated to point to the new service.
 This may involve:
 
@@ -133,3 +134,4 @@ This option inherently comes with a higher cost as it involves running multiple 
 
 With this option, you would utilize the cloud service provider's native object storage replication to copy data over.
 For instance, with BYOB you can export the backup to a bucket that you own in the primary region, and have that replicated over to another region using [AWS cross region replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html).
+This protects exported backup objects; it does not replicate the running ClickHouse Cloud service. For eligible AWS services, see [cross-region replication](/products/cloud/features/infrastructure/cross-region-replication) for synchronous replication of the service data.
