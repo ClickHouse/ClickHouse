@@ -324,7 +324,6 @@ Logger& Logger::get(const std::string& name)
 LoggerPtr Logger::getShared(const std::string & name, bool should_be_owned_by_shared_ptr_if_created)
 {
 	Logger * logger = nullptr;
-	bool owned_by_shared_ptr = false;
 	{
 		std::lock_guard<std::mutex> lock(getLoggerMutex());
 		auto [it, inserted] = unsafeGet(name, true /*get_shared*/);
@@ -334,12 +333,15 @@ LoggerPtr Logger::getShared(const std::string & name, bool should_be_owned_by_sh
 		if (inserted && should_be_owned_by_shared_ptr_if_created)
 			it->second.owned_by_shared_ptr = true;
 
+		/// Not owned: the map holds the only reference, so stay under the lock (this does not allocate).
+		if (!it->second.owned_by_shared_ptr)
+			return makeLoggerPtr(*it->second.logger, false);
+
 		logger = it->second.logger;
-		owned_by_shared_ptr = it->second.owned_by_shared_ptr;
 	}
 
 	/// Outside the lock: if allocating the control block throws, `LoggerDeleter` runs and takes the lock.
-	return makeLoggerPtr(*logger, owned_by_shared_ptr);
+	return makeLoggerPtr(*logger, true);
 }
 
 
