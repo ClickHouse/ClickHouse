@@ -88,7 +88,8 @@ public:
     void cancelQuery(const String & unique_query_id);
     /// Drops a task that has ended; a running one is dropped when it ends.
     Result forgetTask(const String & task_id);
-    void forgetTasks(const Strings & task_ids);
+    /// Forgets every task of the query `unique_query_id`, each as `forgetTask` does.
+    void forgetQuery(const String & unique_query_id);
 
     void shutdown();
 
@@ -200,6 +201,8 @@ private:
     std::deque<String> cancelled_before_start_order TSA_GUARDED_BY(tasks_mutex);
     std::unordered_map<String, WorkerQueryControllerPtr> query_controllers TSA_GUARDED_BY(tasks_mutex);
     /// Queries cancelled by `cancelQuery`. Bounded: past the cap the oldest is dropped.
+    /// TODO: a start still on the wire after the cap is not ignored. The coordinator could tear down from a background job that
+    /// waits until its in-flight `start_tasks` are answered and only then cancels and forgets, so no query is remembered here.
     static constexpr size_t MAX_CANCELLED_QUERIES = 1000;
     std::unordered_set<String> cancelled_queries TSA_GUARDED_BY(tasks_mutex);
     std::deque<String> cancelled_queries_order TSA_GUARDED_BY(tasks_mutex);

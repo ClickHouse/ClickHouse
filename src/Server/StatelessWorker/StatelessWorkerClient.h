@@ -25,6 +25,7 @@ std::vector<DistributedQueryTaskStatusEntry> getTaskStatuses(const String & endp
 /// Cancels every task of the query on this worker; the worker then ignores the query's later batches.
 void cancelQueryTasks(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
 
-void forgetTasks(const String & endpoint_uri, const Strings & task_ids, const ContextPtr & context);
+/// Forgets every task of the query on this worker; a running one is dropped when it ends.
+void forgetQueryTasks(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
 
 }

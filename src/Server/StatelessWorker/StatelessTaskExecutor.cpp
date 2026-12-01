@@ -594,9 +594,14 @@ void StatelessTaskExecutor::onTaskEnded(const String & unique_task_id) noexcept
     }
 }
 
-void StatelessTaskExecutor::forgetTasks(const Strings & task_ids)
+void StatelessTaskExecutor::forgetQuery(const String & unique_query_id)
 {
     std::lock_guard lock(tasks_mutex);
+    auto controller = query_controllers.find(unique_query_id);
+    if (controller == query_controllers.end())
+        return;
+    /// Copied: forgetting the query's last ended task drops the controller.
+    const auto task_ids = controller->second->getTaskIds();
     for (const auto & task_id : task_ids)
         forgetTaskLocked(task_id);
 }

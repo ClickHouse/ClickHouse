@@ -228,7 +228,7 @@ void cancelQueryTasks(const String & endpoint_uri, const String & unique_query_i
     in->ignoreAll();
 }
 
-void forgetTasks(const String & endpoint_uri, const Strings & task_ids, const ContextPtr & context)
+void forgetQueryTasks(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context)
 {
     ConnectionTimeouts timeouts;
     timeouts.connection_timeout = Poco::Timespan(100 * 1000);
@@ -240,7 +240,7 @@ void forgetTasks(const String & endpoint_uri, const Strings & task_ids, const Co
     read_settings.http_settings.retry_initial_backoff_ms = 200;
     read_settings.http_settings.retry_max_backoff_ms = 1000;
 
-    auto in = sendTaskIds(endpoint_uri, "forget_tasks", task_ids, {}, timeouts, read_settings, /*for_teardown=*/ true, context);
+    auto in = sendTaskIds(endpoint_uri, "forget_tasks", /*task_ids=*/ {}, {}, timeouts, read_settings, /*for_teardown=*/ true, context, unique_query_id);
     in->ignoreAll();
 }
 

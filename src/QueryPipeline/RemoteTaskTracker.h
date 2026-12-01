@@ -57,10 +57,10 @@ public:
     /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
     bool markSent(const Strings & task_ids);
 
-    /// Tears down the query's tasks on their workers when the query ends, once: a task never sent is dropped, every sent task
-    /// is forgotten, and the sent tasks that have not ended are cancelled and waited for first. Each worker is torn down in
-    /// parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its
-    /// requests skip the query cancellation check.
+    /// Tears down the query's tasks on their workers when the query ends, once: a task never sent is dropped, the sent tasks
+    /// that have not ended are cancelled and waited for, and every worker that got a batch forgets the query's tasks. Each worker
+    /// is torn down in parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread,
+    /// so its requests skip the query cancellation check.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, keeps the status for `cancel`, stops
@@ -113,12 +113,12 @@ private:
     /// Cancels the query on one worker if it has unfinished `tasks`, waits a bounded time for them to end, since their last
     /// statuses carry their failures and their last logs, and forgets every task sent there (`task_ids`): the worker drops a
     /// task that is still running when it ends.
-    void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks, const Strings & task_ids) noexcept;
+    void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept;
 
     /// How long the teardown waits for the tasks of one worker to end, for their last statuses.
     static constexpr Int64 TEARDOWN_WAIT_MS = 3000;
 
-    void tryForgetTasks(const String & endpoint_uri, const Strings & task_ids) noexcept;
+    void tryForgetQueryTasks(const String & endpoint_uri) noexcept;
 
     void setTaskFinished(const String & stage_name);
 

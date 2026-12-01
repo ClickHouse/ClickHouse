@@ -85,7 +85,7 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
 
-/// The body of a `get_statuses`, `cancel_tasks` or `forget_tasks` request: the count, then the tasks' unique ids.
+/// The body of a `get_statuses` request: the count, then the tasks' unique ids.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);
 Strings readTaskIds(ReadBuffer & in);
 
