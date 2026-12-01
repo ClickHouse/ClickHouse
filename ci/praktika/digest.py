@@ -65,6 +65,7 @@ class Digest:
 
             hash_md5 = hashlib.md5()
             for file_path in included_files:
+                hash_md5.update(os.fsencode(os.path.normpath(file_path)) + b"\0")
                 hash_md5.update(self._file_digest(file_path))
             submodules_shas = Digest.get_submodule_shas(config)
             if submodules_shas:
