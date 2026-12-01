@@ -1,18 +1,12 @@
-if (SANITIZE STREQUAL "thread")
-    set (SELF_EXTRACTING_ZSTD ch_contrib::zstd_no_tsan)
-else ()
-    set (SELF_EXTRACTING_ZSTD ch_contrib::zstd)
-endif ()
-
 add_executable (pre_compressor compressor.cpp)
 target_include_directories(pre_compressor PRIVATE .)
-target_link_libraries(pre_compressor PUBLIC ${SELF_EXTRACTING_ZSTD})
+target_link_libraries(pre_compressor PUBLIC ch_contrib::zstd)
 
 add_native_target (pre_compressor)
 
 add_executable (decompressor decompressor.cpp)
 target_include_directories(decompressor PRIVATE .)
-target_link_libraries(decompressor PUBLIC ${SELF_EXTRACTING_ZSTD})
+target_link_libraries(decompressor PUBLIC ch_contrib::zstd)
 
 add_custom_target (compressor)
 add_dependencies (compressor pre_compressor decompressor)

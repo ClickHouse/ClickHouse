@@ -40,8 +40,6 @@ public:
         const std::string update_field;
         const UInt64 update_lag;
         const bool bg_reconnect;
-        /// See `shouldCheckExternalDictionaryQueries`.
-        const bool check_queries_are_select;
     };
 
     MySQLDictionarySource(

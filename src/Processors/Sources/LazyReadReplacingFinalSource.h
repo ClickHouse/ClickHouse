@@ -27,7 +27,7 @@ public:
     String getName() const override { return "LazyReadReplacingFinalSource"; }
     Status prepare() override;
     void work() override;
-    void updatePipeline(PipelineUpdate & update) override;
+    PipelineUpdate updatePipeline() override;
 
     /// Build the aggregation plan (sorting key expr + tiebreaker + argMax + rename + is_deleted filter)
     /// on top of a ReadFromMergeTree step. Used both for execution and EXPLAIN.

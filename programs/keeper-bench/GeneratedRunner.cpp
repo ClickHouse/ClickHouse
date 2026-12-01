@@ -146,7 +146,20 @@ void GeneratedRunner::thread(std::vector<std::shared_ptr<Coordination::ZooKeeper
         }
 
         if (got_expired)
-            zookeepers = refreshConnections();
+        {
+            while (true)
+            {
+                try
+                {
+                    zookeepers = refreshConnections();
+                    break;
+                }
+                catch (...)
+                {
+                    std::cerr << DB::getCurrentExceptionMessage(true, true /*check embedded stack trace*/) << std::endl;
+                }
+            }
+        }
     };
 
     /// Collect the result of a completed in-flight request
@@ -310,11 +323,10 @@ void GeneratedRunner::runBenchmark()
 
     try
     {
-        /// A started worker can already replace expired sessions in `connections` (under `connection_mutex`).
-        const auto initial_connections = connections;
         for (size_t i = 0; i < concurrency; ++i)
         {
-            pool->scheduleOrThrowOnError([this, i, my_connections = initial_connections]() mutable
+            auto thread_connections = connections;
+            pool->scheduleOrThrowOnError([this, i, my_connections = std::move(thread_connections)]() mutable
             {
                 try
                 {
@@ -349,7 +361,7 @@ void GeneratedRunner::runBenchmark()
 
     while (!shutdown)
     {
-        if (warmup_complete && max_time > 0 && total_watch.elapsedSeconds() >= max_time)
+        if (max_time > 0 && total_watch.elapsedSeconds() >= max_time)
         {
             std::cerr << "Stopping launch of queries. Requested time limit is exhausted.\n";
             shutdown = true;
@@ -442,26 +454,13 @@ std::vector<std::shared_ptr<Coordination::ZooKeeper>> GeneratedRunner::refreshCo
 {
     std::lock_guard lock(connection_mutex);
     const auto & connection_infos = connection_factory.connectionInfos();
-    while (!shutdown)
+    for (size_t connection_idx = 0; connection_idx < connections.size(); ++connection_idx)
     {
-        try
+        auto & connection = connections[connection_idx];
+        if (connection->isExpired())
         {
-            for (size_t connection_idx = 0; connection_idx < connections.size() && !shutdown; ++connection_idx)
-            {
-                auto & connection = connections[connection_idx];
-                if (connection->isExpired())
-                {
-                    const auto & connection_info = connection_infos[connections_to_info_map[connection_idx]];
-                    connection = connection_factory.getConnection(connection_info, connection_idx);
-                }
-            }
-            break;
-        }
-        catch (...)
-        {
-            std::cerr << DB::getCurrentExceptionMessage(true, true /*check embedded stack trace*/) << std::endl;
-            /// The mutex stays locked, so the other workers wait here instead of retrying too.
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            const auto & connection_info = connection_infos[connections_to_info_map[connection_idx]];
+            connection = connection_factory.getConnection(connection_info, connection_idx);
         }
     }
     return connections;

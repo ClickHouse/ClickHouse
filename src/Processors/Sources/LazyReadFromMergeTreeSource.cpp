@@ -146,12 +146,17 @@ IProcessor::Status LazyReadFromMergeTreeSource::prepare(const UpdatedInputPorts 
         return Status::Finished;
     }
 
+    if (!output.canPush())
+        return Status::PortFull;
+
+    if (lazy_materializing_rows)
+        return Status::UpdatePipeline;
+
     /// Here we reading inputs as long as they are ready, to parallelize reading.
     /// But the chunks should be processed in the order of parts and ranges.
     /// So we keep the chunks in the list to keep the order.
-    /// It is done before checking the output: an updated port is reported only once, and a reader whose chunk
-    /// is left in its port does not read further until its turn in the loop below.
-    if (!lazy_materializing_rows && next_input_to_process != inputs.end())
+
+    if (next_input_to_process != inputs.end())
     {
         for (const auto * input_port : updated_input_ports)
         {
@@ -164,12 +169,6 @@ IProcessor::Status LazyReadFromMergeTreeSource::prepare(const UpdatedInputPorts 
             }
         }
     }
-
-    if (!output.canPush())
-        return Status::PortFull;
-
-    if (lazy_materializing_rows)
-        return Status::UpdatePipeline;
 
     while (next_input_to_process != inputs.end())
     {
@@ -204,12 +203,11 @@ IProcessor::Status LazyReadFromMergeTreeSource::prepare(const UpdatedInputPorts 
     return Status::Finished;
 }
 
-void LazyReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyReadFromMergeTreeSource::updatePipeline()
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyReadFromMergeTreeSource: No lazy materializing rows");
-    auto & processors = update.to_add;
-    processors = buildReaders();
+    auto processors = buildReaders();
     lazy_materializing_rows.reset();
     for (auto & processor : processors)
     {
@@ -222,6 +220,7 @@ void LazyReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
 
     next_input_to_process = inputs.begin();
     chunks.resize(processors.size());
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 Processors LazyReadFromMergeTreeSource::buildReaders()
@@ -333,7 +332,6 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
             lazy_materializing_rows);
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), log_name);
-        source->keepReadingOnPartialResult();
         source->addTotalRowsApprox(total_rows);
 
         processors.emplace_back(std::move(source));
