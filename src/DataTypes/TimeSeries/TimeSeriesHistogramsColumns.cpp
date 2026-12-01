@@ -73,7 +73,8 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
         case TimeSeriesHistogramsColumn::PositiveInt:
             return {"positive_int", "Array(Tuple(index Int32, count Int64))", "",
                 "The positive buckets of an integer histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for a float histogram. For custom buckets (`schema = -53`), it holds every bucket, including those with negative bounds"};
+                "empty for a float histogram. For custom buckets (`schema = -53`), it holds the present buckets, including those with negative bounds; "
+                "empty buckets may be omitted"};
         case TimeSeriesHistogramsColumn::NegativeInt:
             return {"negative_int", "Array(Tuple(index Int32, count Int64))", "",
                 "The negative buckets of an integer histogram as pairs of the bucket index and the count, sorted by index; "
@@ -81,7 +82,8 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
         case TimeSeriesHistogramsColumn::PositiveFloat:
             return {"positive_float", "Array(Tuple(index Int32, count Float64))", "",
                 "The positive buckets of a float histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for an integer histogram. For custom buckets (`schema = -53`), it holds every bucket, including those with negative bounds"};
+                "empty for an integer histogram. For custom buckets (`schema = -53`), it holds the present buckets, including those with negative bounds; "
+                "empty buckets may be omitted"};
         case TimeSeriesHistogramsColumn::NegativeFloat:
             return {"negative_float", "Array(Tuple(index Int32, count Float64))", "",
                 "The negative buckets of a float histogram as pairs of the bucket index and the count, sorted by index; "
@@ -89,8 +91,9 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
         case TimeSeriesHistogramsColumn::CustomValues:
             return {"custom_values", "Array(Float64)", "CODEC(ZSTD(3))",
                 "The finite, strictly increasing upper bounds of the custom buckets (`schema = -53`). With `n` bounds, bucket indexes "
-                "`0..n` are in the positive array and bucket `n` ends at `+Inf`; the negative array must be empty and the zero count and "
-                "threshold must be zero. Empty otherwise"};
+                "`0..n` are valid in the positive array and bucket `n` ends at `+Inf`; empty buckets may be omitted, but every explicit bucket, "
+                "including one with a zero count, counts toward `native_histogram_bucket_limit`. The negative array must be empty and the zero count "
+                "and threshold must be zero. Empty otherwise"};
     }
 }
 
