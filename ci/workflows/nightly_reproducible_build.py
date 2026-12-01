@@ -37,7 +37,7 @@ compare_job = Job.Config(
     name="Compare reproducible builds",
     runs_on=RunnerLabels.ARM_SMALL,
     command=f"{COMMAND} compare",
-    run_in_docker="clickhouse/binary-builder",
+    run_in_docker="clickhouse/style-test",
     requires=[REFERENCE_ARTIFACT, VARIED_ARTIFACT],
 )
 
