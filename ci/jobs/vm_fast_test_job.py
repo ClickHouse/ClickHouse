@@ -30,16 +30,16 @@ def guest_env():
 
 def main():
     golden = macos_vm.ensure_golden()
-    with macos_vm.VM.clone(golden, f"job-ft-{int(time.time())}") as vm:
-        vm.start()
-        vm.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {macos_vm.GUEST_USER} {shlex.quote(str(REPO))}")
-        vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
-        macos_vm.log("copying the checkout and job inputs into the VM")
-        vm.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*"])
-        rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh\n", check=False)
-        macos_vm.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
-        vm.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "clickhouse_test_group_pid.*"])
-        vm.rsync(f"{DIAGNOSTIC_REPORTS}/", DIAGNOSTIC_REPORTS, to_guest=False, includes=["*.ips"], excludes=["*"], sudo=True)
+    vm = macos_vm.VM.clone(golden, f"job-ft-{int(time.time())}")
+    vm.start()
+    vm.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {macos_vm.GUEST_USER} {shlex.quote(str(REPO))}")
+    vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
+    macos_vm.log("copying the checkout and job inputs into the VM")
+    vm.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*"])
+    rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh\n", check=False)
+    macos_vm.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
+    vm.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "clickhouse_test_group_pid.*"])
+    vm.rsync(f"{DIAGNOSTIC_REPORTS}/", DIAGNOSTIC_REPORTS, to_guest=False, includes=["*.ips"], excludes=["*"], sudo=True)
     return rc
 
 
