@@ -406,12 +406,18 @@ impl FFI_VortexColumn {
                 clear_hidden_values(data, *dst_width, &visible);
             }
             Values::Bool(bits) => {
-                for ((dst, bit), valid) in data
-                    .iter_mut()
-                    .zip(bits.slice(range).iter())
-                    .zip(visible.iter())
-                {
-                    dst.write(u8::from(valid && bit));
+                let values = bits.slice(range);
+                match visible.bit_buffer() {
+                    AllOr::All => write_bits(data, values.chunks().iter_padded()),
+                    AllOr::None => data.fill(MaybeUninit::new(0)),
+                    AllOr::Some(visible) => write_bits(
+                        data,
+                        values
+                            .chunks()
+                            .iter_padded()
+                            .zip(visible.chunks().iter_padded())
+                            .map(|(values, visible)| values & visible),
+                    ),
                 }
             }
             Values::Strings { array, .. } => {
@@ -465,33 +471,25 @@ impl FFI_VortexColumn {
                 }
             }
             Values::DateMillis(millis) => {
-                for ((dst, millis), valid) in data
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(&millis[range])
-                    .zip(visible.iter())
-                {
-                    let seconds = if valid { (millis / 1000) as u32 } else { 0 };
-                    dst.write_copy_of_slice(&seconds.to_ne_bytes());
+                for (dst, millis) in data.as_chunks_mut::<4>().0.iter_mut().zip(&millis[range]) {
+                    dst.write_copy_of_slice(&((millis / 1000) as u32).to_ne_bytes());
                 }
+                clear_hidden_values(data, 4, &visible);
             }
             Values::Uuid(bytes) => {
                 // ClickHouse stores each of the two 64-bit halves in reverse byte order.
-                for ((dst, src), valid) in data
+                for (dst, src) in data
                     .as_chunks_mut::<16>()
                     .0
                     .iter_mut()
                     .zip(&bytes.as_chunks::<16>().0[range])
-                    .zip(visible.iter())
                 {
-                    for (slot, value) in dst
-                        .iter_mut()
-                        .zip(src[..8].iter().rev().chain(src[8..].iter().rev()))
-                    {
-                        slot.write(if valid { *value } else { 0 });
-                    }
+                    let mut value = *src;
+                    value[..8].reverse();
+                    value[8..].reverse();
+                    dst.write_copy_of_slice(&value);
                 }
+                clear_hidden_values(data, 16, &visible);
             }
             Values::List { ends, .. } => {
                 let base = ends[..range.start].last().copied().unwrap_or(0);
@@ -510,7 +508,7 @@ impl FFI_VortexColumn {
     }
 }
 
-/// Writes 1 for a null row and 0 otherwise, 64 rows at a time.
+/// Writes 1 for a null row and 0 otherwise.
 fn write_null_map(nulls: &mut [MaybeUninit<u8>], validity: &Mask) {
     if nulls.is_empty() {
         return;
@@ -518,11 +516,31 @@ fn write_null_map(nulls: &mut [MaybeUninit<u8>], validity: &Mask) {
     match validity.bit_buffer() {
         AllOr::All => nulls.fill(MaybeUninit::new(0)),
         AllOr::None => nulls.fill(MaybeUninit::new(1)),
-        AllOr::Some(bits) => {
-            for (slots, word) in nulls.chunks_mut(64).zip(bits.chunks().iter_padded()) {
-                for (bit, slot) in slots.iter_mut().enumerate() {
-                    slot.write(((!word >> bit) & 1) as u8);
-                }
+        AllOr::Some(bits) => write_bits(nulls, bits.chunks().iter_padded().map(|word| !word)),
+    }
+}
+
+/// Writes one byte, 0 or 1, for each bit of `words`, the least significant bit first. The bits of
+/// each byte of a word are spread into 8 bytes at once, as `expandBitmapToBytes` of the Arrow IPC
+/// reader does.
+fn write_bits(out: &mut [MaybeUninit<u8>], words: impl Iterator<Item = u64>) {
+    for (slots, word) in out.chunks_mut(64).zip(words) {
+        if slots.len() == 64 {
+            for (slots, byte) in slots
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(word.to_le_bytes())
+            {
+                let mut bytes = u64::from(byte);
+                bytes = (bytes | (bytes << 28)) & 0x0000_000f_0000_000f;
+                bytes = (bytes | (bytes << 14)) & 0x0003_0003_0003_0003;
+                bytes = (bytes | (bytes << 7)) & 0x0101_0101_0101_0101;
+                slots.write_copy_of_slice(&bytes.to_le_bytes());
+            }
+        } else {
+            for (bit, slot) in slots.iter_mut().enumerate() {
+                slot.write(((word >> bit) & 1) as u8);
             }
         }
     }
