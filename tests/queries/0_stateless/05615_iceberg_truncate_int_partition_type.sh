@@ -150,16 +150,16 @@ ${CH} --query "
     ORDER BY query_id"
 
 echo '--- DELETE and UPDATE after promoting the int column to long'
-# 2147483646, the key of -2147483648, is not what truncate[10] of a long computes, so mutations are refused.
+# The position deletes keep 2147483646, the key of -2147483648 and -2147483647, while truncate[10] of a long gives -2147483650.
 ${CH} --query "
     CREATE TABLE t_promoted (id Int32, x Int32)
     ENGINE = IcebergLocal('${LAKE}/t_promoted', 'Parquet') PARTITION BY icebergTruncate(10, x);
-    INSERT INTO t_promoted VALUES (1, -2147483648);
-    INSERT INTO t_promoted VALUES (2, 5);
-    ALTER TABLE t_promoted MODIFY COLUMN x Int64;"
-${CH} --query "ALTER TABLE t_promoted DELETE WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CH} --query "ALTER TABLE t_promoted UPDATE id = 3 WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CH} --query "SELECT id, x FROM t_promoted ORDER BY id"
+    INSERT INTO t_promoted VALUES (1, -2147483648), (2, -2147483647);
+    INSERT INTO t_promoted VALUES (3, 5);
+    ALTER TABLE t_promoted MODIFY COLUMN x Int64;
+    ALTER TABLE t_promoted DELETE WHERE id = 1;
+    ALTER TABLE t_promoted UPDATE id = 20 WHERE id = 2;
+    SELECT id, x FROM t_promoted ORDER BY id;"
 ${CH} --query "
     CREATE TABLE t_promoted_ok (id Int32, x Int32)
     ENGINE = IcebergLocal('${LAKE}/t_promoted_ok', 'Parquet') PARTITION BY icebergTruncate(10, x);
@@ -175,30 +175,32 @@ WRAP="${CUR_DIR}/data_minio/iceberg_truncate_int32_wraparound"
 for name in py_del_control py_del_wrapped py_upd_wrapped; do
     cp -r "${WRAP}/t" "${LAKE}/${name}"
 done
-cp -r "${WRAP}/promoted" "${LAKE}/py_promoted"
+for name in py_del_promoted py_upd_promoted; do
+    cp -r "${WRAP}/promoted" "${LAKE}/${name}"
+done
 cp -r "${WRAP}/java_wide" "${LAKE}/java_wide"
-for name in py_del_control py_del_wrapped py_upd_wrapped py_promoted java_wide; do
+for name in py_del_control py_del_wrapped py_upd_wrapped py_del_promoted py_upd_promoted java_wide; do
     ${CH} --query "CREATE TABLE ${name} ENGINE = IcebergLocal('${LAKE}/${name}')"
 done
+# `promoted` keeps the wrapped key 2147483646 of ids 0 and 1 after `int` -> `long` promotion.
 ${CH} --query "
     DELETE FROM py_del_control WHERE id = 3;
     DELETE FROM py_del_wrapped WHERE id = 0;
-    ALTER TABLE py_upd_wrapped UPDATE id = 100 WHERE id = 1;"
-for name in py_del_control py_del_wrapped py_upd_wrapped; do
+    ALTER TABLE py_upd_wrapped UPDATE id = 100 WHERE id = 1;
+    DELETE FROM py_del_promoted WHERE id = 0;
+    ALTER TABLE py_upd_promoted UPDATE id = 100 WHERE id = 1;"
+for name in py_del_control py_del_wrapped py_upd_wrapped py_del_promoted py_upd_promoted; do
     ${CH} --query "SELECT '${name}', groupArray(id) FROM (SELECT id FROM ${name} ORDER BY id)"
 done
 ${CH} --use_iceberg_partition_pruning=1 --query "
     SELECT groupArray(id) FROM (SELECT id FROM py_upd_wrapped WHERE x = -2147483641 ORDER BY id)"
-# A wrapped key kept after `int` -> `long` promotion, and Java's truncate[1073741825] key: refused, rows unchanged.
-${CH} --query "DELETE FROM py_promoted WHERE id = 0" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+# Java's truncate[1073741825] key of an `int` column: refused, rows unchanged.
 ${CH} --query "DELETE FROM java_wide WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CH} --query "
-    SELECT groupArray(id) FROM (SELECT id FROM py_promoted ORDER BY id);
-    SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
+${CH} --query "SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
 
 ${CH} --query "
     DROP TABLE t_int; DROP TABLE t_nullable; DROP TABLE t_int16; DROP TABLE t_wide; DROP TABLE t_too_wide;
     DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE t_ml;
     DROP TABLE t_promoted; DROP TABLE t_promoted_ok; DROP TABLE py_del_control; DROP TABLE py_del_wrapped;
-    DROP TABLE py_upd_wrapped; DROP TABLE py_promoted; DROP TABLE java_wide;"
+    DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide;"
 rm -rf "${LAKE}"

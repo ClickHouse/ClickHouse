@@ -26,7 +26,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Mutations.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
@@ -42,6 +41,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 #include <deque>
@@ -113,6 +114,9 @@ struct DataFileWriteResultWithStats
 };
 
 using DeletedPositionsByDataFile = std::map<String, roaring::Roaring64Map>;
+
+/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` column.
+using RecordedTruncateValues = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<size_t, Field>>>;
 
 struct WriteDataFilesResult
 {
@@ -285,6 +289,7 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
     const Iceberg::IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
     std::optional<ChunkPartitioner> & chunk_partitioner,
+    const RecordedTruncateValues & recorded_truncate_values,
     Poco::JSON::Object::Ptr data_schema,
     bool write_statistics)
 {
@@ -390,7 +395,6 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
 
                 /// The rows of one data file come in runs.
                 const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
-                auto & positions_by_data_file = deleted_positions[partition_key];
                 size_t run_begin = 0;
                 while (run_begin < num_rows)
                 {
@@ -413,7 +417,15 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
                             ++run_end;
                     }
 
-                    positions_by_data_file[String(file_paths.getDataAt(run_begin))].addMany(run_end - run_begin, positions + run_begin);
+                    String data_file_path(file_paths.getDataAt(run_begin));
+                    auto delete_partition_key = partition_key;
+                    if (auto it = recorded_truncate_values.find(data_file_path); it != recorded_truncate_values.end())
+                        for (const auto & [index, value] : it->second)
+                        {
+                            chassert(index < delete_partition_key.size());
+                            delete_partition_key[index] = value;
+                        }
+                    deleted_positions[delete_partition_key][data_file_path].addMany(run_end - run_begin, positions + run_begin);
                     run_begin = run_end;
                 }
             }
@@ -850,13 +862,16 @@ namespace
 /// the `mutate` retry loop so validation is bound to the exact metadata version
 /// that will be written, closing the TOCTOU gap where a concurrent writer commits
 /// incompatible files after a pre-check. See issue #102508 and the PR #105893 review.
+/// Also collects the `truncate` values that position deletes take from their data files.
 void validateSnapshotForMutation(
     Poco::JSON::Object::Ptr metadata,
     ObjectStoragePtr object_storage,
     const PersistentTableComponents & persistent_table_components,
     ContextPtr context,
     LoggerPtr log,
-    Int32 current_schema_id)
+    Int32 current_schema_id,
+    const Poco::JSON::Object::Ptr & partition_spec,
+    RecordedTruncateValues & recorded_truncate_values)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -881,20 +896,14 @@ void validateSnapshotForMutation(
     if (!current_snapshot || !current_snapshot->has(f_manifest_list))
         return;
 
-    /// Whether `truncate[width]` in `long` arithmetic gives `value` for both bounds of the data file's column.
-    auto bounds_truncate_to = [](const ProcessedManifestFileEntry & entry, Int32 column_id, Int64 width, Int64 value)
+    const auto spec_fields = partition_spec && partition_spec->has(f_fields) ? partition_spec->getArray(f_fields) : nullptr;
+    auto is_current_spec_field = [&](const PartitionSpecsEntry & field)
     {
-        const auto manifest_path = IcebergPathFromMetadata::deserialize(entry.manifest_file_path);
-        /// A bound written before an `int` -> `long` promotion keeps 4 bytes.
-        auto bounds = getDataFileColumnBounds(entry, column_id, std::make_shared<DataTypeInt64>(), manifest_path);
-        if (!bounds)
-            bounds = getDataFileColumnBounds(entry, column_id, std::make_shared<DataTypeInt32>(), manifest_path);
-        auto truncate = [&](const Field & bound)
-        {
-            const Int128 x = bound.safeGet<Int64>();
-            return x - ((x % width) + width) % width;
-        };
-        return bounds && truncate(bounds->first) == value && truncate(bounds->second) == value;
+        if (!spec_fields || static_cast<size_t>(field.tuple_index) >= spec_fields->size())
+            return false;
+        const auto spec_field = spec_fields->getObject(static_cast<UInt32>(field.tuple_index));
+        return spec_field->getValue<Int32>(f_source_id) == field.source_id
+            && Poco::toLower(spec_field->getValue<String>(f_partition_transform)) == Poco::toLower(field.transform_name);
     };
 
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
@@ -915,8 +924,6 @@ void validateSnapshotForMutation(
                     file_entry->parsed_entry->file_path_key.serialize(),
                     file_format);
 
-            /// A delete file records the `truncate[W]` value computed for the current column type, so it never pairs with
-            /// a recorded value that computation cannot produce.
             const auto & partition_value = file_entry->normalized_partition_key_value;
             for (const auto & partition_field : *file_entry->common_partition_specification)
             {
@@ -938,9 +945,8 @@ void validateSnapshotForMutation(
                     continue;
 
                 const Int64 recorded_value = value.safeGet<Int64>();
-                const bool fits_int
-                    = recorded_value >= std::numeric_limits<Int32>::min() && recorded_value <= std::numeric_limits<Int32>::max();
-                if (source_type.isInt32() && !fits_int)
+                if (source_type.isInt32()
+                    && (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max()))
                     throw Exception(
                         ErrorCodes::NOT_IMPLEMENTED,
                         "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
@@ -950,22 +956,11 @@ void validateSnapshotForMutation(
                         partition_field.partition_name,
                         recorded_value);
 
-                /// Only the 32-bit wraparound of an `int` value gives a key in `int` range that is not a multiple of the width,
-                /// except for widths above 2^30, where it can also give a different multiple.
-                const size_t width = *transform->argument;
-                if (source_type.isInt64() && fits_int && width != 0 && width <= static_cast<size_t>(std::numeric_limits<Int32>::max())
-                    && (recorded_value % static_cast<Int64>(width) != 0
-                        || (width > (1ULL << 30)
-                            && !bounds_truncate_to(
-                                *file_entry, static_cast<Int32>(partition_field.source_id), static_cast<Int64>(width), recorded_value))))
-                    throw Exception(
-                        ErrorCodes::NOT_IMPLEMENTED,
-                        "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
-                        "computed in 32-bit arithmetic before the column was promoted from `int` to `long`. "
-                        "Copy the rows into a new table to mutate them",
-                        file_entry->parsed_entry->file_path_key.serialize(),
-                        partition_field.partition_name,
-                        recorded_value);
+                /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
+                /// so a `long` truncation of its rows may give another value.
+                if (source_type.isInt64() && is_current_spec_field(partition_field))
+                    recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
+                        partition_field.tuple_index, value);
             }
         }
 
@@ -1063,8 +1058,16 @@ void mutate(
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
         /// data files between iterations is caught by the next retry.
+        RecordedTruncateValues recorded_truncate_values;
         validateSnapshotForMutation(
-            metadata, object_storage, persistent_table_components, context, log, static_cast<Int32>(current_schema_id));
+            metadata,
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            static_cast<Int32>(current_schema_id),
+            partititon_spec,
+            recorded_truncate_values);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
@@ -1095,6 +1098,7 @@ void mutate(
             persistent_table_components.path_resolver,
             format_settings,
             chunk_partitioner,
+            recorded_truncate_values,
             current_schema,
             write_statistics);
 
