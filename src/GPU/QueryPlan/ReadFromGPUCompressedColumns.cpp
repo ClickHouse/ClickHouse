@@ -49,6 +49,10 @@ constexpr size_t max_batch_rows = (1UL << 31) - 1;
 /// took cold queries of TPC-H 30-45% longer than of 4, too few to keep 32 readers busy to the end.
 constexpr size_t batches_per_task = 4;
 
+/// A read of few rows is cut into batches of fewer rows, down to this many, so that every reader has some: the 23M rows of
+/// TPC-H A15 that a skip index leaves made two tasks of the batches by bytes, which two of the 32 readers read in 1.1 s.
+constexpr size_t min_batch_rows = 1UL << 18;
+
 size_t partsReadInRanges(const std::vector<PartToRead> & parts)
 {
     return std::ranges::count_if(parts, [](const auto & part) { return !part.ranges.empty(); });
@@ -87,8 +91,8 @@ size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings 
 }
 
 /// The ranges of the parts, or all their marks, cut into batches of at most `batch_rows` rows and at least a granule, so
-/// that every column of a batch starts and ends at a mark, and the batches into tasks of `batches_per_task`.
-std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t batch_rows)
+/// that every column of a batch starts and ends at a mark, and the batches into tasks of `task_batches`.
+std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t batch_rows, size_t task_batches)
 {
     std::vector<PartToRead> tasks;
     for (const auto & part : parts)
@@ -108,9 +112,9 @@ std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t ba
                 begin = end;
             }
         }
-        for (size_t i = 0; i < batches.size(); i += batches_per_task)
+        for (size_t i = 0; i < batches.size(); i += task_batches)
         {
-            const auto end = batches.begin() + std::min(i + batches_per_task, batches.size());
+            const auto end = batches.begin() + std::min(i + task_batches, batches.size());
             tasks.push_back({.part = part.part, .ranges = MarkRanges(batches.begin() + i, end)});
         }
     }
@@ -156,7 +160,18 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
         read->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
-    std::vector<PartToRead> tasks = tasksOf(parts, batchRowsOf(parts, *read, batch_bytes, num_readers));
+    size_t rows_to_read = 0;
+    for (const auto & part : parts)
+    {
+        const auto & granularity = *part.part->index_granularity;
+        rows_to_read += part.ranges.empty() ? part.part->rows_count : granularity.getRowsCountInRanges(part.ranges);
+    }
+    /// At least two batches a reader, and tasks of fewer batches where there would be fewer tasks than readers.
+    const size_t batch_rows
+        = std::min(batchRowsOf(parts, *read, batch_bytes, num_readers), std::max(min_batch_rows, rows_to_read / (2 * num_readers)));
+    const size_t num_batches = (rows_to_read + batch_rows - 1) / batch_rows;
+    const size_t task_batches = std::clamp<size_t>(num_batches / num_readers, 1, batches_per_task);
+    std::vector<PartToRead> tasks = tasksOf(parts, batch_rows, task_batches);
     const size_t num_sources = std::max<size_t>(1, std::min(num_readers, tasks.size()));
     auto pool = std::make_shared<GPUReadPool>(std::move(tasks));
     Pipes sources;
