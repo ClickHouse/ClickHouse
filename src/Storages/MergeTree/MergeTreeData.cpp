@@ -7780,13 +7780,27 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         local_context->checkMergeTreeSettingsConstraints(*settings_from_storage, settings_changes);
         checkParquetPartsAllowed(settings_changes, local_context);
 
+        /// The same for the settings of the projections that this ALTER adds or modifies. The settings that
+        /// a modified projection already has are not a change.
         for (const auto & command : commands)
         {
-            if (command.type != AlterCommand::ADD_PROJECTION || !command.projection_decl)
+            if ((command.type != AlterCommand::ADD_PROJECTION && command.type != AlterCommand::MODIFY_PROJECTION) || !command.projection_decl)
                 continue;
             const auto * projection = command.projection_decl->as<ASTProjectionDeclaration>();
-            if (projection && projection->with_settings)
-                checkParquetPartsAllowed(projection->with_settings->changes, local_context);
+            if (!projection || !projection->with_settings)
+                continue;
+
+            SettingsChanges projection_settings_changes = projection->with_settings->changes;
+            if (command.type == AlterCommand::MODIFY_PROJECTION && old_metadata.projections.has(command.projection_name))
+            {
+                const auto & old_settings_changes = old_metadata.projections.get(command.projection_name).settings_changes;
+                std::erase_if(projection_settings_changes, [&](const SettingChange & change)
+                {
+                    const Field * old_value = old_settings_changes.tryGet(change.name);
+                    return old_value && *old_value == change.value;
+                });
+            }
+            checkParquetPartsAllowed(projection_settings_changes, local_context);
         }
     }
 
