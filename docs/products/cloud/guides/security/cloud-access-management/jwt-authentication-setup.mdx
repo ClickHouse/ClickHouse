@@ -149,6 +149,8 @@ spec:
             user: default
 ```
 
+For multiple jwt providers, you can add additional `jwt` entries in the configuration. ClickHouse will try to resolve the jwt token in order of configuration (that is: test if it can authenticate the token with the first configured entry, then the second, etc).
+
 </Tab>
 <Tab title="Helm values" id="helm-values">
 
@@ -167,8 +169,6 @@ server:
         permission_limit:
           user: default
 ```
-
-For multiple jwt providers, you can add additional `jwt` entries in the configuration. ClickHouse will try to resolve the jwt token in order of configuration (that is: test if it can authenticate the token with the first configured entry, then the second, etc).
 
 </Tab>
 </Tabs>
