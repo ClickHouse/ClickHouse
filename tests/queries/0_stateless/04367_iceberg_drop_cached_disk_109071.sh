@@ -20,6 +20,7 @@ create_table
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} SETTINGS allow_insert_into_iceberg = 1 VALUES (1)"
 ${CLICKHOUSE_CLIENT} --query "SELECT x FROM ${TABLE}"
 ${CLICKHOUSE_CLIENT} --iceberg_delete_data_on_drop=1 --query "DROP TABLE ${TABLE} SYNC"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM s3(s3_conn, filename = 's3/${TABLE}/**', format = 'One')"
 create_table && echo "re-created"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE}"
 ${CLICKHOUSE_CLIENT} --iceberg_delete_data_on_drop=1 --query "DROP TABLE IF EXISTS ${TABLE} SYNC"
