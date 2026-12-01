@@ -745,6 +745,8 @@ if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then
     rm -f $ch_server_2_path/config.d/ssh.xml $ch_server_2_path/config.d/ssh_host_rsa_key
     # Same for the Arrow Flight port.
     rm -f $ch_server_1_path/config.d/arrowflight.xml $ch_server_2_path/config.d/arrowflight.xml
+    # Same for the gRPC port: gRPC binds it with SO_REUSEPORT, so all servers would share it and a connection would reach any of them.
+    rm -f $ch_server_1_path/config.d/grpc_protocol.xml $ch_server_2_path/config.d/grpc_protocol.xml
 fi
 
 ln -sf $SRC_PATH/config.d/wasm_udf.xml $DEST_SERVER_PATH/config.d/

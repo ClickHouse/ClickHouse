@@ -237,6 +237,12 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
     return it->second;
 }
 
+bool SchemaConverter::matchesCaseInsensitively(const parq::SchemaElement & element) const
+{
+    return options.format.parquet.case_insensitive_column_matching
+        && !(column_mapper && element.__isset.field_id && column_mapper->getFieldIdToClickHouseName().contains(element.field_id));
+}
+
 static bool isPrimitiveNode(const parq::SchemaElement & elem)
 {
     /// `parquet.thrift` says "[num_children] is not set when the element is a primitive type".
@@ -355,7 +361,7 @@ void SchemaConverter::processSubtree(TraversalNode & node)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, options.format.parquet.case_insensitive_column_matching);
+            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
             if (pos.has_value())
             {
                 if (node.requested || node.inside_skipped_map_element)
@@ -810,7 +816,6 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
     /// But hudi writes arrays differently, without the inner group:
     ///   required/optional group `name` (List):
     ///     repeated <recurse> "array"
-    /// This probably makes it indinsinguishable from a single-element tuple.
 
     if (node.element->converted_type != parq::ConvertedType::LIST && !node.element->logicalType.__isset.LIST)
         return false;
@@ -829,7 +834,10 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
 
     /// A repeated group annotated with `FILE` is the element itself (a two-level list), even if it has
     /// only one field: the middle level of a three-level list has no annotation.
-    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE;
+    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
+    bool is_two_level_element = !child.__isset.logicalType && !child.__isset.converted_type
+        && (child.name == "array" || child.name == node.element->name + "_tuple");
+    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE && !is_two_level_element;
 
     TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
     processSubtree(subnode);
@@ -1234,20 +1242,21 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     std::optional<UnorderedSetWithMemoryTracking<Int64>> element_field_ids{std::in_place};
     for (size_t i = 0; i < size_t(node.element->num_children); ++i)
     {
-        if (!file_metadata.schema.at(schema_idx).__isset.field_id)
+        const parq::SchemaElement & element = file_metadata.schema.at(schema_idx);
+        if (!element.__isset.field_id)
             element_field_ids.reset();
         else if (element_field_ids)
-            element_field_ids->insert(file_metadata.schema.at(schema_idx).field_id);
+            element_field_ids->insert(element.field_id);
 
         bool not_in_schema = false;
         const String & element_name = element_names_in_file.emplace_back(
-            useColumnMapperIfNeeded(file_metadata.schema.at(schema_idx), node.getColumnMapperPath(), not_in_schema));
+            useColumnMapperIfNeeded(element, node.getColumnMapperPath(), not_in_schema));
         std::optional<size_t> idx_in_output_tuple = i - skipped_unsupported_columns;
         if (lookup_by_name)
         {
             idx_in_output_tuple = std::nullopt;
             if (!not_in_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, options.format.parquet.case_insensitive_column_matching);
+                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
 
             if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
                 throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
@@ -1495,19 +1504,22 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 {
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
-    const bool case_insensitive = options.format.parquet.case_insensitive_column_matching;
-    auto names_equal = [&](std::string_view a, std::string_view b) { return case_insensitive ? boost::iequals(a, b) : a == b; };
-    /// Whether `path` is `prefix.<something>`.
-    auto is_path_prefix = [&](std::string_view path, std::string_view prefix)
+    auto names_equal = [](std::string_view a, std::string_view b, bool case_insensitive)
     {
-        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.' && names_equal(path.substr(0, prefix.size()), prefix);
+        return case_insensitive ? boost::iequals(a, b) : a == b;
+    };
+    /// Whether `path` is `prefix.<something>`.
+    auto is_path_prefix = [&](std::string_view path, std::string_view prefix, bool case_insensitive)
+    {
+        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.'
+            && names_equal(path.substr(0, prefix.size()), prefix, case_insensitive);
     };
 
     const TupleInArray * tuple = nullptr;
     bool ambiguous = false;
     for (const auto & candidate : tuples_in_arrays)
     {
-        if (!is_path_prefix(column.name, candidate.name))
+        if (!is_path_prefix(column.name, candidate.name, matchesCaseInsensitively(file_metadata.schema.at(candidate.schema_idx))))
             continue;
         if (tuple && candidate.name.size() == tuple->name.size())
             ambiguous = true;
@@ -1530,8 +1542,11 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     for (Int32 i = 0; i < group.num_children && !through_existing_element; ++i)
     {
         bool not_in_schema = false;
-        const std::string_view child_name = useColumnMapperIfNeeded(file_metadata.schema.at(child_idx), tuple->column_mapper_path, not_in_schema);
-        through_existing_element = !not_in_schema && (names_equal(rest, child_name) || is_path_prefix(rest, child_name));
+        const parq::SchemaElement & child = file_metadata.schema.at(child_idx);
+        const std::string_view child_name = useColumnMapperIfNeeded(child, tuple->column_mapper_path, not_in_schema);
+        const bool case_insensitive = matchesCaseInsensitively(child);
+        through_existing_element = !not_in_schema
+            && (names_equal(rest, child_name, case_insensitive) || is_path_prefix(rest, child_name, case_insensitive));
         child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
     }
     if (through_existing_element)
