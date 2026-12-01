@@ -1,3 +1,4 @@
+#include <Common/AsyncTaskExecutor.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/convertColumnToType.h>
@@ -201,6 +202,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int ACCESS_DENIED;
     extern const int INCORRECT_QUERY;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -2039,7 +2041,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
          * threads are not blocked waiting for data from remote servers.
          *
          */
-        bool is_sync_remote = table_expression_data.isRemote() && !settings[Setting::async_socket_for_remote];
+        bool is_sync_remote = table_expression_data.isRemote()
+            && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]);
         if (is_sync_remote)
         {
             max_streams = settings[Setting::max_distributed_connections];
@@ -2947,8 +2950,27 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     if (query_context->canUseParallelReplicasCustomKey() && to_stage_supports_custom_key
                         && query_context->getClientInfo().distributed_depth == 0)
                     {
-                        if (auto cluster = query_context->getClusterForParallelReplicas();
-                            query_context->canUseParallelReplicasCustomKeyForCluster(*cluster))
+                        auto cluster = query_context->getClusterForParallelReplicas();
+
+                        /// The replicas receive this read as query text and match `additional_table_filters` on their own:
+                        /// against their own current database and against the table expression renamed to `__table1`.
+                        /// A filter that matched here can miss there, and the replicas would return the rows it excludes.
+                        /// The custom-key read cannot ship the plan with the filters applied (`serialize_query_plan`), so
+                        /// keep the local read, as the task-based path does. The text is the whole query, so filters set in
+                        /// any of its subqueries count.
+                        bool use_custom_key = query_context->canUseParallelReplicasCustomKeyForCluster(*cluster);
+                        if (use_custom_key && queryTreeSetsAdditionalTableFilters(table_expression_query_info.query_tree.get()))
+                        {
+                            if (settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+                                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                                    "additional_table_filters is not supported with parallel replicas with a custom key");
+
+                            LOG_DEBUG(getLogger("Planner"),
+                                "Disabling parallel replicas with a custom key to execute a query with additional_table_filters");
+                            use_custom_key = false;
+                        }
+
+                        if (use_custom_key)
                         {
                             /// The key is evaluated on the replicas on behalf of this user.
                             auto custom_key_ast = parseCustomKeyForTable(settings[Setting::parallel_replicas_custom_key], *query_context);
@@ -3951,6 +3973,10 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
         prepareBuildQueryPlanForTableExpression(table_expression, select_query_options, planner_context);
     }
 
+    /// A follower, or the analyze-only header pass of a shipped query, sees the GLOBAL locality the initiator gave
+    /// the shipped sides; only a pass that may ship this tree itself has to refuse an n-way GLOBAL join.
+    const bool may_ship_join_tree = !select_query_options.only_analyze
+        && !planner_context->getQueryContext()->canUseParallelReplicasOnFollower();
     auto should_disable_parallel_replicas = [&]() -> bool
     {
         /// n-way join like LEFT/INNER/RIGHT ... RIGHT ...
@@ -3959,7 +3985,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
             return true;
 
         /// for n-way join with FULL JOIN or GLOBAL JOINS or CROSS JOIN
-        if (joins_count > 1 && (is_full_join || is_global_join || is_cross_join))
+        if (joins_count > 1 && (is_full_join || (is_global_join && may_ship_join_tree) || is_cross_join))
             return true;
 
         /// A non-leftmost join that is not replica-safe (e.g. INNER ... ANY INNER). Deliberately not gated on
