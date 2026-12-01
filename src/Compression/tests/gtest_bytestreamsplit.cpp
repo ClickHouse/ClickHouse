@@ -34,7 +34,7 @@ namespace
 CompressionCodecPtr makeCodec(const std::string & spec, const DataTypePtr & type = nullptr)
 {
     const std::string stmt = "(" + spec + ")";
-    Tokens toks(stmt.begin().base(), stmt.end().base());
+    Tokens toks(stmt.data(), stmt.data() + stmt.size());
     IParser::Pos pos(toks, 0, 0);
     Expected exp;
     ASTPtr ast;
