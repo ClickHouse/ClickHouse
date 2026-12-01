@@ -1,0 +1,48 @@
+-- mixed parts: rows 0-4999 written as v2, rows 5000-9999 as v3. b = 4001 keeps 41 granules of the v2 part
+-- (every one whose min is at most 4001), b = 9001 keeps all 50 of the v2 part and 1 of the v3 part
+1	4001
+Parts: 1 | Granules: 41
+Granules: 100/100
+Granules: 41/100
+1	9001
+Parts: 2 | Granules: 51
+Granules: 100/100
+Granules: 51/100
+-- ALTER UPDATE rebuilds the index of both parts as v3, the old .idx2 is not carried over: b = 104001 is found in 1 granule
+1	4001
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+1	4001
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+-- the merge writes v3: 1 granule
+1	4001
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+-- DROP INDEX, UPDATE, ADD INDEX: no index data is left, so the index keeps every granule until MATERIALIZE INDEX
+t_packed	0
+t_standalone	0
+1	4001
+1	4001
+Parts: 1 | Granules: 100
+Granules: 100/100
+Granules: 100/100
+1	4001
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+1	4001
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+-- the setting turned off again: the merge writes v2, which keeps the 51 granules whose min is at most 105002
+1	5001
+Parts: 1 | Granules: 51
+Granules: 100/100
+Granules: 51/100
+-- CLEAR INDEX removes the index data
+t_packed	0
+1	4001

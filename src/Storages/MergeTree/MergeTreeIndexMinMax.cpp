@@ -11,8 +11,12 @@
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
+
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 namespace DB
 {
@@ -21,6 +25,20 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool minmax_index_store_null_flag;
+}
+
+namespace
+{
+
+/// Bit of the flags byte that format version 3 writes after the bounds of a Nullable column.
+constexpr UInt8 MINMAX_GRANULE_HAS_NULL = 1;
+
 }
 
 
@@ -39,10 +57,12 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(const String & index_na
 MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(
     const String & index_name_,
     const Block & index_sample_block_,
-    Ranges && hyperrectangle_)
+    Ranges && hyperrectangle_,
+    KeyCondition::NullStates && null_states_)
     : index_name(index_name_)
     , index_sample_block(index_sample_block_)
     , hyperrectangle(std::move(hyperrectangle_))
+    , null_states(std::move(null_states_))
 {
     for (size_t i = 0; i < index_sample_block.columns(); ++i)
     {
@@ -57,10 +77,14 @@ void MergeTreeIndexGranuleMinMax::serializeBinary(WriteBuffer & ostr) const
     if (empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempt to write empty minmax index {}", backQuote(index_name));
 
+    /// Format version 3 when `null_states` is filled, otherwise version 2.
     for (size_t i = 0; i < index_sample_block.columns(); ++i)
     {
         serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, {});
         serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, {});
+
+        if (!null_states.empty() && isNullableOrLowCardinalityNullable(datatypes[i]))
+            writeBinary(null_states[i] == KeyCondition::NullState::NoNulls ? UInt8(0) : MINMAX_GRANULE_HAS_NULL, ostr);
     }
 }
 
@@ -76,6 +100,11 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
 
     if (!update_in_place)
         hyperrectangle.clear();
+
+    if (version == 3)
+        null_states.assign(num_columns, KeyCondition::NullState::NoNulls);
+    else
+        null_states.clear();
 
     Field min_val;
     Field max_val;
@@ -129,6 +158,34 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
                     max_ref = POSITIVE_INFINITY;
 
                 break;
+
+            /// The bounds of the non-NULL values, and for a Nullable column a flags byte.
+            case 3:
+            {
+                serializations[i]->deserializeBinary(min_ref, istr, format_settings);
+                serializations[i]->deserializeBinary(max_ref, istr, format_settings);
+
+                if (!isNullableOrLowCardinalityNullable(datatypes[i]))
+                    break;
+
+                UInt8 flags = 0;
+                readBinary(flags, istr);
+                const bool has_null = flags == MINMAX_GRANULE_HAS_NULL;
+                const bool has_value = !min_ref.isNull();
+                if ((flags & ~MINMAX_GRANULE_HAS_NULL) || has_value == max_ref.isNull() || (!has_value && !has_null))
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid granule of minmax index {} in format version 3", backQuote(index_name));
+
+                if (!has_value)
+                {
+                    min_ref = POSITIVE_INFINITY;
+                    max_ref = POSITIVE_INFINITY;
+                    null_states[i] = KeyCondition::NullState::AllNulls;
+                }
+                else if (has_null)
+                    null_states[i] = KeyCondition::NullState::SomeNulls;
+
+                break;
+            }
             default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
         }
@@ -148,15 +205,21 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
     }
 }
 
-MergeTreeIndexAggregatorMinMax::MergeTreeIndexAggregatorMinMax(const String & index_name_, const Block & index_sample_block_)
+MergeTreeIndexAggregatorMinMax::MergeTreeIndexAggregatorMinMax(
+    const String & index_name_, const Block & index_sample_block_, bool store_null_states_)
     : index_name(index_name_)
     , index_sample_block(index_sample_block_)
+    , store_null_states(store_null_states_)
 {
 }
 
 MergeTreeIndexGranulePtr MergeTreeIndexAggregatorMinMax::getGranuleAndReset()
 {
-    return std::make_shared<MergeTreeIndexGranuleMinMax>(index_name, index_sample_block, std::move(hyperrectangle));
+    auto granule = std::make_shared<MergeTreeIndexGranuleMinMax>(
+        index_name, index_sample_block, std::move(hyperrectangle), std::move(null_states));
+    hyperrectangle.clear();
+    null_states.clear();
+    return granule;
 }
 
 void MergeTreeIndexAggregatorMinMax::update(const Block & block, size_t * pos, size_t limit)
@@ -180,7 +243,38 @@ void MergeTreeIndexAggregatorMinMax::update(const Block & block, size_t * pos, s
         /// sentinel; otherwise IS NULL wrongly prunes). getExtremes on LC materializes internally too,
         /// so this adds no extra work.
         const auto column = src_column->lowCardinality() ? src_column->convertToFullColumnIfLowCardinality() : src_column;
-        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
+        const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get());
+
+        if (column_nullable && store_null_states)
+        {
+            /// The bounds of the non-NULL values, `[+inf, +inf]` when there are none.
+            column_nullable->getExtremes(field_min, field_max, range_start, range_end);
+            const bool has_null = !memoryIsZero(column_nullable->getNullMapData().data(), range_start, range_end);
+            const bool has_value = !field_min.isPositiveInfinity();
+            const auto rows_state = !has_null ? KeyCondition::NullState::NoNulls
+                : (has_value ? KeyCondition::NullState::SomeNulls : KeyCondition::NullState::AllNulls);
+
+            if (hyperrectangle.size() <= i)
+            {
+                hyperrectangle.emplace_back(field_min, true, field_max, true);
+                null_states.push_back(rows_state);
+                continue;
+            }
+
+            const auto granule_state = null_states[i];
+            if (granule_state != rows_state)
+                null_states[i] = KeyCondition::NullState::SomeNulls;
+
+            if (!has_value)
+                continue;
+
+            if (granule_state == KeyCondition::NullState::AllNulls)
+            {
+                hyperrectangle[i] = Range(field_min, true, field_max, true);
+                continue;
+            }
+        }
+        else if (column_nullable)
             column_nullable->getExtremesNullLast(field_min, field_max, range_start, range_end);
         else
             column->getExtremes(field_min, field_max, range_start, range_end);
@@ -188,6 +282,8 @@ void MergeTreeIndexAggregatorMinMax::update(const Block & block, size_t * pos, s
         if (hyperrectangle.size() <= i)
         {
             hyperrectangle.emplace_back(field_min, true, field_max, true);
+            if (store_null_states)
+                null_states.push_back(KeyCondition::NullState::NoNulls);
         }
         else
         {
@@ -239,7 +335,9 @@ bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
 bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const MergeTreeIndexGranuleMinMax & granule = typeid_cast<const MergeTreeIndexGranuleMinMax &>(*idx_granule);
-    return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true;
+    const KeyCondition::NullStates * null_states = granule.null_states.empty() ? nullptr : &granule.null_states;
+    return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn, null_states)
+        .can_be_true;
 }
 
 std::string MergeTreeIndexConditionMinMax::getDescription() const
@@ -255,7 +353,7 @@ MergeTreeIndexGranulePtr MergeTreeIndexMinMax::createIndexGranule() const
 
 MergeTreeIndexAggregatorPtr MergeTreeIndexMinMax::createIndexAggregator() const
 {
-    return std::make_shared<MergeTreeIndexAggregatorMinMax>(index.name, index.sample_block);
+    return std::make_shared<MergeTreeIndexAggregatorMinMax>(index.name, index.sample_block, store_null_states);
 }
 
 MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
@@ -268,8 +366,13 @@ MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
 MergeTreeIndexFormat MergeTreeIndexMinMax::getPhysicalFormat(
     const MergeTreeDataPartChecksums & checksums, const IDataPartStorage & storage, const std::string & relative_path_prefix) const
 {
+    /// `.idx2` goes first: a part holds both only when a version without `.idx3` rebuilt the index and carried
+    /// the unknown `.idx3` over, so `.idx2` and the marks are the newer ones.
     if (indexFileExistsInChecksums(checksums, relative_path_prefix, ".idx2", &storage))
         return {2, {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}};
+
+    if (indexFileExistsInChecksums(checksums, relative_path_prefix, ".idx3", &storage))
+        return {3, {{MergeTreeIndexSubstream::Type::Regular, "", ".idx3"}}};
 
     if (indexFileExistsInChecksums(checksums, relative_path_prefix, ".idx", &storage))
         return {1, {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}};
@@ -288,10 +391,11 @@ MergeTreeIndexBulkGranulesMinMax::MergeTreeIndexBulkGranulesMinMax(const String 
 {
     const DataTypePtr & type = index_sample_block.getByPosition(0).type;
     serialization = type->getDefaultSerialization();
+    is_nullable = isNullableOrLowCardinalityNullable(type);
     granules.reserve(size_hint_);
 }
 
-void MergeTreeIndexBulkGranulesMinMax::deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion /*version*/)
+void MergeTreeIndexBulkGranulesMinMax::deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version)
 {
     Field value;
     Field scratch;
@@ -309,6 +413,10 @@ void MergeTreeIndexBulkGranulesMinMax::deserializeBinary(size_t granule_num, Rea
         serialization->deserializeBinary(scratch, istr, format_settings);
         serialization->deserializeBinary(value, istr, format_settings);
     }
+
+    /// The flags byte of format version 3.
+    if (version == 3 && is_nullable)
+        istr.ignore(sizeof(UInt8));
 
     normalizeBoolFields(value);
 
@@ -493,9 +601,13 @@ void MergeTreeIndexBulkGranulesMinMax::getTopKMarks(int direction,
 }
 
 MergeTreeIndexPtr minmaxIndexCreator(
-    StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
+    StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)
 {
-    return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index);
+    /// Format version 3 differs from version 2 only for Nullable columns, so other indexes keep version 2.
+    const bool has_nullable_column = std::ranges::any_of(
+        index.sample_block, [](const auto & column) { return isNullableOrLowCardinalityNullable(column.type); });
+    const bool store_null_states = has_nullable_column && settings[MergeTreeSetting::minmax_index_store_null_flag];
+    return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index, store_null_states);
 }
 
 void minmaxIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)

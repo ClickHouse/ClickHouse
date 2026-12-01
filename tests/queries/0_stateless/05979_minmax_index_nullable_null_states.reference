@@ -1,0 +1,36 @@
+    ┌─name─────────────────────────────────┬─expect────────────────────────┬─marks_off─┬─marks_on─┬─result_same─┐
+ 1. │ b = 5001                             │ on 1: the real max            │        31 │        1 │           1 │
+ 2. │ b > 9950                             │ on 1                          │        80 │        1 │           1 │
+ 3. │ b BETWEEN 5000 AND 5150              │ on 2                          │        32 │        2 │           1 │
+ 4. │ b < 500                              │ same: the min decides         │         5 │        5 │           1 │
+ 5. │ b IS NULL                            │ same 90                       │        90 │       90 │           1 │
+ 6. │ b IS NOT NULL                        │ same 90                       │        90 │       90 │           1 │
+ 7. │ b != 5001                            │ same: negation claims nothing │       100 │      100 │           1 │
+ 8. │ NOT (b > 5000)                       │ same                          │        41 │       41 │           1 │
+ 9. │ b <=> 5001                           │ on 1                          │        31 │        1 │           1 │
+10. │ NOT (b <=> 5001)                     │ same: NULL rows match         │       100 │      100 │           1 │
+11. │ b IN (5001, 7001)                    │ on 2                          │        51 │        2 │           1 │
+12. │ b IN (5001, NULL)                    │ on 1: no NULL in the set      │        31 │        1 │           1 │
+13. │ b IN (5001, NULL), transform_null_in │ same: NULL rows match         │        90 │       90 │           1 │
+14. │ b NOT IN (5001)                      │ same                          │       100 │      100 │           1 │
+15. │ b NOT IN (5001), transform_null_in   │ same: NULL rows match         │       100 │      100 │           1 │
+16. │ has([5001, NULL], b)                 │ same: NULL rows match         │       100 │      100 │           1 │
+17. │ b = 5001 OR b IS NULL                │ same 90                       │        90 │       90 │           1 │
+18. │ -b = -5001                           │ on 1: negate keeps NULL       │        41 │        1 │           1 │
+19. │ intDiv(b, -2) = -2500                │ on 1                          │        41 │        1 │           1 │
+20. │ toUInt64(b) = 5001                   │ on 1                          │        41 │        1 │           1 │
+21. │ assumeNotNull(b) < 3                 │ NULL rows may match           │        91 │       91 │           1 │
+22. │ ifNull(b, 0) = 0                     │ NULL rows match               │        91 │       91 │           1 │
+23. │ coalesce(b, 5001) = 5001             │ NULL rows match               │        90 │       90 │           1 │
+24. │ s = '05001'                          │ on 1: LowCardinality          │        31 │        1 │           1 │
+25. │ s LIKE '0500%'                       │ on 1                          │        31 │        1 │           1 │
+26. │ s IS NULL                            │ same 90                       │        90 │       90 │           1 │
+27. │ f = 5001                             │ on 1: Float64 with NaN        │        31 │        1 │           1 │
+28. │ f > 9950                             │ on 1                          │        80 │        1 │           1 │
+29. │ (k, b): b = 5001                     │ on 1: two-column index        │        31 │        1 │           1 │
+30. │ (k, b): k >= 3000 AND b = 5001       │ on 1                          │        21 │        1 │           1 │
+31. │ GRANULARITY 3: b = 5001              │ on 3: one index granule       │        36 │        3 │           1 │
+32. │ GRANULARITY 3: b IS NULL             │ same 91                       │        91 │       91 │           1 │
+33. │ b = 5001 OR s = '07001'              │ on 2: OR across two indexes   │        51 │        2 │           1 │
+34. │ b = 5001 OR s IS NULL                │ same 90                       │        90 │       90 │           1 │
+    └──────────────────────────────────────┴───────────────────────────────┴───────────┴──────────┴─────────────┘

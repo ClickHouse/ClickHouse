@@ -2296,6 +2296,15 @@ Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
     )", 0, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
+    DECLARE(Bool, minmax_index_store_null_flag, false, R"(
+Write `minmax` skip indexes that have a `Nullable` column in format version 3 (`skp_idx_<name>.idx3`), which stores
+the minimum and maximum of the non-NULL values of each granule and whether the granule holds NULL. The previous format
+stores a NULL as the maximum, so conditions such as `=`, `>` and `BETWEEN` cannot skip a granule that holds a NULL.
+Versions that do not know format version 3 do not use such an index, and when they mutate its column they may keep
+the stale file in the new part, which this version then reads. Do not enable it while such a version may still run on
+the table, on a replica or after a downgrade.
+    )", 0, \
+        {"26.12", false, false, "New setting to store the bounds of the non-NULL values and a NULL flag in minmax skip indexes of Nullable columns"}) \
     DECLARE(Bool, allow_tuple_element_aggregation, false, R"(
 When enabled, individual elements within Tuple columns participate in
 aggregation during merge in SummingMergeTree, AggregatingMergeTree, and
