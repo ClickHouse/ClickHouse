@@ -50,6 +50,7 @@
 #include <stack>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
@@ -426,12 +427,15 @@ void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_
 void appendFixedColumnsFromFilterExpression(const ActionsDAG::Node & filter_expression, FixedColumns & fixed_columns)
 {
     StackWithMemoryTracking<const ActionsDAG::Node *> stack;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     stack.push(&filter_expression);
 
     while (!stack.empty())
     {
         const auto * node = stack.top();
         stack.pop();
+        if (!visited.insert(node).second)
+            continue;
         if (node->type == ActionsDAG::ActionType::ALIAS)
             stack.push(node->children.front());
         else if (node->type == ActionsDAG::ActionType::FUNCTION)
@@ -1216,11 +1220,6 @@ InputOrder buildInputOrderFromUnorderedKeys(
     if (read_direction == 0 || sort_description.empty())
         return {};
 
-    // SortDescription sort_description_for_merging = group_by_sort_description;
-
-    // for (const auto & key : not_matched_group_by_keys)
-    //     group_by_sort_description.emplace_back(SortColumnDescription(std::string(key)));
-
     auto input_order = std::make_shared<InputOrderInfo>(order_key_prefix_descr, next_sort_key, /*read_direction*/ 1, /* limit */ 0);
     return {.input_order = std::move(input_order), .sort_description = std::move(sort_description), .has_monotonic_match = has_monotonic_match};
 }
@@ -1344,7 +1343,6 @@ SortingInputOrder buildInputOrderFromSortDescription(
         auto storage = std::get<StoragePtr>(table);
         auto metadata = storage->getInMemoryMetadataPtr(merge->getContext(), false);
         const auto & sorting_key = metadata->getSortingKey();
-        // const auto & pk_column_names = metadata->getPrimaryKey().column_names;
 
         if (sorting_key.column_names.empty())
             return {};
@@ -1812,8 +1810,9 @@ bool sortPrefixCanGroupDistinctKeys(const InputOrder & order_info, const Names &
 /// Whether a `LIMIT` above the step at the top of `stack` can stop reading early, i.e. no step in between reads its input till the end.
 bool canStopReadingEarly(const Stack & stack)
 {
-    for (size_t i = stack.size(); i-- > 0;)
+    for (size_t i = stack.size(); i > 0;)
     {
+        --i;
         const QueryPlan::Node & node = *stack[i].node;
         const IQueryPlanStep * step = node.step.get();
         if (const auto * limit = typeid_cast<const LimitStep *>(step))
