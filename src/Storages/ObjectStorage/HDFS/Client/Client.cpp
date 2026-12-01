@@ -261,7 +261,26 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
     /// The permissions are the same as with libhdfs3, without the umask.
     FileStatus status = namenode.create(file, 0777, client_name, flags, /* create_parent= */ false,
         replication ? replication : settings->default_replication, settings->default_block_size);
-    return createOutputStream(shared_from_this(), file, status, {});
+    try
+    {
+        /// The namenode reports the encryption zone only in the status of the created file.
+        if (status.encrypted)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot write the HDFS file {}: encryption zones are not supported", file);
+        return createOutputStream(shared_from_this(), file, status, {});
+    }
+    catch (...)
+    {
+        /// Ok: the file is removed, which also releases its lease, and the exception is rethrown.
+        try
+        {
+            namenode.remove(file, /* recursive= */ false);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot remove the HDFS file {} after its stream failed to open", file));
+        }
+        throw;
+    }
 }
 
 std::unique_ptr<OutputStream> Client::append(const String & path)

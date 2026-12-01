@@ -377,13 +377,16 @@ private:
         /// A heartbeat.
         if (ack.seqno == -1) /// `DFSPacket.HEART_BEAT_SEQNO`
             return;
+        if (ack.statuses.size() != nodes.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Acknowledgement of the packet {} of the {} with {} statuses, expected one for each of the {} datanodes",
+                ack.seqno, describe(), ack.statuses.size(), nodes.size());
 
         /// The status of every datanode of the pipeline, in their order.
         for (size_t i = ack.statuses.size(); i-- > 0;)
         {
             if (ack.statuses[i] != DataTransferStatus::Success)
             {
-                bad_index = std::min(i, nodes.size() - 1);
+                bad_index = i;
                 throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} for the packet {} of the {}",
                     nodes[*bad_index].toString(), toString(ack.statuses[i]), ack.seqno, describe());
             }
