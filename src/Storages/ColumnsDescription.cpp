@@ -882,8 +882,9 @@ Names ColumnsDescription::getNamesOfPhysical() const
     return ret;
 }
 
-/// The nearest enclosing subcolumn (`t.a` for `t.a.b`) with its own `SELECT` grant or revoke, else the storage column.
-static String getInheritedNameForSelectAccessCheck(
+/// A subcolumn of the same column with `SELECT` revoked by its own name, whose substream path `subcolumn` extends or
+/// equals: ``REVOKE SELECT(`t.a`)`` covers `t.a.b` and every other spelling of either name.
+static std::optional<String> tryGetRevokedEnclosingSubcolumn(
     const ColumnsDescription & columns,
     const NameAndTypePair & subcolumn,
     const AccessRights & access_rights,
@@ -891,28 +892,22 @@ static String getInheritedNameForSelectAccessCheck(
     const String & table)
 {
     const String & storage_name = subcolumn.getNameInStorage();
-    const String & name = subcolumn.name;
     std::optional<IDataType::SubcolumnInfo> info;
-    for (size_t pos = name.rfind('.'); pos != String::npos && pos > storage_name.size(); pos = name.rfind('.', pos - 1))
+    for (auto & revoked_name : access_rights.getColumnsWithExplicitRevokeAndPrefix(AccessType::SELECT, database, table, storage_name + '.'))
     {
-        String enclosing_name = name.substr(0, pos);
-        if (access_rights.isGranted(AccessType::SELECT, database, table, enclosing_name)
-            == access_rights.isGrantedInherited(AccessType::SELECT, database, table, enclosing_name))
+        /// Grants are matched by name, so the revoke counts only on a subcolumn of the same column.
+        auto revoked = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, revoked_name);
+        if (!revoked || !revoked->isSubcolumn() || revoked->getNameInStorage() != storage_name)
             continue;
-
-        /// Grants are matched by name, so the entry counts only on a subcolumn of the same column that this one descends from.
-        auto enclosing = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, enclosing_name);
-        if (!enclosing || !enclosing->isSubcolumn() || enclosing->getNameInStorage() != storage_name)
-            continue;
-        auto enclosing_info = enclosing->getTypeInStorage()->tryGetSubcolumnInfo(enclosing->getSubcolumnName());
+        auto revoked_info = revoked->getTypeInStorage()->tryGetSubcolumnInfo(revoked->getSubcolumnName());
         if (!info)
             info = subcolumn.getTypeInStorage()->tryGetSubcolumnInfo(subcolumn.getSubcolumnName());
-        if (enclosing_info && info && info->substreams_path.size() > enclosing_info->substreams_path.size()
-            && std::equal(enclosing_info->substreams_path.begin(), enclosing_info->substreams_path.end(),
+        if (revoked_info && info && info->substreams_path.size() >= revoked_info->substreams_path.size()
+            && std::equal(revoked_info->substreams_path.begin(), revoked_info->substreams_path.end(),
                           info->substreams_path.begin(), ISerialization::isSameSubstream))
-            return enclosing_name;
+            return std::move(revoked_name);
     }
-    return storage_name;
+    return {};
 }
 
 Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
@@ -956,7 +951,8 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
             const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
                 != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
             if (!has_explicit_entry)
-                name_to_check = getInheritedNameForSelectAccessCheck(*this, *column, *access_rights, database, table);
+                name_to_check = tryGetRevokedEnclosingSubcolumn(*this, *column, *access_rights, database, table)
+                                    .value_or(column->getNameInStorage());
         }
 
         if (seen.insert(name_to_check).second)

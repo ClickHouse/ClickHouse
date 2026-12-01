@@ -130,6 +130,10 @@ public:
     [[nodiscard]] Strings getColumnsWithExplicitGrantAndPrefix(
         const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view prefix) const;
 
+    /// Like `getColumnsWithExplicitGrantAndPrefix`, but returns the names that inherit `flags` and have them revoked.
+    [[nodiscard]] Strings getColumnsWithExplicitRevokeAndPrefix(
+        const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view prefix) const;
+
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags) const;
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags, std::string_view database) const;
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags, std::string_view database, std::string_view table) const;
