@@ -128,6 +128,9 @@ private:
     /// between the batches (see `computeReadyRows`). The frame of the previous row in the partition is needed
     /// to compute it.
     Int64 batch_frame_rows = 0;
+    /// Whether `batch_frame_rows` is counted: only an aggregate function recalculated over a moving frame
+    /// start can make the work of a batch much larger than the number of its rows.
+    bool count_batch_frame_rows = false;
     Int64 previous_frame_start = 0;
     Int64 previous_frame_end = 0;
     static constexpr Int64 max_batch_frame_rows = 1 << 20;

@@ -21,6 +21,10 @@ public:
 
     virtual void resetPartition() = 0;
     virtual Int64 evaluate(const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) = 0;
+
+    /// Whether the state is rebuilt from the whole frame each time the frame start moves, so that the work
+    /// of a batch can grow with the frame size times the number of rows (see `WindowTransform::computeReadyRows`).
+    virtual bool recalculatesFrames() const { return false; }
 };
 
 using AggregateWindowFunctionPtr = std::shared_ptr<IAggregateWindowFunction>;

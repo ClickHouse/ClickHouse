@@ -158,6 +158,12 @@ WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output
         destroyStates(general_functions);
         throw;
     }
+
+    /// With an unbounded frame start the aggregate functions only add the rows the frame end advanced by,
+    /// which are bounded by the block size; the other implementations update their states incrementally.
+    count_batch_frame_rows = params.requirements.frame_start && params.requirements.frame_end
+        && params.window_description.frame.begin_type != WindowFrame::BoundaryType::Unbounded
+        && std::ranges::any_of(aggregate_functions, [](const auto & slot) { return slot.function->recalculatesFrames(); });
 }
 
 WindowTransform::~WindowTransform()
@@ -223,20 +229,16 @@ void WindowTransform::recordCurrentRowBounds()
         bounds.frame_start.push_back(frame.bounds().start.row_index_in_partition);
     if (params.requirements.frame_end)
         bounds.frame_end.push_back(frame.bounds().end.row_index_in_partition);
-    if (!aggregate_functions.empty() && params.requirements.frame_start && params.requirements.frame_end)
+    if (count_batch_frame_rows)
     {
         /// Mirrors `AggregateWindowFunctionRecalculate`: it adds the whole frame when the frame start moves,
-        /// and the rows the frame end advanced by otherwise. With an unbounded frame start the aggregate
-        /// functions only add the rows the frame end advanced by, which are bounded by the block size.
+        /// and the rows the frame end advanced by otherwise.
         const Int64 frame_start = frame.bounds().start.row_index_in_partition;
         const Int64 frame_end = frame.bounds().end.row_index_in_partition;
-        if (params.window_description.frame.begin_type != WindowFrame::BoundaryType::Unbounded)
-        {
-            if (frame_start != previous_frame_start)
-                batch_frame_rows += std::max<Int64>(frame_end - frame_start, 0);
-            else
-                batch_frame_rows += std::max<Int64>(frame_end - previous_frame_end, 0);
-        }
+        if (frame_start != previous_frame_start)
+            batch_frame_rows += std::max<Int64>(frame_end - frame_start, 0);
+        else
+            batch_frame_rows += std::max<Int64>(frame_end - previous_frame_end, 0);
         previous_frame_start = frame_start;
         previous_frame_end = frame_end;
     }
