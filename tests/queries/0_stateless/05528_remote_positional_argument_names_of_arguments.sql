@@ -24,8 +24,17 @@ SELECT abs(n + 1 AS a) AS x FROM remote('127.0.0.2', currentDatabase(), t) ORDER
 SELECT abs(n + 1 AS a) AS x, s FROM remote('127.0.0.2', currentDatabase(), t) ORDER BY 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT max(x) FROM (SELECT toString(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(1)) ORDER BY 1 UNION ALL SELECT s FROM remote('127.0.0.2', currentDatabase(), t)); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
-SELECT 'in an inlined view';
+SELECT 'in the query that reads a view or has a filter';
 DROP VIEW IF EXISTS v;
+CREATE VIEW v AS SELECT abs(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(1)) ORDER BY 1;
+SET analyzer_inline_views = 0;
+SELECT formatRowNoNewline('TSKV', n + 1 AS b) FROM remote('127.0.0.2', currentDatabase(), t) WHERE n + 1 IN (SELECT x FROM v); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT formatRowNoNewline('TSKV', n + 1 AS b) FROM remote('127.0.0.2', currentDatabase(), t) WHERE n + 1 GLOBAL IN (SELECT x FROM remote('127.0.0.3', currentDatabase(), v)); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT formatRowNoNewline('TSKV', x + 1 AS b) FROM remote('127.0.0.2', view(SELECT abs(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(1)) ORDER BY 1)); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT formatRowNoNewline('TSKV', n + 1 AS b) FROM remote('127.0.0.2', currentDatabase(), t) WHERE n IN (SELECT dummy FROM system.one) SETTINGS additional_table_filters = {'system.one': 'dummy + 1 IN (SELECT abs(number + 1 AS a) AS x FROM remote(''127.0.0.2'', numbers(1)) ORDER BY 1)'}; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+DROP VIEW v;
+
+SELECT 'in an inlined view';
 CREATE VIEW v AS SELECT abs(number + 1 AS a) AS x FROM numbers(1) ORDER BY 1;
 SET analyzer_inline_views = 1;
 SELECT n FROM remote('127.0.0.2', currentDatabase(), t) WHERE n + 1 IN (SELECT x FROM v);

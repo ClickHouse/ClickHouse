@@ -22,8 +22,7 @@ SELECT 'subqueries';
 SELECT x FROM (SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(3)) ORDER BY 1 LIMIT 2) ORDER BY x;
 WITH cte AS (SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(3)) ORDER BY 1 LIMIT 2) SELECT x FROM cte ORDER BY x;
 SELECT x FROM (SELECT negate(number + 1 AS a) AS x FROM d1 ORDER BY 1 LIMIT 1 UNION ALL SELECT negate(number + 2 AS a) AS x FROM d1 ORDER BY 1 LIMIT 1) ORDER BY x;
-SELECT x FROM v ORDER BY x;
-SELECT x FROM remote('127.0.0.2', view(SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(2)) ORDER BY 1)) ORDER BY x;
+SELECT x FROM v ORDER BY x SETTINGS analyzer_inline_views = 1;
 SELECT number FROM remote('127.0.0.2', numbers(4)) WHERE -number IN (SELECT negate(number + 1 AS a) AS x FROM numbers(3) ORDER BY 1 LIMIT 2) ORDER BY number;
 
 SELECT 'Distributed over Distributed';

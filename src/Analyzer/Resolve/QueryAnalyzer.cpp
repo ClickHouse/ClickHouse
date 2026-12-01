@@ -566,7 +566,8 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
     validateCorrelatedSubqueries(node, scope.context);
     inlineMaterializedCTEIfNeeded(node, context);
 
-    *hide_aliases = !has_functions_that_use_names_of_arguments;
+    /// A view or a filter is a part of another query, which can have such functions.
+    *hide_aliases = !has_functions_that_use_names_of_arguments && isQueryOrUnionNode(node) && !context->isViewInnerQuery();
 }
 
 void QueryAnalyzer::resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
