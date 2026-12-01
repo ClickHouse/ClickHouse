@@ -136,11 +136,23 @@ static bool parentCanStopReadingInput(const Stack & stack)
         return child == parent.children[1] && nested_loop->canStopReadingBuildEarly();
 
     const auto * step = typeid_cast<const JoinStep *>(parent.step.get());
-    if (!step || parent.children[step->swap_streams ? 0 : 1] != child)
+    if (!step)
         return false;
 
     const auto & join = step->getJoin();
-    const auto & limits = join->getTableJoin().sizeLimits();
+    const auto & table_join = join->getTableJoin();
+    const bool is_build_input = parent.children[step->swap_streams ? 0 : 1] == child;
+
+    /// A rewritten `INTERSECT DISTINCT` can stop either input when the other is empty.
+    /// A rewritten `EXCEPT DISTINCT` must consume its logical left input. Its logical right
+    /// input is the build of a `LEFT ANTI` join or the probe of a swapped `RIGHT ANTI` join.
+    if (table_join.setOperation() == JoinSetOperation::IntersectDistinct
+        || (table_join.setOperation() == JoinSetOperation::ExceptDistinct && is_build_input == isLeft(table_join.kind())))
+        return true;
+
+    if (!is_build_input)
+        return false;
+    const auto & limits = table_join.sizeLimits();
     if (!limits.hasLimits() || limits.overflow_mode != OverflowMode::BREAK)
         return false;
 
