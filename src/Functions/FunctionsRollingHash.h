@@ -24,17 +24,20 @@ namespace DB
   * Formula: H = XOR_{j=0}^{W-1} rotl(T[b_j], W-1-j)
   * Rolling update: H_new = rotl(H_old, 1) ^ rotl(T[b_out], W mod 64) ^ T[b_in]
   *
-  * The window size is limited to HASH_BITS: with a larger window, positions HASH_BITS bytes apart
-  * get identical rotations, so equal bytes at such positions cancel each other. For example, with
-  * window 128 any input with a period dividing 64 hashes to zero in every window, which makes
-  * boundaries depend on the distance from the chunk start rather than on content.
+  * The window size is limited to HASH_BITS / 2. A term at window position j is rotated by
+  * (W - 1 - j) mod HASH_BITS, so for an input with period p (a divisor of HASH_BITS) the bytes in one
+  * residue class mod p get rotations {r, r + p, r + 2p, ...}. If the window covers all HASH_BITS / p
+  * of these rotations, their XOR is invariant under rotation by p and carries only p bits of entropy;
+  * with W = HASH_BITS every class is covered, e.g. for the period-2 input "0101..." all windows hash to
+  * the same value (zero for the current table), so boundaries depend on the distance from the chunk
+  * start rather than on content. With W <= HASH_BITS / 2 no residue class can cover all its rotations.
   */
 class BuzhashImpl
 {
 public:
     static constexpr size_t HASH_BITS = 64;
     static constexpr size_t MIN_WINDOW_SIZE = 1;
-    static constexpr size_t MAX_WINDOW_SIZE = HASH_BITS;
+    static constexpr size_t MAX_WINDOW_SIZE = HASH_BITS / 2;
 
     BuzhashImpl() = default;
 
@@ -172,14 +175,14 @@ class FunctionContentDefinedChunks : public IFunction
 public:
     static constexpr auto name = "contentDefinedChunks";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionContentDefinedChunks>(); }
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 };
 
 class FunctionContentDefinedChunksUTF8 : public IFunction
@@ -187,14 +190,14 @@ class FunctionContentDefinedChunksUTF8 : public IFunction
 public:
     static constexpr auto name = "contentDefinedChunksUTF8";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionContentDefinedChunksUTF8>(); }
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 };
 
 class FunctionContentDefinedChunkOffsets : public IFunction
@@ -202,14 +205,14 @@ class FunctionContentDefinedChunkOffsets : public IFunction
 public:
     static constexpr auto name = "contentDefinedChunkOffsets";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionContentDefinedChunkOffsets>(); }
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 };
 
 class FunctionContentDefinedChunkOffsetsUTF8 : public IFunction
@@ -217,14 +220,14 @@ class FunctionContentDefinedChunkOffsetsUTF8 : public IFunction
 public:
     static constexpr auto name = "contentDefinedChunkOffsetsUTF8";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionContentDefinedChunkOffsetsUTF8>(); }
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 };
 
 }
