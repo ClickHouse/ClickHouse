@@ -232,7 +232,9 @@ PlainRewritableLayout::TombstoneMarker PlainRewritableLayout::parseTombstoneMark
         }
 
         /// The backup is copied over the target, so the target must be a file of this disk, see `isValidBlobKey`.
-        if (lines[1].contains('/') || !isValidBlobKey(lines[0] + "/" + lines[1]))
+        /// The remote path of a directory is a single component, see `parseDirectoryObjectKey`, so the target is
+        /// always an immediate child of the files of a directory and never a key deeper in the storage.
+        if (lines[0].contains('/') || lines[1].contains('/') || !isValidBlobKey(lines[0] + "/" + lines[1]))
             return {};
 
         pending_replace.directory_remote_path = std::move(lines[0]);

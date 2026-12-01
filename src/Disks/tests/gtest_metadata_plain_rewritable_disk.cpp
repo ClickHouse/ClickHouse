@@ -4466,6 +4466,7 @@ TEST_F(MetadataPlainRewritableDiskTest, BlobRemovalMarkerWithInvalidKeyRemovesNo
     EXPECT_EQ(parse_replace("..", "victim.bin"), Kind::Malformed);
     EXPECT_EQ(parse_replace("abc", ".."), Kind::Malformed);
     EXPECT_EQ(parse_replace("abc", "a/b"), Kind::Malformed);
+    EXPECT_EQ(parse_replace("abc/def", "victim.bin"), Kind::Malformed);
     EXPECT_EQ(parse_replace(PlainRewritableLayout::METADATA_DIRECTORY_TOKEN, "snapshot.bin"), Kind::Malformed);
 
     thread_local_rng.seed(42);
@@ -5619,6 +5620,47 @@ TEST_F(MetadataPlainRewritableDiskTest, TornTombstoneMarker)
 
 /// A read-only disk cannot restore the target of a replacement that a writer died in the middle of, but it has to show
 /// the last committed state anyway: the target as it was before the replacement, and the source still in place.
+/// The backup of a pending replacement is copied over its target on startup. A marker that names a directory without
+/// a `prefix.path` object was not written for a file of this disk, so the backup is copied nowhere and is kept with
+/// its marker.
+TEST_F(MetadataPlainRewritableDiskTest, PendingReplaceIntoMissingDirectoryKeepsBackup)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "PendingReplaceIntoMissingDirectoryKeepsBackup";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const std::string removed_name = "__removed.abcdefghijklmnop";
+    const std::string marker_key = fmt::format("./{}/__meta/__tombstone/{}", test, removed_name);
+    const std::string backup_key = fmt::format("./{}/__root/{}", test, removed_name);
+    const std::string target_key = fmt::format("./{}/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz/victim", test);
+    const auto backup_size = writeObject(object_storage, backup_key, "the backup");
+    writeObject(
+        object_storage,
+        marker_key,
+        PlainRewritableLayout::makePendingReplaceTombstoneContent(PlainRewritableLayout::PendingReplace{
+            .directory_remote_path = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            .file_name = "victim",
+            .size = backup_size,
+        }));
+
+    /// The same after a subsequent restart.
+    for (size_t restart = 0; restart < 2; ++restart)
+    {
+        metadata = restartMetadataStorage(test);
+        EXPECT_FALSE(object_storage->exists(StoredObject(target_key)));
+        EXPECT_EQ(readObject(object_storage, backup_key), "the backup");
+        EXPECT_TRUE(object_storage->exists(StoredObject(marker_key)));
+        EXPECT_EQ(sorted(metadata->listDirectory("/")), (std::vector<std::string>{"A"}));
+    }
+}
+
 TEST_F(MetadataPlainRewritableDiskTest, ReadOnlyLoadOfPendingReplace)
 {
     thread_local_rng.seed(42);

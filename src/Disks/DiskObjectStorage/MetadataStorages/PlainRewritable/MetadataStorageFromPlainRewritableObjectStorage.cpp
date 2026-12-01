@@ -574,6 +574,18 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             const auto backup_key = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, removed_name);
             const auto target_key = layout->constructFileObjectKey(pending_replace.directory_remote_path, pending_replace.file_name);
 
+            /// The target of a replacement is a file of a directory of this disk, and a replacement does not remove its
+            /// directory. A marker that names a directory without a `prefix.path` object was not written for a file of
+            /// this disk (it is damaged), so the backup is copied nowhere and is kept together with its marker.
+            if (pending_replace.directory_remote_path != PlainRewritableLayout::ROOT_DIRECTORY_TOKEN
+                && !object_storage->exists(StoredObject(layout->constructDirectoryObjectKey(pending_replace.directory_remote_path))))
+            {
+                LOG_WARNING(log, "The marker of the replacement of '{}' with the backup '{}' names a directory '{}' that does not exist, "
+                    "keeping the backup", target_key, backup_key, pending_replace.directory_remote_path);
+                kept_backups.insert(removed_name);
+                continue;
+            }
+
             /// The marker is written before the backup, and the target is touched only once the backup is complete,
             /// so without a complete backup the target is intact. A backup of an unexpected size is kept together with
             /// its marker instead of being reclaimed: it may still be the only copy of the target.
