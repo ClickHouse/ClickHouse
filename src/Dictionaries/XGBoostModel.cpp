@@ -5,6 +5,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
@@ -208,9 +209,13 @@ void XGBoostModel::finalizeTraining()
     // Set the label for each row
     throwOnError(XGDMatrixSetFloatInfo(dmatrix, "label", labels.data(), ingested_rows), "XGDMatrixSetFloatInfo");
 
+    const std::function<void()> check_cancellation = makeCancellationCheck("XGBoost training");
+
     // Train the model
     for (int i = 0; i < num_iterations; ++i)
     {
+        if (check_cancellation)
+            check_cancellation();
         throwOnError(XGBoosterUpdateOneIter(booster, i, dmatrix), "XGBoosterUpdateOneIter");
     }
 
