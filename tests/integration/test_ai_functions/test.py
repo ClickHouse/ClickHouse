@@ -3509,9 +3509,10 @@ def test_result_cache_key_parts(started_cluster, case):
         assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (1, 0, 1)
 
 
-@pytest.mark.parametrize("credentials", ["ai_truncated", "ai_content_filter"])
+@pytest.mark.parametrize("credentials", ["ai_truncated", "ai_content_filter", "ai_refusal", "ai_tool_calls"])
 def test_result_cache_does_not_store_rejected_responses(started_cluster, credentials):
-    """An HTTP 200 response that is rejected (truncated, or withheld by a content filter) is not cached."""
+    """An HTTP 200 response that is rejected (truncated, withheld by a content filter, a refusal, or a request
+    to call a tool) is not cached."""
     sql = f"SELECT aiGenerate('hello', {_chat_params(unique_model(), credentials=credentials)})"
     settings = {"ai_function_throw_on_error": 0, "ai_function_max_retries": 0}
     for prefix in ("result_cache_rejected_first", "result_cache_rejected_second"):
