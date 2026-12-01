@@ -34,4 +34,12 @@ const ShardSelector * getShardSelector(const SQLQueryPiece & query_piece)
     return shard_selector.get();
 }
 
+const ShardGrids * getShardGrids(const SQLQueryPiece & query_piece)
+{
+    const auto & shard_grids = query_piece.shard_grids;
+    if (!shard_grids || !query_piece.select_query || (shard_grids->select_query != query_piece.select_query))
+        return nullptr;
+    return shard_grids.get();
+}
+
 }

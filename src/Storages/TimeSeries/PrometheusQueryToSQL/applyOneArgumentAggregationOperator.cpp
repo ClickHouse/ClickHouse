@@ -6,6 +6,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -19,39 +20,24 @@ namespace
 {
     struct ImplInfo
     {
-        OneArgumentAggregationTransform transform_ast;
+        /// Aggregates the `values` grids. The shards can run it with -State and the initiator with -Merge.
+        String aggregate_function;
+        /// Makes the result of the aggregated grid, nullptr if the aggregated grid is the result.
+        ASTPtr (*finish)(ASTPtr && aggregated) = nullptr;
     };
 
     const ImplInfo * getImplInfo(std::string_view operator_name)
     {
         static const std::unordered_map<std::string_view, ImplInfo> impl_map = {
-            {"sum",
-             {
-                 [](ASTPtr && v) -> ASTPtr
-                 { return makeASTFunction("sumForEach", std::move(v)); },
-             }},
-
-            {"min",
-             {
-                [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("minForEach", std::move(v)); },
-            }},
-
-            {"max",
-             {
-                [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("maxForEach", std::move(v)); },
-            }},
-
-            {"avg",
-             {
-                [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("avgForEach", std::move(v)); },
-            }},
+            {"sum", {"sumForEach"}},
+            {"min", {"minForEach"}},
+            {"max", {"maxForEach"}},
+            {"avg", {"avgForEach"}},
 
             {"count",
              {
-                [](ASTPtr && v) -> ASTPtr
+                "countForEach",
+                [](ASTPtr && counts) -> ASTPtr
                 {
                     /// countForEach is special: it returns UInt64 and not Nullable: if all the inputs at any specific position are NULLs,
                     /// countForEach produces 0 at this position instead of NULL. So we need to convert it to NULL with arrayMap.
@@ -65,26 +51,18 @@ namespace
                                 "lambda",
                                 makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
                                 makeASTFunction("nullIf", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTLiteral>(0u))),
-                            makeASTFunction("countForEach", std::move(v))),
+                            std::move(counts)),
                         make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
                 },
             }},
 
-            {"stddev",
-             {
-                [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("stddevPopStableForEach", std::move(v)); },
-            }},
-
-            {"stdvar",
-             {
-                [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("varPopStableForEach", std::move(v)); },
-            }},
+            {"stddev", {"stddevPopStableForEach"}},
+            {"stdvar", {"varPopStableForEach"}},
 
             {"group",
              {
-                [](ASTPtr && v) -> ASTPtr
+                "anyForEach",
+                [](ASTPtr && any_values) -> ASTPtr
                 {
                     /// arrayMap(x -> if(isNotNull(x), 1., NULL), anyForEach(values))
                     return makeASTFunction(
@@ -97,7 +75,7 @@ namespace
                                 makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>("x")),
                                 timeSeriesScalarToAST(1),
                                 make_intrusive<ASTLiteral>(Field{} /* NULL */))),
-                        makeASTFunction("anyForEach", std::move(v)));
+                        std::move(any_values));
                 },
             }},
         };
@@ -107,6 +85,11 @@ namespace
             return nullptr;
 
         return &it->second;
+    }
+
+    ASTPtr finishAggregation(const ImplInfo & impl_info, ASTPtr && aggregated)
+    {
+        return impl_info.finish ? impl_info.finish(std::move(aggregated)) : aggregated;
     }
 }
 
@@ -120,7 +103,10 @@ bool isOneArgumentAggregationOperator(std::string_view operator_name)
 OneArgumentAggregationTransform getOneArgumentAggregationTransform(std::string_view operator_name)
 {
     const auto * impl_info = getImplInfo(operator_name);
-    return impl_info ? impl_info->transform_ast : nullptr;
+    if (!impl_info)
+        return {};
+    return [impl_info](ASTPtr && values)
+    { return finishAggregation(*impl_info, makeASTFunction(impl_info->aggregate_function, std::move(values))); };
 }
 
 
@@ -145,22 +131,63 @@ SQLQueryPiece applyOneArgumentAggregationOperator(
     auto res = argument;
     res.node = operator_node;
 
+    ASTPtr new_group = transformGroupASTForAggregationOperator(
+        operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
+
     /// Step 1: aggregate over series, using `new_group` as an intermediate alias to avoid
     /// ambiguity with the input `group` column when the alias and the source column share the same name.
     ASTPtr aggregation_query;
+    if (const auto * shard_grids = getShardGrids(argument); shard_grids && context.distributed->series_on_one_shard)
+    {
+        /// Each series is on one shard, so every shard aggregates its own series and the initiator merges the states.
+        /// Per shard: SELECT <new_group> AS new_group, timeSeriesGroupToTags(new_group) AS tags, <aggregate_function>State(values) AS values
+        ///            FROM view(<shard grids>) GROUP BY new_group
+        SelectQueryBuilder shard_builder;
+
+        shard_builder.select_list.push_back(std::move(new_group));
+        shard_builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+
+        shard_builder.select_list.push_back(
+            makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::NewGroup)));
+        shard_builder.select_list.back()->setAlias(ColumnNames::Tags);
+
+        shard_builder.select_list.push_back(
+            makeASTFunction(impl_info->aggregate_function + "State", make_intrusive<ASTIdentifier>(ColumnNames::Values)));
+        shard_builder.select_list.back()->setAlias(ColumnNames::Values);
+
+        shard_builder.from_table_function = makeASTFunction("view", makeShardGridsQuery(*shard_grids, context));
+        shard_builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+
+        context.subqueries.emplace_back(SQLSubquery{
+            context.subqueries.size(), collectFromShards(shard_builder.getSelectQuery(), {ColumnNames::Values}, context), SQLSubqueryType::TABLE});
+
+        /// SELECT group AS new_group, <aggregate_function>Merge(values) AS values FROM <collected states> GROUP BY new_group
+        SelectQueryBuilder builder;
+        builder.from_table = context.subqueries.back().name;
+
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+
+        builder.select_list.push_back(finishAggregation(
+            *impl_info, makeASTFunction(impl_info->aggregate_function + "Merge", make_intrusive<ASTIdentifier>(ColumnNames::Values))));
+        builder.select_list.back()->setAlias(ColumnNames::Values);
+
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+
+        aggregation_query = builder.getSelectQuery();
+    }
+    else
     {
         SelectQueryBuilder builder;
 
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        ASTPtr new_group = transformGroupASTForAggregationOperator(
-            operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
-
         builder.select_list.push_back(std::move(new_group));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
-        builder.select_list.push_back(impl_info->transform_ast(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
+        builder.select_list.push_back(
+            finishAggregation(*impl_info, makeASTFunction(impl_info->aggregate_function, make_intrusive<ASTIdentifier>(ColumnNames::Values))));
         builder.select_list.back()->setAlias(ColumnNames::Values);
 
         if (operator_node->by || operator_node->without)

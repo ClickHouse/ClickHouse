@@ -278,12 +278,20 @@ SQLQueryPiece applyFunctionOverRange(
         aggregate_values = repeatFixedAtResultOverGrid(
             std::move(aggregate_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
 
+    const bool should_drop_metric_name = drop_metric_name.value_or(impl_info->drop_metric_name);
+
     ASTPtr select_query;
+    std::shared_ptr<ShardGrids> shard_grids;
     const auto * shard_selector = getShardSelector(argument);
     if (shard_selector && context.distributed->series_on_one_shard)
     {
         /// Each shard has all samples of its series, so it sends one grid per series instead of the samples.
-        select_query = selectGridsOnShards(*shard_selector, std::move(aggregate_values), context);
+        shard_grids = std::make_shared<ShardGrids>();
+        shard_grids->selector = argument.shard_selector;
+        shard_grids->values = std::move(aggregate_values);
+        shard_grids->metric_name_dropped = should_drop_metric_name && shard_selector->reads_one_metric;
+        shard_grids->select_query = selectGridsOnShards(*shard_grids, context);
+        select_query = shard_grids->select_query;
     }
     else
     {
@@ -313,13 +321,18 @@ SQLQueryPiece applyFunctionOverRange(
     res.start_time = start_time;
     res.end_time = end_time;
     res.step = step;
+    res.shard_grids = shard_grids;
 
     if (from_scalar)
     {
         /// A scalar has no metric name.
         res.metric_name_dropped = true;
     }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
+    else if (shard_grids && shard_grids->metric_name_dropped)
+    {
+        res.metric_name_dropped = true;
+    }
+    else if (should_drop_metric_name)
     {
         res = dropMetricName(std::move(res), context);
     }
