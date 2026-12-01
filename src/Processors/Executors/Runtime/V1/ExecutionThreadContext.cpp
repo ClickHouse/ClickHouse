@@ -13,8 +13,6 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
-#include <Common/MemorySpillScheduler.h>
-#include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -141,8 +139,6 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
                     ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
                 }
             }
-            else if (CurrentThread::getGroup())
-                CurrentThread::getGroup()->memory_spill_scheduler->checkAndSpill(spillable);
         }
 
         if (!spill_target)
@@ -213,7 +209,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)
-            cached_clock = step_profiler->findClockForStep(step, group);
+            cached_clock = step_profiler->findClockForStep(processor->getQueryPlanStepIndex(), group);
 
         clock = cached_clock;
         if (clock)
@@ -254,7 +250,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         clock->onLeave();
 
     if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, step);
+        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();
