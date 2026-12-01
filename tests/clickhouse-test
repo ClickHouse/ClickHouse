@@ -2568,6 +2568,13 @@ class SettingsRandomizer:
         "query_profiler_cpu_time_period_ns",
     }
 
+    # Settings that are valid only together: `Context::getReadSettings` checks the ReaderExecutor sizes against
+    # each other (see `get_random_settings`), so a subset with only some of them can fail with
+    # `INVALID_SETTING_VALUE` whatever the test does. `_minimize_settings` keeps each group whole.
+    coupled_settings = [
+        ("reader_executor_window_size", "reader_executor_block_size", "reader_executor_plan_look_ahead"),
+    ]
+
     dependent_settings = {
         "use_skip_indexes_if_final_exact_mode": "use_skip_indexes_if_final",
     }
@@ -3868,13 +3875,27 @@ class TestCase:
         def is_deadline_reached():
             return time() > deadline
 
-        # ddmin: start with the full failing set, reduce it
-        failing_keys = list(target.keys())
+        # ddmin: start with the full failing set, reduce it. It runs over units, not single settings: the
+        # settings of a coupled group form one unit, so no subset holds only part of a group that is valid
+        # only as a whole, and fails for that reason instead of the one being looked for.
+        units = []
+        grouped = set()
+        for group in SettingsRandomizer.coupled_settings:
+            unit = tuple(k for k in group if k in target)
+            if unit:
+                units.append(unit)
+                grouped.update(unit)
+        units = [(k,) for k in target if k not in grouped] + units
+
+        def settings_of(chosen_units):
+            return {k: target[k] for unit in chosen_units for k in unit}
+
+        failing_keys = units
         n = 2  # initial granularity
 
         while len(failing_keys) >= 2:
             if is_deadline_reached():
-                return {k: target[k] for k in failing_keys}, True
+                return settings_of(failing_keys), True
 
             chunk_size = max(1, len(failing_keys) // n)
             chunks = []
@@ -3886,8 +3907,8 @@ class TestCase:
             # Test each chunk (subset): does this small piece alone cause failure?
             for chunk in chunks:
                 if is_deadline_reached():
-                    return {k: target[k] for k in failing_keys}, True
-                subset = {k: target[k] for k in chunk}
+                    return settings_of(failing_keys), True
+                subset = settings_of(chunk)
                 result = run_with_subset(subset)
                 if result.status == TestStatus.FAIL:
                     # This chunk alone fails — recurse into it
@@ -3902,9 +3923,9 @@ class TestCase:
             # Test each complement: does removing this chunk still fail?
             for i, chunk in enumerate(chunks):
                 if is_deadline_reached():
-                    return {k: target[k] for k in failing_keys}, True
+                    return settings_of(failing_keys), True
                 complement = [k for j, c in enumerate(chunks) for k in c if j != i]
-                subset = {k: target[k] for k in complement}
+                subset = settings_of(complement)
                 result = run_with_subset(subset)
                 if result.status == TestStatus.FAIL:
                     # Failing without this chunk — the chunk is not needed
@@ -3919,7 +3940,7 @@ class TestCase:
                     break
                 n = min(n * 2, len(failing_keys))
 
-        return {k: target[k] for k in failing_keys}, False
+        return settings_of(failing_keys), False
 
     def apply_random_settings_limits(self, random_settings):
         for setting in random_settings:
