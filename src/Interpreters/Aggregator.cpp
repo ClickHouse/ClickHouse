@@ -5305,13 +5305,10 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
     {
         for (size_t thread_id = 0; thread_id < max_threads - 1; ++thread_id)
         {
-            if (use_thread_pool)
-                /// Passing converter as a reference is fine, it will outlive runner. Also it's arguments will outlive it too
-                /// Even if it didn't we capture all exceptions and wait for all tasks, so all of them will be deleted before arguments
-                /// will be destroyed
-                runner.enqueueAndKeepTrack([&converter, thread_id]() { return converter(thread_id); }, Priority{});
-            else
-                converter(thread_id);
+            /// Passing converter as a reference is fine, it will outlive runner. Also it's arguments will outlive it too
+            /// Even if it didn't we capture all exceptions and wait for all tasks, so all of them will be deleted before arguments
+            /// will be destroyed
+            runner.enqueueAndKeepTrack([&converter, thread_id]() { return converter(thread_id); }, Priority{});
         }
         converter(max_threads - 1);
     }
@@ -5322,7 +5319,7 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
         throw;
     }
 
-    runner.waitForAllToFinishAndRethrowFirstError();
+    runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
 
     AggregatedChunks chunks;
     for (auto & chunk : res)
@@ -6285,7 +6282,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
                 /// A failure to schedule must not leave some variants unconverted.
                 throw;
             }
-            runner.waitForAllToFinishAndRethrowFirstError();
+            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
         }
         else
         {
