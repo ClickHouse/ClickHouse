@@ -183,3 +183,65 @@ SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'parallel_has
 
 DROP TABLE jbp_l;
 DROP TABLE jbp_r;
+
+SELECT 'floating-point partition key';
+
+-- A hash join matches `0.` with `-0.`, and they are in different partitions: not sharded.
+CREATE TABLE jbp_l (x Float64) ENGINE = MergeTree PARTITION BY x ORDER BY tuple() SETTINGS allow_floating_point_partition_key = 1;
+CREATE TABLE jbp_r (x Float64) ENGINE = MergeTree PARTITION BY x ORDER BY tuple() SETTINGS allow_floating_point_partition_key = 1;
+INSERT INTO jbp_l VALUES (0.), (1.), (2.);
+INSERT INTO jbp_r VALUES (-0.), (1.), (2.);
+
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.x = r.x)
+WHERE explain LIKE '%Sharding%'
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
+SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.x = r.x
+SETTINGS query_plan_join_shard_by_partitions = 0, join_algorithm = 'hash';
+SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.x = r.x
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
+
+DROP TABLE jbp_l;
+DROP TABLE jbp_r;
+
+SELECT 'nullable join key';
+
+-- The rows with NULL are in a partition together with other rows and match nothing.
+CREATE TABLE jbp_l (x Nullable(UInt32), v UInt32) ENGINE = MergeTree PARTITION BY ifNull(x, 0) % 4 ORDER BY tuple();
+CREATE TABLE jbp_r (x Nullable(UInt32), w UInt32) ENGINE = MergeTree PARTITION BY ifNull(x, 0) % 4 ORDER BY tuple();
+INSERT INTO jbp_l SELECT if(number % 5 = 0, NULL, number % 20), number FROM numbers(100);
+INSERT INTO jbp_r SELECT if(number % 7 = 0, NULL, number % 20), number FROM numbers(100);
+
+SELECT arraySort(extractAll(explain, '__table\\d+\\.\\w+')) FROM (EXPLAIN actions = 1 SELECT * FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.x = r.x)
+WHERE explain LIKE '%Sharding%'
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
+SELECT count(), sum(cityHash64(l.x, v, r.x, w)) FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.x = r.x
+SETTINGS query_plan_join_shard_by_partitions = 0, join_algorithm = 'hash';
+SELECT count(), sum(cityHash64(l.x, v, r.x, w)) FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.x = r.x
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
+SELECT count(), sum(cityHash64(l.x, v, r.x, w)) FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.x <=> r.x
+SETTINGS query_plan_join_shard_by_partitions = 0, join_algorithm = 'hash';
+SELECT count(), sum(cityHash64(l.x, v, r.x, w)) FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.x <=> r.x
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash';
+
+DROP TABLE jbp_l;
+DROP TABLE jbp_r;
+
+SELECT 'a read from a projection';
+
+-- The parts of a projection are not partitioned by the partition key of the table.
+CREATE TABLE jbp_l (d Date, k UInt32, v UInt64, PROJECTION p (SELECT d, k, v ORDER BY k)) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY v;
+CREATE TABLE jbp_r (d Date, k UInt32, w UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY w;
+INSERT INTO jbp_l SELECT toDate('2026-01-01') + number % 181, number % 7, number FROM numbers(20000);
+INSERT INTO jbp_r SELECT toDate('2026-03-01') + number % 184, number % 5, number FROM numbers(2000);
+
+SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM (SELECT d, k, v FROM jbp_l WHERE k = 3) AS l FULL JOIN jbp_r AS r ON l.d = r.d
+SETTINGS query_plan_join_shard_by_partitions = 0, join_algorithm = 'hash', optimize_use_projections = 1;
+SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM (SELECT d, k, v FROM jbp_l WHERE k = 3) AS l FULL JOIN jbp_r AS r ON l.d = r.d
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash', optimize_use_projections = 1;
+SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM (SELECT d, k, v FROM jbp_l WHERE k = 3) AS l RIGHT JOIN jbp_r AS r ON l.d = r.d
+SETTINGS query_plan_join_shard_by_partitions = 0, join_algorithm = 'hash', optimize_use_projections = 1;
+SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM (SELECT d, k, v FROM jbp_l WHERE k = 3) AS l RIGHT JOIN jbp_r AS r ON l.d = r.d
+SETTINGS query_plan_join_shard_by_partitions = 1, join_algorithm = 'hash', optimize_use_projections = 1;
+
+DROP TABLE jbp_l;
+DROP TABLE jbp_r;

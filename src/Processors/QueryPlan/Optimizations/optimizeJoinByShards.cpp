@@ -20,13 +20,20 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/Optimizations/useDataParallelAggregation.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreePartition.h>
+#include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
 #include <Core/Block.h>
+#include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
 
 #include <queue>
@@ -765,13 +772,17 @@ static ReadFromMergeTree * findReadingForJoinByPartitions(const QueryPlan::Node 
 {
     if (auto * reading = findReadingStep(node))
     {
-        /// Already split into primary-key layers by `optimizeJoinByShards`.
+        /// Already split into layers of primary key ranges, by `optimizeJoinByShards` or for a window.
         if (const auto & analysis = reading->getAnalyzedResult(); analysis && !analysis->split_parts.layers.empty())
             return nullptr;
 
-        /// These reads do not read by layers: a distributed worker reads its bucket of marks, a streaming
-        /// read groups the parts itself (and the parts it reads later would not be in any layer).
-        if (reading->getDistributedReadBucketCount() > 0 || reading->getQueryInfo().isStream())
+        /// A streaming read groups the parts itself, and the parts it reads later would not be in any layer.
+        if (reading->getQueryInfo().isStream())
+            return nullptr;
+
+        /// A masking policy rewrites the values of a column inside the reader, so a join key which is a
+        /// column of the read may differ from the value the partition of its row was computed from.
+        if (reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext()))
             return nullptr;
 
         dag = makeSourceDAG(*reading);
@@ -825,6 +836,16 @@ static bool partitionKeyDependsOnImplicitTimeZone(const KeyDescription & partiti
     return false;
 }
 
+/// `ALTER TABLE ... MODIFY COLUMN` of a partition key column is allowed from `Enum8` to `Int8` and from
+/// `Enum16` to `Int16` (see `isSafeForKeyConversion`), and it does not move the rows between partitions.
+/// A function of such a column can give another result for the number than it gave for the enum, e.g.
+/// `toString`, so the parts written before the change are in the partitions of the old results.
+static bool couldHaveBeenEnum(const IDataType & type)
+{
+    WhichDataType which(removeLowCardinality(type));
+    return which.isInt8() || which.isInt16();
+}
+
 /// Returns the partition key expression of one join side with every column replaced by a placeholder
 /// naming the position and the type of the join key equal to that column, or nullptr if the partition
 /// key uses a column which is not a join key. If both sides give the same expression, rows with equal
@@ -832,16 +853,29 @@ static bool partitionKeyDependsOnImplicitTimeZone(const KeyDescription & partiti
 ///
 /// The types are part of the placeholder because the same expression can map equal values of different
 /// types to different partitions, e.g. `toYYYYMM` of a `DateTime` in different time zones.
+///
+/// It is about the partition which the current partition key gives for a row, which is not always the
+/// partition the row is in, see `partsFollowPartitionKey`. For that check every element of the partition
+/// key must be computed from one column.
 static ASTPtr canonicalizePartitionKey(
-    const KeyDescription & partition_key, const ActionsDAG & dag, const Names & key_names, std::vector<size_t> & used_keys)
+    const KeyDescription & partition_key, const ActionsDAG & dag, const Names & key_names, VectorWithMemoryTracking<size_t> & used_keys)
 {
+    /// A hash join matches `-0.` with `0.`, and a partition key can put them into different partitions.
     if (partition_key.column_names.empty() || !partition_key.expression_list_ast
-        || partitionKeyDependsOnImplicitTimeZone(partition_key))
+        || partitionKeyDependsOnImplicitTimeZone(partition_key)
+        || partitionKeyCanDistinguishSignedZeros(partition_key.expression->getActionsDAG()))
         return nullptr;
 
-    const auto storage_columns = partition_key.expression->getRequiredColumnsWithTypes();
+    const auto & storage_columns = partition_key.expression->getRequiredColumnsWithTypes();
 
-    std::unordered_map<String, std::pair<size_t, String>> key_of_column;
+    struct KeyOfColumn
+    {
+        size_t position = 0;
+        String placeholder;
+        bool could_have_been_enum = false;
+    };
+
+    UnorderedMapWithMemoryTracking<String, KeyOfColumn> key_of_column;
     for (size_t i = 0; i < key_names.size(); ++i)
     {
         const auto * column = findReadColumnOfKey(dag, key_names[i]);
@@ -853,36 +887,111 @@ static ASTPtr canonicalizePartitionKey(
         if (!storage_column || storage_column->type->getName() != column->result_type->getName())
             continue;
 
-        key_of_column.emplace(column->result_name, std::pair{i, fmt::format("__join_key_{}_{}", i, column->result_type->getName())});
+        key_of_column.emplace(
+            column->result_name,
+            KeyOfColumn{i, fmt::format("__join_key_{}_{}", i, column->result_type->getName()), couldHaveBeenEnum(*column->result_type)});
     }
 
     auto ast = partition_key.expression_list_ast->clone();
-    bool all_columns_are_keys = true;
-    std::function<void(IAST &)> replace_columns = [&](IAST & node)
+    for (const auto & element : ast->children)
     {
-        if (auto * identifier = node.as<ASTIdentifier>())
+        NameSet columns_of_element;
+        bool is_canonical = true;
+        std::function<void(IAST &, bool)> replace_columns = [&](IAST & node, bool is_element)
         {
-            auto it = key_of_column.find(identifier->name());
-            if (it == key_of_column.end())
+            if (auto * identifier = node.as<ASTIdentifier>())
             {
-                all_columns_are_keys = false;
+                /// The partition of a number which was an enum is known only if it is the number itself.
+                auto it = key_of_column.find(identifier->name());
+                if (it == key_of_column.end() || (!is_element && it->second.could_have_been_enum))
+                {
+                    is_canonical = false;
+                    return;
+                }
+
+                columns_of_element.insert(identifier->name());
+                identifier->setShortName(it->second.placeholder);
+                used_keys.push_back(it->second.position);
                 return;
             }
 
-            identifier->setShortName(it->second.second);
-            used_keys.push_back(it->second.first);
-            return;
-        }
+            for (const auto & child : node.children)
+                replace_columns(*child, false);
+        };
+        replace_columns(*element, true);
 
-        for (const auto & child : node.children)
-            replace_columns(*child);
-    };
-    replace_columns(*ast);
-
-    if (!all_columns_are_keys)
-        return nullptr;
+        if (!is_canonical || columns_of_element.size() > 1)
+            return nullptr;
+    }
 
     return ast;
+}
+
+/// Whether every part is in the partition which the current partition key gives for the values in the
+/// part. The layers are groups of partitions, so it is what makes the rows with equal join keys meet in
+/// one layer, and what allows not reading a partition which the other table does not have.
+///
+/// It does not hold for the parts whose partition was computed in another way, e.g. before an
+/// `ALTER TABLE ... MODIFY COLUMN` which changed the results of the partition key, or by a version in
+/// which a function of the partition key gave other results: a part keeps its partition when it is merged
+/// or mutated. So the partition key is evaluated for every part, on the smallest and on the largest value
+/// of each of its columns in the part, which are in the minmax index of the part. Every element of the
+/// partition key is computed from one column (see `canonicalizePartitionKey`), so these are the values of
+/// the element in two rows of the part.
+static bool partsFollowPartitionKey(const ReadFromMergeTree & reading, const RangesInDataParts & parts)
+{
+    const auto metadata = reading.getStorageMetadata();
+    const auto minmax_columns = MergeTreeData::getMinMaxColumns(
+        *metadata, reading.getMergeTreeData().getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+
+    MutableColumns columns;
+    for (const auto & column : minmax_columns)
+        columns.push_back(column.type->createColumn());
+
+    for (const auto & part : parts)
+    {
+        const auto minmax_index = part.data_part->getMinMaxIndex();
+        if (!minmax_index->initialized || minmax_index->hyperrectangle.size() < columns.size())
+            return false;
+
+        for (bool is_largest : {false, true})
+        {
+            for (size_t i = 0; i < columns.size(); ++i)
+            {
+                const auto & range = minmax_index->hyperrectangle[i];
+                if (!columns[i]->tryInsert(is_largest ? range.right : range.left))
+                    return false;
+            }
+        }
+    }
+
+    Block block;
+    size_t column_index = 0;
+    for (const auto & column : minmax_columns)
+        block.insert({std::move(columns[column_index++]), column.type, column.name});
+
+    const auto partition_columns = MergeTreePartition::executePartitionByExpression(metadata, block, reading.getContext());
+
+    Block partition_key_sample;
+    for (const auto & column : partition_columns)
+        partition_key_sample.insert({column.type->createColumn(), column.type, column.name});
+
+    size_t row = 0;
+    for (const auto & part : parts)
+    {
+        for (size_t i = 0; i < 2; ++i, ++row)
+        {
+            Row value(partition_columns.size());
+            size_t position = 0;
+            for (const auto & column : partition_columns)
+                block.getByName(column.name).column->get(row, value[position++]);
+
+            if (MergeTreePartition(std::move(value)).getID(partition_key_sample) != part.data_part->info.getPartitionId())
+                return false;
+        }
+    }
+
+    return true;
 }
 
 static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
@@ -912,8 +1021,8 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
     if (!left_reading || !right_reading)
         return;
 
-    std::vector<size_t> used_keys;
-    std::vector<size_t> right_used_keys;
+    VectorWithMemoryTracking<size_t> used_keys;
+    VectorWithMemoryTracking<size_t> right_used_keys;
     auto left_partition_key = canonicalizePartitionKey(
         left_reading->getStorageMetadata()->getPartitionKey(), *left_dag, clause.key_names_left, used_keys);
     auto right_partition_key = canonicalizePartitionKey(
@@ -932,7 +1041,7 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 
     auto marks_by_partition = [](const ReadFromMergeTree::AnalysisResult & analysis)
     {
-        std::map<String, size_t> marks;
+        MapWithMemoryTracking<String, size_t> marks;
         for (const auto & part : analysis.parts_with_ranges)
             marks[part.data_part->info.getPartitionId()] += part.getMarksCount();
         return marks;
@@ -942,7 +1051,7 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 
     /// A partition read by one side only has no rows to match, it is needed only for the non-matched
     /// rows of that side.
-    std::map<String, size_t> partitions;
+    MapWithMemoryTracking<String, size_t> partitions;
     for (const auto & [partition_id, marks] : left_partitions)
         if (isLeftOrFull(kind) || right_partitions.contains(partition_id))
             partitions[partition_id] += marks;
@@ -954,18 +1063,24 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
     if (num_layers < 2)
         return;
 
+    /// Of all the parts to read: a part which is not read because the other table does not have its
+    /// partition must be in the partition of its rows as well.
+    if (!partsFollowPartitionKey(*left_reading, left_analysis->parts_with_ranges)
+        || !partsFollowPartitionKey(*right_reading, right_analysis->parts_with_ranges))
+        return;
+
     /// Balance the layers: the heaviest partition goes to the least loaded layer first.
-    std::vector<std::pair<size_t, String>> partitions_by_marks;
+    VectorWithMemoryTracking<std::pair<size_t, String>> partitions_by_marks;
     for (const auto & [partition_id, marks] : partitions)
         partitions_by_marks.emplace_back(marks, partition_id);
     std::ranges::sort(partitions_by_marks, std::greater{});
 
     using LayerLoad = std::pair<size_t, size_t>;
-    std::priority_queue<LayerLoad, std::vector<LayerLoad>, std::greater<>> layer_loads;
+    std::priority_queue<LayerLoad, VectorWithMemoryTracking<LayerLoad>, std::greater<>> layer_loads;
     for (size_t layer = 0; layer < num_layers; ++layer)
         layer_loads.emplace(0, layer);
 
-    std::unordered_map<String, size_t> layer_of_partition;
+    UnorderedMapWithMemoryTracking<String, size_t> layer_of_partition;
     for (const auto & [marks, partition_id] : partitions_by_marks)
     {
         auto [load, layer] = layer_loads.top();
@@ -1008,10 +1123,13 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 /// `joinPipelinesByShards`). The rows are not scattered by the hash of the keys, and the partitions which
 /// cannot produce output rows are not read.
 ///
+/// Each group is read and joined by one thread, so with fewer partitions than streams the join uses fewer
+/// threads than a join which is not sharded.
+///
 /// Unlike `optimizeJoinByShards`, it applies to a single join whose inputs read MergeTree tables directly.
 void optimizeJoinByPartitions(QueryPlan::Node & root)
 {
-    std::stack<QueryPlan::Node *> stack;
+    StackWithMemoryTracking<QueryPlan::Node *> stack;
     stack.push(&root);
 
     while (!stack.empty())
