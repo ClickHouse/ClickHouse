@@ -2363,11 +2363,12 @@ def test_identifiers_with_backslash_and_control_characters(started_cluster):
     # MySQL takes the bytes of a backquoted identifier as is, except for a doubled backtick.
     conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
     with conn.cursor() as cursor:
-        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\q`")
-        cursor.execute("CREATE TABLE clickhouse.`ident\\q` (`c\\d` INT, `e\nf` INT, `g``h` INT)")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
+        cursor.execute("CREATE TABLE clickhouse.`ident\\n` (`c\\d` INT, `e\nf` INT, `g``h` INT)")
     conn.commit()
 
-    source = f"'mysql80:3306', 'clickhouse', 'ident\\\\q', 'root', '{mysql_pass}'"
+    source = f"'mysql80:3306', 'clickhouse', 'ident\\\\n', 'root', '{mysql_pass}'"
     try:
         node1.query(f"INSERT INTO FUNCTION mysql({source}) (`c\\\\d`, `e\\nf`, `g``h`) VALUES (1, 2, 3)")
         assert node1.query(f"SELECT `c\\\\d`, `e\\nf`, `g``h` FROM mysql({source}) WHERE `c\\\\d` = 1") == "1\t2\t3\n"
@@ -2378,10 +2379,25 @@ def test_identifiers_with_backslash_and_control_characters(started_cluster):
         )
         node1.query("INSERT INTO ident_engine VALUES (4, 5, 6)")
         assert node1.query("SELECT * FROM ident_engine WHERE `e\\nf` > 0 ORDER BY `c\\\\d`") == "1\t2\t3\n4\t5\t6\n"
+
+        # Dictionary queries cannot contain backslashes in quoted tokens, see `dictionaries_external_source_queries_select_only`.
+        with conn.cursor() as cursor:
+            cursor.execute("CREATE TABLE clickhouse.`ident``t` (k INT, `g``h` INT, `e\nf` INT)")
+            cursor.execute("INSERT INTO clickhouse.`ident``t` VALUES (1, 2, 3)")
+        conn.commit()
+        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
+        node1.query(
+            "CREATE DICTIONARY ident_dict (k UInt64, `g``h` Int32, `e\\nf` Int32) PRIMARY KEY k "
+            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'ident`t')) "
+            "LAYOUT(HASHED()) LIFETIME(0)"
+        )
+        assert node1.query("SELECT dictGet('ident_dict', ('g`h', 'e\\nf'), toUInt64(1))") == "(2,3)\n"
     finally:
+        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
         node1.query("DROP TABLE IF EXISTS ident_engine")
         with conn.cursor() as cursor:
-            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\q`")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
         conn.commit()
         conn.close()
 
