@@ -134,6 +134,21 @@ ${CH} --query "
     ALTER TABLE legacy DROP PARTITION -2147483650;
     SELECT groupArray(id) FROM (SELECT id FROM legacy ORDER BY id)"
 
+echo '--- DROP PARTITION of the key of -2147483648'
+# `legacy_drop` records that partition as `long` -2147483650 (ids 1, 2) and as `int` 2147483646 (id 4).
+cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy_drop"
+${CH} --query "
+    CREATE TABLE t_drop (id Int32, x Int32) ENGINE = IcebergLocal('${LAKE}/t_drop', 'Parquet') PARTITION BY icebergTruncate(10, x);
+    INSERT INTO t_drop VALUES (1, -2147483648);
+    INSERT INTO t_drop VALUES (2, 5);
+    ALTER TABLE t_drop DROP PARTITION tuple(icebergTruncate(10, toInt32(-2147483648)));
+    SELECT groupArray(id) FROM (SELECT id FROM t_drop ORDER BY id);
+    CREATE TABLE legacy_drop ENGINE = IcebergLocal('${LAKE}/legacy_drop', 'Parquet');
+    INSERT INTO legacy_drop VALUES (4, -2147483648);
+    INSERT INTO legacy_drop VALUES (5, 5);
+    ALTER TABLE legacy_drop DROP PARTITION 2147483646;
+    SELECT groupArray(id) FROM (SELECT id FROM legacy_drop ORDER BY id)"
+
 echo '--- legacy tables after promoting the int column to long'
 cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy_promoted"
 for name in legacy_v3_del legacy_v3_upd; do
@@ -224,7 +239,8 @@ ${CH} --query "SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)
 
 ${CH} --query "
     DROP TABLE t_int; DROP TABLE t_nullable; DROP TABLE t_int16; DROP TABLE t_wide; DROP TABLE t_too_wide;
-    DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE legacy_promoted;
+    DROP TABLE t_too_wide_long; DROP TABLE t_long; DROP TABLE t_string; DROP TABLE legacy; DROP TABLE t_drop; DROP TABLE legacy_drop;
+    DROP TABLE legacy_promoted;
     DROP TABLE legacy_v3_del; DROP TABLE legacy_v3_upd; DROP TABLE t_ml;
     DROP TABLE t_promoted; DROP TABLE t_promoted_ok; DROP TABLE py_del_control; DROP TABLE py_del_wrapped;
     DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide;"

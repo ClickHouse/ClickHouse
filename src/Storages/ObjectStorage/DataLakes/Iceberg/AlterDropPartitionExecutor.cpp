@@ -99,6 +99,16 @@ bool partitionEquals(const Row & lhs, const Row & rhs)
     return true;
 }
 
+/// A `truncate` key of an `int` column compares by its low 32 bits: older ClickHouse versions recorded, and
+/// `icebergTruncate` gives, the `long` value (-2147483650) whose 32-bit wrap (2147483646) Iceberg records.
+Row canonicalPartitionKey(Row key, const std::vector<bool> & int_truncate_fields)
+{
+    for (size_t i = 0; i < std::min(key.size(), int_truncate_fields.size()); ++i)
+        if (int_truncate_fields[i] && key[i].getType() == Field::Types::Int64)
+            key[i] = static_cast<Int64>(static_cast<Int32>(key[i].safeGet<Int64>()));
+    return key;
+}
+
 void validateDropPartitionAST(const ASTPartition & ast, const PartitionCommand & command)
 {
     if (ast.all)
@@ -183,7 +193,7 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
     return out;
 }
 
-DataTypes resolvePartitionTypes(
+std::pair<DataTypes, std::vector<bool>> resolvePartitionTypes(
     const Poco::JSON::Object & partition_spec,
     const Poco::JSON::Object & current_schema,
     const IcebergSchemaProcessor & schema_processor,
@@ -219,9 +229,12 @@ DataTypes resolvePartitionTypes(
     if (!schema_fields || schema_fields->size() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find key '{}' in schema {} or fields is empty", f_fields, schema_id);
 
-    /// The key is compared with recorded keys, not written.
     ChunkPartitioner partitioner(partition_fields, schema_fields, context, sample_block);
-    return partitioner.getTransformResultTypes();
+    const auto & types = partitioner.getTransformResultTypes();
+    std::vector<bool> int_truncate_fields;
+    for (size_t i = 0; i < types.size(); ++i)
+        int_truncate_fields.push_back(!types[i]->equals(*partitioner.getResultTypes()[i]));
+    return {types, std::move(int_truncate_fields)};
 }
 
 }
@@ -375,7 +388,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
             state.schema_id,
             state.table_state.metadata_file_path);
 
-    state.partition_types
+    std::tie(state.partition_types, state.int_truncate_fields)
         = resolvePartitionTypes(*state.partition_spec, *current_schema, *components.schema_processor, state.schema_id, context);
 
     if (state.partition_types.size() != state.partition_columns.size())
@@ -397,7 +410,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!parsed)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
+            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields), target_partition))
                 targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
         }
     };
@@ -414,7 +427,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!entry->parsed_entry)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
+            if (partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields), target_partition))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED, "DROP PARTITION is not supported when the selected partition has equality deletes");
         }
@@ -474,7 +487,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 continue;
             }
 
-            assert_on_ambigious_partition_key(entry->normalized_partition_key_value);
+            assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.int_truncate_fields));
 
             ++entries_to_remove;
             unprocessed_target_file_paths.erase(storage_path);
@@ -769,7 +782,8 @@ void AlterDropPartitionExecutor::run()
         }
         SnapshotState & state = *state_opt;
 
-        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, context);
+        const auto target_partition
+            = canonicalPartitionKey(parsePartitionTuple(*partition_ast.value, state.partition_types, context), state.int_truncate_fields);
 
         if (attempt == 0)
         {
