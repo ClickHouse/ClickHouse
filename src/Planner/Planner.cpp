@@ -636,8 +636,7 @@ static bool coalesceSubqueryQueryResultCacheHerd(
     const auto herd_wait_timeout = std::chrono::milliseconds(settings[Setting::query_cache_herd_wait_timeout].totalMilliseconds());
     if (herd_wait_timeout.count() > 0
         && !query_context->getCurrentQueryId().empty()
-        && settings[Setting::enable_reads_from_query_cache]
-        && canWriteToQueryResultCacheInMemory(query_context)
+        && canServeQueryResultCacheHerdWaiters(query_context, query_result_cache_on_disk)
         && settings[Setting::query_cache_min_query_runs] == 0
         && settings[Setting::query_cache_min_query_duration].totalMilliseconds() == 0
         && checkCanWriteQueryResultCache(

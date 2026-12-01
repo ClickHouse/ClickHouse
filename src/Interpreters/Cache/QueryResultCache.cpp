@@ -61,6 +61,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
@@ -344,6 +345,13 @@ bool canWriteToQueryResultCacheOnDisk(ContextPtr context, QueryResultCacheOnDisk
         return false;
     QueryResultCachePtr query_result_cache = context->getQueryResultCache();
     return query_result_cache && query_result_cache->entrySizeLimitsAllowEntries();
+}
+
+bool canServeQueryResultCacheHerdWaiters(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache)
+{
+    if (context->getSettingsRef()[Setting::enable_reads_from_query_cache] && canWriteToQueryResultCacheInMemory(context))
+        return true;
+    return on_disk_cache && on_disk_cache->readsEnabled() && canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
 }
 
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache)

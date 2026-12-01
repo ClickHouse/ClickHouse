@@ -38,6 +38,11 @@ bool canWriteToQueryResultCacheInMemory(ContextPtr context);
 /// entries under the server configuration (the maximum entry size of the query result cache applies to both backends)?
 bool canWriteToQueryResultCacheOnDisk(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
 
+/// Can the executor of a coalesced herd store its result in a backend which the waiters read from, so that the waiters can be served
+/// from the cache once the executor is done? The backend is either the in-memory or the on-disk (`on_disk_cache`, nullptr if there is
+/// none) query result cache.
+bool canServeQueryResultCacheHerdWaiters(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
+
 /// Can any backend of the query result cache store the result of the query? A configured but unavailable on-disk backend does not count,
 /// and neither does an in-memory cache with zero limits.
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);

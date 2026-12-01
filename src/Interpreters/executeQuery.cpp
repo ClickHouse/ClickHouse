@@ -3676,11 +3676,9 @@ static BlockIO executeQueryImpl(
                 /// Avoid the "thundering herd" effect.
                 const auto herd_wait_timeout = std::chrono::milliseconds(settings[Setting::query_cache_herd_wait_timeout].totalMilliseconds());
                 if (can_use_query_result_cache && herd_wait_timeout.count() > 0
-                    && settings[Setting::enable_reads_from_query_cache]
-                    /// Coalescing is tied to the in-memory query result cache (the herd tokens live in it, and the waiters re-probe it
-                    /// once the executor is done), so the executor must be able to write to it: `enable_writes_to_query_cache` is
-                    /// set and its limits allow entries.
-                    && canWriteToQueryResultCacheInMemory(context)
+                    /// The waiters re-probe the cache once the executor is done, so the executor must be able to write to a backend
+                    /// (the in-memory or the on-disk query result cache) which the waiters read from.
+                    && canServeQueryResultCacheHerdWaiters(context, query_result_cache_on_disk)
                     /// query_cache_min_query_runs/query_cache_min_query_duration mean the executor's write may be
                     /// skipped even though checkCanWriteQueryResultCache() below returns true (they are enforced
                     /// later, in recordQueryRun()/QueryResultCacheWriter::finalizeWrite()). Coalescing in that case
