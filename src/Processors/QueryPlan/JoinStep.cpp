@@ -8,6 +8,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
+#include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -294,6 +295,7 @@ StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracki
     JoinAnalysisCounters counters;
     MatchedRowsAccumulator matched_left;
     MatchedRowsAccumulator matched_right;
+    FingerprintLookupStats fingerprints;
     UInt64 unique_keys = 0;
     UInt64 memory = 0;
 
@@ -312,6 +314,7 @@ StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracki
 
         unique_keys += hash_join->getTotalRowCount();
         memory += hash_join->getPeakBuildBytes();
+        fingerprints.add(hash_join->getFingerprintLookupStats());
     }
 
     counters.matched_left = matched_left.get();
@@ -322,6 +325,7 @@ StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracki
     MetricList hash_table_metrics;
     hash_table_metrics.emplace_back(MetricKey::UniqueKeys, unique_keys);
     hash_table_metrics.emplace_back(MetricKey::Memory, memory);
+    fingerprints.appendTo(hash_table_metrics);
     report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;
