@@ -4,6 +4,7 @@
 -- is the same as with no limit, and the statistics are recorded: the next run is decided by the cost model.
 
 DROP TABLE IF EXISTS t_autopr_ranges_capacity;
+DROP TABLE IF EXISTS t_autopr_ranges_capacity_parts;
 
 -- One compressed block per granule, and the skip index keeps every other granule, so each of the two files read
 -- yields one disjoint range per selected granule. The number of rows is a multiple of 256, so the granules split
@@ -18,6 +19,17 @@ ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 128, index_granularity_bytes = 0, min_compress_block_size = 1,
     min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_autopr_ranges_capacity SELECT number, toString(number) FROM numbers(102400);
+
+CREATE TABLE t_autopr_ranges_capacity_parts AS t_autopr_ranges_capacity;
+SYSTEM STOP MERGES t_autopr_ranges_capacity_parts;
+INSERT INTO t_autopr_ranges_capacity_parts SELECT number, toString(number) FROM numbers(0, 25600)
+    SETTINGS max_block_size = 25600, min_insert_block_size_rows = 25600, max_insert_block_size = 25600;
+INSERT INTO t_autopr_ranges_capacity_parts SELECT number, toString(number) FROM numbers(25600, 25600)
+    SETTINGS max_block_size = 25600, min_insert_block_size_rows = 25600, max_insert_block_size = 25600;
+INSERT INTO t_autopr_ranges_capacity_parts SELECT number, toString(number) FROM numbers(51200, 25600)
+    SETTINGS max_block_size = 25600, min_insert_block_size_rows = 25600, max_insert_block_size = 25600;
+INSERT INTO t_autopr_ranges_capacity_parts SELECT number, toString(number) FROM numbers(76800, 25600)
+    SETTINGS max_block_size = 25600, min_insert_block_size_rows = 25600, max_insert_block_size = 25600;
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -42,6 +54,25 @@ SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'auto
 SELECT key % 12 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, max_threads = 1, max_block_size = 102400,
     preferred_block_size_bytes = 0, log_comment = 'autopr_ranges_capacity_4_one_step';
+
+-- A join over a table of four parts: the ranges are in several shards, and those of both sides are charged against the
+-- same limit. The build side is read before the probe side, so its ranges, kept in a registry whose reads are done,
+-- must be freed by the sweeps of the probe side.
+-- The join order is pinned: a randomized one collects no statistics.
+SELECT a.key % 13 AS k, max(b.value)
+FROM (SELECT key FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS a
+INNER JOIN (SELECT key, value FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS b ON a.key = b.key
+GROUP BY k FORMAT Null
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, join_algorithm = 'hash', query_plan_join_swap_table = false,
+    query_plan_optimize_join_order_randomize = 0,
+    log_comment = 'autopr_ranges_capacity_5_join_limited';
+SELECT a.key % 14 AS k, max(b.value)
+FROM (SELECT key FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS a
+INNER JOIN (SELECT key, value FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS b ON a.key = b.key
+GROUP BY k FORMAT Null
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, join_algorithm = 'hash', query_plan_join_swap_table = false,
+    query_plan_optimize_join_order_randomize = 0,
+    log_comment = 'autopr_ranges_capacity_6_join_unlimited';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
@@ -75,4 +106,16 @@ WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(1
     AND log_comment = 'autopr_ranges_capacity_4_one_step'
     AND (type = 'QueryFinish') AND is_initial_query;
 
+SELECT sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_5_join_limited')
+    = sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_6_join_unlimited')
+    AND sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_6_join_unlimited') > 0
+    AND sumIf(ProfileEvents['RuntimeDataflowStatisticsCountedRanges'], log_comment = 'autopr_ranges_capacity_5_join_limited')
+        <= 2 * 100 * (sumIf(ProfileEvents['RuntimeDataflowStatisticsCountedRangesLimitReached'], log_comment = 'autopr_ranges_capacity_5_join_limited') + 1)
+FROM system.query_log
+WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
+    AND (current_database = currentDatabase())
+    AND startsWith(log_comment, 'autopr_ranges_capacity_')
+    AND (type = 'QueryFinish') AND is_initial_query;
+
 DROP TABLE t_autopr_ranges_capacity;
+DROP TABLE t_autopr_ranges_capacity_parts;
