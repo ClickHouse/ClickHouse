@@ -7,6 +7,11 @@ hash_sharding_key_localized
 string_hash_sharding_key_localized
 160	18960
 negative_guards_keep_global_materialization
+local_shard_prefer_localhost_preserves_context_cast
+0	0.0.0.0
+1	1.2.3.4
+0	0.0.0.0
+1	1.2.3.4
 non_key_declared_type_conversion_preserved
 5
 5

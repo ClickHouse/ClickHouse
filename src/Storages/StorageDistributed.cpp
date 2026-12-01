@@ -2352,6 +2352,13 @@ bool StorageDistributed::hasSameShardingKeyForJoin(
     if (!other_cluster || cluster != other_cluster)
         return false;
 
+    /// When `prefer_localhost_replica = 1` and the cluster has a local shard, the original `GLOBAL JOIN`
+    /// reads that shard through `createLocalPlan` -> `addConvertingActions`, whose conversions use the query
+    /// context (unlike remote reads' context-independent `castColumn`), and resolves an empty remote database
+    /// in the query's current database. Skip localization in this case to keep identical semantics.
+    if (query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+        return false;
+
     /// Replica freshness checks only inspect the left `main_table`:
     /// - on multi-replica shards, replica selection could pick a replica where the right table is stale;
     /// - even on single-replica shards, strict staleness rejection (`fallback_to_stale_replicas_for_distributed_queries = 0`

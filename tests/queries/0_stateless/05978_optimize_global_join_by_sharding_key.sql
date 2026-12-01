@@ -43,6 +43,12 @@ DROP TABLE IF EXISTS l_local_ipv4_05978;
 DROP TABLE IF EXISTS r_local_ipv4_05978;
 DROP TABLE IF EXISTS l_dist_ipv4_05978;
 DROP TABLE IF EXISTS r_dist_ipv4_05978;
+DROP TABLE IF EXISTS l_local_ipv4_loc_05978;
+DROP TABLE IF EXISTS r_local_ipv4_loc_05978;
+DROP TABLE IF EXISTS shard_1.l_local_ipv4_loc_05978;
+DROP TABLE IF EXISTS shard_1.r_local_ipv4_loc_05978;
+DROP TABLE IF EXISTS l_dist_ipv4_loc_05978;
+DROP TABLE IF EXISTS r_dist_ipv4_loc_05978;
 DROP TABLE IF EXISTS default.r_local_empty_db_05978;
 DROP TABLE IF EXISTS r_local_empty_db_05978;
 DROP TABLE IF EXISTS l_local_empty_db_05978;
@@ -139,6 +145,23 @@ CREATE TABLE l_dist_ipv4_05978 (k UInt64)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_ipv4_05978, k);
 CREATE TABLE r_dist_ipv4_05978 (rk UInt64, ip IPv4)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_ipv4_05978, rk);
+
+-- Local shard + prefer_localhost_replica = 1: original GLOBAL JOIN converts local shard via createLocalPlan
+-- (using query context, so cast_ipv4_ipv6_default_on_conversion_error = 1 yields 0.0.0.0); localization must
+-- skip this case so optimize=0 and optimize=1 agree.
+CREATE DATABASE IF NOT EXISTS shard_1;
+CREATE TABLE l_local_ipv4_loc_05978 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE r_local_ipv4_loc_05978 (rk UInt64, ip String) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_1.l_local_ipv4_loc_05978 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.r_local_ipv4_loc_05978 (rk UInt64, ip String) ENGINE = MergeTree ORDER BY rk;
+INSERT INTO l_local_ipv4_loc_05978 VALUES (0);
+INSERT INTO r_local_ipv4_loc_05978 VALUES (0, 'not_an_ip');
+INSERT INTO shard_1.l_local_ipv4_loc_05978 VALUES (1);
+INSERT INTO shard_1.r_local_ipv4_loc_05978 VALUES (1, '1.2.3.4');
+CREATE TABLE l_dist_ipv4_loc_05978 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases_with_local', '', 'l_local_ipv4_loc_05978', k);
+CREATE TABLE r_dist_ipv4_loc_05978 (rk UInt64, ip IPv4)
+ENGINE = Distributed('test_cluster_two_shards_different_databases_with_local', '', 'r_local_ipv4_loc_05978', rk);
 
 -- Empty remote database on a non-cross-replication cluster (`test_cluster_two_shards` shards default to `default`),
 -- while session currentDatabase() has a same-named decoy table with different rows.
@@ -257,6 +280,20 @@ SETTINGS optimize_global_join_by_sharding_key = 0, cast_ipv4_ipv6_default_on_con
 SELECT r.ip FROM l_dist_ipv4_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, cast_ipv4_ipv6_default_on_conversion_error = 1; -- { serverError CANNOT_PARSE_IPV4 }
 
+-- Local shard with prefer_localhost_replica = 1: must keep GLOBAL JOIN (enforcing max_rows_to_transfer
+-- and preserving query-context cast semantics on the local shard).
+SELECT count() FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_direct_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, prefer_localhost_replica = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT 'local_shard_prefer_localhost_preserves_context_cast';
+SELECT l.k, r.ip FROM l_dist_ipv4_loc_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_loc_05978 AS r ON l.k = r.rk
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 0, prefer_localhost_replica = 1, cast_ipv4_ipv6_default_on_conversion_error = 1;
+
+SELECT l.k, r.ip FROM l_dist_ipv4_loc_05978 AS l GLOBAL INNER ALL JOIN r_dist_ipv4_loc_05978 AS r ON l.k = r.rk
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 1, prefer_localhost_replica = 1, cast_ipv4_ipv6_default_on_conversion_error = 1;
+
 SELECT 'non_key_declared_type_conversion_preserved';
 -- Physical `r.v` is UInt16(250), declared UInt8 -> bitNot(UInt8(250)) = 5 (whereas bitNot(UInt16(250)) = 65285).
 SELECT DISTINCT toUInt64(bitNot(r.v))
@@ -349,6 +386,12 @@ DROP TABLE l_dist_ipv4_05978;
 DROP TABLE r_dist_ipv4_05978;
 DROP TABLE l_local_ipv4_05978;
 DROP TABLE r_local_ipv4_05978;
+DROP TABLE l_dist_ipv4_loc_05978;
+DROP TABLE r_dist_ipv4_loc_05978;
+DROP TABLE l_local_ipv4_loc_05978;
+DROP TABLE r_local_ipv4_loc_05978;
+DROP TABLE shard_1.l_local_ipv4_loc_05978;
+DROP TABLE shard_1.r_local_ipv4_loc_05978;
 DROP TABLE l_dist_empty_db_05978;
 DROP TABLE r_dist_empty_db_05978;
 DROP TABLE l_local_empty_db_05978;
