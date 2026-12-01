@@ -7,6 +7,7 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/KeeperStateMachine.h>
+#include <Coordination/KeeperStateManager.h>
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
 #include <Coordination/SnapshotableHashTable.h>
@@ -1807,8 +1808,10 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
 }
 
 /// As above, but the node stops right after saving the snapshot at 2, before NuRaft discards its log. The restart must
-/// discard a log that does not continue the snapshot, with the entry at 2 kept, compacted (an older version compacted
-/// the log before aborting), not loaded (`reserved_log_items` = 0) or left by a purge that removed only the newest file.
+/// discard a log that does not continue the snapshot, with the entry at 2 kept (also with `reserved_log_items` = 0),
+/// compacted (an older version compacted the log before aborting) or left by a purge that removed only the newest file.
+/// The entries of a diverged log have a lower term than the snapshot, or a higher one (from a leader that never
+/// committed them).
 TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
 {
     static constexpr int64_t session_id = 1;
@@ -1816,12 +1819,16 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
 
     for (std::string_view state : {"kept", "compacted", "no_reserved_logs", "mid_purge"})
     {
-        for (bool diverged : {true, false})
+        for (auto [diverged, higher_term] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, false}})
         {
             /// Only a diverged install purges the log.
             if (state == "mid_purge" && !diverged)
                 continue;
-            SCOPED_TRACE(fmt::format("state {}, diverged {}", state, diverged));
+            /// Without the entry at 2, a log starting with a higher term is also what an install continuing the log leaves.
+            if (higher_term && state == "compacted")
+                continue;
+            const uint64_t old_term = higher_term ? 3 : 1;
+            SCOPED_TRACE(fmt::format("state {}, diverged {}, higher_term {}", state, diverged, higher_term));
 
             ChangelogDirTest snapshots("./snapshots");
             ChangelogDirTest logs("./logs");
@@ -1895,7 +1902,9 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
                 state_machine->commit(1, base_entry->get_buf());
 
                 std::vector<LogEntryPtr> old_entries{
-                    make_entry(1, 2, make_set("/node", "old_2")), make_entry(1, 3, make_create("/old", "x")), make_entry(1, 4, make_set("/node", "old_4"))};
+                    make_entry(old_term, 2, make_set("/node", "old_2")),
+                    make_entry(old_term, 3, make_create("/old", "x")),
+                    make_entry(old_term, 4, make_set("/node", "old_4"))};
                 for (size_t i = 0; i < old_entries.size(); ++i)
                 {
                     leader_pre_append(old_entries[i]->get_buf());
@@ -1953,22 +1962,26 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
             }
 
             auto ctx2 = make_context();
-            DB::KeeperLogStore changelog2(log_settings, {}, DB::ReadAheadSettings{}, ctx2);
+            /// Loads the log as `KeeperServer::startup` does.
+            DB::KeeperStateManager state_manager(1, "localhost", 9181, ctx2);
             DB::SnapshotsQueue snapshots_queue2{1};
             auto state_machine2 = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue2, ctx2, nullptr);
             state_machine2->init();
             EXPECT_EQ(state_machine2->last_commit_index(), 2);
-            changelog2.init(state_machine2->last_commit_index(), state == "no_reserved_logs" ? 0 : 1000);
+            state_manager.loadLogStore(state_machine2->last_commit_index(), state == "no_reserved_logs" ? 0 : 1000);
+            auto & changelog2 = *state_manager.getLogStore();
             state_machine2->setLogStore(&changelog2);
             EXPECT_EQ(changelog2.next_slot(), state == "mid_purge" ? 3 : 5);
-            if (state == "kept" || state == "mid_purge")
+            if (state == "compacted")
             {
-                EXPECT_EQ(changelog2.term_at(2), 1);
+                EXPECT_EQ(changelog2.start_index(), 3);
+                EXPECT_EQ(changelog2.term_at(3), old_term);
             }
             else
             {
-                EXPECT_EQ(changelog2.start_index(), 3);
-                EXPECT_EQ(changelog2.term_at(3), 1);
+                if (state == "no_reserved_logs")
+                    EXPECT_EQ(changelog2.start_index(), 2);
+                EXPECT_EQ(changelog2.term_at(2), old_term);
             }
 
             EXPECT_EQ(state_machine2->discardLogNotContinuingSnapshot(), diverged);
