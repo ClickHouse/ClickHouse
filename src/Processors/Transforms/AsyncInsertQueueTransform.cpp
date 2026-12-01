@@ -383,6 +383,8 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
         auto & async_insert_query = async_query->as<ASTInsertQuery &>();
         /// `preprocessInsertQuery` rejects an empty format and a plain `INSERT ... SELECT` carries none.
         async_insert_query.format = "Native";
+        /// The flush never runs the SELECT; keeping it would split the queue key by the SELECT text.
+        async_insert_query.reset(async_insert_query.select);
         async_insert_query.columns = make_intrusive<ASTExpressionList>();
         for (const auto & name : insert_column_names)
             async_insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(name));
