@@ -9,3 +9,5 @@ SELECT length(arrayFlatten([arrayFilter((x, y) -> y < 2, [big_s], [n.number]), a
 SELECT sum(cityHash64([[s], []])) FROM (SELECT arrayJoin(arrayConcat([repeat('x', 1000000)], arrayResize([''], 9999))) AS s) SETTINGS max_block_size = 10000, max_memory_usage = 12000000;
 SELECT [([number], 1), ([], 2)], [([], 'a'), ([toString(number)], 'b')] FROM numbers(3);
 SELECT sum(cityHash64([([number], 1), ([], 2)])) FROM numbers(100000);
+SELECT [[toFixedString(toString(number), 3)], [toFixedString('ab', 3), toFixedString('c', 3)]], [[toDecimal64(number, 2)], [toDecimal64(1, 2)]], [[toUUID('00000000-0000-0000-0000-000000000001')], [], [toUUID('00000000-0000-0000-0000-000000000002')]] FROM numbers(3);
+SELECT sum(cityHash64([range(number % 5), [number], range(number % 3)])) FROM numbers(100000);

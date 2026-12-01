@@ -381,6 +381,35 @@ private:
             return true;
         }
 
+        if (out_nested.isFixedAndContiguous())
+        {
+            const size_t value_size = out_nested.sizeOfValueIfFixed();
+            VectorWithMemoryTracking<const char *> sources(arrays.size());
+            size_t source_elements = 0;
+            for (size_t k = 0; k < arrays.size(); ++k)
+            {
+                sources[k] = arrays[k]->getData().getRawData().data();
+                source_elements += arrays[k]->getData().size();
+            }
+
+            const size_t old_size = out_nested.size();
+            out_nested.insertManyDefaults(source_elements);
+            char * out = const_cast<char *>(out_nested.getRawData().data()) + old_size * value_size;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (size_t k = 0; k < arrays.size(); ++k)
+                {
+                    const auto & offsets = arrays[k]->getOffsets();
+                    const size_t offset = offsets[ssize_t(i) - 1];
+                    const size_t bytes = (offsets[i] - offset) * value_size;
+                    memcpy(out, sources[k] + offset * value_size, bytes);
+                    out += bytes;
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offset);
+                }
+            }
+            return true;
+        }
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             for (const auto * array : arrays)
