@@ -1665,6 +1665,18 @@ Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_
     return converted;
 }
 
+/// A comparison of `DateTime` or a lower-scale `DateTime64` with a `DateTime64` widens the former to the latter's scale.
+static bool isLowerScaleTimePoint(const DataTypePtr & from, const DataTypePtr & to)
+{
+    const auto * to_date_time64 = typeid_cast<const DataTypeDateTime64 *>(to.get());
+    if (!to_date_time64)
+        return false;
+    if (isDateTime(from))
+        return true;
+    const auto * from_date_time64 = typeid_cast<const DataTypeDateTime64 *>(from.get());
+    return from_date_time64 && from_date_time64->getScale() < to_date_time64->getScale();
+}
+
 Field tryConvertConstantOfComparison(
     const Field & constant, const DataTypePtr & constant_type, const DataTypePtr & other_type, const FormatSettings & format_settings)
 {
@@ -1673,14 +1685,9 @@ Field tryConvertConstantOfComparison(
     if (to_type->isNullable())
         return {};
 
-    if (isStringOrFixedString(from_type))
-        return isStringOrFixedString(to_type) ? Field{} : tryConvertFieldToType(constant, *to_type, from_type.get(), format_settings);
-
-    const auto * to_date_time64 = typeid_cast<const DataTypeDateTime64 *>(to_type.get());
-    if (!to_date_time64)
-        return {};
-    const auto * from_date_time64 = typeid_cast<const DataTypeDateTime64 *>(from_type.get());
-    if (isDateTime(from_type) || (from_date_time64 && from_date_time64->getScale() < to_date_time64->getScale()))
+    if (isStringOrFixedString(from_type) && !isStringOrFixedString(to_type))
+        return tryConvertFieldToType(constant, *to_type, from_type.get(), format_settings);
+    if (isLowerScaleTimePoint(from_type, to_type))
         return tryConvertFieldToTypeExact(constant, *to_type, from_type.get());
     return {};
 }
