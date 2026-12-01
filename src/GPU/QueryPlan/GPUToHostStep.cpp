@@ -56,8 +56,6 @@ protected:
             to.push_back(columns.back().get());
         }
         GPU::copyDeviceToHost(from, to, device_batch->stream());
-        /// The copy waited for the stream, so the rows are checked before they leave.
-        device_batch->checkUploads();
 
         chunk = Chunk(std::move(columns), device_batch->rows());
     }

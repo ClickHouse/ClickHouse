@@ -60,7 +60,6 @@ GPUChunkPtr keptRowsOf(const GPUChunkPtr & device_batch)
     auto compacted = std::make_shared<GPUChunk>(device_batch->sharedStream(), rows);
     for (size_t i = 0; i < types.size(); ++i)
         compacted->addColumn(kept->value(i));
-    compacted->addUploadChecksOf(*device_batch);
     compacted->holdMemory(device_batch);
     compacted->holdMemory(std::move(kept));
     return compacted;

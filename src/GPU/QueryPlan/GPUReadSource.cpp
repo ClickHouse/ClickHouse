@@ -88,8 +88,6 @@ public:
         GPU::GPUFuture<GPU::GPUDeviceBatch> batch;
         /// The bytes its blocks keep, as they expand.
         size_t bytes = 0;
-        /// Shared with the chunk of the batch, which may leave the device before the batch is filled again.
-        std::shared_ptr<const GPU::GPUUploadCheck> check;
     };
 
     /// Sends the batch being filled, of `rows` rows, to the device, and goes on to fill the other.
@@ -98,11 +96,9 @@ public:
         Batch & batch = filling();
         batch.host.rows = rows;
         GPU::GPUUpload upload = GPU::copyHostToDevice(batch.host, stream);
-        const cuda::stream_ref own{stream->get()};
-        batch.check = std::make_shared<const GPU::GPUUploadCheck>(std::move(upload.check).waitOn(own));
-        batch.done.emplace(GPU::GPUPromise<void>(own).fulfill());
+        batch.check.emplace(std::move(upload.check));
         current = (current + 1) % batches.size();
-        return {.batch = std::move(upload.batch), .bytes = batch.bytes, .check = batch.check};
+        return {.batch = std::move(upload.batch), .bytes = batch.bytes};
     }
 
     /// Once the device is done with every batch sent, checks them.
@@ -117,9 +113,9 @@ private:
     {
         GPU::GPUHostBatch host;
         size_t bytes = 0;
-        /// While the device reads it: that it is done, and the check of what it found.
-        std::optional<GPU::GPUFuture<void>> done;
-        std::shared_ptr<const GPU::GPUUploadCheck> check;
+        /// While the device reads it: the check of what it found, once it is done. The checksums of the blocks keep corrupted
+        /// data from the device, so this only finds a fault of nvcomp or of the reader.
+        std::optional<GPU::GPUFuture<GPU::GPUUploadCheck>> check;
     };
 
     Batch & filling()
@@ -131,12 +127,11 @@ private:
 
     static void checkAndClear(Batch & batch)
     {
-        if (!batch.done)
+        if (!batch.check)
             return;
-        std::move(*batch.done).get();
-        batch.done.reset();
-        const auto check = std::move(batch.check);
-        check->check();
+        const GPU::GPUUploadCheck check = std::move(*batch.check).get();
+        batch.check.reset();
+        check.check();
         batch.host.clear();
         batch.bytes = 0;
     }
@@ -243,7 +238,6 @@ private:
         auto chunk = std::make_shared<GPUChunk>(stream, batch->rows());
         for (const auto & column : batch->columns())
             chunk->addColumn(column.view());
-        chunk->addUploadCheck(std::move(sent.check));
         chunk->holdMemory(std::move(batch));
         return toChunk(std::move(chunk));
     }

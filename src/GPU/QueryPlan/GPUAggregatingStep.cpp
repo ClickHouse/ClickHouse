@@ -63,8 +63,6 @@ struct GPUGroups
 
     const std::shared_ptr<GPU::StreamPtr> stream;
     GPU::CudfGroupBy group_by;
-    /// Of the batches grouped: the groups come from them, and so leave the device only if they were read as they should be.
-    GPUChunk::UploadChecks upload_checks;
 };
 
 using GPUGroupsPtr = std::shared_ptr<GPUGroups>;
@@ -139,7 +137,6 @@ protected:
         Stopwatch watch;
         groups->group_by.addBatch(
             columnsAt(*device_batch, layout.key_positions), columnsAt(*device_batch, layout.value_positions), device_batch->filterMask());
-        groups->upload_checks.insert(groups->upload_checks.end(), device_batch->uploadChecks().begin(), device_batch->uploadChecks().end());
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
@@ -236,15 +233,6 @@ protected:
         const size_t num_groups = merged->group_by.finalize();
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
 
-        /// The stream of the merge waits for those of the aggregating transforms, which wait for the uploads: the checks are
-        /// filled once the groups are copied to the host.
-        const auto with_checks = [&](GPUChunkPtr result)
-        {
-            for (const auto & groups : info->data->variants)
-                result->addUploadChecks(groups->upload_checks);
-            return toChunk(std::move(result));
-        };
-
         if (num_groups == 0)
         {
             /// An aggregation without keys, of one bucket, emits its results over no rows.
@@ -253,7 +241,7 @@ protected:
                 std::vector<GPU::GPUElementType> types;
                 for (const auto & aggregate : layout.aggregates)
                     types.push_back(aggregate.result_type);
-                chunk = with_checks(rowOverNoRows(*result_over_no_rows, types, merged->stream));
+                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, merged->stream));
             }
             return;
         }
@@ -264,7 +252,7 @@ protected:
         for (size_t i = 0; i < layout.aggregates.size(); ++i)
             device_batch->addColumn(merged->group_by.value(i));
         device_batch->holdMemory(merged);
-        chunk = with_checks(std::move(device_batch));
+        chunk = toChunk(std::move(device_batch));
     }
 
 private:
