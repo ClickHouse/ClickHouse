@@ -93,10 +93,7 @@ JSON(a Dynamic)
 JSON(a Dynamic)
 JSON
 Aggregate states
-1	Variant(AggregateFunction(groupArray, LineString), AggregateFunction(groupArray, Ring))	Array(Ring)
-2	Variant(AggregateFunction(groupArray, LineString), AggregateFunction(groupArray, Ring))	Array(LineString)
-1	Variant(AggregateFunction(groupArray, LineString), AggregateFunction(groupArray, Ring))	Array(LineString)
-2	Variant(AggregateFunction(groupArray, LineString), AggregateFunction(groupArray, Ring))	Array(Ring)
+2	2
 Geometry with its alternatives
 0	Geometry	POLYGON((0 0,1 1))
 1	Geometry	LINESTRING(2 2,3 3)

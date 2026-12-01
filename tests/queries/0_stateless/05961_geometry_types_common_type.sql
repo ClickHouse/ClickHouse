@@ -117,9 +117,7 @@ SELECT DISTINCT toTypeName(j) FROM (SELECT '{"a" : [[[0, 0]], [[1, 1]]]}'::JSON(
 SELECT * FROM (SELECT '{"a" : [[[0, 0]], 1]}'::JSON(a Tuple(Geometry, Dynamic)) AS j UNION ALL SELECT '{"a" : [[[0, 0]], [[1, 1]]]}'::JSON(a Tuple(Ring, Geometry))) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 
 SELECT 'Aggregate states';
-SELECT id, toTypeName(s), variantType(finalizeAggregation(s)) FROM (SELECT 1 AS id, groupArrayState(materialize([(0., 0.), (1., 1.)]::Ring)) AS s UNION ALL SELECT 2, groupArrayState(materialize([(0., 0.), (1., 1.)]::LineString))) ORDER BY id;
-SELECT id, toTypeName(s), variantType(finalizeAggregation(s)) FROM (SELECT 1 AS id, groupArrayState(materialize([(0., 0.), (1., 1.)]::LineString)) AS s UNION ALL SELECT 2, groupArrayState(materialize([(0., 0.), (1., 1.)]::Ring))) ORDER BY id;
-SELECT * FROM (SELECT groupArrayState(materialize([(0., 0.)]::Ring)) AS s UNION ALL SELECT groupArrayState(materialize([(0., 0.)]::LineString))) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+SELECT uniqMerge(s), countMerge(c) FROM (SELECT uniqState([(0., 0.)]::Ring) AS s, countState([(0., 0.)]::Ring) AS c UNION ALL SELECT uniqState([(1., 1.)]::LineString), countState([(1., 1.)]::LineString));
 
 SELECT 'Geometry with its alternatives';
 SELECT number, toTypeName(g), wkt(g) FROM (SELECT number, if(number < 2, if(number = 0, [(0., 0.), (1., 1.)]::Ring, [(2., 2.), (3., 3.)]::LineString), [(4., 4.), (5., 5.)]::Ring) AS g FROM numbers(3)) ORDER BY number;

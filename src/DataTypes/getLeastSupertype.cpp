@@ -11,7 +11,6 @@
 
 #include <DataTypes/getLeastSupertype.h>
 
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
@@ -321,29 +320,6 @@ GeometryNamesConflict findGeometryNamesConflict(const Types & types)
             geometry_name = std::move(name);
         else if (name != *geometry_name)
             return GeometryNamesConflict::Here;
-    }
-
-    /// An aggregate state does not expose its argument types as children.
-    if (typeid_cast<const DataTypeAggregateFunction *>(&*types[0]))
-    {
-        VectorWithMemoryTracking<DataTypes> arguments;
-        for (const auto & type : types)
-        {
-            arguments.push_back(assert_cast<const DataTypeAggregateFunction &>(*type).getArgumentsDataTypes());
-            if (arguments.back().size() != arguments[0].size())
-                return GeometryNamesConflict::None;
-        }
-
-        VectorWithMemoryTracking<const IDataType *> argument(types.size());
-        for (size_t position = 0; position < arguments[0].size(); ++position)
-        {
-            for (size_t i = 0; i < types.size(); ++i)
-                argument[i] = arguments[i][position].get();
-
-            if (findGeometryNamesConflict(argument) != GeometryNamesConflict::None)
-                return GeometryNamesConflict::Nested;
-        }
-        return GeometryNamesConflict::None;
     }
 
     const size_t num_children = types[0]->getNumberOfChildren();
