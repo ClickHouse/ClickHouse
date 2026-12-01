@@ -2300,7 +2300,7 @@ void LocalServer::addExtraOptions(OptionsDescription & options_description)
 
 void LocalServer::applyCmdSettings(ContextMutablePtr context)
 {
-    context->applySettingsChanges(cmd_settings->changesWithoutCompatibilityDerived());
+    context->applySettingsChanges(cmd_settings->changes());
 }
 
 

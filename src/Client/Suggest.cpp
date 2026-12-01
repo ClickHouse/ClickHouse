@@ -236,9 +236,10 @@ void Suggest::fetch(IServerConnection & connection, const ConnectionTimeouts & t
     /// built-in default network codec. The rest of the session settings must not leak into this query -
     /// it is a plain SQL query issued by the client itself, so, for example, a session-level `dialect`
     /// would make the server fail to parse it.
-    const Settings compression_settings = networkCompressionSettings(settings);
+    Settings settings_to_send = networkCompressionSettings(settings);
+    disableDistributedPlan(settings_to_send);
     connection.sendQuery(
-        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, &compression_settings, &client_info, false, {} /* external_roles*/, {});
+        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, &settings_to_send, &client_info, false, {} /* external_roles*/, {});
 
     while (true)
     {

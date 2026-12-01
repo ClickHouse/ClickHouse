@@ -3204,11 +3204,10 @@ static BlockIO executeQueryImpl(
             /// to allow settings to take effect.
             InterpreterSetQuery::applySettingsFromQuery(out_ast, context);
 
-            /// Not on a bare `SET` or on transaction control, which must work in a session whose settings
-            /// conflict: `SET` clears the conflict, and `ROLLBACK` ends a transaction that the conflict aborted.
+            /// Not on a bare `SET`, which only changes the session and must be able to clear a conflict.
             /// Not on `EXECUTE AS`: the statement it wraps comes here by itself, with its own `SETTINGS` applied.
             /// Not on secondary queries, which carry the initiator's already-resolved settings.
-            if (!out_ast->as<ASTSetQuery>() && !out_ast->as<ASTTransactionControl>() && !out_ast->as<ASTExecuteAsQuery>()
+            if (!out_ast->as<ASTSetQuery>() && !out_ast->as<ASTExecuteAsQuery>()
                 && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
                 applyDistributedPlanSettings(context);
 

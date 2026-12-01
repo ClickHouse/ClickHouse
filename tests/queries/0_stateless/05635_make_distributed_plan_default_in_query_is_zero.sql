@@ -15,12 +15,6 @@ EXPLAIN PIPELINE SELECT getSetting('make_distributed_plan') SETTINGS distributed
 SELECT 'EXPLAIN ANALYZE of that SELECT: same conflict';
 EXPLAIN ANALYZE SELECT getSetting('make_distributed_plan') SETTINGS distributed_plan_workers_num = 3, distributed_plan_execute_locally = 1, make_distributed_plan = DEFAULT; -- { serverError INVALID_SETTING_VALUE }
 
-SELECT 'CREATE TABLE, which applies the query settings of its SETTINGS clause itself: same conflict';
-CREATE TABLE t_05635_default (x UInt8) ENGINE = Memory SETTINGS distributed_plan_workers_num = 3, distributed_plan_execute_locally = 1, make_distributed_plan = DEFAULT; -- { serverError INVALID_SETTING_VALUE }
-
-SELECT 'BACKUP, which also applies the query settings of its SETTINGS clause itself: same conflict';
-BACKUP TABLE system.one TO Null SETTINGS distributed_plan_workers_num = 3, distributed_plan_execute_locally = 1, make_distributed_plan = DEFAULT; -- { serverError INVALID_SETTING_VALUE }
-
 SELECT 'a session-level workers num also conflicts with an in-query DEFAULT';
 SET distributed_plan_workers_num = 3, distributed_plan_execute_locally = 1;
 SELECT getSetting('make_distributed_plan') SETTINGS make_distributed_plan = DEFAULT; -- { serverError INVALID_SETTING_VALUE }

@@ -657,6 +657,8 @@ const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
     = {{"extremes", "0"},
        {"limit", "0"},
        {"make_distributed_plan", "0"},
+       {"distributed_plan_workers_num", "0"},
+       {"distributed_plan_worker_cluster", "''"},
        {"enable_parallel_replicas", "0"},
        {"use_query_cache", "0"},
        {"empty_result_for_aggregation_by_empty_set", "0"},

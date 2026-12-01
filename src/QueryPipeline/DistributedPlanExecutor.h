@@ -26,7 +26,7 @@ namespace DB
 
 /// Node count Cascades should plan for, matching the executor's worker source:
 /// `distributed_plan_workers_num` for local/Cloud-discovery execution, else the static worker
-/// cluster size. Throws if the stateless worker client is disabled and execution is not local.
+/// cluster size. Returns 0 when no source is available, so the caller can reject distributed planning.
 size_t getCascadesPlanningNodeCount(ContextPtr context);
 
 /// Rejects explicit settings that both want and refuse a distributed query plan, and derives

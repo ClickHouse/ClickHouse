@@ -107,7 +107,7 @@ LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool sen
     session->authenticate("default", "", Poco::Net::SocketAddress{});
     ContextMutablePtr session_context = session->makeSessionContext();
     /// Re-apply settings from the command line arguments
-    session_context->applySettingsChanges(getContext()->getSettingsRef().changesWithoutCompatibilityDerived());
+    session_context->applySettingsChanges(getContext()->getSettingsRef().changes());
 }
 
 LocalConnection::LocalConnection(

@@ -1432,18 +1432,16 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     if (settings[Setting::distributed_plan_execute_locally] && requested_workers > 0)
         return requested_workers;
 
+    /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
+    /// cluster cannot be served, so reject it instead of silently running locally.
     const String worker_cluster = settings[Setting::distributed_plan_worker_cluster];
     if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
     {
-        /// Local execution needs no client.
-        if (settings[Setting::distributed_plan_execute_locally])
-            return requested_workers;
-
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Stateless worker client is not enabled; cannot run a distributed query plan{}",
-            worker_cluster.empty() ? "" : fmt::format(" on worker cluster '{}'", worker_cluster));
+        if (!worker_cluster.empty())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Stateless worker client is not enabled; cannot use worker cluster '{}'", worker_cluster);
+        return 0;
     }
-
     /// Size the plan from the provider the query executes on; an unusable selection throws here.
     return query_context->getStatelessWorkersProvider()->getPlanningNodeCount(requested_workers);
 }

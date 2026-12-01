@@ -102,14 +102,6 @@ BlockIO InterpreterSetQuery::execute()
 }
 
 
-/// `make_distributed_plan` may be inferred from `distributed_plan_workers_num`/`distributed_plan_worker_cluster`,
-/// and a query's `SETTINGS` clause is applied again later, so a reset in it counts as an explicit 0.
-static void setDistributedPlanOffIfReset(const std::vector<String> & reset_settings, const ContextMutablePtr & context)
-{
-    if (std::ranges::contains(reset_settings, "make_distributed_plan"))
-        context->setSetting("make_distributed_plan", Field(false));
-}
-
 void InterpreterSetQuery::executeForCurrentContext(bool ignore_setting_constraints)
 {
     const auto & ast = query_ptr->as<ASTSetQuery &>();
@@ -127,7 +119,11 @@ void InterpreterSetQuery::executeForCurrentContext(bool ignore_setting_constrain
     getContext()->applySettingsChanges(changes);
     getContext()->resetSettingsToDefaultValue(ast.default_settings);
     getContext()->reportObsoleteSettingsReset(ast.default_settings);
-    setDistributedPlanOffIfReset(ast.default_settings, getContext());
+
+    /// `make_distributed_plan` may be inferred from `distributed_plan_workers_num`/`distributed_plan_worker_cluster`,
+    /// and this clause is applied again later, so an in-query reset counts as an explicit 0, not "unset".
+    if (std::ranges::contains(ast.default_settings, "make_distributed_plan"))
+        getContext()->setSetting("make_distributed_plan", Field(false));
 }
 
 static void applySettingsFromSelectWithUnion(const ASTSelectWithUnionQuery & select_with_union, ContextMutablePtr context)
@@ -328,7 +324,6 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
                         context_->checkSettingsConstraintsForSettingsReset(names, SettingSource::QUERY);
                         context_->resetSettingsToDefaultValue(names);
                         context_->reportObsoleteSettingsReset(names);
-                        setDistributedPlanOffIfReset(names, context_);
                         it = engine_settings->default_settings.erase(it);
                     }
                     else
@@ -415,7 +410,6 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
             /// After the overrides, so a name in both carriers ends at its default, as in `SET x = 1, x = DEFAULT`.
             context_->resetSettingsToDefaultValue(core.default_names);
             context_->reportObsoleteSettingsReset(core.default_names);
-            setDistributedPlanOffIfReset(core.default_names, context_);
         }
     }
 }

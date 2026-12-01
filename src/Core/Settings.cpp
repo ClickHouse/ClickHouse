@@ -11782,7 +11782,7 @@ An empty string lets the catalog choose the codec when it writes the first metad
 )", EXPERIMENTAL, \
         {"25.8", "", "", "New setting"}) \
     DECLARE(Bool, make_distributed_plan, false, R"(
-Make distributed query plan. Enabled for the query when `distributed_plan_workers_num` or `distributed_plan_worker_cluster` asks for Stateless Workers, unless set explicitly. In a query's top-level `SETTINGS`, `= DEFAULT` counts as an explicit 0. A value assigned by the `compatibility` setting does not count as explicit.
+Make distributed query plan. Enabled for the query when `distributed_plan_workers_num` or `distributed_plan_worker_cluster` asks for Stateless Workers. An explicit `make_distributed_plan = 0` next to such a request is an error; in a query's top-level `SETTINGS`, `= DEFAULT` counts as an explicit 0, and a value assigned by the `compatibility` setting does not count as explicit.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
@@ -13040,16 +13040,6 @@ String Settings::toString(bool show_secrets) const
 SettingsChanges Settings::changes() const
 {
     return impl->changes();
-}
-
-SettingsChanges Settings::changesWithoutCompatibilityDerived() const
-{
-    if (!hasSettingsChangedByCompatibility())
-        return changes();
-
-    Settings without_derived = *this;
-    without_derived.resetSettingsChangedByCompatibility();
-    return without_derived.changes();
 }
 
 void Settings::applyChanges(const SettingsChanges & changes)
