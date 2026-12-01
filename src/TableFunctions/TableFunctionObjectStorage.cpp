@@ -264,8 +264,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// Only use parallel replicas if the Cluster variant of this table function exists
     /// (e.g. `s3Cluster` for `s3`). Table functions without a Cluster variant (e.g. `paimonLocal`)
     /// cannot distribute work via task iterators, so distributing would just read all data on every replica.
-    /// The change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) is read by
-    /// `ReadFromDeltaLakeTableChangesStep`, which does not distribute work either, so every replica would return all changes.
+    /// The data files of the change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) are not
+    /// distributed between replicas, because their selected rows and additional columns are not sent to replicas.
     const bool is_delta_lake_change_data_feed = configuration->isDataLakeConfiguration()
         && (query_settings[Setting::delta_lake_snapshot_start_version] != -1
             || query_settings[Setting::delta_lake_snapshot_end_version] != -1);
@@ -1537,7 +1537,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vector reads are supported; manifest compaction isn't supported.
+ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vectors are supported; manifest compaction isn't supported.
 </Warning>
 
 ## Defining a named collection {#defining-a-named-collection}
@@ -1615,7 +1615,7 @@ ClickHouse supports time travel for Iceberg tables, allowing you to query histor
 
 ClickHouse supports Iceberg tables with [position deletes](https://iceberg.apache.org/spec/#position-delete-files) and [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files). Equality deletes are supported from v25.8.
 
-ClickHouse also supports reading [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3). This support is read-only: ClickHouse does not write, update, or compact deletion vectors, and `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` are not supported for Iceberg format-version 3 tables.
+ClickHouse also supports [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3): it reads them, and `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` of an Iceberg format-version 3 table write them. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 
