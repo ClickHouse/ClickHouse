@@ -1,8 +1,13 @@
 parallel replicas
 10
 10
+5
 10
 10
 distributed index analysis
 10
 10
+5
+10
+of two sets, the one that fits is sent
+1	0

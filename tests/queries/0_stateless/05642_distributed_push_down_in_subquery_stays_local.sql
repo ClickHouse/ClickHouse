@@ -22,6 +22,7 @@ SELECT count() FROM events_view WHERE id IN (SELECT cityHash64(number) FROM numb
 SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) SETTINGS max_rows_to_transfer = 2;
 SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) SETTINGS max_bytes_to_transfer = 2, transfer_overflow_mode = 'break';
 SELECT count() FROM (SELECT id FROM events SETTINGS max_rows_in_set = 2) WHERE id IN (SELECT id FROM lookup);
+SELECT count() FROM (SELECT id FROM events SETTINGS max_rows_in_set = 5, set_overflow_mode = 'break') WHERE id IN (SELECT id FROM lookup);
 SELECT count() FROM (SELECT nullIf(id, 7) AS n FROM events SETTINGS transform_null_in = 0) WHERE n IN (SELECT nullIf(id, 1) FROM lookup) SETTINGS transform_null_in = 1;
 -- 2 and 3 match `true` only if the setting is disabled.
 SELECT count() FROM (SELECT toUInt8(id % 4) AS u FROM events SETTINGS transform_null_in = 1) WHERE u IN (SELECT true FROM lookup) SETTINGS transform_null_in = 0;

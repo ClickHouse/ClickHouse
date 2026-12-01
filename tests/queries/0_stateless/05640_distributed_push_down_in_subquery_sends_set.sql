@@ -31,6 +31,17 @@ SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) SETTINGS use
 SELECT 'only distinct values are sent';
 SELECT count() FROM events_view WHERE id IN (SELECT arrayJoin(range(1000)) % 5) SETTINGS max_rows_to_transfer = 6;
 
+SELECT 'the limits are for each set, and a set exactly at the limit is sent';
+SELECT count() FROM events_view WHERE id GLOBAL IN (SELECT id FROM lookup) SETTINGS max_rows_to_transfer = 5, max_bytes_to_transfer = 20, max_rows_in_set = 5;
+SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) SETTINGS max_rows_to_transfer = 5, transfer_overflow_mode = 'break';
+SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) AND id + 1 IN (SELECT id FROM lookup WHERE id > 0) SETTINGS max_rows_to_transfer = 6;
+
+SELECT 'a set that cannot be sent keeps only its own conjunct';
+SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) AND id IN (SELECT arrayJoin(range(5000))) SETTINGS max_rows_to_transfer = 6;
+SELECT count() FROM events_view WHERE id NOT IN (SELECT arrayJoin(range(3, 5000))) AND id IN (SELECT id FROM lookup);
+SELECT count() FROM events_view WHERE id IN (SELECT id FROM lookup) AND (id IN (SELECT 1) OR id IN (SELECT arrayJoin(range(3, 5000))));
+SELECT count() FROM events_view WHERE id IN temp AND id IN (SELECT arrayJoin(range(5000)));
+
 SELECT 'a local read uses the same set';
 CREATE TABLE small (id UInt32, x UInt32) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '' AS SELECT number, number FROM numbers(50);
 SELECT count(id) FROM (SELECT id, x FROM small UNION ALL SELECT id, id FROM events) WHERE x IN (SELECT id FROM lookup)

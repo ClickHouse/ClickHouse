@@ -196,28 +196,19 @@ ASTPtr getFilterAST(
     const ActionsDAG & filter_actions_dag, const NameSet & indexes_column_names, ContextMutablePtr & context, Tables * external_tables,
     size_t num_servers)
 {
-    auto build = [&](SetsToSend * sets_to_send)
-    {
-        return tryBuildAdditionalFilterAST(filter_actions_dag,
-            /*projection_names=*/ indexes_column_names,
-            /*execution_name_to_projection_query_tree=*/ {},
-            /*external_tables=*/ external_tables,
-            context,
-            /*dropped_conjuncts=*/ nullptr,
-            /*convert_sets_from_subqueries=*/ true,
-            sets_to_send);
-    };
+    SetsToSend sets{.send = areInAndJoinMadeGlobal(context->getSettingsRef())};
+    ASTPtr predicate = tryBuildAdditionalFilterAST(filter_actions_dag,
+        /*projection_names=*/ indexes_column_names,
+        /*execution_name_to_projection_query_tree=*/ {},
+        /*external_tables=*/ external_tables,
+        context,
+        /*dropped_conjuncts=*/ nullptr,
+        /*convert_sets_from_subqueries=*/ true,
+        sets.send ? &sets : nullptr);
 
-    if (!areInAndJoinMadeGlobal(context->getSettingsRef()))
-        return build(nullptr);
-
-    SetsToSend sets{.send = true};
-    auto predicate = build(&sets);
-    if (sets.addTables(*external_tables, context->getSettingsRef(), num_servers))
-        return predicate;
-
-    sets = {};
-    return build(&sets);
+    if (predicate && sets.send)
+        sets.addTables(predicate, *external_tables, context->getSettingsRef(), num_servers);
+    return predicate;
 }
 
 

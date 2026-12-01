@@ -195,8 +195,8 @@ struct SetsToSend
     /// By the names of their tables.
     UnorderedMapWithMemoryTracking<String, FutureSetFromSubqueryPtr> sets = {};
 
-    /// Call it when the sets are built. Returns false if the condition has to be sent without them.
-    bool addTables(Tables & external_tables, const Settings & settings, size_t num_servers) const;
+    /// Call it when the sets are built. A conjunct of `condition` with a set that cannot be sent is replaced with `1`.
+    void addTables(ASTPtr & condition, Tables & external_tables, const Settings & settings, size_t num_servers) const;
 };
 
 ASTPtr tryBuildAdditionalFilterAST(

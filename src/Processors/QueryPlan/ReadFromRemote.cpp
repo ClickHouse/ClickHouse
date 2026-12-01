@@ -89,6 +89,7 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 max_temporary_table_memory_usage;
+    extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsBool transform_null_in;
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsMaxThreads max_threads;
@@ -283,42 +284,102 @@ static std::shared_ptr<T> tryGetSet(const ActionsDAG::Node & node)
     return column_set ? std::dynamic_pointer_cast<T>(column_set->getData()) : nullptr;
 }
 
-bool SetsToSend::addTables(Tables & external_tables, const Settings & settings, size_t num_servers) const
+static bool fits(UInt64 value, UInt64 limit)
 {
-    /// The query did not ask for the transfer: what does not fit into the limits of the remote query must not fail or cut it.
-    auto fits = [](UInt64 value, UInt64 limit) { return !limit || value < limit; };
+    return !limit || value <= limit;
+}
 
-    UInt64 rows = 0;
+/// The rows and the bytes of the table of elements, if it fits into the limits that apply to each table and each set.
+static std::optional<std::pair<UInt64, UInt64>> getSizeIfCanBeSent(const FutureSetFromSubquery & future_set, const Settings & settings)
+{
+    /// The query can be sent before the set is built, to build another set. The elements are lost if the set spills.
+    const auto set = future_set.get();
+    const auto blocks = set && !set->isTruncated() ? set->getElementBlocks() : std::nullopt;
+    if (!blocks)
+        return {};
+
+    const UInt64 rows = set->getTotalRowCount();
     UInt64 bytes = 0;
-    for (const auto & [_, future_set] : sets)
+    for (const auto & block : *blocks)
+        for (const auto & column : block)
+            bytes += column->byteSize();
+
+    /// In the `break` mode a remote server cuts a set that exactly reaches the limit.
+    const bool is_break = settings[Setting::set_overflow_mode] == OverflowMode::BREAK;
+    if (!fits(rows + is_break, settings[Setting::max_rows_in_set])
+        || !fits(set->getTotalByteCount() + is_break, settings[Setting::max_bytes_in_set])
+        || !fits(rows, settings[Setting::max_rows_to_transfer]) || !fits(bytes, settings[Setting::max_bytes_to_transfer])
+        || !fits(bytes, settings[Setting::max_temporary_table_memory_usage]))
+        return {};
+
+    return {{rows, bytes}};
+}
+
+static void collectIdentifiers(const IAST & ast, NameSet & names)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        names.insert(identifier->name());
+    for (const auto & child : ast.children)
+        collectIdentifiers(*child, names);
+}
+
+static void forEachConjunct(ASTPtr & ast, const std::function<void(ASTPtr &)> & callback)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "and")
     {
-        /// The query can be sent before the set is built, to build another set. The elements are lost if the set spills.
-        const auto set = future_set->get();
-        const auto blocks = set ? set->getElementBlocks() : std::nullopt;
-        if (!blocks || !fits(set->getTotalRowCount(), settings[Setting::max_rows_in_set])
-            || !fits(set->getTotalByteCount(), settings[Setting::max_bytes_in_set]))
+        for (auto & argument : function->arguments->children)
+            forEachConjunct(argument, callback);
+    }
+    else
+        callback(ast);
+}
+
+void SetsToSend::addTables(ASTPtr & condition, Tables & external_tables, const Settings & settings, size_t num_servers) const
+{
+    NameSet added;
+    UInt64 added_rows = 0;
+    UInt64 added_bytes = 0;
+
+    /// The query did not ask for the transfer: what does not fit into the limits of the remote query must not fail or cut it.
+    auto try_add = [&](const IAST & conjunct)
+    {
+        NameSet names;
+        collectIdentifiers(conjunct, names);
+        std::erase_if(names, [&](const auto & name) { return !sets.contains(name) || added.contains(name); });
+        if (names.empty())
+            return true;
+
+        UInt64 rows = added_rows;
+        UInt64 bytes = added_bytes;
+        for (const auto & name : names)
+        {
+            const auto size = getSizeIfCanBeSent(*sets.at(name), settings);
+            if (!size)
+                return false;
+            rows += size->first;
+            bytes += size->second;
+        }
+
+        /// These limits are for the whole query, and the rest of it needs a part of them too.
+        if (!fits(2 * rows, settings[Setting::max_rows_to_read_leaf]) || !fits(2 * bytes, settings[Setting::max_bytes_to_read_leaf])
+            || !fits(2 * rows * num_servers, settings[Setting::max_rows_to_read])
+            || !fits(2 * bytes * num_servers, settings[Setting::max_bytes_to_read])
+            || !fits(2 * bytes * num_servers, settings[Setting::max_network_bytes]))
             return false;
 
-        rows += set->getTotalRowCount();
-        for (const auto & block : *blocks)
-            for (const auto & column : block)
-                bytes += column->byteSize();
-    }
+        for (const auto & name : names)
+            external_tables.emplace(name, sets.at(name)->fillTableOfElements());
+        added.merge(names);
+        added_rows = rows;
+        added_bytes = bytes;
+        return true;
+    };
 
-    if (!fits(rows, settings[Setting::max_rows_to_transfer]) || !fits(bytes, settings[Setting::max_bytes_to_transfer])
-        || !fits(bytes, settings[Setting::max_temporary_table_memory_usage]))
-        return false;
-
-    /// The rest of the query needs a part of these limits too.
-    if (!fits(2 * rows, settings[Setting::max_rows_to_read_leaf]) || !fits(2 * bytes, settings[Setting::max_bytes_to_read_leaf])
-        || !fits(2 * rows * num_servers, settings[Setting::max_rows_to_read])
-        || !fits(2 * bytes * num_servers, settings[Setting::max_bytes_to_read])
-        || !fits(2 * bytes * num_servers, settings[Setting::max_network_bytes]))
-        return false;
-
-    for (const auto & [name, future_set] : sets)
-        external_tables.emplace(name, future_set->fillTableOfElements());
-    return true;
+    forEachConjunct(condition, [&](ASTPtr & conjunct)
+    {
+        if (!try_add(*conjunct))
+            conjunct = make_intrusive<ASTLiteral>(Field(1));
+    });
 }
 
 /// The left side of `IN` is converted to the type of the set, and another server would take another time zone for the same type name.
@@ -823,7 +884,7 @@ static bool addFilters(
 
 /** `addFilters` for a query that is going to run. `DistributedProductModeRewriteInJoinVisitor` has not seen an `IN` that was pushed
   * down into a subquery or a view, so the mode is applied here. `query_ast` is replaced with the query without such `IN`s,
-  * and the returned callback brings them back if the sets can be sent.
+  * and the returned callback brings back those whose sets can be sent.
   */
 static RemoteQueryExecutor::BeforeSendingQuery addFiltersAndSets(
     Tables & external_tables,
@@ -868,10 +929,14 @@ static RemoteQueryExecutor::BeforeSendingQuery addFiltersAndSets(
         future_set->getSetAndKey()->set->keepElementBlocks(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer]);
 
-    return [sets, context, num_servers, text = formattedAST(query_with_sets)](String & query, Tables & tables)
+    return [sets, context, num_servers, query_with_sets](String & query, Tables & tables)
     {
-        if (sets.addTables(tables, context->getSettingsRef(), num_servers))
-            query = text;
+        /// `addFilters` has put the condition into `HAVING`.
+        auto query_to_send = query_with_sets->clone();
+        auto & condition = getSelectQuery(query_to_send).refHaving();
+        sets.addTables(condition, tables, context->getSettingsRef(), num_servers);
+        if (!condition->as<ASTLiteral>())
+            query = formattedAST(query_to_send);
     };
 }
 
