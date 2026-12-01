@@ -27,6 +27,8 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsDateTime.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/NaNUtils.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 
@@ -1928,6 +1930,22 @@ public:
             return true;
         }
 
+        /// A finite JSON number like 1e100 becomes infinity in Float32 or BFloat16, so skip that variant and try the next one.
+        auto is_float_overflow = [&](const IColumn & variant, const typename JSONParser::Element & json_element, const JSONExtractInsertSettings & settings)
+        {
+            if (!typeid_cast<const ColumnFloat32 *>(&variant) && !typeid_cast<const ColumnBFloat16 *>(&variant))
+                return false;
+
+            if (isFinite(variant.getFloat64(variant.size() - 1)))
+                return false;
+
+            Float64 value{};
+            String ignored_error;
+            return tryGetNumericValueFromJSONElement<JSONParser, Float64>(
+                       value, json_element, /*convert_bool_to_number=*/ true, settings.allow_type_conversion, settings.no_int_truncation_from_double, format_settings.precise_float_parsing, ignored_error)
+                && isFinite(value);
+        };
+
         /// First pass: try variants without truncating fractional JSON numbers to integer types
         /// or converting numbers to `Bool`.
         /// This ensures that for `Variant(IntT, FloatT)` the float member claims a fractional
@@ -1947,8 +1965,15 @@ public:
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
+                size_t prev_size = variant.size();
                 if (variant_nodes[i]->insertResultToColumn(variant, element, strict_settings, format_settings, error))
                 {
+                    if (is_float_overflow(variant, element, strict_settings))
+                    {
+                        variant.popBack(variant.size() - prev_size);
+                        continue;
+                    }
+
                     column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(i)));
                     column_variant.getOffsets().push_back(variant.size() - 1);
                     return true;
@@ -1962,8 +1987,15 @@ public:
         for (size_t i : order)
         {
             auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
+            size_t prev_size = variant.size();
             if (variant_nodes[i]->insertResultToColumn(variant, element, insert_settings, format_settings, error))
             {
+                if (is_float_overflow(variant, element, insert_settings))
+                {
+                    variant.popBack(variant.size() - prev_size);
+                    continue;
+                }
+
                 column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(i)));
                 column_variant.getOffsets().push_back(variant.size() - 1);
                 return true;

@@ -20,3 +20,11 @@ SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(LowCardinality(Floa
 SELECT v, arrayMap(x -> variantType(x), v) FROM format(JSONEachRow, 'v Array(Variant(Float32, String))', '{"v":[1e100,1e30]}');
 SELECT '1e100'::Variant(Float32, String) AS v, variantType(v);
 SELECT '1e30'::Variant(Float32, String) AS v, variantType(v);
+
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Float32), Array(Float64))', '{"v":[1e100]}');
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Array(BFloat16), Array(Float64))', '{"v":[1e100]}');
+SELECT '[1e100]'::Variant(Array(Float32), Array(Float64)) AS v, variantType(v);
+SELECT j.v, variantType(j.v) FROM format(JSONEachRow, 'j JSON(v Variant(Float32, Float64))', '{"j":{"v":1e100}}');
+SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(Float32, Float64)') AS v, variantType(v);
+SELECT JSONExtract('{"v":"1e100"}', 'v', 'Variant(Float32, String)') AS v, variantType(v);
+SELECT JSONExtract('{"v":1e30}', 'v', 'Variant(Float32, Float64)') AS v, variantType(v);

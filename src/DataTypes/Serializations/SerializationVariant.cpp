@@ -1,5 +1,6 @@
 #include <Common/SipHash.h>
 #include <Common/NaNUtils.h>
+#include <Poco/String.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
@@ -1124,14 +1125,42 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     /// A finite number like 1e100 becomes infinity in Float32 or BFloat16, so skip that variant and try the next one.
     auto is_float_overflow = [&](size_t global_discr, const IColumn & variant_column)
     {
-        WhichDataType which(removeLowCardinality(variant_types[global_discr]));
-        if ((!which.isFloat32() && !which.isBFloat16()) || isFinite(variant_column.getFloat64(variant_column.size() - 1)))
+        const auto & type = variant_types[global_discr];
+        WhichDataType which(removeLowCardinality(type));
+        if (which.isFloat32() || which.isBFloat16())
+        {
+            if (isFinite(variant_column.getFloat64(variant_column.size() - 1)))
+                return false;
+
+            auto float64_column = ColumnFloat64::create();
+            ReadBufferFromString float64_buf(field);
+            return try_deserialize_nested(*float64_column, SerializationNumber<Float64>::create(), float64_buf, modified_settings)
+                && float64_buf.eof() && isFinite(float64_column->getData()[0]);
+        }
+
+        /// Array, Tuple or Map with a Float32 or BFloat16 inside: the text has no explicit infinity but the value has one.
+        String type_name = type->getName();
+        if (type_name.find("Float32") == String::npos && type_name.find("BFloat16") == String::npos)
             return false;
 
-        auto float64_column = ColumnFloat64::create();
-        ReadBufferFromString float64_buf(field);
-        return try_deserialize_nested(*float64_column, SerializationNumber<Float64>::create(), float64_buf, modified_settings)
-            && float64_buf.eof() && isFinite(float64_column->getData()[0]);
+        std::function<bool(const Field &)> has_infinity = [&](const Field & value)
+        {
+            switch (value.getType())
+            {
+                case Field::Types::Float64:
+                    return !isFinite(value.safeGet<Float64>());
+                case Field::Types::Array:
+                    return std::ranges::any_of(value.safeGet<Array>(), has_infinity);
+                case Field::Types::Tuple:
+                    return std::ranges::any_of(value.safeGet<Tuple>(), has_infinity);
+                case Field::Types::Map:
+                    return std::ranges::any_of(value.safeGet<Map>(), has_infinity);
+                default:
+                    return false;
+            }
+        };
+
+        return has_infinity(variant_column[variant_column.size() - 1]) && Poco::toLower(field).find("inf") == String::npos;
     };
 
     for (size_t global_discr : deserialize_text_order)
