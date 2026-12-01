@@ -353,7 +353,7 @@ void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & seria
     if constexpr (std::endian::native == std::endian::big)
     {
         const DataTypePtr & type = layout->getTupleType();
-        SingleValueDataBaseMemoryBlock replaced;
+        SingleValueDataBaseMemoryBlock replaced{};
         generateSingleValueFromType(type, replaced);
         SCOPE_EXIT(replaced.get().~SingleValueDataBase());
         if (block)
@@ -418,7 +418,7 @@ void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & seriali
     /// A big-endian host reads the bytes of the replaced storage through that storage (see `write`).
     if constexpr (std::endian::native == std::endian::big)
     {
-        SingleValueDataBaseMemoryBlock replaced;
+        SingleValueDataBaseMemoryBlock replaced{};
         generateSingleValueFromType(type, replaced);
         SCOPE_EXIT(replaced.get().~SingleValueDataBase());
         replaced.get().read(buf, serialization, type, arena);
