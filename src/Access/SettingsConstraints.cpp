@@ -584,14 +584,9 @@ void SettingsConstraints::checkOrClamp(const Settings & current_settings, Settin
     bool ignore_unchanged_settings = has_compatibility_setting || reaction == CLAMP_ON_VIOLATION_THROW_ON_INVALID;
     std::erase_if(changes, [&](SettingChange & change)
     {
-        /// With `THROW_ON_VIOLATION` (`SET`, a client option, an HTTP parameter) a setting passed explicitly must be
-        /// marked as changed even if its value equals the current one, because some logic tells an explicit value
-        /// from the default by the `changed` flag (for example `group_by_overflow_mode`). A setting that is already
-        /// marked as changed gains nothing from it, and applying the change again can lose state that its `Field`
-        /// does not carry: the client sends back every setting it changed, and a `SettingFieldMaxThreads` value
-        /// arrives as the number of threads, so an automatic `max_threads` would become an explicit one.
-        /// For the same reason not a `SettingFieldMaxThreads` setting at all: a fresh session passed `max_threads=auto`
-        /// receives it as a number too, and keeping it would replace the automatic value by a fixed one.
+        /// An explicit setting equal to the current value must still be marked as changed (e.g. `group_by_overflow_mode`).
+        /// Not if it already is, nor for `MaxThreads`: its `Field` is the number of threads, so reapplying it would turn
+        /// an automatic value into a fixed one.
         const bool keep_unchanged = ignore_unchanged_settings
             || (reaction == THROW_ON_VIOLATION && !current_settings.isChanged(change.name)
                 && !(Settings::hasBuiltin(change.name) && current_settings.getTypeName(change.name) == "MaxThreads"));
