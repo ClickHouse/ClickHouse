@@ -13,6 +13,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 namespace Oracle
@@ -95,7 +96,7 @@ void writeUniversal(WriteBuffer & out, UInt64 value)
 
 UInt8 readUInt8(ReadBuffer & in)
 {
-    char c;
+    char c = 0;
     in.readStrict(c);
     return static_cast<UInt8>(c);
 }
@@ -234,10 +235,10 @@ void writeBytesWithLength(WriteBuffer & out, std::string_view value)
     writeUInt8(out, LENGTH_LONG_INDICATOR);
     while (!value.empty())
     {
-        const size_t chunk_size = std::min<size_t>(value.size(), CHUNK_SIZE);
-        writeUB4(out, static_cast<UInt32>(chunk_size));
-        out.write(value.data(), chunk_size);
-        value.remove_prefix(chunk_size);
+        const std::string_view chunk = value.substr(0, CHUNK_SIZE);
+        writeUB4(out, static_cast<UInt32>(chunk.size()));
+        out.write(chunk.data(), chunk.size());
+        value.remove_prefix(chunk.size());
     }
     writeUB4(out, 0);
 }

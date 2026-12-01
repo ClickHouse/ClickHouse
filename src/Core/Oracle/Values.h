@@ -27,7 +27,7 @@ struct DecodedNumber
 
     /// Decimal digits without leading and trailing zeros, the most significant one first.
     /// The number is zero if there are no digits.
-    UInt8 digits[MAX_DIGITS];
+    UInt8 digits[MAX_DIGITS] = {};
     size_t num_digits = 0;
 
     /// The power of ten of the last digit: the value is `digits * 10^exponent`.
