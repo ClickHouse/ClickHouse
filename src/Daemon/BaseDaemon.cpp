@@ -207,15 +207,17 @@ void BaseDaemon::closeFDs()
     {
         /// in /proc/self/fd directory filenames are numeric file descriptors (kernel ones, see KernelFileDescriptor.h).
         /// Iterate directory separately from closing fds to avoid closing iterated directory fd.
-        VectorWithMemoryTracking<int> fds;
+        VectorWithMemoryTracking<int> kernel_fds;
         for (const auto & path : fs::directory_iterator(proc_path))
-            fds.push_back(fromKernelFileDescriptor(parse<int>(path.path().filename())));
+            kernel_fds.push_back(parse<int>(path.path().filename()));
 
-        for (const auto & fd : fds)
+        for (const auto & kernel_fd : kernel_fds)
         {
-            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            /// An inherited descriptor may have no descriptor of the program (-1): it is closed as well.
+            int fd = fromKernelFileDescriptor(kernel_fd);
+            if (kernel_fd > 2 && (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])))
             {
-                int err = ::close(fd);
+                int err = closeKernelFileDescriptor(kernel_fd);
                 /// NOTE: it is OK to ignore error here since at least one fd
                 /// is already closed (for proc_path), and there can be some
                 /// tricky cases, likely.
@@ -235,9 +237,9 @@ void BaseDaemon::closeFDs()
         for (int kernel_fd = 3; kernel_fd < max_fd; ++kernel_fd)
         {
             int fd = fromKernelFileDescriptor(kernel_fd);
-            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1]))
             {
-                int err = ::close(fd);
+                int err = closeKernelFileDescriptor(kernel_fd);
                 /// NOTE: it is OK to get EBADF here, since it is simply
                 /// iterator over all possible fds, without any checks does
                 /// this process has this fd or not.

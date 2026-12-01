@@ -9,9 +9,7 @@
 /// The kernel numbers are needed where a descriptor bypasses the syscalls of libc:
 /// io_uring submission entries, descriptors of a child process after `exec`, and so on.
 
-#if defined(USE_MUSL)
-#    include <unistd.h> /// __musl_fd_to_kernel, __musl_fd_from_kernel
-#endif
+#include <unistd.h> /// close, __musl_fd_to_kernel, __musl_fd_from_kernel, __musl_close_kernel_fd
 
 namespace DB
 {
@@ -29,12 +27,28 @@ inline int toKernelFileDescriptor(int fd)
 
 /// Returns the descriptor of the program that refers to the given kernel descriptor. It is used to
 /// place a descriptor at a specific kernel number with `dup2`, e.g. for a child process.
+///
+/// Returns -1 for a kernel descriptor that is too large to have a descriptor of the program (above a
+/// million). The process cannot create such a descriptor, but it can inherit one from its parent,
+/// and then nothing can use it: code that walks `/proc/self/fd` has to examine it through its link
+/// there, and to close it with `closeKernelFileDescriptor`.
 inline int fromKernelFileDescriptor(int kernel_fd)
 {
 #if defined(USE_MUSL)
     return __musl_fd_from_kernel(kernel_fd);
 #else
     return kernel_fd;
+#endif
+}
+
+/// Closes a kernel descriptor by its number, e.g. one of the names in `/proc/self/fd`, whether it has
+/// a descriptor of the program or not. The descriptor of the program, if any, becomes invalid, as after `close`.
+inline int closeKernelFileDescriptor(int kernel_fd)
+{
+#if defined(USE_MUSL)
+    return __musl_close_kernel_fd(kernel_fd);
+#else
+    return ::close(kernel_fd);
 #endif
 }
 

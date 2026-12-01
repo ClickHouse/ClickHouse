@@ -233,23 +233,27 @@ void checkNoOpenDirectories()
     SCOPE_EXIT({ ::closedir(dir); });
 
     const int own_fd = ::dirfd(dir);
+    /// The names are kernel descriptors, see KernelFileDescriptor.h.
+    const int own_kernel_fd = toKernelFileDescriptor(own_fd);
     while (const dirent * entry = ::readdir(dir)) /// NOLINT(concurrency-mt-unsafe): the directory stream is not shared.
     {
         if (entry->d_name[0] == '.')
             continue;
-        /// The names are kernel descriptors, see KernelFileDescriptor.h.
-        const int fd = fromKernelFileDescriptor(std::stoi(entry->d_name));
-        if (fd == own_fd)
+        const int kernel_fd = std::stoi(entry->d_name);
+        if (kernel_fd == own_kernel_fd)
             continue;
+        /// The file is examined through its link in the directory and not through a descriptor of the program,
+        /// which an inherited descriptor may not have: no descriptor must be skipped here.
         struct stat st{};
-        if (0 != ::fstat(fd, &st))
+        if (0 != ::fstatat(own_fd, entry->d_name, &st, 0))
             continue; /// Closed in the meantime.
         if (S_ISDIR(st.st_mode))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Cannot isolate the filesystem, because the file descriptor {} refers to a directory, which would let the "
-                "process reach outside the isolated filesystem. It was most likely inherited from the parent process",
-                fd);
+                "Cannot isolate the filesystem, because the file descriptor {} (as listed in /proc/self/fd) refers to a "
+                "directory, which would let the process reach outside the isolated filesystem. "
+                "It was most likely inherited from the parent process",
+                kernel_fd);
     }
 }
 
