@@ -1004,7 +1004,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
 {
     checkDDLAllowed(request.user_context, "create table");
 
-    /// Uuid goes to `createTable`, so table lands in this namespace and not in one re-created under same name.
+    /// Uuid goes to `createTable`, so registration fails if namespace is dropped after this read.
     const auto namespace_state = request.warehouse.getNamespace(ns);
     if (!namespace_state)
         return makeNoSuchNamespaceError(ns);
