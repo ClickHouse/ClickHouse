@@ -7252,9 +7252,8 @@ class ClickHouseInstance:
                     "0_common_min_cpu_busy_time.xml", self.config_d_dir
                 )
 
-        use_distributed_plan = (
-            os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") is not None
-        )
+        # The job always sets it, to "0" outside the distributed plan job.
+        use_distributed_plan = os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") == "1"
 
         # If specific version was used there can be no such setting,
         # so do this only if it was explicitly requested.

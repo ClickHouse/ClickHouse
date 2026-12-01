@@ -2935,21 +2935,27 @@ class TestCase:
         # and a constraint on the setting (as in the cloud) would skip the test.
         if not self.testcase_args.no_distributed_plan:
             overrides.pop("make_distributed_plan", None)
-        elif self.enables_parallel_replicas():
-            # `make_distributed_plan` turns parallel replicas off, so the test would not test them.
+        elif self.enables_setting_off_in_distributed_plan():
+            # `make_distributed_plan` turns the feature off, so the test would not test it.
             overrides["make_distributed_plan"] = 0
         return overrides
 
-    # A value of 1 or 2, or a shell variable, as in `allow_experimental_parallel_reading_from_replicas=${enable_parallel_replicas}`.
-    PARALLEL_REPLICAS_ENABLED_RE = re.compile(
-        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas)['\"\s=:]*([12]\b|\$)"
+    # The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2, `true` or a shell
+    # variable, as in `allow_experimental_parallel_reading_from_replicas=${enable_parallel_replicas}`.
+    SETTING_OFF_IN_DISTRIBUTED_PLAN_RE = re.compile(
+        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
+        rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
+        rb"|use_concurrency_control)['\"\s=:]*([12]\b|true\b|\$)",
+        re.IGNORECASE,
     )
 
-    def enables_parallel_replicas(self) -> bool:
-        if self._enables_parallel_replicas is None:
+    def enables_setting_off_in_distributed_plan(self) -> bool:
+        if self._enables_setting_off_in_distributed_plan is None:
             with open(self.case_file, "rb") as file:
-                self._enables_parallel_replicas = bool(self.PARALLEL_REPLICAS_ENABLED_RE.search(file.read()))
-        return self._enables_parallel_replicas
+                self._enables_setting_off_in_distributed_plan = bool(
+                    self.SETTING_OFF_IN_DISTRIBUTED_PLAN_RE.search(file.read())
+                )
+        return self._enables_setting_off_in_distributed_plan
 
     def choose_protocol(self, args) -> str:
         """The protocol to run this `.sql` test over, at random from `--protocols`."""
@@ -3462,7 +3468,7 @@ class TestCase:
             self.tags.add(tag.strip())
 
         self.case_file: str = os.path.join(suite.suite_path, case)
-        self._enables_parallel_replicas: Optional[bool] = None
+        self._enables_setting_off_in_distributed_plan: Optional[bool] = None
         (self.name, self.ext) = os.path.splitext(case)
 
         file_suffix = f".{os.getpid()}" if is_concurrent else ""
