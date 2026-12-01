@@ -1758,6 +1758,9 @@ Chunk ArrowIPC::buildChunk(
         NestedExtractor hidden_rows;
     };
     UnorderedMapWithMemoryTracking<size_t, OwnNullsExtractors> own_nulls_extractors;
+    /// The same for a decoded column with structs whose null maps a requested `Tuple` asks for: the column without
+    /// the null maps of its structs (see `dropUnrequestedStructNulls`), no extractor for a column that has none.
+    UnorderedMapWithMemoryTracking<size_t, NestedExtractor> struct_nulls_dropped_extractors;
 
     const RequestedTypeCastSettings cast_settings = requestedTypeCastSettings(format_settings);
 
@@ -1981,6 +1984,73 @@ Chunk ArrowIPC::buildChunk(
                             }
                             if (case_insensitive)
                                 column.name = header_column.name;
+                        }
+                    }
+                }
+
+                /// Without nullable tuples, a struct is decoded as `Nullable` only for a requested column that asks
+                /// for its null map (`T Tuple(s String)` next to `t String`), and a subcolumn request alone does not
+                /// (see `RecordBatchDecoder::wrapsInNullable`). Such a null map must not change what a subcolumn is
+                /// either: the `null` subcolumn of a `Nullable` struct would be taken instead of a field of the struct
+                /// named so (`NULL`, with case-insensitive matching), would exist for a struct that has no such field,
+                /// and the null map of a leaf below it (`t.s.null`) would have the rows the struct hides. So a name
+                /// with a `null` part is resolved against the decoded column without the null maps of its structs
+                /// (see `dropUnrequestedStructNulls`), as it is when no other column asks for them.
+                if (!resolved_without_visibility_only_nulls && !format_settings.schema_inference_allow_nullable_tuple_type)
+                {
+                    const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                    bool names_null = false;
+                    for (const auto part : std::views::split(subcolumn, '.'))
+                        names_null |= boost::iequals(std::string_view(part.begin(), part.end()), "null");
+                    if (names_null)
+                    {
+                        auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
+                        if (extractor_it == struct_nulls_dropped_extractors.end())
+                        {
+                            NestedExtractor extractor;
+                            auto [own_column, own_type] = dropUnrequestedStructNulls(src.column, src.type, /*to_type=*/nullptr, case_insensitive);
+                            if (own_column.get() != src.column.get())
+                            {
+                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, nested_table_name)}));
+                                auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                extractor = NestedExtractor{std::move(block), std::move(helper)};
+                            }
+                            extractor_it = struct_nulls_dropped_extractors.emplace(*nested_index, std::move(extractor)).first;
+                        }
+                        if (const auto & own_helper = extractor_it->second.second)
+                        {
+                            resolved_without_visibility_only_nulls = true;
+                            if (auto own = own_helper->extractColumn(header_column.name))
+                            {
+                                column = *own;
+                                read_from_nested = true;
+                                /// A subcolumn whose raw bytes are converted needs the rows the structs hide, so it is
+                                /// converted as taken from the decoded column, by the spelling resolved above, and then
+                                /// gets only the nulls it has without the null maps of the structs.
+                                const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
+                                if (converts)
+                                {
+                                    const String declared_name = nested_table_name + "." + declaredSubcolumnName(
+                                        extractor_it->second.first->getByPosition(0).type, subcolumn, case_insensitive);
+                                    auto extractor_with_nulls_it = nested_extractors.find(*nested_index);
+                                    if (extractor_with_nulls_it == nested_extractors.end())
+                                    {
+                                        auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(src.column, src.type, nested_table_name)}));
+                                        auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                        extractor_with_nulls_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
+                                    }
+                                    auto with_nulls = extractor_with_nulls_it->second.second->extractColumn(declared_name);
+                                    if (!with_nulls || !typeWithoutNullability(with_nulls->type)->equals(*typeWithoutNullability(own->type)))
+                                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                            "The requested column {} is ambiguous: it names both a field of the type {} and the null map of another field",
+                                            backQuote(header_column.name), own->type->getName());
+                                    reinterpretRawByteColumnsImpl(*with_nulls, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
+                                    std::tie(column.column, column.type) = restoreOwnNulls(
+                                        with_nulls->column, with_nulls->type, own->column, own->type);
+                                }
+                                if (case_insensitive)
+                                    column.name = header_column.name;
+                            }
                         }
                     }
                 }
