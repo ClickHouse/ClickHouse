@@ -184,10 +184,8 @@ protected:
     /// See `setReadRangesRegistry`.
     ReadRangesRegistryPtr read_ranges_registry;
 
-    /// The hash of the path of the part, and the key of its file `file_name`, for `read_ranges_registry`: every reader
-    /// of the part makes the same ones.
+    /// The hash of the path of the part, for `read_ranges_registry`: every reader of the part makes the same one.
     [[nodiscard]] UInt64 getReadRangesPartHash();
-    [[nodiscard]] UInt64 getReadRangesFileKey(std::string_view file_name);
     std::optional<UInt64> read_ranges_part_hash;
 
     [[nodiscard]] String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;

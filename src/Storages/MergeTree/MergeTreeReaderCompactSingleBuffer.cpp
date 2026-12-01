@@ -56,8 +56,6 @@ void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!ranges_read.file)
-        ranges_read.file = getReadRangesFileKey(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
     ReadRangesRegistry::StreamRanges * const streams[] = {&ranges_read};
     read_ranges_registry->registerRanges(getReadRangesPartHash(), streams);
 }
@@ -153,7 +151,11 @@ try
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
     if (read_ranges_registry)
+    {
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
         stream->setRangesReadSink(&ranges_read.ranges);
+    }
 
     initialized = true;
 }

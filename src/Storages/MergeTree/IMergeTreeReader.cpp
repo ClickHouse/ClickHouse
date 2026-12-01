@@ -699,14 +699,6 @@ UInt64 IMergeTreeReader::getReadRangesPartHash()
     return *read_ranges_part_hash;
 }
 
-UInt64 IMergeTreeReader::getReadRangesFileKey(std::string_view file_name)
-{
-    SipHash hash;
-    hash.update(getReadRangesPartHash());
-    hash.update(file_name);
-    return hash.get64();
-}
-
 void IMergeTreeReader::initColumnsCache(bool can_read)
 {
     requested_column_names.reserve(getColumns().size());

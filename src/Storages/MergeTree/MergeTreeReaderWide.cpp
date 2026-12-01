@@ -1146,7 +1146,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Stri
 
     std::lock_guard lock(mutex);
     /// Before the stream, so that a stream is never left without its sink.
-    CompressedBlockRanges * sink = count_ranges ? &ranges_read[stream_name].ranges : nullptr;
+    CompressedBlockRanges * sink = count_ranges ? getRangesSink(stream_name) : nullptr;
     auto [it, inserted] = streams.try_emplace(stream_name, std::move(stream));
     chassert(inserted);
     if (sink)
@@ -1192,26 +1192,35 @@ void MergeTreeReaderWide::FileStreams::forEach(const std::function<void(const St
         callback(stream_name, *stream);
 }
 
-void MergeTreeReaderWide::FileStreams::attachRangesSinks()
+void MergeTreeReaderWide::FileStreams::attachRangesSinks(UInt64 part_hash)
 {
     std::lock_guard lock(mutex);
     count_ranges = true;
+    ranges_part_hash = part_hash;
     for (const auto & [stream_name, stream] : streams)
-        stream->setRangesReadSink(&ranges_read[stream_name].ranges);
+        stream->setRangesReadSink(getRangesSink(stream_name));
 }
 
-void MergeTreeReaderWide::FileStreams::forEachRangesRead(const std::function<void(const String & stream_name, RangesRead & ranges_read)> & callback)
+CompressedBlockRanges * MergeTreeReaderWide::FileStreams::getRangesSink(const String & stream_name)
+{
+    auto [it, inserted] = ranges_read.try_emplace(stream_name);
+    if (inserted)
+        it->second.file = ReadRangesRegistry::getFileKey(ranges_part_hash, stream_name);
+    return &it->second.ranges;
+}
+
+void MergeTreeReaderWide::FileStreams::forEachRangesRead(const std::function<void(RangesRead & ranges_read)> & callback)
 {
     std::lock_guard lock(mutex);
-    for (auto & [stream_name, stream_ranges_read] : ranges_read)
-        callback(stream_name, stream_ranges_read);
+    for (auto & [_, stream_ranges_read] : ranges_read)
+        callback(stream_ranges_read);
 }
 
 void MergeTreeReaderWide::setReadRangesRegistry(ReadRangesRegistryPtr registry)
 {
     IMergeTreeReader::setReadRangesRegistry(std::move(registry));
     if (read_ranges_registry)
-        streams.attachRangesSinks();
+        streams.attachRangesSinks(getReadRangesPartHash());
 }
 
 void MergeTreeReaderWide::registerReadRanges()
@@ -1221,12 +1230,10 @@ void MergeTreeReaderWide::registerReadRanges()
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
     SCOPE_EXIT({ ranges_read_to_register.clear(); });
-    streams.forEachRangesRead([&](const String & stream_name, FileStreams::RangesRead & stream_ranges)
+    streams.forEachRangesRead([&](FileStreams::RangesRead & stream_ranges)
     {
         if (stream_ranges.ranges.empty())
             return;
-        if (!stream_ranges.file)
-            stream_ranges.file = getReadRangesFileKey(stream_name);
         ranges_read_to_register.push_back(&stream_ranges);
     });
     /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the map does not change.
