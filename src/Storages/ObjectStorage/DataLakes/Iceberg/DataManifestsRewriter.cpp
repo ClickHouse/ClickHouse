@@ -246,7 +246,8 @@ DataManifestsRewriter::DataManifestsRewriter(
     ContextPtr context_,
     SharedHeader sample_block_,
     String write_format_,
-    Grouping grouping_)
+    Grouping grouping_,
+    UnrewritableManifests unrewritable_manifests_)
     : metadata_object(metadata_object_)
     , persistent_table_components(persistent_table_components_)
     , object_storage(std::move(object_storage_))
@@ -254,6 +255,7 @@ DataManifestsRewriter::DataManifestsRewriter(
     , sample_block(std::move(sample_block_))
     , write_format(std::move(write_format_))
     , grouping(grouping_)
+    , unrewritable_manifests(unrewritable_manifests_)
     , log(getLogger("IcebergDataManifestsRewriter"))
 {
     current_schema_id = metadata_object->getValue<Int32>(f_current_schema_id);
@@ -272,6 +274,14 @@ void DataManifestsRewriter::collect(
     for (UInt32 i = 0; i < schemas->size(); ++i)
         persistent_table_components.schema_processor->addIcebergTableSchema(schemas->getObject(i));
 
+    /// A data file with the key and the schema of its group.
+    struct CollectedFile
+    {
+        String group_key;
+        Int32 schema_id = 0;
+        ManifestEntry entry;
+    };
+
     ManifestFilesPrefetcher prefetcher(object_storage, persistent_table_components, context, log, data_manifests);
     while (auto fetch = prefetcher.take())
     {
@@ -289,7 +299,11 @@ void DataManifestsRewriter::collect(
             /// manifest is empty. The counts of the manifest list do not establish that: they are optional in v1, and a
             /// missing or null count is read as zero. Check the status of the entries, which does not need the spec.
             if (manifest.live_files_count != 0 || hasLiveEntries(fetch->get()))
+            {
                 has_unsupported_partition_values = true;
+                if (unrewritable_manifests == UnrewritableManifests::Keep)
+                    kept_manifest_paths.insert(manifest.manifest_file_path.serialize());
+            }
             continue;
         }
 
@@ -312,6 +326,10 @@ void DataManifestsRewriter::collect(
             continue;
         }
 
+        /// The files of the manifest that the rewrite writes.
+        std::vector<CollectedFile> files;
+        bool is_rewritable = true;
+
         for (const auto & data_file : data_files)
         {
             const auto & entry = *data_file->parsed_entry;
@@ -322,7 +340,21 @@ void DataManifestsRewriter::collect(
             /// rewrite keeps matter: a `DELETED` entry, a skipped file and a manifest kept as it is are not rewritten.
             if (manifest_has_key_metadata
                 && !deserializer->getValueFromRowByName(static_cast<size_t>(entry.row_number), c_data_file_key_metadata).isNull())
+            {
                 has_encrypted_data_files = true;
+                is_rewritable = false;
+            }
+
+            if (!canWritePartitionTuple(
+                    entry.file_path_key, data_file->normalized_partition_key_value, manifest.partition_spec_id, data_file->resolved_schema_id))
+            {
+                has_unsupported_partition_values = true;
+                is_rewritable = false;
+            }
+
+            /// The other files of the manifest are still checked, so that the caller knows every reason.
+            if (!is_rewritable && unrewritable_manifests == UnrewritableManifests::Keep)
+                continue;
 
             /// Files of different specs or schemas are never merged into one manifest: a manifest carries a single spec
             /// and one `schema` header. `FieldVisitorDump`'s type tag prevents UInt64/Int64 collisions.
@@ -334,19 +366,9 @@ void DataManifestsRewriter::collect(
                     group_key += applyVisitor(dump_visitor, value) + "|";
             }
 
-            auto & group = groups[group_key];
-            group.partition_spec_id = manifest.partition_spec_id;
-            group.schema_id = data_file->resolved_schema_id;
-
-            /// A manifest should not list the same data file twice.
-            if (!group.file_paths.insert(entry.file_path_key.serialize()).second)
-                continue;
-
             ManifestEntry file;
             file.path = entry.file_path_key;
             file.partition_value = data_file->normalized_partition_key_value;
-            if (!std::ranges::all_of(file.partition_value, canWritePartitionValue))
-                has_unsupported_partition_values = true;
             file.record_count = static_cast<UInt64>(entry.record_count);
             file.file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes);
             file.file_format = entry.file_format;
@@ -389,45 +411,68 @@ void DataManifestsRewriter::collect(
             }
             file.statistics = std::move(statistics);
 
-            group.files.push_back(std::move(file));
+            files.push_back(CollectedFile{.group_key = std::move(group_key), .schema_id = data_file->resolved_schema_id, .entry = std::move(file)});
+        }
+
+        if (!is_rewritable && unrewritable_manifests == UnrewritableManifests::Keep)
+        {
+            LOG_DEBUG(
+                log,
+                "Manifest file {} has a data file that cannot be rewritten (an encrypted one, or one with a partition value that "
+                "cannot be written); it is kept as is",
+                manifest.manifest_file_path.serialize());
+            kept_manifest_paths.insert(manifest.manifest_file_path.serialize());
+            continue;
+        }
+
+        for (auto & file : files)
+        {
+            auto & group = groups[file.group_key];
+            group.partition_spec_id = manifest.partition_spec_id;
+            group.schema_id = file.schema_id;
+
+            /// A manifest should not list the same data file twice.
+            if (!group.file_paths.insert(file.entry.path.serialize()).second)
+                continue;
+
+            group.files.push_back(std::move(file.entry));
             ++data_files_count;
         }
     }
+}
 
+bool DataManifestsRewriter::canWritePartitionTuple(
+    const IcebergPathFromMetadata & file_path, const Row & partition_value, Int32 spec_id, Int32 schema_id)
+{
     /// A `Field` carrier does not establish that the partition value can be written: e.g. an identity partition of a
     /// `fixed` column of an older partition spec has `String` values, while `getAvroType` has no `FixedString`.
-    for (const auto & [_, group] : groups)
-    {
-        if (group.files.empty())
-            continue;
-        const auto & resolved_spec = resolvePartitionSpec(group.partition_spec_id, group.schema_id);
-        if (!resolved_spec.is_supported || !std::ranges::all_of(resolved_spec.partition_types, canGetAvroType))
-        {
-            has_unsupported_partition_values = true;
-            continue;
-        }
+    const auto & resolved_spec = resolvePartitionSpec(spec_id, schema_id);
+    if (!resolved_spec.is_supported || !std::ranges::all_of(resolved_spec.partition_types, canGetAvroType))
+        return false;
 
-        /// The values are written as they are, so each must fit the partition type the rewritten manifest declares.
-        for (const auto & file : group.files)
+    if (!std::ranges::all_of(partition_value, canWritePartitionValue))
+        return false;
+
+    /// A tuple of another arity is reported by `writeManifest`.
+    if (partition_value.size() != resolved_spec.partition_types.size())
+        return true;
+
+    /// The values are written as they are, so each must fit the partition type the rewritten manifest declares.
+    for (size_t i = 0; i < partition_value.size(); ++i)
+    {
+        if (!partitionValueFitsType(partition_value[i], resolved_spec.partition_types[i]))
         {
-            if (file.partition_value.size() != resolved_spec.partition_types.size())
-                continue; /// Reported by `writeManifest`.
-            for (size_t i = 0; i < file.partition_value.size(); ++i)
-            {
-                if (!partitionValueFitsType(file.partition_value[i], resolved_spec.partition_types[i]))
-                {
-                    LOG_DEBUG(
-                        log,
-                        "Iceberg data file {} has the partition value {} of partition field {}, which does not fit the partition type {}",
-                        file.path.serialize(),
-                        applyVisitor(FieldVisitorDump(), file.partition_value[i]),
-                        resolved_spec.partition_columns[i],
-                        resolved_spec.partition_types[i]->getName());
-                    has_unsupported_partition_values = true;
-                }
-            }
+            LOG_DEBUG(
+                log,
+                "Iceberg data file {} has the partition value {} of partition field {}, which does not fit the partition type {}",
+                file_path.serialize(),
+                applyVisitor(FieldVisitorDump(), partition_value[i]),
+                resolved_spec.partition_columns[i],
+                resolved_spec.partition_types[i]->getName());
+            return false;
         }
     }
+    return true;
 }
 
 size_t DataManifestsRewriter::getOutputManifestsCount(size_t max_entries_per_manifest) const
@@ -444,8 +489,10 @@ size_t DataManifestsRewriter::getOutputManifestsCount(size_t max_entries_per_man
 void DataManifestsRewriter::write(
     FileNamesGenerator & generator, Poco::JSON::Object::Ptr new_snapshot, size_t max_entries_per_manifest, Result & result)
 {
-    if (has_encrypted_data_files)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg data manifests with encrypted data files cannot be rewritten");
+    if (unrewritable_manifests == UnrewritableManifests::Refuse && (has_encrypted_data_files || has_unsupported_partition_values))
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Iceberg data manifests with encrypted data files or with partition values that cannot be written cannot be rewritten");
 
     for (auto & [_, group] : groups)
     {

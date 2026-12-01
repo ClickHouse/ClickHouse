@@ -624,7 +624,8 @@ static bool writeConsolidatedManifestFile(
         /// With `iceberg_insert_single_manifest_for_all_partitions`, the manifests of different partitions are merged too.
         context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions]
             ? DataManifestsRewriter::Grouping::SpanPartitions
-            : DataManifestsRewriter::Grouping::PerPartition);
+            : DataManifestsRewriter::Grouping::PerPartition,
+        DataManifestsRewriter::UnrewritableManifests::Refuse);
     rewriter.collect(data_manifests);
     const size_t total_data_files = rewriter.getDataFilesCount();
     carried_forward_manifest_paths.insert(rewriter.getKeptManifestPaths().begin(), rewriter.getKeptManifestPaths().end());

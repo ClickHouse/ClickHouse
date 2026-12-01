@@ -867,6 +867,11 @@ constexpr UInt64 DEFAULT_MANIFEST_TARGET_SIZE_BYTES = 8 << 20;
 /// Larger ones are carried forward as they are, so the output of earlier merges is rewritten again only until it grows
 /// large, and the cost of a merge stays bounded. The table property `commit.manifest-merge.enabled` = `false` disables the merge.
 ///
+/// The merge is an optimization, so the append must not fail because of a manifest that cannot be rewritten (with an
+/// encrypted data file, or with a partition value that cannot be written). Such a manifest is carried forward as it is
+/// too, and the other small manifests are merged: otherwise one of them would keep all the small manifests of the table
+/// from being merged, and every append would read them again.
+///
 /// Returns false if the manifests of the parent snapshot are to be carried forward as they are. Otherwise, the merged
 /// manifests are written to `merged`, and `carried_forward_manifest_paths` holds the parent's manifests to keep.
 /// The paths in `merged` are filled before the objects are created, so the caller can remove them after an exception.
@@ -957,20 +962,9 @@ bool mergeManifestsOnAppend(
         context,
         sample_block,
         write_format,
-        DataManifestsRewriter::Grouping::SpanPartitions);
+        DataManifestsRewriter::Grouping::SpanPartitions,
+        DataManifestsRewriter::UnrewritableManifests::Keep);
     rewriter.collect(small_data_manifests);
-
-    /// The merge is an optimization, so the append must not fail because of a manifest it cannot rewrite.
-    if (rewriter.hasEncryptedDataFiles())
-    {
-        LOG_DEBUG(log, "Not merging the manifests: a rewrite cannot preserve the `key_metadata` of encrypted data files");
-        return false;
-    }
-    if (rewriter.hasUnsupportedPartitionValues())
-    {
-        LOG_DEBUG(log, "Not merging the manifests: they have partition values of a type that cannot be written");
-        return false;
-    }
 
     const auto & kept_manifest_paths = rewriter.getKeptManifestPaths();
     const size_t output_manifests_count = rewriter.getOutputManifestsCount(max_entries_per_manifest);
@@ -982,15 +976,17 @@ bool mergeManifestsOnAppend(
 
     LOG_DEBUG(
         log,
-        "Merged {} data manifests with {} data files into {}, kept {} manifests",
-        small_data_manifests.size(),
+        "Merged {} data manifests with {} data files into {}, carried forward {} manifests, {} of them because they cannot be rewritten",
+        small_data_manifests.size() - kept_manifest_paths.size(),
         rewriter.getDataFilesCount(),
         merged.paths.size(),
-        carried_forward_manifest_paths.size());
+        carried_forward_manifest_paths.size(),
+        kept_manifest_paths.size());
     return true;
 }
 
 }
+
 bool IcebergWriteSession::initializeMetadata()
 {
     const auto & resolver = persistent_table_components.path_resolver;

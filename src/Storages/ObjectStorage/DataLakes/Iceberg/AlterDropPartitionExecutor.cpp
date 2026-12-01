@@ -571,7 +571,8 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             /// Only used for fresh statistics; the rewrite carries the statistics over as they are.
             std::make_shared<const Block>(),
             write_format,
-            DataManifestsRewriter::Grouping::SpanPartitions);
+            DataManifestsRewriter::Grouping::SpanPartitions,
+            DataManifestsRewriter::UnrewritableManifests::Refuse);
         rewriter->collect(
             partially_matched,
             [&](const IcebergPathFromMetadata & path) { return plan.target_file_paths.contains(components.path_resolver.resolve(path)); });

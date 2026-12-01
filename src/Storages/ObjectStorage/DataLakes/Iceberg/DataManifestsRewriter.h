@@ -39,6 +39,17 @@ public:
         SpanPartitions,
     };
 
+    /// What to do with a manifest that lists a data file which cannot be rewritten: an encrypted one (see
+    /// `hasEncryptedDataFiles`) or one with a partition value that cannot be written (see `hasUnsupportedPartitionValues`).
+    enum class UnrewritableManifests : uint8_t
+    {
+        /// The rewrite is all or nothing: the files are collected anyway, and the caller checks `hasEncryptedDataFiles`
+        /// and `hasUnsupportedPartitionValues` and does not call `write` if one of them is set.
+        Refuse,
+        /// Such a manifest is kept as it is (see `getKeptManifestPaths`), and the other manifests are rewritten.
+        Keep,
+    };
+
     DataManifestsRewriter(
         Poco::JSON::Object::Ptr metadata_object_,
         const PersistentTableComponents & persistent_table_components_,
@@ -46,7 +57,8 @@ public:
         ContextPtr context_,
         SharedHeader sample_block_,
         String write_format_,
-        Grouping grouping_);
+        Grouping grouping_,
+        UnrewritableManifests unrewritable_manifests_);
 
     /// Reads the data manifests and collects their live data files, except the ones for which `skip_file` returns true.
     /// Can be called once.
@@ -56,20 +68,22 @@ public:
 
     [[nodiscard]] size_t getDataFilesCount() const { return data_files_count; }
 
-    /// The data manifests passed to `collect` that are not rewritten and must be carried forward as they are: the ones
-    /// with a schema without `schema-id` that is not a schema of metadata.json (see
-    /// `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its
-    /// schema, and this schema has none, while writing the current schema instead would make the data files be read
-    /// with wrong columns. Their files are not collected, `skip_file` is not applied to them, and `write` does not list
-    /// them: a caller that needs a part of their files to be left out cannot proceed.
+    /// The data manifests passed to `collect` that are not rewritten and must be carried forward as they are:
+    /// - the ones with a schema without `schema-id` that is not a schema of metadata.json (see
+    ///   `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its
+    ///   schema, and this schema has none, while writing the current schema instead would make the data files be read
+    ///   with wrong columns;
+    /// - with `UnrewritableManifests::Keep`, the ones with a data file that cannot be rewritten.
+    /// Their files are not collected, `skip_file` is not applied to them, and `write` does not list them: a caller that
+    /// needs a part of their files to be left out cannot proceed.
     [[nodiscard]] const std::unordered_set<String> & getKeptManifestPaths() const { return kept_manifest_paths; }
 
-    /// Whether a collected data file has `key_metadata` (an encrypted data file). A rewrite cannot carry it over,
-    /// so the caller must not call `write` then.
+    /// Whether a data file that the rewrite would write has `key_metadata` (an encrypted data file). A rewrite cannot
+    /// carry it over.
     [[nodiscard]] bool hasEncryptedDataFiles() const { return has_encrypted_data_files; }
 
-    /// Whether a collected data file has a partition value, or the partition spec of a collected data file has a
-    /// partition type or a source column, that `ManifestEntry::serialize` cannot write.
+    /// Whether a data file that the rewrite would write has a partition value, or its partition spec has a partition
+    /// type or a source column, that `ManifestEntry::serialize` cannot write.
     [[nodiscard]] bool hasUnsupportedPartitionValues() const { return has_unsupported_partition_values; }
 
     /// The number of manifests `write` produces. `max_entries_per_manifest` is used only with `Grouping::SpanPartitions`.
@@ -113,6 +127,9 @@ private:
     };
 
     const ResolvedPartitionSpec & resolvePartitionSpec(Int32 spec_id, Int32 files_schema_id);
+    /// Whether the partition tuple of a data file of the partition spec `spec_id`, written under the schema `schema_id`,
+    /// can be written into a rewritten manifest.
+    [[nodiscard]] bool canWritePartitionTuple(const IcebergPathFromMetadata & file_path, const Row & partition_value, Int32 spec_id, Int32 schema_id);
     /// Whether the transform functions of the partition spec `spec_id` accept its source columns, which reading a
     /// manifest of the spec requires.
     [[nodiscard]] bool canInstantiatePartitionSpec(Int32 spec_id) const;
@@ -135,6 +152,7 @@ private:
     SharedHeader sample_block;
     String write_format;
     Grouping grouping;
+    UnrewritableManifests unrewritable_manifests;
     LoggerPtr log;
 
     Int32 current_schema_id = 0;
