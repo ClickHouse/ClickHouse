@@ -140,4 +140,4 @@ SELECT '-- strings';
 SELECT repeat('ab', toUInt512(3)), concat('x', toString(toInt512(-1))), format('{} {}', toUInt512(1), toInt512(-2)), leftPad(toString(toUInt512(7)), 3, '0');
 
 SELECT '-- hashing';
-SELECT sipHash64(toUInt512(1)) != sipHash64(toUInt512(2)), cityHash64(toInt512(1)) = cityHash64(materialize(toInt512(1))), length(hex(MD5(toString(toUInt512(1)))));
+SELECT sipHash64(toUInt512(1)) != sipHash64(toUInt512(2)), cityHash64(toInt512(1)) = cityHash64(materialize(toInt512(1))), length(hex(sipHash128(toUInt512(1))));

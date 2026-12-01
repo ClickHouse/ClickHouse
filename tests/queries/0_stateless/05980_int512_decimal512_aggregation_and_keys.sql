@@ -21,7 +21,8 @@ SELECT '-- aggregate functions';
 SELECT sum(i) AS s, toTypeName(s), sum(u) AS su, toTypeName(su), sum(d) AS sd, toTypeName(sd) FROM t_wide FORMAT Vertical;
 SELECT min(i), max(i), min(u) - bitShiftLeft(toUInt512(1), 500), max(u) - bitShiftLeft(toUInt512(1), 500), min(d), max(d) FROM t_wide FORMAT Vertical;
 SELECT avg(u) AS a, toTypeName(a), avg(d) AS ad, toTypeName(ad), any(u) > 0, anyLast(i) != 0 FROM t_wide;
-SELECT argMin(id, i), argMax(id, u), argMin(u, id) - bitShiftLeft(toUInt512(1), 500), argMax(d, id), toTypeName(argMax(i, id)) FROM t_wide;
+-- The values that `argMin` and `argMax` compare are made unique, so that the result does not depend on the order of rows.
+SELECT argMin(id, i * 1000 + id), argMax(id, u * 1000 + id), argMin(u, id) - bitShiftLeft(toUInt512(1), 500), argMax(d, id), toTypeName(argMax(i, id)) FROM t_wide;
 SELECT uniq(i), uniqExact(i), uniqExact(u), uniqExact(d), uniqHLL12(i), uniqCombined(u), uniqUpTo(3)(u), count(ni), count(nd), uniqExact(ni) FROM t_wide;
 -- More distinct values than the small set of `uniqHLL12` holds.
 SELECT uniqHLL12(bitShiftLeft(toUInt512(1), 300) + number) BETWEEN 900 AND 1100, uniqExact(bitShiftLeft(toInt512(1), 300) - number) FROM numbers(1000);
@@ -86,7 +87,7 @@ SELECT count() FROM t_wide AS a LEFT JOIN t_wide AS b ON a.ni = b.ni WHERE b.id 
 SELECT count() FROM t_wide AS a INNER JOIN (SELECT DISTINCT d FROM t_wide) AS b USING (d);
 SELECT count() FROM t_wide AS a INNER JOIN t_wide AS b ON a.u = b.u SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT count() FROM t_wide AS a INNER JOIN t_wide AS b ON a.d = b.d SETTINGS join_algorithm = 'grace_hash';
-SELECT a.id, b.id FROM t_wide AS a ASOF JOIN t_wide AS b ON a.d = b.d AND a.u >= b.u WHERE a.id < 3 ORDER BY a.id;
+SELECT a.id, b.u - bitShiftLeft(toUInt512(1), 500) FROM t_wide AS a ASOF JOIN t_wide AS b ON a.d = b.d AND a.u >= b.u WHERE a.id < 3 ORDER BY a.id;
 SELECT x FROM (SELECT toInt512(1) AS x UNION ALL SELECT toUInt8(2) UNION ALL SELECT toInt256(-3)) ORDER BY x;
 SELECT x FROM (SELECT toInt512(number) AS x FROM numbers(3) INTERSECT SELECT toInt512(number + 1) FROM numbers(3)) ORDER BY x;
 SELECT x FROM (SELECT toDecimal512(toString(number), 100) AS x FROM numbers(3) EXCEPT SELECT toDecimal512(toString(number + 1), 100) FROM numbers(3)) ORDER BY x;
