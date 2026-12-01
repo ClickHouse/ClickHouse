@@ -7513,9 +7513,9 @@ ReadFromMergeTree::ColumnSizesForPrewhere ReadFromMergeTree::getColumnSizesForPr
             }
         }
 
-        /// `Compact` parts publish no per-column sizes.
+        /// `Compact` parts publish no per-column sizes, and patch parts update rows of other parts.
         for (const auto & part : data_parts)
-            if (!isCompactPart(part))
+            if (!isCompactPart(part) && !part->info.isPatch())
                 result.rows += part->rows_count;
 
         /// A column that no part stores (e.g. the virtual column of a text index) gets a zero size, which counts as unknown,
@@ -7566,7 +7566,11 @@ ReadFromMergeTree::ColumnSizesForPrewhere ReadFromMergeTree::getColumnSizesForPr
         if (subcolumns.empty())
             return result;
 
-        auto measured = measure(subcolumns, data_parts);
+        /// The cached sizes include the patch parts, which are read with the parts they update.
+        auto parts_to_measure = data_parts;
+        const auto patch_parts = data.getPatchPartsVectorForInternalUsage();
+        parts_to_measure.insert(parts_to_measure.end(), patch_parts.begin(), patch_parts.end());
+        auto measured = measure(subcolumns, parts_to_measure);
         const double scale = measured.rows ? static_cast<double>(cached_rows) / static_cast<double>(measured.rows) : 1.0;
         for (auto & [column_name, size] : measured.sizes)
         {

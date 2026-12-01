@@ -50,3 +50,5 @@ Compact	9999
 0
 -- the well-compressed wide string is moved before a condition whose column exceeds the share
 1
+-- a subcolumn rewritten by a patch part is not moved before a cheaper condition
+1

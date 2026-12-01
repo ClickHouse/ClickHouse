@@ -255,3 +255,22 @@ FROM (
 ) WHERE explain LIKE '%Prewhere filter column%';
 
 DROP TABLE t_prewhere_cost_moved_share;
+
+-- The cached size of a column includes its patch parts, and so does the size of its subcolumn.
+DROP TABLE IF EXISTS t_prewhere_cost_patched_subcolumn;
+CREATE TABLE t_prewhere_cost_patched_subcolumn (a UInt64 CODEC(NONE), v Tuple(s String), payload FixedString(32) CODEC(NONE))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1, min_compress_block_size = 65536, max_compress_block_size = 1048576, enable_block_number_column = 1, enable_block_offset_column = 1;
+SYSTEM STOP MERGES t_prewhere_cost_patched_subcolumn;
+INSERT INTO t_prewhere_cost_patched_subcolumn
+SELECT cityHash64(number) * 2, tuple(repeat('a', 32)), concat(sipHash128(number, 1), sipHash128(number, 2))::FixedString(32) FROM numbers(20000);
+UPDATE t_prewhere_cost_patched_subcolumn SET v = tuple(hex(sipHash128(a))) WHERE 1;
+
+SELECT '-- a subcolumn rewritten by a patch part is not moved before a cheaper condition';
+SELECT position(explain, 'bitTest(') > 0 AND position(explain, 'v.s') = 0
+FROM (
+    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_patched_subcolumn WHERE v.s != 'b' AND bitTest(a, 0)
+    SETTINGS move_all_conditions_to_prewhere = 0, use_statistics = 0, apply_string_filters_during_scan = 0, allow_calculating_subcolumns_sizes_for_merge_tree_reading = 1
+) WHERE explain LIKE '%Prewhere filter column%';
+
+DROP TABLE t_prewhere_cost_patched_subcolumn;
