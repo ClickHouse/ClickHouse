@@ -267,44 +267,44 @@ namespace
         std::visit([&](const auto & geometry)
         {
             using T = std::decay_t<decltype(geometry)>;
-            if constexpr (std::is_same_v<T, CartesianPoint>)
+            if constexpr (std::is_same_v<T, Geo::Point>)
             {
-                PointSerializer<CartesianPoint> serializer;
+                PointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Point";
             }
-            else if constexpr (std::is_same_v<T, LineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::LineString>)
             {
-                LineStringSerializer<CartesianPoint> serializer;
+                LineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "LineString";
             }
-            else if constexpr (std::is_same_v<T, MultiLineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiLineString>)
             {
-                MultiLineStringSerializer<CartesianPoint> serializer;
+                MultiLineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiLineString";
             }
-            else if constexpr (std::is_same_v<T, Polygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::Polygon>)
             {
-                PolygonSerializer<CartesianPoint> serializer;
+                PolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Polygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPolygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPolygon>)
             {
-                MultiPolygonSerializer<CartesianPoint> serializer;
+                MultiPolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPolygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPoint<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPoint>)
             {
-                MultiPointSerializer<CartesianPoint> serializer;
+                MultiPointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPoint";

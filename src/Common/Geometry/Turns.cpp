@@ -1,0 +1,211 @@
+#include <Common/Geometry/Turns.h>
+
+#include <Common/Geometry/Partition.h>
+#include <Common/Geometry/Sections.h>
+#include <Common/Geometry/SegmentEnvelope.h>
+#include <Common/Geometry/SegmentIntersection.h>
+#include <Common/Geometry/TurnInfo.h>
+
+namespace DB::Geo
+{
+
+namespace
+{
+
+using Detail::Section;
+using Detail::SectionList;
+
+/// The sections of all rings, in the order of the rings.
+template <typename CS>
+void sectionalize(const ArealGeometry & geometry, bool reverse, SectionList & sections)
+{
+    const size_t ring_count = geometry.ringCount();
+    for (size_t position = 0; position < ring_count; ++position)
+    {
+        const ArealRing & ring = geometry.ring(position);
+        const PointsView points = reverse ? geometry.ringPoints(ring.multi_index, ring.ring_index, true) : ring.points;
+        Detail::sectionalizeRing<CS>(points, ring.multi_index, ring.ring_index, sections);
+    }
+}
+
+/// A section is monotonic in the first dimension, so its segments that can meet a box are consecutive:
+/// the first segments are skipped while their ends are before the box...
+template <typename CS>
+size_t firstSegmentNearBox(const Section & section, const Box & other_box)
+{
+    const int direction = section.directions[0];
+    size_t index = section.begin_index;
+    while (index < section.end_index
+        && SectionStrategy<CS>::preceding(direction, section.points[index + 1], section.bounding_box, other_box))
+        ++index;
+    return index;
+}
+
+/// ... and the segments are taken until one starts after the box.
+template <typename CS>
+bool segmentIsAfterBox(const Section & section, size_t index, const Box & other_box)
+{
+    return SectionStrategy<CS>::preceding(-section.directions[0], section.points[index], section.bounding_box, other_box);
+}
+
+/// Appends the turns of the segments of two sections whose boxes overlap.
+/// `intersection` is a scratch object: its previous content does not matter.
+template <typename CS>
+void turnsInSections(
+    Int32 source_index1, const Section & section1, Int32 source_index2, const Section & section2,
+    SegmentIntersectionResult & intersection, Turns & turns)
+{
+    /// A section of zero-length segments is skipped: what it touches is found with the adjacent sections.
+    /// Unless it is the only section of its ring.
+    if ((section1.duplicate && section1.count + 1 < section1.range_count) || (section2.duplicate && section2.count + 1 < section2.range_count))
+        return;
+
+    /// The segments of the second section to look at are the same for every segment of the first one.
+    const size_t begin2 = firstSegmentNearBox<CS>(section2, section1.bounding_box);
+    size_t end2 = begin2;
+    while (end2 < section2.end_index && !segmentIsAfterBox<CS>(section2, end2, section1.bounding_box))
+        ++end2;
+    if (begin2 == end2)
+        return;
+
+    const size_t begin1 = firstSegmentNearBox<CS>(section1, section2.bounding_box);
+    if (begin1 == section1.end_index || segmentIsAfterBox<CS>(section1, begin1, section2.bounding_box))
+        return;
+
+    const Point * points1 = section1.points;
+    const Point * points2 = section2.points;
+
+    using Intersection = SegmentIntersection<CS>;
+    using Prepared = typename Intersection::Prepared;
+
+    /// A section has no more segments than this.
+    constexpr size_t max_segments = Detail::max_segments_in_section + 1;
+    chassert(end2 - begin2 <= max_segments);
+    Prepared prepared2[max_segments];
+    for (size_t index2 = begin2; index2 < end2; ++index2)
+        prepared2[index2 - begin2] = Intersection::prepare(points2[index2], points2[index2 + 1]);
+
+    /// Both sections go in one direction in the first dimension. So the segments of the second section that
+    /// a segment of the first one can meet are consecutive (the ones before them have not reached it yet,
+    /// the ones after them are past it), and from a segment of the first section to the next one both ends
+    /// of this window can only move one way: forward if the sections go in the same direction, backward otherwise.
+    /// Only the segments in the window are intersected; the others are apart for sure.
+    const int direction1 = section1.directions[0];
+    const int direction2 = section2.directions[0];
+    const bool has_direction = direction2 == 1 || direction2 == -1;
+    const bool window_moves_forward = has_direction && direction1 == direction2;
+    const bool window_moves_backward = has_direction && direction1 == -direction2;
+
+    size_t window_begin = begin2;
+    size_t window_end = end2;
+    if (window_moves_forward)
+        window_end = begin2;
+    else if (window_moves_backward)
+        window_begin = end2;
+
+    size_t index1 = begin1;
+    do
+    {
+        const Point & pi = points1[index1];
+        const Point & pj = points1[index1 + 1];
+        const Prepared prepared1 = Intersection::prepare(pi, pj);
+        const Detail::TurnSubRange<CS> range_p(points1, section1.range_count, index1, true);
+
+        if (window_moves_forward)
+        {
+            /// A segment of the second section that the current segment is past of is of no use for the next ones as well.
+            while (window_begin < end2 && Intersection::isPast(prepared2[window_begin - begin2], prepared1, direction2))
+                ++window_begin;
+            if (window_end < window_begin)
+                window_end = window_begin;
+            while (window_end < end2 && !Intersection::isPast(prepared1, prepared2[window_end - begin2], direction2))
+                ++window_end;
+        }
+        else if (window_moves_backward)
+        {
+            /// A segment of the second section that is past the current segment is past the next ones as well.
+            while (window_end > begin2 && Intersection::isPast(prepared1, prepared2[window_end - 1 - begin2], direction2))
+                --window_end;
+            if (window_begin > window_end)
+                window_begin = window_end;
+            while (window_begin > begin2 && !Intersection::isPast(prepared2[window_begin - 1 - begin2], prepared1, direction2))
+                --window_begin;
+        }
+
+        for (size_t index2 = window_begin; index2 < window_end; ++index2)
+        {
+            if (!Intersection::apply(pi, pj, prepared1, points2[index2], points2[index2 + 1], prepared2[index2 - begin2], intersection))
+                continue;
+
+            /// The search for the next distinct point of the second ring does not skip the first point of the ring
+            /// when it wraps around its end, unlike the search in the first ring. The first point repeats the last one,
+            /// so the found point is the same; only the limit of steps for rings of repeated points is hit differently.
+            const Detail::TurnSubRange<CS> range_q(points2, section2.range_count, index2, false);
+
+            Detail::TurnInfo<CS>::apply(
+                range_p, range_q, intersection,
+                SegmentId{source_index1, section1.multi_index, section1.ring_index, static_cast<Int32>(index1)},
+                SegmentId{source_index2, section2.multi_index, section2.ring_index, static_cast<Int32>(index2)},
+                turns);
+        }
+
+        ++index1;
+    } while (index1 < section1.end_index && !segmentIsAfterBox<CS>(section1, index1, section2.bounding_box));
+}
+
+}
+
+template <typename CS>
+void getTurns(
+    const ArealGeometry & geometry1, Int32 source_index1, bool reverse1,
+    const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
+    Turns & turns)
+{
+    SectionList sections1;
+    SectionList sections2;
+    sectionalize<CS>(geometry1, reverse1, sections1);
+    sectionalize<CS>(geometry2, reverse2, sections2);
+
+    SegmentIntersectionResult intersection;
+    auto visitor = [&](const Section & section1, const Section & section2)
+    {
+        if (!SegmentEnvelope<CS>::disjoint(section1.bounding_box, section2.bounding_box))
+            turnsInSections<CS>(source_index1, section1, source_index2, section2, intersection, turns);
+    };
+
+    Detail::PartitionScratch scratch;
+    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
+    partition.apply(std::span<const Section>(sections1.data(), sections1.size()), std::span<const Section>(sections2.data(), sections2.size()));
+}
+
+template <typename CS>
+void getTurns(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bool reverse1, bool reverse2, Turns & turns)
+{
+    getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turns);
+}
+
+template <typename CS>
+void getSelfTurns(const ArealGeometry & geometry, bool reverse, Int32 source_index, Turns & turns)
+{
+    SectionList sections;
+    sectionalize<CS>(geometry, reverse, sections);
+
+    /// Every pair of different sections is visited once. The segments inside one section are not compared:
+    /// a monotonic chain does not intersect itself.
+    SegmentIntersectionResult intersection;
+    auto visitor = [&](const Section & section1, const Section & section2)
+    {
+        if (!SegmentEnvelope<CS>::disjoint(section1.bounding_box, section2.bounding_box) && !section1.duplicate && !section2.duplicate)
+            turnsInSections<CS>(source_index, section1, source_index, section2, intersection, turns);
+    };
+
+    Detail::PartitionScratch scratch;
+    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
+    partition.apply(std::span<const Section>(sections.data(), sections.size()));
+}
+
+template void getTurns<Cartesian>(const ArealGeometry &, Int32, bool, const ArealGeometry &, Int32, bool, Turns &);
+template void getTurns<Cartesian>(const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &);
+template void getSelfTurns<Cartesian>(const ArealGeometry &, bool, Int32, Turns &);
+
+}
