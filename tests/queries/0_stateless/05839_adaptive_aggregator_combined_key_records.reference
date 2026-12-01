@@ -12,6 +12,12 @@ UInt64 key in runs of 300 rows, count	1
 UInt64 key, count, 20 threads	1
 UInt64 key, count, spilled	1
 UInt64 key, no aggregates, spilled	1
+count past 255 while the tails are closed	1
+tails reopen, count	1
+tails reopen, no aggregates	1
+tails retry, count	1
 producers froze	1
 staged records spilled	combined_key_records_spill_count	1
 staged records spilled	combined_key_records_spill_keys	1
+tails closed and combined rows	1
+tails closed twice	1

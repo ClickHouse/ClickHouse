@@ -1,7 +1,7 @@
 -- A frozen producer stages the count and key-only records of fixed-width keys through one cache line per partition.
--- Each check compares the result of the adaptive aggregator with the one of the feature off, for keys whose records
--- fill a line from 2 to 12 at a time and four UInt64 keys whose records do not combine, counts past the 255 of one
--- record, 2048 partitions and spilled records.
+-- Each check compares the adaptive aggregator's result with the feature off: keys whose records fill a line from 2
+-- to 12 at a time, four UInt64 keys whose records do not combine, counts past the 255 of one record with the tails
+-- open (runs of 300 rows) and closed, 2048 partitions, spills, and tails that open and close while lines hold records.
 
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 8192;
 SET adaptive_aggregator_freeze_threshold = 128;
@@ -64,15 +64,65 @@ SELECT 'UInt64 key, no aggregates, spilled',
     (SELECT count(), sum(cityHash64(*)) FROM (SELECT toUInt64(intHash64(number) % 100000) AS k FROM numbers_mt(400000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
     = (SELECT count(), sum(cityHash64(*)) FROM (SELECT toUInt64(intHash64(number) % 100000) AS k FROM numbers_mt(400000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 1));
 
+SELECT 'count past 255 while the tails are closed',
+    (SELECT count(), sum(cityHash64(*)) FROM (SELECT if(number % 65536 BETWEEN 30000 AND 30299, toUInt64(1000000000 + intDiv(number, 65536)), toUInt64(intHash64(number) % 100000)) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, max_block_size = 65536))
+    = (SELECT count(), sum(cityHash64(*)) FROM (SELECT if(number % 65536 BETWEEN 30000 AND 30299, toUInt64(1000000000 + intDiv(number, 65536)), toUInt64(intHash64(number) % 100000)) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, max_block_size = 65536));
+
 SELECT toUInt64(intHash64(number) % 100000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k FORMAT Null
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'combined_key_records_liveness';
 SELECT toUInt64(intHash64(number) % 100000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k FORMAT Null
 SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 1, log_comment = 'combined_key_records_spill_count';
 SELECT toUInt64(intHash64(number) % 100000) AS k FROM numbers_mt(400000) GROUP BY k FORMAT Null
 SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 1, log_comment = 'combined_key_records_spill_keys';
+
+-- The rows of 05878_adaptive_aggregator_tails_gate: one lane per producer, whose tails close and then reopen on the
+-- watch or for the try.
+SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 1000;
+SET adaptive_aggregator_freeze_threshold = 1, adaptive_aggregator_freeze_threshold_bytes = 0;
+SET adaptive_aggregator_disable_thaw = 1, collect_hash_table_stats_during_aggregation = 0;
+SET group_by_two_level_threshold = 100000000, group_by_two_level_threshold_bytes = 1000000000;
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET optimize_aggregation_in_order = 0;
+
+SELECT 'tails reopen, count',
+    (SELECT count(), sum(cityHash64(*)) FROM (SELECT k, count() AS c FROM (SELECT if(number % 12288 < 4096, number, 1000000000 + (number % 2) * 1000000 + intDiv(number, 16)) AS k FROM (
+        SELECT number FROM numbers(0, 12288) UNION ALL SELECT number FROM numbers(12288, 12288)
+        UNION ALL SELECT number FROM numbers(24576, 12288) UNION ALL SELECT number FROM numbers(36864, 12288))) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
+    = (SELECT count(), sum(cityHash64(*)) FROM (SELECT k, count() AS c FROM (SELECT if(number % 12288 < 4096, number, 1000000000 + (number % 2) * 1000000 + intDiv(number, 16)) AS k FROM (
+        SELECT number FROM numbers(0, 12288) UNION ALL SELECT number FROM numbers(12288, 12288)
+        UNION ALL SELECT number FROM numbers(24576, 12288) UNION ALL SELECT number FROM numbers(36864, 12288))) GROUP BY k SETTINGS enable_adaptive_aggregator = 1));
+
+SELECT 'tails reopen, no aggregates',
+    (SELECT count(), sum(cityHash64(*)) FROM (SELECT k FROM (SELECT if(number % 12288 < 4096, number, 1000000000 + (number % 2) * 1000000 + intDiv(number, 16)) AS k FROM (
+        SELECT number FROM numbers(0, 12288) UNION ALL SELECT number FROM numbers(12288, 12288)
+        UNION ALL SELECT number FROM numbers(24576, 12288) UNION ALL SELECT number FROM numbers(36864, 12288))) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
+    = (SELECT count(), sum(cityHash64(*)) FROM (SELECT k FROM (SELECT if(number % 12288 < 4096, number, 1000000000 + (number % 2) * 1000000 + intDiv(number, 16)) AS k FROM (
+        SELECT number FROM numbers(0, 12288) UNION ALL SELECT number FROM numbers(12288, 12288)
+        UNION ALL SELECT number FROM numbers(24576, 12288) UNION ALL SELECT number FROM numbers(36864, 12288))) GROUP BY k SETTINGS enable_adaptive_aggregator = 1));
+
+SELECT 'tails retry, count',
+    (SELECT count(), sum(cityHash64(*)) FROM (SELECT k, count() AS c FROM (SELECT number AS k FROM (
+        SELECT number FROM numbers(0, 1060000) UNION ALL SELECT number FROM numbers(2000000, 100)
+        UNION ALL SELECT number FROM numbers(3000000, 100) UNION ALL SELECT number FROM numbers(4000000, 100))) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
+    = (SELECT count(), sum(cityHash64(*)) FROM (SELECT k, count() AS c FROM (SELECT number AS k FROM (
+        SELECT number FROM numbers(0, 1060000) UNION ALL SELECT number FROM numbers(2000000, 100)
+        UNION ALL SELECT number FROM numbers(3000000, 100) UNION ALL SELECT number FROM numbers(4000000, 100))) GROUP BY k SETTINGS enable_adaptive_aggregator = 1));
+
+SELECT k, count() AS c FROM (SELECT if(number % 12288 < 4096, number, 1000000000 + (number % 2) * 1000000 + intDiv(number, 16)) AS k FROM (
+        SELECT number FROM numbers(0, 12288) UNION ALL SELECT number FROM numbers(12288, 12288)
+        UNION ALL SELECT number FROM numbers(24576, 12288) UNION ALL SELECT number FROM numbers(36864, 12288))) GROUP BY k FORMAT Null
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'combined_key_records_tails_reopen';
+SELECT k, count() AS c FROM (SELECT number AS k FROM (
+        SELECT number FROM numbers(0, 1060000) UNION ALL SELECT number FROM numbers(2000000, 100)
+        UNION ALL SELECT number FROM numbers(3000000, 100) UNION ALL SELECT number FROM numbers(4000000, 100))) GROUP BY k FORMAT Null
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'combined_key_records_tails_retry';
 SYSTEM FLUSH LOGS query_log;
 SELECT 'producers froze', ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = 'combined_key_records_liveness' AND type = 'QueryFinish';
 SELECT 'staged records spilled', log_comment, ProfileEvents['AdaptiveAggregationSpills'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment IN ('combined_key_records_spill_count', 'combined_key_records_spill_keys') AND type = 'QueryFinish'
 ORDER BY log_comment;
+SELECT 'tails closed and combined rows', ProfileEvents['AdaptiveAggregationTailClosures'] > 0 AND ProfileEvents['AdaptiveAggregationCombinedRows'] > 0
+FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = 'combined_key_records_tails_reopen' AND type = 'QueryFinish';
+SELECT 'tails closed twice', ProfileEvents['AdaptiveAggregationTailClosures'] >= 2
+FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = 'combined_key_records_tails_retry' AND type = 'QueryFinish';
