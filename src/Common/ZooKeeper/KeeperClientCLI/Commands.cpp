@@ -503,7 +503,7 @@ public:
         if (traverse_children)
         {
             /// Schedule traversal of each child
-            for (const auto & child : response.names | std::views::reverse)
+            for (const auto & child : response.names)
             {
                 auto task = std::make_shared<TraversalTask>(path / child, this->shared_from_this());
                 ctx.new_tasks.push_back(std::move(task));
