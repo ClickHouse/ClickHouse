@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <Common/Logger.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
@@ -21,10 +22,15 @@ class WriteBuffer;
 class ReadBuffer;
 struct StorageInMemoryMetadata;
 
-/// Identifies a command of a mutation: the number of the mutation and the index of the command in it. The number of the mutation
-/// is its version for `StorageMergeTree`, and the number of its znode for `StorageReplicatedMergeTree`, where the version (a block
-/// number) differs between partitions.
-using MutationCommandIdentifier = std::pair<UInt64, size_t>;
+/// Identifies a command of a mutation.
+struct MutationCommandIdentifier
+{
+    /// The version of the mutation for `StorageMergeTree`. For `StorageReplicatedMergeTree` it is the number of the mutation
+    /// znode, because the version (a block number) differs between partitions.
+    UInt64 mutation_number = 0;
+    /// The index of the command in the mutation.
+    size_t command_index = 0;
+};
 
 /// Represents set of actions which should be applied
 /// to values from set of columns which satisfy predicate.
@@ -125,11 +131,8 @@ struct MutationCommand
     /// Required to distinguish read command used for MODIFY COLUMN.
     bool read_for_patch = false;
 
-    /// The mutation command this command is copied from: the version of the mutation and the index of the command in it.
-    /// Set only when the command is applied to a part of `StorageMergeTree` or `StorageReplicatedMergeTree`
-    /// (where the version is the number of the mutation znode), to count the rows affected by the command
-    /// (see `affected_rows` in `system.mutations`).
-    /// NOTE: `mutation_version` is not used for this because `MutationsInterpreter` starts a new stage for each `mutation_version`,
+    /// The mutation command this command is copied from, set only to count the rows it affects (see `affected_rows` in `system.mutations`).
+    /// `mutation_version` is not used for this: `MutationsInterpreter` starts a new stage for each `mutation_version`,
     /// so setting it would change how the mutations applied to a part together are executed.
     std::optional<MutationCommandIdentifier> command_identifier = {};
 
@@ -213,9 +216,20 @@ public:
 
 using MutationCommandsConstPtr = std::shared_ptr<MutationCommands>;
 
-/// The number of rows affected by each mutation command in a mutated part. The key is the number of the mutation (see
-/// `MutationCommandIdentifier`), and each value is a vector of the number of rows affected by each command in the mutation.
+/// The number of rows affected by each command in a mutated part: the key is `MutationCommandIdentifier::mutation_number`,
+/// and the value is indexed by `MutationCommandIdentifier::command_index`.
 using AffectedRowsByMutationCommandsMap = std::unordered_map<UInt64, std::vector<UInt64>>;
+
+/// Adds `rows` to the rows affected by the command.
+void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows);
+
+/// Adds the rows affected by each command of the mutation `mutation_name` in a part to the totals of the mutation.
+/// The part is already committed, so nothing is thrown: if the part has more commands than the mutation, a warning is logged.
+void addAffectedRowsToMutation(
+    std::vector<UInt64> & total_rows_by_command,
+    const std::vector<UInt64> & part_rows_by_command,
+    const String & mutation_name,
+    const LoggerPtr & log);
 
 /// A pair of Actions DAG that is required to execute one step
 /// of mutation and the name of filter column if it's a filtering step.

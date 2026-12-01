@@ -6,6 +6,8 @@
 -- Each replica counts the rows of the parts it mutates itself, so both replicas report the same counts.
 -- A replica that fetches a mutated part from another replica does not count its rows.
 -- The counts are tracked in memory and are reset when the table is reloaded.
+-- The case that applies mutations together then checks in `system.part_log` that the part was never mutated to a version
+-- before the one of the last queued mutation, which is the last but one in `system.mutations` (`mutations batched together`).
 -- `system.mutations` returns the rows of a table in the order of the mutations and of the commands in a mutation,
 -- so the queries need no `ORDER BY`.
 
@@ -55,19 +57,23 @@ DROP TABLE t_delete_update_r2 SYNC;
 SELECT '-- batch delete update';
 DROP TABLE IF EXISTS t_batch_r1 SYNC;
 DROP TABLE IF EXISTS t_batch_r2 SYNC;
-CREATE TABLE t_batch_r1 (id UInt64, v UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_batch', 'r1') ORDER BY id;
-CREATE TABLE t_batch_r2 (id UInt64, v UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_batch', 'r2') ORDER BY id;
+-- `SYSTEM STOP MERGES` does not stop a mutation from being assigned to a part of a `ReplicatedMergeTree` table, so the mutations
+-- are held back with `max_replicated_mutations_in_queue = 0` until all of them are queued.
+CREATE TABLE t_batch_r1 (id UInt64, v UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_batch', 'r1') ORDER BY id
+    SETTINGS max_replicated_mutations_in_queue = 0;
+CREATE TABLE t_batch_r2 (id UInt64, v UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_batch', 'r2') ORDER BY id
+    SETTINGS max_replicated_mutations_in_queue = 0;
 INSERT INTO t_batch_r1 (id) SELECT number FROM numbers(10);
 SYSTEM SYNC REPLICA t_batch_r2;
-SYSTEM STOP MERGES t_batch_r1;
-SYSTEM STOP MERGES t_batch_r2;
 ALTER TABLE t_batch_r1 DELETE WHERE id < 3;
 ALTER TABLE t_batch_r1 UPDATE v = 1 WHERE id < 5;
-SYSTEM START MERGES t_batch_r1;
-SYSTEM START MERGES t_batch_r2;
+ALTER TABLE t_batch_r1 MODIFY SETTING max_replicated_mutations_in_queue = 8;
+ALTER TABLE t_batch_r2 MODIFY SETTING max_replicated_mutations_in_queue = 8;
 ALTER TABLE t_batch_r1 DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'r1', affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_r1';
 SELECT 'r2', affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_r2';
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_r1' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table IN ('t_batch_r1', 't_batch_r2') AND event_type = 'MutatePart';
 DROP TABLE t_batch_r1 SYNC;
 DROP TABLE t_batch_r2 SYNC;
 

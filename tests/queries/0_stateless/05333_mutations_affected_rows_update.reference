@@ -24,10 +24,12 @@
 3
 5
 0
+mutations batched together
 -- batch earlier update
 3
 3
 0
+mutations batched together
 -- separate earlier update
 3
 3

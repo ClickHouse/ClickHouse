@@ -6,10 +6,12 @@
 2
 2
 0
+mutations batched together
 -- batch overlap
 4
 0
 0
+mutations batched together
 -- two commands
 0
 4
@@ -18,6 +20,7 @@
 2
 0
 0
+mutations batched together
 -- already deleted
 3
 0
@@ -36,10 +39,11 @@ t_wide	Wide
 t_compact	3
 t_wide	3
 -- all rows batch
-0
-0
+6
+4
 0
 empty part	1
+mutations batched together
 -- constant batch
 (DELETE WHERE 1)	10
 (DELETE WHERE 0)	0
@@ -53,34 +57,40 @@ empty part	1
 empty part	0
 -- lightweight by key
 (UPDATE _row_exists = 0 WHERE id < 5)	5
-(DELETE WHERE id < 7)	0
-(DELETE WHERE id >= 0)	0
+(DELETE WHERE id < 7)	2
+(DELETE WHERE id >= 0)	3
 empty part	1
 -- same condition
 (DELETE WHERE id < 3)	3
 (DELETE WHERE id < 3)	0
 (DELETE WHERE id = 5)	1
 (DELETE WHERE 0)	0
+mutations batched together
 -- nondeterministic
-0	1
+0
+0
+empty part	1
 -- subquery exists
 (DELETE WHERE id < 3)	0
 (DELETE WHERE exists((SELECT * FROM system.one)))	0
 (DELETE WHERE 0)	0
 0
+empty part	1
+mutations batched together
 -- non-key conditions
+(DELETE WHERE v = 0)	2
+(DELETE WHERE v = 1)	2
+(DELETE WHERE v = 2)	2
 (DELETE WHERE v = 0)	0
-(DELETE WHERE v = 1)	0
-(DELETE WHERE v = 2)	0
-(DELETE WHERE v = 0)	0
-(DELETE WHERE 1)	0
+(DELETE WHERE 1)	14
 (DELETE WHERE 0)	0
 empty part	1
 0
+mutations batched together
 -- not a literal
 (DELETE WHERE materialize(1))	10
 (DELETE WHERE 0)	0
-(DELETE WHERE materialize(1))	0
+(DELETE WHERE materialize(1))	10
 0
 -- first true literal
 (DELETE WHERE 0)	0
@@ -88,3 +98,22 @@ empty part	1
 (DELETE WHERE 1)	0
 (DELETE WHERE id = 5)	0
 0
+-- lightweight one command
+(UPDATE _row_exists = 0 WHERE id < 5)	5
+(DELETE WHERE 1)	5
+(UPDATE _row_exists = 0 WHERE id < 3)	3
+(DELETE WHERE id >= 0)	7
+empty part	2
+0
+-- condition throws
+(DELETE WHERE throwIf(id = 5))	1	0
+(DELETE WHERE 1)	1	0
+(DELETE WHERE throwIf(rand() >= 0))	1	0
+(DELETE WHERE 1)	1	0
+empty part	2
+0
+-- in partition, all rows
+(DELETE IN PARTITION ID \'0\' WHERE 0)	0
+(DELETE IN PARTITION ID \'0\' WHERE 1)	5
+empty part	1
+5

@@ -7,6 +7,8 @@
 -- mutations are applied to a part together or one by one.
 -- To apply several mutations together, all of them are queued with `SYSTEM STOP MERGES`, and then
 -- a no-op mutation `DELETE WHERE 0` waits for them (it reports 0).
+-- Each such case then checks in `system.part_log` that the part was never mutated to a version before the one of the last
+-- queued mutation, which is the last but one in `system.mutations` (`mutations batched together`).
 -- A lightweight `DELETE` is executed as the mutation `UPDATE _row_exists = 0`, so it reports its affected rows too.
 -- `system.mutations` returns the rows of a table in the order of the mutations and of the commands in a mutation,
 -- so the queries need no `ORDER BY`.
@@ -62,6 +64,8 @@ ALTER TABLE t_batch_delete_update UPDATE v = 1 WHERE id < 5;
 SYSTEM START MERGES t_batch_delete_update;
 ALTER TABLE t_batch_delete_update DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_delete_update';
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_delete_update' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch_delete_update' AND event_type = 'MutatePart';
 DROP TABLE t_batch_delete_update;
 
 -- 6. The same as 5, but the mutations are applied one by one
@@ -85,6 +89,8 @@ ALTER TABLE t_batch_update_delete DELETE WHERE v = 1;
 SYSTEM START MERGES t_batch_update_delete;
 ALTER TABLE t_batch_update_delete DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_update_delete';
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_update_delete' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch_update_delete' AND event_type = 'MutatePart';
 DROP TABLE t_batch_update_delete;
 
 -- 8. The same as 4, but the first `UPDATE` is in another mutation applied together
@@ -98,6 +104,8 @@ ALTER TABLE t_batch_shared_stage DELETE WHERE id = 3, UPDATE w = 2 WHERE id < 5;
 SYSTEM START MERGES t_batch_shared_stage;
 ALTER TABLE t_batch_shared_stage DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_shared_stage';
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_shared_stage' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch_shared_stage' AND event_type = 'MutatePart';
 DROP TABLE t_batch_shared_stage;
 
 -- 9. The rows deleted by a lightweight delete before are not counted by an `UPDATE`
@@ -143,6 +151,8 @@ FROM
     SELECT groupArray(affected_rows) AS rows
     FROM (SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_maybe_coalesced_lightweight' ORDER BY toUInt64(extract(mutation_id, '\\d+')))
 );
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_maybe_coalesced_lightweight' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_maybe_coalesced_lightweight' AND event_type = 'MutatePart';
 DROP TABLE t_maybe_coalesced_lightweight;
 
 -- 12. The same as 9, but the lightweight delete is stored in a patch part instead of the `_row_exists` column of the part
@@ -168,6 +178,8 @@ ALTER TABLE t_batch_lightweight_alter_delete DELETE WHERE id < 5;
 SYSTEM START MERGES t_batch_lightweight_alter_delete;
 ALTER TABLE t_batch_lightweight_alter_delete DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_lightweight_alter_delete';
+SYSTEM FLUSH LOGS part_log;
+SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_lightweight_alter_delete' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch_lightweight_alter_delete' AND event_type = 'MutatePart';
 DROP TABLE t_batch_lightweight_alter_delete;
 
 -- 14. A known limitation: a constant condition that deletes all rows also stops the counting of the commands before it,

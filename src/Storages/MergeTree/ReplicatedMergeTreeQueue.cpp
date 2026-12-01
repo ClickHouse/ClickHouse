@@ -39,6 +39,7 @@ namespace DB
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
+    extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
     extern const MergeTreeSettingsUInt64 max_bytes_to_merge_at_max_space_in_pool;
     extern const MergeTreeSettingsUInt64 max_number_of_merges_with_ttl_in_pool;
     extern const MergeTreeSettingsUInt64 replicated_max_mutations_in_one_entry;
@@ -2638,6 +2639,7 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
     else
         ++end;
 
+    const bool count_affected_rows = (*storage.getSettings())[MergeTreeSetting::count_affected_rows_in_mutations];
     MutationCommands commands;
     for (auto it = begin; it != end; ++it)
     {
@@ -2651,7 +2653,8 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
         for (size_t command_index = 0; command_index < commands_from_entry.size(); ++command_index)
         {
             auto & command = commands.emplace_back(commands_from_entry[command_index]);
-            command.command_identifier = MutationCommandIdentifier{mutation_znode_number, command_index};
+            if (count_affected_rows)
+                command.command_identifier = MutationCommandIdentifier{mutation_znode_number, command_index};
         }
     }
 
@@ -2668,20 +2671,8 @@ void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMu
     {
         /// A mutation killed while the part was mutated is already removed from `mutations_by_znode`, its rows are skipped.
         const String znode_name = zkutil::getSequentialNodeName("", mutation_znode_number);
-        const auto it = mutations_by_znode.find(znode_name);
-        if (it == mutations_by_znode.end())
-            continue;
-
-        auto & status = it->second;
-        /// The part is already committed, so the mutation must not fail because of the counts.
-        if (rows_by_command.size() > status.affected_rows_by_command.size())
-        {
-            LOG_WARNING(log, "Command index for mutation {} is out of bounds: mutation has {} commands, but rows are affected by the command {}",znode_name, status.affected_rows_by_command.size(), rows_by_command.size() - 1);
-            continue;
-        }
-
-        for (size_t command_index = 0; command_index < rows_by_command.size(); ++command_index)
-            status.affected_rows_by_command[command_index] += rows_by_command[command_index];
+        if (auto it = mutations_by_znode.find(znode_name); it != mutations_by_znode.end())
+            addAffectedRowsToMutation(it->second.affected_rows_by_command, rows_by_command, znode_name, log);
     }
 }
 

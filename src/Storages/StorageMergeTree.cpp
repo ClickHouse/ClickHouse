@@ -151,6 +151,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
     extern const MergeTreeSettingsBool assign_part_uuids;
+    extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
@@ -1421,20 +1422,8 @@ void StorageMergeTree::addAffectedRowsToMutationEntries(const AffectedRowsByMuta
     for (const auto & [mutation_version, rows_by_command] : affected_rows)
     {
         /// The mutation is removed if it is killed while the part is mutated.
-        auto it = current_mutations_by_version.find(mutation_version);
-        if (it == current_mutations_by_version.end())
-            continue;
-
-        auto & entry = it->second;
-        /// The part is already committed, so the mutation must not fail because of the counts.
-        if (rows_by_command.size() > entry.commands->size())
-        {
-            LOG_WARNING(log, "Command index for mutation {} is out of bounds: mutation has {} commands, but rows are affected by the command {}",entry.file_name, entry.commands->size(), rows_by_command.size() - 1);
-            continue;
-        }
-
-        for (size_t command_index = 0; command_index < rows_by_command.size(); ++command_index)
-            entry.affected_rows_by_command[command_index] += rows_by_command[command_index];
+        if (auto it = current_mutations_by_version.find(mutation_version); it != current_mutations_by_version.end())
+            addAffectedRowsToMutation(it->second.affected_rows_by_command, rows_by_command, it->second.file_name, log.load());
     }
 }
 
@@ -2739,12 +2728,14 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
         auto last_mutation_to_apply = mutations_end_it;
 
         /// Add commands to the list and remember which mutation each command comes from to count the rows it affects.
-        auto add_mutation_commands = [&commands](UInt64 mutation_version, const MutationCommands & mutation_commands)
+        const bool count_affected_rows = (*getSettings())[MergeTreeSetting::count_affected_rows_in_mutations];
+        auto add_mutation_commands = [&commands, count_affected_rows](UInt64 mutation_version, const MutationCommands & mutation_commands)
         {
             for (size_t i = 0; i < mutation_commands.size(); ++i)
             {
                 auto & command = commands->emplace_back(mutation_commands[i]);
-                command.command_identifier = MutationCommandIdentifier{mutation_version, i};
+                if (count_affected_rows)
+                    command.command_identifier = MutationCommandIdentifier{mutation_version, i};
             }
         };
 

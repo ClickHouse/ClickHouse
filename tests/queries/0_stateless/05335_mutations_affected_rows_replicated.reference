@@ -16,6 +16,7 @@ r1	0
 r2	3
 r2	2
 r2	0
+mutations batched together
 -- fetched part
 r1	3
 r2	0

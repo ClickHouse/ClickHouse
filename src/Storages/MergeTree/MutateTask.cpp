@@ -5484,14 +5484,17 @@ bool MutateTask::prepare()
         }
     }
 
+    const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
+    const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
+
     auto is_storage_touched = isStorageTouchedByMutations(
         ctx->source_part,
         mutations_snapshot,
         ctx->metadata_snapshot,
         *commands_for_execution,
         context_for_reading,
-        [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); },
-        [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); }
+        check_operation_is_not_cancelled,
+        cancel_mutate_entry
     );
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
@@ -5551,27 +5554,30 @@ bool MutateTask::prepare()
             return command.type == MutationCommand::DELETE;
         });
 
+        /// The part is replaced by an empty one without an interpreter call, so the rows deleted by each command are counted here.
+        /// The counts are best effort: if the rows cannot be counted, the part is replaced all the same, and the commands report 0.
+        const bool count_affected_rows = has_only_delete_commands
+            && std::ranges::all_of(*commands_for_execution, [](const auto & command) { return command.command_identifier.has_value(); });
+
+        std::optional<std::vector<UInt64>> deleted_rows_by_command;
+        if (count_affected_rows)
+        {
+            const bool has_lightweight_delete = ctx->source_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete();
+            if (!has_lightweight_delete)
+                deleted_rows_by_command = tryCountDeletedRowsWithoutReadingPart(ctx->source_part->rows_count, *commands_for_execution);
+
+            if (!deleted_rows_by_command)
+                deleted_rows_by_command = tryCountDeletedRowsByReadingPart(
+                    ctx->source_part, mutations_snapshot, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
+        }
+
         if (has_only_delete_commands)
         {
-            /// There will be no interpreter call, so the rows deleted by each command are counted separately. The rows already deleted
-            /// by a lightweight delete are not known without reading the part, so a part with a lightweight delete is not counted.
-            const bool count_affected_rows = std::ranges::all_of(*commands_for_execution, [](const auto & command)
+            if (deleted_rows_by_command)
             {
-                return command.command_identifier.has_value();
-            });
-            const bool has_lightweight_delete = ctx->source_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete();
-            if (count_affected_rows && !has_lightweight_delete)
-            {
-                const auto deleted_rows_by_command = countDeletedRowsByCommands(ctx->source_part->rows_count, *commands_for_execution);
-
-                for (size_t i = 0; i < deleted_rows_by_command.size(); ++i)
-                {
-                    const auto & [mutation_number, command_index] = *(*commands_for_execution)[i].command_identifier;
-                    auto & rows_by_command = ctx->affected_rows_of_empty_part[mutation_number];
-                    if (rows_by_command.size() <= command_index)
-                        rows_by_command.resize(command_index + 1);
-                    rows_by_command[command_index] += deleted_rows_by_command[i];
-                }
+                for (size_t i = 0; i < deleted_rows_by_command->size(); ++i)
+                    addAffectedRows(
+                        ctx->affected_rows_of_empty_part, *(*commands_for_execution)[i].command_identifier, (*deleted_rows_by_command)[i]);
             }
 
             LOG_TRACE(ctx->log,
@@ -5967,8 +5973,8 @@ AffectedRowsByMutationCommandsMap MutateTask::getAffectedRows() const
     ///   How the part is mutated                 | `interpreter` | `affected_rows_of_empty_part`       | Result
     ///   ----------------------------------------+---------------+-------------------------------------+------------------------------
     ///   No rows affected, the part is cloned    | null          | empty                               | empty
-    ///   All rows deleted by `DELETE` commands,  | null          | counted by                          | `affected_rows_of_empty_part`
-    ///   the part is replaced by an empty one    |               | `countDeletedRowsByCommands`        |
+    ///   All rows deleted by `DELETE` commands,  | null          | counted in `prepare`                | `affected_rows_of_empty_part`
+    ///   the part is replaced by an empty one    |               |                                     |
     ///   Only metadata or files are changed      | null          | empty                               | empty
     ///   Otherwise                               | set           | empty                               | counted by `interpreter`
     if (ctx->interpreter)

@@ -2305,6 +2305,12 @@ finished mutation entries are kept: the entry of a mutation is removed by the
 background cleanup once the mutation is finished. To keep all the entries, set
 a large value instead (in previous versions, zero meant keeping all of them).
 )", 0) \
+    DECLARE(Bool, count_affected_rows_in_mutations, true, R"(
+Count the rows affected by each `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` command and show them in
+the `affected_rows` column of [system.mutations](/reference/system-tables/mutations). The parts mutated while it is
+disabled add nothing to `affected_rows`.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(
 The minimum data volume for merge operation that is required for using direct
 I/O access to the storage disk. When merging data parts, ClickHouse calculates

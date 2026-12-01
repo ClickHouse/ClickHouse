@@ -54,9 +54,20 @@ IsStorageTouched isStorageTouchedByMutations(
 );
 
 /// Returns the number of rows deleted by each `DELETE` command of a part of `rows_count` existing rows that the commands delete
-/// entirely. The part is replaced by an empty one without being read, so the rows are counted only when that needs no read and cannot
-/// fail: for one command, or when the conditions up to the first true one are literals. Otherwise all counts are 0.
-std::vector<UInt64> countDeletedRowsByCommands(UInt64 rows_count, const std::vector<MutationCommand> & commands);
+/// entirely, if it is known without reading the part: for one command, or when the conditions up to the first true one are
+/// literals. Returns `std::nullopt` otherwise. The conditions are not evaluated.
+std::optional<std::vector<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands);
+
+/// Returns the number of rows of the part deleted by each `DELETE` command. A row is counted for the first command that
+/// deletes it, and a row already deleted by a lightweight delete is not counted. It reads the part with one more query.
+/// Returns `std::nullopt` if the rows cannot be counted: a condition is nondeterministic, or the query throws
+/// (the exception is logged). A cancellation by `check_operation_is_not_cancelled` and a `LOGICAL_ERROR` are thrown.
+std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled);
 
 /// Build the WHERE-style filter for a mutation command. The parsed
 /// `ASTAlterCommand` is passed in so the caller can reuse the same parse for
@@ -267,6 +278,10 @@ private:
     [[nodiscard]] std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
     static std::optional<ActionsDAG> createFilterDAGForStage(const Stage & stage);
 
+    /// The condition of the rows counted as updated by the `UPDATE` command of the stage: the condition of the command,
+    /// without the rows already deleted by a lightweight delete. Returns `nullptr` if the stage counts no `UPDATE` command.
+    [[nodiscard]] ASTPtr getCountedUpdateCondition(const Stage & stage) const;
+
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
 
@@ -324,40 +339,52 @@ private:
         Names filter_column_names;
 
         /// Counting of the rows affected by the commands of the stage (see `affected_rows` in `system.mutations`).
+        /// The counted commands get 1-based indexes, and the stage is executed as:
+        ///
+        ///   ExpressionStep          deleting_command_index = multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[deleting_command_index]
+        ///         |
+        ///   FilterStep              deleting_command_index = 0
+        ///         |
+        ///   ExpressionStep          the `UPDATE` command and updating_command_index = if(condition, N, 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[updating_command_index]
         struct AffectedRowsCounting
         {
-            /// Identifiers of the commands in this stage. Each identifier records the source mutation
-            /// and the command's index within that mutation.
+            /// The counted commands of the stage: any number of `DELETE` commands, then at most one `UPDATE` command.
             std::vector<MutationCommandIdentifier> command_identifiers;
 
             /// The condition of the counted `UPDATE` command: the rows that satisfy it are counted as updated.
             ASTPtr update_condition;
 
-            /// Name of the temporary column containing the 1-based index in `command_identifiers` of the first
-            /// `DELETE` command that deletes each row, or 0 if no `DELETE` command deletes it.
+            /// The names of the temporary columns with the indexes of the diagram above.
             String deleting_command_index_column_name;
-
-            /// Name of the temporary column containing the 1-based index in `command_identifiers` of the `UPDATE`
-            /// command that updates each row, or 0 if the row is not updated.
             String updating_command_index_column_name;
 
-            /// Accumulates the number of affected rows attributed to each command of `command_identifiers`.
+            /// The rows counted for each command, shared by the `CountAffectedRowsStep`s of the stage.
             AffectedRowsCounterPtr counter;
 
-            /// Whether the rows affected by the commands of the stage are counted.
+            void addDeleteCommand(const MutationCommandIdentifier & command_identifier)
+            {
+                chassert(!update_condition, "A stage has no DELETE command after its UPDATE command");
+                command_identifiers.push_back(command_identifier);
+            }
+
+            void addUpdateCommand(const MutationCommandIdentifier & command_identifier, ASTPtr condition)
+            {
+                chassert(condition && !update_condition, "A stage has at most one UPDATE command, and it has a condition");
+                command_identifiers.push_back(command_identifier);
+                update_condition = std::move(condition);
+            }
+
             [[nodiscard]] bool needToCount() const { return !command_identifiers.empty(); }
-
-            /// Whether the rows updated by the `UPDATE` command of the stage are counted.
-            /// If so, the update step is followed by a `CountAffectedRowsStep`.
             [[nodiscard]] bool needToCountUpdatedRows() const { return update_condition != nullptr; }
-
-            /// The number of counted `DELETE` commands of the stage. A stage has any number of `DELETE` commands, and at most
-            /// one `UPDATE` command, which is the last one.
             [[nodiscard]] size_t getNumDeleteCommands() const { return command_identifiers.size() - (needToCountUpdatedRows() ? 1 : 0); }
-
-            /// Whether the rows deleted by each filter of the stage are counted.
-            /// If so, the filter step is executed as an `ExpressionStep`, a `CountAffectedRowsStep` and a `FilterStep`.
             [[nodiscard]] bool needToCountDeletedRows() const { return getNumDeleteCommands() > 0; }
+
+            /// Adds the rows counted for each command of the stage to `affected_rows`.
+            void addAffectedRowsTo(AffectedRowsByMutationCommandsMap & affected_rows) const;
         };
 
         AffectedRowsCounting affected_rows_counting;

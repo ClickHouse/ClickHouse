@@ -55,6 +55,7 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Analyzer/Identifier.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -79,6 +80,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <span>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -224,9 +226,51 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 namespace
 {
 
-QueryTreeNodePtr prepareQueryAffectedQueryTree(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
+/// Returns `sumMap([multiIf(NOT isZeroOrNull(condition_1), 1, NOT isZeroOrNull(condition_2), 2, ..., 0)], [_row_exists])`.
+/// It maps the 1-based index of a `DELETE` command to the number of rows it deletes. A row belongs to the first command that
+/// deletes it, as in `MutationsInterpreter`, and a row already deleted by a lightweight delete adds 0.
+ASTPtr makeDeletedRowsByCommandsExpression(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
+{
+    /// A condition equal to an earlier one deletes no row first, so it gets no branch, and its count stays 0. Otherwise many
+    /// mutations with the same condition would exceed `max_temporary_columns`, as each branch adds a constant.
+    SetWithMemoryTracking<IASTHash> seen_conditions;
+    auto multi_if = makeASTFunction("multiIf");
+    for (size_t i = 0; i < commands.size(); ++i)
+    {
+        const auto alter = commands[i].ast();
+        auto condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), commands[i].partition_ids, storage, context);
+        if (!condition)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A DELETE mutation command has no condition");
+        if (!seen_conditions.emplace(condition->getTreeHash(/*ignore_aliases=*/ true)).second)
+            continue;
+
+        multi_if->arguments->children.push_back(makeASTFunction("not", makeASTFunction("isZeroOrNull", std::move(condition))));
+        multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(i + 1)));
+    }
+    multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(0)));
+
+    auto command_indices = makeASTFunction("array", std::move(multi_if));
+    auto existing_rows = makeASTFunction("array", make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+    return makeASTFunction("sumMap", std::move(command_indices), std::move(existing_rows));
+}
+
+enum class QueryAffectedResult : uint8_t
+{
+    Count,
+    DeletedRowsByCommands,
+};
+
+/// Builds `SELECT count() FROM storage WHERE predicate1 OR predicate2 OR ...`. For `DeletedRowsByCommands` the query selects
+/// the expression of `makeDeletedRowsByCommandsExpression` instead of `count()`.
+QueryTreeNodePtr prepareQueryAffectedQueryTree(
+    const std::vector<MutationCommand> & commands,
+    const StoragePtr & storage,
+    ContextPtr context,
+    QueryAffectedResult result = QueryAffectedResult::Count)
 {
     auto ast = prepareQueryAffectedAST(commands, storage, context);
+    if (result == QueryAffectedResult::DeletedRowsByCommands)
+        ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
     auto query_tree = buildQueryTree(ast, context);
 
     auto & query_node = query_tree->as<QueryNode &>();
@@ -244,6 +288,53 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(const std::vector<MutationCommand
     query_tree_pass_manager.run(query_tree);
 
     return query_tree;
+}
+
+/// Executes a query built by `prepareQueryAffectedQueryTree` and returns its block of one row, or an empty block if the query
+/// returns no rows.
+Block executeQueryAffected(
+    const QueryTreeNodePtr & select_query_tree,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled,
+    const std::function<void()> & on_exception)
+{
+    InterpreterSelectQueryAnalyzer interpreter(
+        select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
+    BlockIO io = interpreter.execute();
+
+    PullingAsyncPipelineExecutor executor(io.pipeline);
+    io.pipeline.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
+    /// It's actually not a progress callback, but a cancellation check.
+    io.pipeline.setProgressCallback(check_operation_is_not_cancelled);
+    executor.setExceptionCallback(on_exception);
+    /// Read progress is reported only by sources, so also poll the check while the pipeline works without reading.
+    executor.setCancelCallback(
+        [&executor, &check_operation_is_not_cancelled]
+        {
+            try
+            {
+                check_operation_is_not_cancelled(Progress{});
+            }
+            catch (...)
+            {
+                /// Stop and join the pipeline here: `cancel` rethrows the pipeline's pending exception, which the destructor would log.
+                executor.cancel();
+                throw;
+            }
+            return false;
+        },
+        std::max(UInt64(100), context->getSettingsRef()[Setting::interactive_delay] / 1000));
+
+    Block block;
+    while (block.rows() == 0 && executor.pull(block));
+
+    if (block.rows() > 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The query for the rows affected by a mutation returned {} rows, not 1", block.rows());
+
+    Block tmp_block;
+    while (executor.pull(tmp_block));
+
+    return block;
 }
 
 NameSet getColumnsRequiredToRecalculateTTL(const StorageInMemoryMetadata & metadata)
@@ -383,43 +474,9 @@ IsStorageTouched isStorageTouchedByMutations(
         return no_rows;
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
-    InterpreterSelectQueryAnalyzer interpreter(
-        select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
-    BlockIO io = interpreter.execute();
-
-    PullingAsyncPipelineExecutor executor(io.pipeline);
-    io.pipeline.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
-    /// It's actually not a progress callback, but a cancellation check.
-    io.pipeline.setProgressCallback(check_operation_is_not_cancelled);
-    executor.setExceptionCallback(std::move(on_exception));
-    /// Read progress is reported only by sources, so also poll the check while the pipeline works without reading.
-    executor.setCancelCallback(
-        [&executor, &check_operation_is_not_cancelled]
-        {
-            try
-            {
-                check_operation_is_not_cancelled(Progress{});
-            }
-            catch (...)
-            {
-                /// Stop and join the pipeline here: `cancel` rethrows the pipeline's pending exception, which the destructor would log.
-                executor.cancel();
-                throw;
-            }
-            return false;
-        },
-        std::max(UInt64(100), context->getSettingsRef()[Setting::interactive_delay] / 1000));
-
-    Block block;
-    while (block.rows() == 0 && executor.pull(block));
-
+    const Block block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, on_exception);
     if (!block.rows())
         return no_rows;
-    if (block.rows() != 1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "count() expression returned {} rows, not 1", block.rows());
-
-    Block tmp_block;
-    while (executor.pull(tmp_block));
 
     auto count = (*block.getByName("count()").column)[0].safeGet<UInt64>();
     ProfileEvents::increment(ProfileEvents::MutationAffectedRowsUpperBound, count);
@@ -430,7 +487,7 @@ IsStorageTouched isStorageTouchedByMutations(
     return result;
 }
 
-std::vector<UInt64> countDeletedRowsByCommands(UInt64 rows_count, const std::vector<MutationCommand> & commands)
+std::optional<std::vector<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands)
 {
     chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
 
@@ -444,21 +501,20 @@ std::vector<UInt64> countDeletedRowsByCommands(UInt64 rows_count, const std::vec
         return deleted_rows_by_command;
     }
 
-    /// With several commands, the rows are counted only if the conditions up to the first true one are literals, e.g. `WHERE 0` or
-    /// `WHERE 1`: the first true one deletes all rows, and the commands after it delete none, whatever their conditions are. The conditions
-    /// are not evaluated, so that counting cannot fail the mutation.
+    /// The first true literal, e.g. `WHERE 1`, deletes all rows, and the commands after it delete none, whatever their conditions are.
+    /// Only literals are looked at, so that counting cannot fail the mutation.
     std::optional<size_t> first_deleting_command;
     for (size_t i = 0; i < commands.size() && !first_deleting_command; ++i)
     {
         const auto alter = commands[i].ast();
         const auto * literal = (alter->partition || alter->partitions) ? nullptr : typeid_cast<const ASTLiteral *>(alter->predicate);
         if (!literal)
-            return deleted_rows_by_command;
+            return std::nullopt;
 
         /// These are the types a literal condition of `DELETE` can have: an integer literal is `UInt64` (`Int64` if negative),
         /// `true` and `false` are `Bool`, `NULL` is `Null`, and a fractional literal, `nan`, `inf` or an integer out of the 64-bit range is
         /// `Float64`. A row is deleted where `isZeroOrNull` of the condition is 0, so `NULL` deletes no row and `nan` deletes all rows.
-        /// Any other type is not a valid condition, and the mutation fails before it gets here; it is not counted, to be safe.
+        /// Any other type is not a valid condition, and the mutation fails before it gets here.
         const Field & value = literal->value;
         switch (value.getType())
         {
@@ -467,12 +523,74 @@ std::vector<UInt64> countDeletedRowsByCommands(UInt64 rows_count, const std::vec
             case Field::Types::Int64: if (value.safeGet<Int64>() != 0) first_deleting_command = i; break;
             case Field::Types::Float64: if (value.safeGet<Float64>() != 0) first_deleting_command = i; break;
             case Field::Types::Bool: if (value.safeGet<bool>()) first_deleting_command = i; break;
-            default: return deleted_rows_by_command;
+            default: return std::nullopt;
         }
     }
 
     if (first_deleting_command)
         deleted_rows_by_command[*first_deleting_command] = rows_count;
+    return deleted_rows_by_command;
+}
+
+std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled)
+{
+    chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
+
+    /// The query evaluates the conditions again, after the check that all rows of the part are deleted. A nondeterministic
+    /// condition, e.g. with `rand` or a subquery, may match other rows each time, so the counts could disagree with the rows
+    /// that are deleted.
+    for (const auto & command : commands)
+    {
+        const auto nondeterministic = findFirstNonDeterministicFunction(command, context);
+        if (nondeterministic.nondeterministic_function_name || nondeterministic.subquery)
+            return std::nullopt;
+    }
+
+    std::vector<UInt64> deleted_rows_by_command(commands.size(), 0);
+
+    auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot);
+    auto select_query_tree
+        = prepareQueryAffectedQueryTree(commands, storage_from_part, context, QueryAffectedResult::DeletedRowsByCommands);
+    Block block;
+    try
+    {
+        /// Nothing is done on an exception: a failure of the count must not cancel the mutation.
+        block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, /*on_exception=*/ [] {});
+    }
+    catch (...)
+    {
+        /// A condition can throw for a row that another command deletes anyway, and the caller evaluates no condition
+        /// if the rows are not counted. The same holds for any other failure of the count, e.g. a memory limit or
+        /// a read error. A cancelled operation and a logical error are still thrown.
+        check_operation_is_not_cancelled(Progress{});
+        if (getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
+            throw;
+
+        tryLogCurrentException(
+            getLogger("MutationsInterpreter"),
+            fmt::format("Cannot count the rows deleted from part {} by each mutation command, they are not counted", source_part->name),
+            LogsLevel::warning);
+        return std::nullopt;
+    }
+
+    if (!block.rows())
+        return deleted_rows_by_command;
+
+    const auto deleted_rows_map = (*block.getByPosition(0).column)[0].safeGet<Tuple>();
+    const auto & command_indices = deleted_rows_map[0].safeGet<Array>();
+    const auto & deleted_rows = deleted_rows_map[1].safeGet<Array>();
+    for (size_t i = 0; i < command_indices.size(); ++i)
+    {
+        const auto command_index = command_indices[i].safeGet<UInt64>();
+        if (command_index == 0 || command_index > commands.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected index {} of a DELETE command, there are {} commands", command_index, commands.size());
+        deleted_rows_by_command[command_index - 1] = deleted_rows[i].safeGet<UInt64>();
+    }
     return deleted_rows_by_command;
 }
 
@@ -1292,7 +1410,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                 stages.back().filters.push_back(predicate);
 
                 if (command.command_identifier)
-                    stages.back().affected_rows_counting.command_identifiers.push_back(*command.command_identifier);
+                    stages.back().affected_rows_counting.addDeleteCommand(*command.command_identifier);
             }
 
             /// ALTER DELETE can change the number of rows in the part, so we need to rebuild indexes and projection
@@ -1321,10 +1439,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
             /// The stage has no other `UPDATE` commands: a stage with updated columns is followed by a new stage.
             if (!settings.return_mutated_rows && command.command_identifier)
-            {
-                stages.back().affected_rows_counting.command_identifiers.push_back(*command.command_identifier);
-                stages.back().affected_rows_counting.update_condition = (base_condition ? base_condition->clone() : nullptr);
-            }
+                stages.back().affected_rows_counting.addUpdateCommand(*command.command_identifier, base_condition->clone());
 
             for (const auto & [column_name, update_expr] : column_to_update)
             {
@@ -2087,8 +2202,11 @@ void MutationsInterpreter::addStageIfNeeded(std::optional<UInt64> mutation_versi
     }
 }
 
+namespace
+{
+
 /// The index of a command in a stage needs values from 0 to `num_commands`, use the smallest type that fits.
-static DataTypePtr getCommandIndexType(size_t num_commands)
+DataTypePtr getCommandIndexType(size_t num_commands)
 {
     if (num_commands <= std::numeric_limits<UInt8>::max())
         return std::make_shared<DataTypeUInt8>();
@@ -2097,6 +2215,35 @@ static DataTypePtr getCommandIndexType(size_t num_commands)
     if (num_commands <= std::numeric_limits<UInt32>::max())
         return std::make_shared<DataTypeUInt32>();
     return std::make_shared<DataTypeUInt64>();
+}
+
+QueryTreeNodePtr makeCommandIndexNode(size_t command_index, const DataTypePtr & command_index_type)
+{
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), command_index_type);
+}
+
+/// Returns `multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)`: the 1-based index of the first filter that deletes the row,
+/// or 0 if the row is kept. `multiIf` may evaluate a filter only for the rows kept by the previous filters.
+QueryTreeNodePtr makeDeletingCommandIndexNode(
+    std::span<const QueryTreeNodePtr> filters, const DataTypePtr & command_index_type, const ContextPtr & context)
+{
+    /// A filter equal to an earlier one deletes no row first, so it gets no branch: its index is never returned,
+    /// and its count stays 0. This keeps the number of distinct constants within the number of distinct filters,
+    /// e.g. many mutations with the same condition do not exceed `max_temporary_columns`.
+    QueryTreeNodePtrWithHashSet seen_filters;
+    QueryTreeNodes multi_if_arguments;
+    for (size_t i = 0; i < filters.size(); ++i)
+    {
+        if (!seen_filters.emplace(filters[i]).second)
+            continue;
+
+        multi_if_arguments.push_back(createResolvedFunction(context, "not", {filters[i]}));
+        multi_if_arguments.push_back(makeCommandIndexNode(i + 1, command_index_type));
+    }
+    multi_if_arguments.push_back(makeCommandIndexNode(0, command_index_type));
+    return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
+}
+
 }
 
 void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_stages, bool dry_run)
@@ -2184,25 +2331,11 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             all_asts->children.push_back(kv.second);
 
         /// The condition for the rows counted as updated by the `UPDATE` command of the stage.
-        ASTPtr counted_update_condition;
-        if (stage.affected_rows_counting.needToCountUpdatedRows())
-        {
-            counted_update_condition = stage.affected_rows_counting.update_condition;
+        const ASTPtr counted_update_condition = getCountedUpdateCondition(stage);
 
-            /// The rows deleted by a lightweight delete stay in the part with `_row_exists = 0`, unless the deleted mask
-            /// is applied while reading the part. Such rows are updated, but they are not counted.
-            /// The mask is either persisted in the part or stored in patch parts.
-            const auto part = source.getMergeTreeDataPart();
-            const auto & alter_conversions = source.getAlterConversions();
-            const bool has_lightweight_delete = part
-                && (part->hasLightweightDelete() || (alter_conversions && alter_conversions->hasLightweightDelete()));
-            if (deleted_mask_updated || (!settings.apply_deleted_mask && has_lightweight_delete))
-                counted_update_condition = makeASTOperator(
-                    "and", std::move(counted_update_condition), make_intrusive<ASTIdentifier>(RowExistsColumn::name));
-
-            /// Add it, so that resolving the expression list keeps the columns it uses among the source columns.
+        /// Add it, so that resolving the expression list keeps the columns it uses among the source columns.
+        if (counted_update_condition)
             all_asts->children.push_back(counted_update_condition);
-        }
 
         /// Add all output columns, so that resolving the expression list keeps them among the source columns.
         for (const auto & column : stage.output_columns)
@@ -2314,59 +2447,22 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
             if (affected_rows_counting.needToCountDeletedRows())
             {
-                /// To count the rows deleted by each filter, calculate the 1-based index of the first filter that deletes the row
-                /// `deleting_command_index = multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)` and keep the rows with
-                /// `deleting_command_index = 0`. `multiIf` may evaluate a filter only for the rows kept by the previous filters.
-                /// The index is 1-based to reserve 0 for the kept rows: the filter is a comparison with a constant,
-                /// and `CountAffectedRowsTransform` counts all rows into `rows_by_command_index[index]` without a branch.
-                auto command_index_type = getCommandIndexType(affected_rows_counting.command_identifiers.size());
+                /// Keep the rows with `deleting_command_index = 0`. The index is 1-based to reserve 0 for the kept rows:
+                /// the filter is a comparison with a constant, and `CountAffectedRowsTransform` counts all rows
+                /// into `rows_by_command_index[index]` without a branch.
+                const auto command_index_type = getCommandIndexType(affected_rows_counting.command_identifiers.size());
+                const auto zero = makeCommandIndexNode(0, command_index_type);
+                const auto & expression_nodes = expression->getChildren();
 
-                /// A filter equal to an earlier one deletes no row first, so it gets no branch: its index is never returned,
-                /// and its count stays 0. This keeps the number of distinct constants within the number of distinct filters,
-                /// e.g. many mutations with the same condition do not exceed `max_temporary_columns`.
-                QueryTreeNodePtrWithHashSet seen_filters;
-                auto multi_if_node = std::make_shared<FunctionNode>("multiIf");
-                auto & multi_if_arguments = multi_if_node->getArguments().getNodes();
-                for (size_t fi = 0; fi < num_filters; ++fi)
-                {
-                    const auto & filter = expression->getChildren()[fi];
-                    if (!seen_filters.emplace(filter).second)
-                        continue;
-
-                    auto not_node = std::make_shared<FunctionNode>("not");
-                    not_node->getArguments().getNodes().push_back(filter);
-                    resolveOrdinaryFunctionNodeByName(*not_node, "not", execution_context);
-                    multi_if_arguments.push_back(std::move(not_node));
-                    multi_if_arguments.push_back(std::make_shared<ConstantNode>(Field(static_cast<UInt64>(fi + 1)), command_index_type));
-                }
-                /// The index of a kept row is 0.
-                multi_if_arguments.push_back(std::make_shared<ConstantNode>(Field(static_cast<UInt64>(0)), command_index_type));
-                resolveOrdinaryFunctionNodeByName(*multi_if_node, "multiIf", execution_context);
-
-                auto equals_node = std::make_shared<FunctionNode>("equals");
-                auto & equals_arguments = equals_node->getArguments().getNodes();
-                equals_arguments.push_back(multi_if_node);
-                equals_arguments.push_back(std::make_shared<ConstantNode>(Field(static_cast<UInt64>(0)), command_index_type));
-                resolveOrdinaryFunctionNodeByName(*equals_node, "equals", execution_context);
+                deleting_command_index_node
+                    = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, command_index_type, execution_context);
+                filter_node = createResolvedFunction(execution_context, "equals", {deleting_command_index_node, zero});
 
                 /// The rows deleted by a lightweight delete of a previous stage are not counted as deleted again,
                 /// so the index is `if(_row_exists, multiIf(NOT filter_1, 1, ..., 0), 0)`. The filter still deletes them.
                 if (row_exists_position)
-                {
-                    auto if_node = std::make_shared<FunctionNode>("if");
-                    auto & if_arguments = if_node->getArguments().getNodes();
-                    if_arguments.push_back(expression->getChildren()[*row_exists_position]);
-                    if_arguments.push_back(multi_if_node);
-                    if_arguments.push_back(std::make_shared<ConstantNode>(Field(static_cast<UInt64>(0)), command_index_type));
-                    resolveOrdinaryFunctionNodeByName(*if_node, "if", execution_context);
-                    deleting_command_index_node = std::move(if_node);
-                }
-                else
-                {
-                    /// No rows deleted in the previous stage as a lightweight delete, so keep the original multiIf node.
-                    deleting_command_index_node = std::move(multi_if_node);
-                }
-                filter_node = std::move(equals_node);
+                    deleting_command_index_node = createResolvedFunction(
+                        execution_context, "if", {expression_nodes[*row_exists_position], deleting_command_index_node, zero});
             }
             else if (num_filters == 1)
             {
@@ -2484,19 +2580,18 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 /// To count the updated rows, calculate `updating_command_index = if(condition, index, 0)`,
                 /// where `index` is the 1-based index of the `UPDATE` command in `command_identifiers`.
                 /// The index is a constant of the same type as `deleting_command_index`, see the comment there.
-                auto command_index_type = getCommandIndexType(stage.affected_rows_counting.command_identifiers.size());
-
-                auto if_node = std::make_shared<FunctionNode>("if");
-                auto & if_arguments = if_node->getArguments().getNodes();
-                if_arguments.push_back(update_tree->getChildren().back());
-                if_arguments.push_back(std::make_shared<ConstantNode>(
-                    Field(static_cast<UInt64>(stage.affected_rows_counting.command_identifiers.size())), command_index_type));
-                if_arguments.push_back(std::make_shared<ConstantNode>(Field(static_cast<UInt64>(0)), command_index_type));
-                resolveOrdinaryFunctionNodeByName(*if_node, "if", execution_context);
+                const size_t num_commands = stage.affected_rows_counting.command_identifiers.size();
+                const auto command_index_type = getCommandIndexType(num_commands);
+                const auto updating_command_index_node = createResolvedFunction(
+                    execution_context,
+                    "if",
+                    {update_tree->getChildren().back(),
+                     makeCommandIndexNode(num_commands, command_index_type),
+                     makeCommandIndexNode(0, command_index_type)});
 
                 /// The visitor reuses the nodes already added for the condition.
                 auto [updating_command_index_nodes, updating_command_index_correlated_subtrees]
-                    = update_visitor.visit(update_actions->dag, if_node);
+                    = update_visitor.visit(update_actions->dag, updating_command_index_node);
                 updating_command_index_correlated_subtrees.assertEmpty("in mutation update");
                 chassert(updating_command_index_nodes.size() == 1);
                 updating_command_index_dag_node = updating_command_index_nodes[0];
@@ -2695,32 +2790,42 @@ static void planSubqueriesForSets(
     }
 }
 
+void MutationsInterpreter::Stage::AffectedRowsCounting::addAffectedRowsTo(AffectedRowsByMutationCommandsMap & affected_rows) const
+{
+    if (!needToCount())
+        return;
+
+    /// The index 0 counts the rows not affected by any command.
+    const auto rows_by_command_index = counter->get();
+    for (size_t i = 0; i < command_identifiers.size(); ++i)
+        addAffectedRows(affected_rows, command_identifiers[i], rows_by_command_index[i + 1]);
+}
+
 AffectedRowsByMutationCommandsMap MutationsInterpreter::getAffectedRows() const
 {
     AffectedRowsByMutationCommandsMap result;
-
-    /// A lambda to add `rows` to the number of rows affected by the command.
-    const auto add_affected_rows = [&result](const MutationCommandIdentifier & command_identifier, UInt64 rows)
-    {
-        const auto & [mutation_number, command_index] = command_identifier;
-        auto & rows_by_command = result[mutation_number];
-        if (rows_by_command.size() <= command_index)
-            rows_by_command.resize(command_index + 1);
-        rows_by_command[command_index] += rows;
-    };
-
     for (const auto & stage : stages)
-    {
-        const auto & affected_rows_counting = stage.affected_rows_counting;
-        if (!affected_rows_counting.needToCount())
-            continue;
-
-        /// The index 0 counts the rows not affected by any command.
-        auto rows_by_command_index = affected_rows_counting.counter->get();
-        for (size_t i = 0; i < affected_rows_counting.command_identifiers.size(); ++i)
-            add_affected_rows(affected_rows_counting.command_identifiers[i], rows_by_command_index[i + 1]);
-    }
+        stage.affected_rows_counting.addAffectedRowsTo(result);
     return result;
+}
+
+ASTPtr MutationsInterpreter::getCountedUpdateCondition(const Stage & stage) const
+{
+    ASTPtr condition = stage.affected_rows_counting.update_condition;
+    if (!condition)
+        return nullptr;
+
+    /// The rows deleted by a lightweight delete stay in the part with `_row_exists = 0`, unless the deleted mask
+    /// is applied while reading the part. Such rows are updated, but they are not counted.
+    /// The mask is either persisted in the part or stored in patch parts.
+    const auto part = source.getMergeTreeDataPart();
+    const auto & alter_conversions = source.getAlterConversions();
+    const bool has_lightweight_delete = part
+        && (part->hasLightweightDelete() || (alter_conversions && alter_conversions->hasLightweightDelete()));
+    if (deleted_mask_updated || (!settings.apply_deleted_mask && has_lightweight_delete))
+        condition = makeASTOperator("and", std::move(condition), make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+
+    return condition;
 }
 
 std::optional<ActionsDAG> MutationsInterpreter::createFilterDAGForStage(const Stage & stage)
