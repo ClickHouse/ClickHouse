@@ -1,3 +1,6 @@
+/// Sanitizer runtimes replace `operator new`, so it never throws `MEMORY_LIMIT_EXCEEDED` there.
+#if !defined(SANITIZER)
+
 #include <gtest/gtest.h>
 
 #include <Common/CurrentMemoryTracker.h>
@@ -65,3 +68,5 @@ TEST(PocoLogger, GetSharedControlBlockAllocationFailureDoesNotDeadlock)
     held.reset();
     EXPECT_EQ(Poco::Logger::has(name), nullptr);
 }
+
+#endif
