@@ -254,7 +254,10 @@ You can query the table directly — there is no need to flush a heap profile be
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+Reading the table requires the `SYSTEM JEMALLOC` privilege. The `symbolized` and `collapsed` formats also require the `INTROSPECTION` privilege and the [`allow_introspection_functions`](/reference/settings/session-settings/allow#allow_introspection_functions) setting, because they contain symbol names.
 
 ### Output format {#output-format}
 
@@ -275,7 +278,7 @@ To get symbolized output:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### Additional settings {#fetching-heap-profiles-settings}
@@ -288,13 +291,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 Since the default output format is `collapsed`, you can pipe the output directly to FlameGraph:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
 To generate a flame graph by allocation count instead of bytes:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## Analyzing fragmentation from SQL {#analyzing-fragmentation-from-sql}

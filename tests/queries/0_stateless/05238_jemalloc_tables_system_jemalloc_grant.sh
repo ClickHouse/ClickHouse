@@ -33,4 +33,18 @@ for table in $TABLES; do
     $CLICKHOUSE_CLIENT --user="${USER}" --jemalloc_profile_text_output_format=raw --query "SELECT '${table}', count() >= 0 FROM system.${table}"
 done
 
+# The `symbolized` and `collapsed` formats give symbol names, so they also need `INTROSPECTION`
+# and `allow_introspection_functions`, like `addressToSymbol`.
+echo "symbolized and collapsed without INTROSPECTION"
+for format in symbolized collapsed; do
+    $CLICKHOUSE_CLIENT --user="${USER}" --jemalloc_profile_text_output_format=$format --allow_introspection_functions=1 --query "SELECT count() FROM system.jemalloc_profile_text" 2>&1 | grep -m1 -o 'ACCESS_DENIED'
+done
+
+echo "symbolized and collapsed with INTROSPECTION"
+$CLICKHOUSE_CLIENT --query "GRANT INTROSPECTION ON *.* TO ${USER}"
+for format in symbolized collapsed; do
+    $CLICKHOUSE_CLIENT --user="${USER}" --jemalloc_profile_text_output_format=$format --allow_introspection_functions=0 --query "SELECT count() FROM system.jemalloc_profile_text" 2>&1 | grep -m1 -o 'FUNCTION_NOT_ALLOWED'
+    $CLICKHOUSE_CLIENT --user="${USER}" --jemalloc_profile_text_output_format=$format --allow_introspection_functions=1 --jemalloc_profile_text_symbolize_with_inline=0 --query "SELECT '${format}', count() >= 0 FROM system.jemalloc_profile_text"
+done
+
 $CLICKHOUSE_CLIENT --query "DROP USER ${USER}"

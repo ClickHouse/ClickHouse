@@ -70,13 +70,18 @@ Pipe StorageSystemJemallocProfileText::read(
 #if USE_JEMALLOC
     storage_snapshot->check(column_names);
 
+    /// Get the output format from settings
+    auto format = context->getSettingsRef()[Setting::jemalloc_profile_text_output_format];
+
+    /// Symbolized and collapsed formats resolve addresses to symbols, like the introspection functions
+    if (format != JemallocProfileFormat::Raw)
+        context->checkAccess(AccessType::INTROSPECTION);
+
     auto header = storage_snapshot->metadata->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
 
     /// Get the last flushed profile filename
     auto last_profile = std::string(Jemalloc::flushProfile("/tmp/jemalloc_clickhouse"));
 
-    /// Get the output format from settings
-    auto format = context->getSettingsRef()[Setting::jemalloc_profile_text_output_format];
     auto symbolize_with_inline = context->getSettingsRef()[Setting::jemalloc_profile_text_symbolize_with_inline];
     auto collapsed_use_count = context->getSettingsRef()[Setting::jemalloc_profile_text_collapsed_use_count];
 

@@ -16,3 +16,11 @@ jemalloc_arena_bins	1
 jemalloc_stats	1
 jemalloc_profile_text	1
 jemalloc_sampled_allocations	1
+symbolized and collapsed without INTROSPECTION
+ACCESS_DENIED
+ACCESS_DENIED
+symbolized and collapsed with INTROSPECTION
+FUNCTION_NOT_ALLOWED
+symbolized	1
+FUNCTION_NOT_ALLOWED
+collapsed	1
