@@ -68,3 +68,19 @@ A Dynamic or Variant reference vector is left unoptimized and still evaluates (r
 0.02	0.02
 0.02	0.02
 A hand-written quantized internal call with a reference vector that is neither Float32 nor Int8 is rejected cleanly
+Non-strided and strided copies of the same codes give equal distances at every precision
+Int8 64	2	41	0
+Int8 64	3	41	0
+Int8 64	4	41	0
+Int8 64	6	41	0
+Int8 64	8	41	0
+Int8 200	2	41	0
+Int8 200	3	41	0
+Int8 200	4	41	0
+Int8 200	6	41	0
+Int8 200	8	41	0
+Int8 768	2	41	0
+Int8 768	3	41	0
+Int8 768	4	41	0
+Int8 768	6	41	0
+Int8 768	8	41	0

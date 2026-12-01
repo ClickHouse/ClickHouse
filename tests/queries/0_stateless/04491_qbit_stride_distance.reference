@@ -29,3 +29,35 @@ p=8 dims=2048 (expect 16)	16
 p=16 dims=4096 (expect 64)	64
 optimization off (expect 0)	0
 Validation errors
+Non-strided and strided copies of the same vectors give equal distances at every precision
+Float32 64	2	41	0
+Float32 64	4	41	0
+Float32 64	8	41	0
+Float32 64	12	41	0
+Float32 64	16	41	0
+Float32 64	24	41	0
+Float32 64	32	41	0
+Float32 200	2	41	0
+Float32 200	4	41	0
+Float32 200	8	41	0
+Float32 200	12	41	0
+Float32 200	16	41	0
+Float32 200	24	41	0
+Float32 200	32	41	0
+Float32 768	2	41	0
+Float32 768	4	41	0
+Float32 768	8	41	0
+Float32 768	12	41	0
+Float32 768	16	41	0
+Float32 768	24	41	0
+Float32 768	32	41	0
+BFloat16 768	4	41	0
+BFloat16 768	8	41	0
+BFloat16 768	16	41	0
+Float64 128	2	41	0
+Float64 128	16	41	0
+Float64 128	40	41	0
+Int8 768	2	41	0
+Int8 768	4	41	0
+Int8 768	8	41	0
+Float32 768 stride 192 vs 48, dims 384	12	41	0

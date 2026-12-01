@@ -66,6 +66,20 @@ ALWAYS_INLINE size_t hammingDistance(const UInt8 * __restrict a, const UInt8 * _
     return result;
 }
 
+/// The per-plane kernel costs about `precision * bytes_per_group`, `untransposeBitPlanes` about `12 + 4 * sizeof(Word)` per batch of 8
+/// planes and 16-byte chunk, where a partial chunk counts as two.
+template <typename Word>
+bool untransposeAllPlanesIsFaster(size_t precision, size_t bytes_per_group)
+{
+    if (bytes_per_group < 8)
+        return false;
+    const size_t batches = (precision + 7) / 8;
+    size_t chunks = bytes_per_group / 16;
+    if (bytes_per_group % 16 != 0)
+        chunks += 2;
+    return precision * bytes_per_group >= (12 + 4 * sizeof(Word)) * batches * chunks;
+}
+
 }
 
 /// Base kernel pattern for distance functions.
@@ -1193,34 +1207,56 @@ private:
                 simd_kernel = nullptr;
 #endif
 
+        /// The bit planes of every stride group, group-major as in `planes`.
+        VectorWithMemoryTracking<const UInt8 *> plane_data(num_groups * precision);
+        for (size_t i = 0; i < plane_data.size(); ++i)
+            plane_data[i] = reinterpret_cast<const UInt8 *>(assert_cast<const ColumnFixedString &>(*planes[i].column).getChars().data());
+
 #if USE_X86_64_MULTITARGET_CODE
         const auto untranspose_kernel = SerializationQBit::resolveUntransposeBitPlane<Word>();
+        /// With AVX-512, a word wider than a byte is untransposed fast one plane at a time.
+        const bool per_plane_kernel_is_fast = sizeof(Word) > 1 && isArchSupported(TargetArch::x86_64_v4);
 #else
         constexpr auto untranspose_kernel = TargetSpecific::Default::untransposeBitPlaneImpl<Word>;
+        constexpr bool per_plane_kernel_is_fast = false;
 #endif
+        const bool untranspose_one_plane_at_a_time
+            = per_plane_kernel_is_fast || !untransposeAllPlanesIsFaster<Word>(precision, bytes_per_group);
 
         for (size_t base_row = 0; base_row < input_rows_count; base_row += block_size)
         {
             const size_t rows_in_block = std::min(block_size, input_rows_count - base_row);
-            const size_t words_in_block = rows_in_block * padded_array_size;
 
-            memset(block.data(), 0, words_in_block * sizeof(CalcT));
-
-            /// Untranspose, for each stride group, its `precision` bit planes into that group's slice of every row of the block
-            for (size_t group = 0; group < num_groups; ++group)
+            if (untranspose_one_plane_at_a_time)
             {
-                for (size_t bit = 0; bit < precision; ++bit)
-                {
-                    const auto & col = assert_cast<const ColumnFixedString &>(*planes[group * precision + bit].column);
-                    Word bit_mask = static_cast<Word>(Word(1) << (sizeof(Word) * 8 - 1 - bit));
+                memset(block.data(), 0, rows_in_block * padded_array_size * sizeof(CalcT));
 
-                    for (size_t r = 0; r < rows_in_block; ++r)
+                /// Untranspose, for each stride group, its `precision` bit planes into that group's slice of every row of the block
+                for (size_t group = 0; group < num_groups; ++group)
+                {
+                    for (size_t bit = 0; bit < precision; ++bit)
                     {
-                        const UInt8 * src = reinterpret_cast<const UInt8 *>(col.getChars().data()) + (base_row + r) * bytes_per_group;
-                        untranspose_kernel(
-                            src, reinterpret_cast<Word *>(block_row(r) + group * padded_group), padded_group, bit_mask);
+                        Word bit_mask = static_cast<Word>(Word(1) << (sizeof(Word) * 8 - 1 - bit));
+
+                        for (size_t r = 0; r < rows_in_block; ++r)
+                            untranspose_kernel(
+                                plane_data[group * precision + bit] + (base_row + r) * bytes_per_group,
+                                reinterpret_cast<Word *>(block_row(r) + group * padded_group),
+                                padded_group,
+                                bit_mask);
                     }
                 }
+            }
+            else
+            {
+                for (size_t r = 0; r < rows_in_block; ++r)
+                    for (size_t group = 0; group < num_groups; ++group)
+                        untransposeBitPlanes(
+                            plane_data.data() + group * precision,
+                            (base_row + r) * bytes_per_group,
+                            precision,
+                            reinterpret_cast<Word *>(block_row(r) + group * padded_group),
+                            padded_group);
             }
 
             /// Reconstruct each truncated cell by setting the most significant dropped bit (`centre_fill`), rounding to the coarse
@@ -1420,32 +1456,52 @@ private:
         SimdKernel<Float32> simd_kernel = resolveSimdKernel<Float32>();
 #endif
 
+        /// The bit planes of every stride group, group-major as in `planes`.
+        VectorWithMemoryTracking<const UInt8 *> plane_data(num_groups * precision);
+        for (size_t i = 0; i < plane_data.size(); ++i)
+            plane_data[i] = reinterpret_cast<const UInt8 *>(assert_cast<const ColumnFixedString &>(*planes[i].column).getChars().data());
+
 #if USE_X86_64_MULTITARGET_CODE
         const auto untranspose_kernel = SerializationQBit::resolveUntransposeBitPlane<uint8_t>();
 #else
         constexpr auto untranspose_kernel = TargetSpecific::Default::untransposeBitPlaneImpl<uint8_t>;
 #endif
+        const bool untranspose_one_plane_at_a_time = !untransposeAllPlanesIsFaster<uint8_t>(precision, bytes_per_group);
 
         for (size_t base_row = 0; base_row < input_rows_count; base_row += block_size)
         {
             const size_t rows_in_block = std::min(block_size, input_rows_count - base_row);
 
-            memset(codes.data(), 0, rows_in_block * padded_array_size * sizeof(uint8_t));
-
             /// Untranspose, for each stride group, its `precision` bit planes (MSB first) into that group's code-byte slice.
-            for (size_t group = 0; group < num_groups; ++group)
+            if (untranspose_one_plane_at_a_time)
             {
-                for (size_t bit = 0; bit < precision; ++bit)
-                {
-                    const auto & col = assert_cast<const ColumnFixedString &>(*planes[group * precision + bit].column);
-                    const uint8_t bit_mask = static_cast<uint8_t>(1u << (8 - 1 - bit));
+                memset(codes.data(), 0, rows_in_block * padded_array_size * sizeof(uint8_t));
 
-                    for (size_t r = 0; r < rows_in_block; ++r)
+                for (size_t group = 0; group < num_groups; ++group)
+                {
+                    for (size_t bit = 0; bit < precision; ++bit)
                     {
-                        const UInt8 * src = reinterpret_cast<const UInt8 *>(col.getChars().data()) + (base_row + r) * bytes_per_group;
-                        untranspose_kernel(src, codes_row(r) + group * padded_group, padded_group, bit_mask);
+                        const uint8_t bit_mask = static_cast<uint8_t>(1u << (8 - 1 - bit));
+
+                        for (size_t r = 0; r < rows_in_block; ++r)
+                            untranspose_kernel(
+                                plane_data[group * precision + bit] + (base_row + r) * bytes_per_group,
+                                codes_row(r) + group * padded_group,
+                                padded_group,
+                                bit_mask);
                     }
                 }
+            }
+            else
+            {
+                for (size_t r = 0; r < rows_in_block; ++r)
+                    for (size_t group = 0; group < num_groups; ++group)
+                        untransposeBitPlanes(
+                            plane_data.data() + group * precision,
+                            (base_row + r) * bytes_per_group,
+                            precision,
+                            codes_row(r) + group * padded_group,
+                            padded_group);
             }
 
             /// Dequantize the reconstructed codes to precision-specific Float32 prefix centroids. Only the first `used_dims`

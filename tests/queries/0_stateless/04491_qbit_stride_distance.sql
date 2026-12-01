@@ -64,3 +64,218 @@ WITH [toFloat32(0), 1, 2] AS ref SELECT L2DistanceTransposed(vec, ref, 32, 8) FR
 
 DROP TABLE qbit_strided;
 DROP TABLE qbit_plain;
+
+SELECT 'Non-strided and strided copies of the same vectors give equal distances at every precision';
+-- The non-strided column may untranspose all bit planes of a row at once, the strided column (groups of fewer than 8 bytes per
+-- plane) always goes one plane at a time; both must reconstruct the same words (`diff` must be 0).
+DROP TABLE IF EXISTS qbit_kernels_f32_64;
+CREATE TABLE qbit_kernels_f32_64 (id UInt32, a QBit(Float32, 64), b QBit(Float32, 64, 32)) ENGINE = Memory;
+INSERT INTO qbit_kernels_f32_64 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(64)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(64, toFloat32(0))
+);
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 2 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 2), cosineDistanceTransposed(a, ref, 2), dotProductTransposed(a, ref, 2))
+    != (L2DistanceTransposed(b, ref, 2), cosineDistanceTransposed(b, ref, 2), dotProductTransposed(b, ref, 2))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 4 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 4), cosineDistanceTransposed(a, ref, 4), dotProductTransposed(a, ref, 4))
+    != (L2DistanceTransposed(b, ref, 4), cosineDistanceTransposed(b, ref, 4), dotProductTransposed(b, ref, 4))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 8 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 8), cosineDistanceTransposed(a, ref, 8), dotProductTransposed(a, ref, 8))
+    != (L2DistanceTransposed(b, ref, 8), cosineDistanceTransposed(b, ref, 8), dotProductTransposed(b, ref, 8))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 12 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 12), cosineDistanceTransposed(a, ref, 12), dotProductTransposed(a, ref, 12))
+    != (L2DistanceTransposed(b, ref, 12), cosineDistanceTransposed(b, ref, 12), dotProductTransposed(b, ref, 12))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 16 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 16), cosineDistanceTransposed(a, ref, 16), dotProductTransposed(a, ref, 16))
+    != (L2DistanceTransposed(b, ref, 16), cosineDistanceTransposed(b, ref, 16), dotProductTransposed(b, ref, 16))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 24 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 24), cosineDistanceTransposed(a, ref, 24), dotProductTransposed(a, ref, 24))
+    != (L2DistanceTransposed(b, ref, 24), cosineDistanceTransposed(b, ref, 24), dotProductTransposed(b, ref, 24))) AS diff
+FROM qbit_kernels_f32_64;
+WITH arrayMap(i -> toFloat32(sin(i)), range(64)) AS ref
+SELECT 'Float32 64', 32 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 32), cosineDistanceTransposed(a, ref, 32), dotProductTransposed(a, ref, 32))
+    != (L2DistanceTransposed(b, ref, 32), cosineDistanceTransposed(b, ref, 32), dotProductTransposed(b, ref, 32))) AS diff
+FROM qbit_kernels_f32_64;
+DROP TABLE qbit_kernels_f32_64;
+DROP TABLE IF EXISTS qbit_kernels_f32_200;
+CREATE TABLE qbit_kernels_f32_200 (id UInt32, a QBit(Float32, 200), b QBit(Float32, 200, 40)) ENGINE = Memory;
+INSERT INTO qbit_kernels_f32_200 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(200)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(200, toFloat32(0))
+);
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 2 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 2), cosineDistanceTransposed(a, ref, 2), dotProductTransposed(a, ref, 2))
+    != (L2DistanceTransposed(b, ref, 2), cosineDistanceTransposed(b, ref, 2), dotProductTransposed(b, ref, 2))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 4 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 4), cosineDistanceTransposed(a, ref, 4), dotProductTransposed(a, ref, 4))
+    != (L2DistanceTransposed(b, ref, 4), cosineDistanceTransposed(b, ref, 4), dotProductTransposed(b, ref, 4))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 8 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 8), cosineDistanceTransposed(a, ref, 8), dotProductTransposed(a, ref, 8))
+    != (L2DistanceTransposed(b, ref, 8), cosineDistanceTransposed(b, ref, 8), dotProductTransposed(b, ref, 8))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 12 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 12), cosineDistanceTransposed(a, ref, 12), dotProductTransposed(a, ref, 12))
+    != (L2DistanceTransposed(b, ref, 12), cosineDistanceTransposed(b, ref, 12), dotProductTransposed(b, ref, 12))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 16 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 16), cosineDistanceTransposed(a, ref, 16), dotProductTransposed(a, ref, 16))
+    != (L2DistanceTransposed(b, ref, 16), cosineDistanceTransposed(b, ref, 16), dotProductTransposed(b, ref, 16))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 24 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 24), cosineDistanceTransposed(a, ref, 24), dotProductTransposed(a, ref, 24))
+    != (L2DistanceTransposed(b, ref, 24), cosineDistanceTransposed(b, ref, 24), dotProductTransposed(b, ref, 24))) AS diff
+FROM qbit_kernels_f32_200;
+WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
+SELECT 'Float32 200', 32 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 32), cosineDistanceTransposed(a, ref, 32), dotProductTransposed(a, ref, 32))
+    != (L2DistanceTransposed(b, ref, 32), cosineDistanceTransposed(b, ref, 32), dotProductTransposed(b, ref, 32))) AS diff
+FROM qbit_kernels_f32_200;
+DROP TABLE qbit_kernels_f32_200;
+DROP TABLE IF EXISTS qbit_kernels_f32_768;
+CREATE TABLE qbit_kernels_f32_768 (id UInt32, a QBit(Float32, 768), b QBit(Float32, 768, 48)) ENGINE = Memory;
+INSERT INTO qbit_kernels_f32_768 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(768)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(768, toFloat32(0))
+);
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 2 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 2), cosineDistanceTransposed(a, ref, 2), dotProductTransposed(a, ref, 2))
+    != (L2DistanceTransposed(b, ref, 2), cosineDistanceTransposed(b, ref, 2), dotProductTransposed(b, ref, 2))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 4 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 4), cosineDistanceTransposed(a, ref, 4), dotProductTransposed(a, ref, 4))
+    != (L2DistanceTransposed(b, ref, 4), cosineDistanceTransposed(b, ref, 4), dotProductTransposed(b, ref, 4))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 8 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 8), cosineDistanceTransposed(a, ref, 8), dotProductTransposed(a, ref, 8))
+    != (L2DistanceTransposed(b, ref, 8), cosineDistanceTransposed(b, ref, 8), dotProductTransposed(b, ref, 8))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 12 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 12), cosineDistanceTransposed(a, ref, 12), dotProductTransposed(a, ref, 12))
+    != (L2DistanceTransposed(b, ref, 12), cosineDistanceTransposed(b, ref, 12), dotProductTransposed(b, ref, 12))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 16 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 16), cosineDistanceTransposed(a, ref, 16), dotProductTransposed(a, ref, 16))
+    != (L2DistanceTransposed(b, ref, 16), cosineDistanceTransposed(b, ref, 16), dotProductTransposed(b, ref, 16))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 24 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 24), cosineDistanceTransposed(a, ref, 24), dotProductTransposed(a, ref, 24))
+    != (L2DistanceTransposed(b, ref, 24), cosineDistanceTransposed(b, ref, 24), dotProductTransposed(b, ref, 24))) AS diff
+FROM qbit_kernels_f32_768;
+WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
+SELECT 'Float32 768', 32 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 32), cosineDistanceTransposed(a, ref, 32), dotProductTransposed(a, ref, 32))
+    != (L2DistanceTransposed(b, ref, 32), cosineDistanceTransposed(b, ref, 32), dotProductTransposed(b, ref, 32))) AS diff
+FROM qbit_kernels_f32_768;
+DROP TABLE qbit_kernels_f32_768;
+DROP TABLE IF EXISTS qbit_kernels_bf16_768;
+CREATE TABLE qbit_kernels_bf16_768 (id UInt32, a QBit(BFloat16, 768), b QBit(BFloat16, 768, 48)) ENGINE = Memory;
+INSERT INTO qbit_kernels_bf16_768 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toBFloat16((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(768)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(768, toBFloat16(0))
+);
+WITH arrayMap(i -> toBFloat16(sin(i)), range(768)) AS ref
+SELECT 'BFloat16 768', 4 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 4), cosineDistanceTransposed(a, ref, 4), dotProductTransposed(a, ref, 4))
+    != (L2DistanceTransposed(b, ref, 4), cosineDistanceTransposed(b, ref, 4), dotProductTransposed(b, ref, 4))) AS diff
+FROM qbit_kernels_bf16_768;
+WITH arrayMap(i -> toBFloat16(sin(i)), range(768)) AS ref
+SELECT 'BFloat16 768', 8 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 8), cosineDistanceTransposed(a, ref, 8), dotProductTransposed(a, ref, 8))
+    != (L2DistanceTransposed(b, ref, 8), cosineDistanceTransposed(b, ref, 8), dotProductTransposed(b, ref, 8))) AS diff
+FROM qbit_kernels_bf16_768;
+WITH arrayMap(i -> toBFloat16(sin(i)), range(768)) AS ref
+SELECT 'BFloat16 768', 16 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 16), cosineDistanceTransposed(a, ref, 16), dotProductTransposed(a, ref, 16))
+    != (L2DistanceTransposed(b, ref, 16), cosineDistanceTransposed(b, ref, 16), dotProductTransposed(b, ref, 16))) AS diff
+FROM qbit_kernels_bf16_768;
+DROP TABLE qbit_kernels_bf16_768;
+DROP TABLE IF EXISTS qbit_kernels_f64_128;
+CREATE TABLE qbit_kernels_f64_128 (id UInt32, a QBit(Float64, 128), b QBit(Float64, 128, 32)) ENGINE = Memory;
+INSERT INTO qbit_kernels_f64_128 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toFloat64((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(128)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(128, toFloat64(0))
+);
+WITH arrayMap(i -> toFloat64(sin(i)), range(128)) AS ref
+SELECT 'Float64 128', 2 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 2), cosineDistanceTransposed(a, ref, 2), dotProductTransposed(a, ref, 2))
+    != (L2DistanceTransposed(b, ref, 2), cosineDistanceTransposed(b, ref, 2), dotProductTransposed(b, ref, 2))) AS diff
+FROM qbit_kernels_f64_128;
+WITH arrayMap(i -> toFloat64(sin(i)), range(128)) AS ref
+SELECT 'Float64 128', 16 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 16), cosineDistanceTransposed(a, ref, 16), dotProductTransposed(a, ref, 16))
+    != (L2DistanceTransposed(b, ref, 16), cosineDistanceTransposed(b, ref, 16), dotProductTransposed(b, ref, 16))) AS diff
+FROM qbit_kernels_f64_128;
+WITH arrayMap(i -> toFloat64(sin(i)), range(128)) AS ref
+SELECT 'Float64 128', 40 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 40), cosineDistanceTransposed(a, ref, 40), dotProductTransposed(a, ref, 40))
+    != (L2DistanceTransposed(b, ref, 40), cosineDistanceTransposed(b, ref, 40), dotProductTransposed(b, ref, 40))) AS diff
+FROM qbit_kernels_f64_128;
+DROP TABLE qbit_kernels_f64_128;
+DROP TABLE IF EXISTS qbit_kernels_i8_768;
+CREATE TABLE qbit_kernels_i8_768 (id UInt32, a QBit(Int8, 768), b QBit(Int8, 768, 48)) ENGINE = Memory;
+INSERT INTO qbit_kernels_i8_768 SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toInt8(toInt64(sipHash64(number, i) % 256) - 128), range(768)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(768, toInt8(0))
+);
+WITH arrayMap(i -> toInt8(i % 23 - 11), range(768)) AS ref
+SELECT 'Int8 768', 2 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 2), cosineDistanceTransposed(a, ref, 2), dotProductTransposed(a, ref, 2))
+    != (L2DistanceTransposed(b, ref, 2), cosineDistanceTransposed(b, ref, 2), dotProductTransposed(b, ref, 2))) AS diff
+FROM qbit_kernels_i8_768;
+WITH arrayMap(i -> toInt8(i % 23 - 11), range(768)) AS ref
+SELECT 'Int8 768', 4 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 4), cosineDistanceTransposed(a, ref, 4), dotProductTransposed(a, ref, 4))
+    != (L2DistanceTransposed(b, ref, 4), cosineDistanceTransposed(b, ref, 4), dotProductTransposed(b, ref, 4))) AS diff
+FROM qbit_kernels_i8_768;
+WITH arrayMap(i -> toInt8(i % 23 - 11), range(768)) AS ref
+SELECT 'Int8 768', 8 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 8), cosineDistanceTransposed(a, ref, 8), dotProductTransposed(a, ref, 8))
+    != (L2DistanceTransposed(b, ref, 8), cosineDistanceTransposed(b, ref, 8), dotProductTransposed(b, ref, 8))) AS diff
+FROM qbit_kernels_i8_768;
+DROP TABLE qbit_kernels_i8_768;
+DROP TABLE IF EXISTS qbit_kernels_used_dims;
+CREATE TABLE qbit_kernels_used_dims (id UInt32, a QBit(Float32, 768, 192), b QBit(Float32, 768, 48)) ENGINE = Memory;
+INSERT INTO qbit_kernels_used_dims SELECT number, v, v FROM
+(
+    SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(768)) AS v FROM numbers(40)
+    UNION ALL SELECT 40, arrayWithConstant(768, toFloat32(0))
+);
+WITH arrayMap(i -> toFloat32(sin(i)), range(384)) AS ref
+SELECT 'Float32 768 stride 192 vs 48, dims 384', 12 AS p, count(), countIf(
+    (L2DistanceTransposed(a, ref, 12, 384), cosineDistanceTransposed(a, ref, 12, 384), dotProductTransposed(a, ref, 12, 384))
+    != (L2DistanceTransposed(b, ref, 12, 384), cosineDistanceTransposed(b, ref, 12, 384), dotProductTransposed(b, ref, 12, 384))) AS diff
+FROM qbit_kernels_used_dims;
+DROP TABLE qbit_kernels_used_dims;
