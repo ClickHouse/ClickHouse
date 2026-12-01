@@ -13,6 +13,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ObjectStorageKey.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ObjectStorageKeyGenerator.h>
@@ -882,7 +883,11 @@ TEST_F(MetadataInMemoryTest, TestRollbackOnAllocationFailureRestoresEverything)
 
     size_t failed_commits = 0;
     bool committed = false;
-    for (Int64 slack = 0; slack < 1'000'000 && !committed; slack += 16)
+    /// Limit the memory of the commit with a dedicated tracker rather than with `total_memory_tracker`: the latter
+    /// also checks the tracked RSS, which other tests in the same process (e.g. `PerCPUMemory`) leave far above
+    /// `total_memory_tracker.get`, so a limit relative to the latter could never be met. A zero limit means no
+    /// limit, so start from one byte.
+    for (Int64 slack = 1; slack < 1'000'000 && !committed; slack += 16)
     {
         auto metadata = getMetadataStorage();
         seed(*metadata);
@@ -892,10 +897,8 @@ TEST_F(MetadataInMemoryTest, TestRollbackOnAllocationFailureRestoresEverything)
         bool threw = false;
         {
             const Int64 prev_untracked_limit = DB::CurrentThread::get().untracked_memory_limit;
-            const Int64 prev_hard_limit = total_memory_tracker.getHardLimit();
             const UInt64 prev_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
             SCOPE_EXIT_SAFE({
-                total_memory_tracker.setHardLimit(prev_hard_limit);
                 DB::CurrentThread::get().untracked_memory_limit = prev_untracked_limit;
                 CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(prev_min_alloc_to_throw);
             });
@@ -906,14 +909,20 @@ TEST_F(MetadataInMemoryTest, TestRollbackOnAllocationFailureRestoresEverything)
             CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
             DB::CurrentThread::get().untracked_memory_limit = 0;
             DB::CurrentThread::flushUntrackedMemory();
-            total_memory_tracker.setHardLimit(total_memory_tracker.get() + slack);
-            try
+
+            MemoryTracker limited_tracker(VariableContext::Process);
+            limited_tracker.setHardLimit(slack);
             {
-                transaction->commit(DB::NoCommitOptions{});
-            }
-            catch (const DB::Exception &)
-            {
-                threw = true;
+                DB::MemoryTrackerSwitcher switcher(&limited_tracker);
+                try
+                {
+                    transaction->commit(DB::NoCommitOptions{});
+                }
+                catch (const DB::Exception &)
+                {
+                    threw = true;
+                }
+                DB::CurrentThread::flushUntrackedMemory();
             }
         }
 
