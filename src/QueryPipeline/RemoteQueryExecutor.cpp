@@ -1571,7 +1571,7 @@ void RemoteQueryExecutor::tryCancel(const char * reason, bool wait_for_packet_in
     if (connections && sent_query && !finished)
     {
         if (!read_context || !read_context->isCancelSent())
-            connections->sendCancel();
+            connections->sendCancel(/* no_wait= */ false);
         LOG_TRACE(log, "({}) {}", connections->dumpAddresses(), reason);
     }
 

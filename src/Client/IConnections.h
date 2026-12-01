@@ -52,8 +52,8 @@ public:
     /// Break all active connections.
     virtual void disconnect() = 0;
 
-    /// Send a request to replicas to cancel the request
-    virtual void sendCancel() = 0;
+    /// Send a request to replicas to cancel the request. With `no_wait`, see `Connection::sendCancelNoWait`.
+    virtual void sendCancel(bool no_wait) = 0;
 
     /** On each replica, read and skip all packets to EndOfStream or Exception.
       * Returns EndOfStream if no exception has been received. Otherwise

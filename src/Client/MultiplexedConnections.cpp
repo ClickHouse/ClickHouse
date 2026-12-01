@@ -287,7 +287,7 @@ void MultiplexedConnections::disconnect()
     }
 }
 
-void MultiplexedConnections::sendCancel()
+void MultiplexedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -297,7 +297,11 @@ void MultiplexedConnections::sendCancel()
     for (ReplicaState & state : replica_states)
     {
         Connection * connection = state.connection;
-        if (connection != nullptr)
+        if (connection == nullptr)
+            continue;
+        if (no_wait)
+            connection->sendCancelNoWait();
+        else
             connection->sendCancel();
     }
 

@@ -169,7 +169,7 @@ void RemoteQueryExecutorReadContext::cancelBefore()
         if (is_in_progress.load(std::memory_order_relaxed) && !cancel_sent)
         {
             cancel_sent = true;
-            executor.getConnections().sendCancel();
+            executor.getConnections().sendCancel(/* no_wait= */ true);
         }
     }
 
