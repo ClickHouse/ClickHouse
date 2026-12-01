@@ -1012,6 +1012,7 @@ The server successfully detected this situation and will download merged part fr
     M(GlobalMemoryLimitExceeded, "Number of times the global memory limit was exceeded.", ValueType::Number) \
     M(MemoryAllocatedWithoutCheck, "Number of times memory has been allocated without checking for memory constraints.", ValueType::Number) \
     M(MemoryAllocatedWithoutCheckBytes, "Amount of bytes that has been allocated without checking for memory constraints.", ValueType::Number) \
+    M(MemoryCredits, "The approximate time integral of memory usage in byte-seconds: memory held by a query multiplied by the time it was held. It distinguishes a brief high memory peak from holding less memory for much longer. It is accumulated only at the top-level memory tracker of a query or a background operation such as a merge, so it is not split into per-thread rows of `system.query_thread_log`, and nested scopes (materialized views, asynchronous insert flushes) are included in the enclosing query. Memory not accounted to the query is excluded: a merge run by `OPTIMIZE` reports it in `system.part_log`. Each interval is charged with the memory observed at its end, so concurrent allocations may shift a part of the integral between adjacent intervals.", ValueType::Number) \
     M(QueryMemoryDriftSettled, "Number of queries that ended with memory still charged to them (or over-credited). The difference is taken off the per-user tracker, so that it ends at zero for the query.", ValueType::Number) \
     M(QueryMemoryDriftSettledBytes, "Absolute amount of bytes taken off per-user trackers when queries ended, that is, how far per-query accounting was off.", ValueType::Bytes) \
     M(MemoryLargeAllocationTraced, "Number of times a stack trace was captured for a single charge to the global memory tracker at or above `min_allocation_size_to_log_stack_trace`.", ValueType::Number) \
@@ -2264,6 +2265,11 @@ void Counters::setUserCounters(Counters * user)
     }
 
     current_val->parent.store(user, std::memory_order_release);
+}
+
+void Counters::incrementLocal(Event event, Count amount)
+{
+    fetchAdd(event, amount, PerCPU::getCurrentCPU());
 }
 
 void Counters::setTraceAllProfileEvents()
