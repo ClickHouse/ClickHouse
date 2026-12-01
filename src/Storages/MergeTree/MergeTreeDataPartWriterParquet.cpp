@@ -482,9 +482,11 @@ size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroupGranularity(const 
         ColumnPtr column_in_file = removeSpecialRepresentations(block.getByName(name).column)->convertToFullColumnIfConst();
 
         /// The values of a binary column are serialized only when they are written, so its size is estimated
-        /// as for the other formats of parts, which accounts for the states of aggregate functions.
+        /// as for the other formats of parts, which accounts for the states of aggregate functions. Every value
+        /// is serialized in full, so the size is taken without `LowCardinality`, which has only an index for a row.
         if (column_to_write.binary)
-            res += getBlockSizeForGranularity(Block{ColumnWithTypeAndName(column_in_file, type, name)});
+            res += getBlockSizeForGranularity(Block{ColumnWithTypeAndName(
+                recursiveRemoveLowCardinality(column_in_file), recursiveRemoveLowCardinality(type), name)});
         else
             res += columnUncompressedBytes(*column_in_file);
     }

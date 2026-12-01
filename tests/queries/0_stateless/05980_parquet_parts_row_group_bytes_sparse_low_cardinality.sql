@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_parquet_rg_sparse_src;
 DROP TABLE IF EXISTS t_parquet_rg_sparse_dst;
 DROP TABLE IF EXISTS t_parquet_rg_lc_src;
 DROP TABLE IF EXISTS t_parquet_rg_lc_dst;
+DROP TABLE IF EXISTS t_parquet_rg_binary_lc;
 
 -- A sparse column: 40 bytes of values in a row of the file, and about 8 bytes in a row of the block in memory.
 
@@ -58,7 +59,25 @@ FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_l
 
 SELECT count(), sum(length(s)) FROM t_parquet_rg_lc_dst;
 
+-- A `LowCardinality` column that is stored in the binary format: every value is serialized in full, 2 bytes in a row
+-- of the file, and there is 1 byte of an index in a row of the block in memory, whoever owns the dictionary.
+-- The rows are inserted in one block, so they are split into row groups only by the limit.
+
+SET allow_suspicious_low_cardinality_types = 1;
+
+CREATE TABLE t_parquet_rg_binary_lc (x LowCardinality(BFloat16))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_bytes = 65536, parquet_row_group_granularity_rows = 1000000;
+
+INSERT INTO t_parquet_rg_binary_lc SELECT toBFloat16(number % 100) FROM numbers(200000)
+SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0, max_insert_threads = 1, max_threads = 1;
+
+SELECT part_type, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_binary_lc' AND active;
+SELECT max(rows_in_granule) < 40000 FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_binary_lc);
+SELECT count(), sum(toFloat64(x)) FROM t_parquet_rg_binary_lc;
+
 DROP TABLE t_parquet_rg_sparse_src;
 DROP TABLE t_parquet_rg_sparse_dst;
 DROP TABLE t_parquet_rg_lc_src;
 DROP TABLE t_parquet_rg_lc_dst;
+DROP TABLE t_parquet_rg_binary_lc;
