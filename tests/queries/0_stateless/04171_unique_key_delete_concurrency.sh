@@ -4,6 +4,7 @@
 #   3. vs insert, the DELETE parked: no conflict, both commit, the INSERT's rows are neither killed nor lost
 #   4. vs DELETE, both parked: two overlapping DELETEs both commit, and each matched row is dead once
 #   5. vs TRUNCATE, the DELETE parked: the target is gone, so the rescan finds nothing and the DELETE leaves no marker part
+#   6. vs upsert of a matched key, the DELETE parked: the matched row died after the snapshot, so the rescan kills the new version
 # no-parallel: the failpoints are server-wide.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -166,3 +167,22 @@ $CLICKHOUSE_CLIENT --query "
 "
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE uk_del_vs_truncate"
+
+# 6. vs upsert of a matched key, the DELETE parked: red if the DELETE fails (`upsert_delete_ok 0`) or
+# commits over the upsert, leaving the new (1, 'x') live (an `upsert_rows 1 x` row).
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_del_vs_upsert"
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE uk_del_vs_upsert (id UInt32, v String)
+    ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
+"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES uk_del_vs_upsert"
+$CLICKHOUSE_CLIENT --query "INSERT INTO uk_del_vs_upsert VALUES (1, 'x'), (2, 'a')"
+
+start_parked_delete "DELETE FROM uk_del_vs_upsert WHERE v = 'x'" "$ERR_FILE"
+$CLICKHOUSE_CLIENT --query "INSERT INTO uk_del_vs_upsert VALUES (1, 'x')"
+release_delete upsert_delete
+
+$CLICKHOUSE_CLIENT --query "SELECT 'upsert_rows', id, v FROM uk_del_vs_upsert ORDER BY id"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE uk_del_vs_upsert"
