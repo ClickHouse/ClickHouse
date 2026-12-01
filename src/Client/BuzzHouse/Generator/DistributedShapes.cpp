@@ -308,7 +308,7 @@ public:
     }
 
     /// Whether the rows of the query depend only on the data: no virtual columns of parts, no rows picked among ties
-    bool isDeterministic() const { return deterministic; }
+    [[nodiscard]] bool isDeterministic() const { return deterministic; }
 
     String query()
     {

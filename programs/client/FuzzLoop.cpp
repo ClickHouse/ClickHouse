@@ -1274,7 +1274,8 @@ bool Client::buzzHouse()
                          fuzz_config->validateClickHouseHealth();
                      }},
                     /// Queries over `MergeTree` tables in the shapes that run differently on parallel replicas
-                    {50 * static_cast<uint32_t>(!fuzz_config->parallel_replicas_clusters.empty()),
+                    /// Not in a transaction, which does not support creating, optimizing or deleting from the tables
+                    {50 * static_cast<uint32_t>(!fuzz_config->parallel_replicas_clusters.empty() && !gen.isInTransaction()),
                      [&]()
                      {
                          bool creates = false;

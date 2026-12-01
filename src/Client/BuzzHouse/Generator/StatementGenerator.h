@@ -1135,12 +1135,13 @@ public:
     String generateShapedQuery(RandomGenerator & rg);
     /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
     bool takeCompareShapeRuns() { return std::exchange(compare_shape_runs, false); }
-    std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
+    [[nodiscard]] std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
     /// The tables `generateShapedQuery` reads
     std::vector<const SQLTable *> shapeTables();
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }
+    [[nodiscard]] bool isInTransaction() const { return in_transaction; }
     bool getAllowNotDetermistic() const { return allow_not_deterministic; }
 
     friend class QueryOracle;
