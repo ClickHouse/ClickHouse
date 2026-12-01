@@ -2,6 +2,7 @@ plain SELECT: DEFAULT conflicts with a workers num that wants a distributed plan
 UNION (clause on the last arm): same conflict
 EXPLAIN PIPELINE of that SELECT: same conflict
 EXPLAIN ANALYZE of that SELECT: same conflict
+CREATE TABLE, which applies the query settings of its SETTINGS clause itself: same conflict
 a session-level workers num also conflicts with an in-query DEFAULT
 without a workers num or worker cluster, an in-query DEFAULT is just an explicit 0, no error
 false

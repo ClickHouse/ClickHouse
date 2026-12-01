@@ -2300,7 +2300,11 @@ void LocalServer::addExtraOptions(OptionsDescription & options_description)
 
 void LocalServer::applyCmdSettings(ContextMutablePtr context)
 {
-    context->applySettingsChanges(cmd_settings->changes());
+    /// The context derives the values of `compatibility` itself. Passed as changes, they would
+    /// arrive as values that the user set.
+    Settings settings_to_apply = *cmd_settings;
+    settings_to_apply.resetSettingsChangedByCompatibility();
+    context->applySettingsChanges(settings_to_apply.changes());
 }
 
 

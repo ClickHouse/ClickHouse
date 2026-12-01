@@ -106,8 +106,11 @@ LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool sen
     /// Authenticate and create a context to execute queries.
     session->authenticate("default", "", Poco::Net::SocketAddress{});
     ContextMutablePtr session_context = session->makeSessionContext();
-    /// Re-apply settings from the command line arguments
-    session_context->applySettingsChanges(getContext()->getSettingsRef().changes());
+    /// Re-apply settings from the command line arguments. The session context derives the values of
+    /// `compatibility` itself; passed as changes, they would arrive as values that the user set.
+    Settings command_line_settings = getContext()->getSettingsCopy();
+    command_line_settings.resetSettingsChangedByCompatibility();
+    session_context->applySettingsChanges(command_line_settings.changes());
 }
 
 LocalConnection::LocalConnection(
