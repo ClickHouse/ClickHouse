@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -118,6 +119,8 @@ public:
 
             if (!arg.type->equals(*elem_type))
                 preprocessed_column = castColumn(arg, elem_type);
+            else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
+                preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 
@@ -367,7 +370,7 @@ private:
             }
         }
 
-        if (arrays_with_elements == 1 && out_nested.empty() && out_nested.structureEquals(only_array_with_elements->getData()))
+        if (arrays_with_elements == 1 && out_nested.empty())
         {
             for (size_t i = 0; i < input_rows_count; ++i)
             {
