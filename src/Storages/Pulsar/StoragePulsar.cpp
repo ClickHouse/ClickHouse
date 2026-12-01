@@ -710,52 +710,50 @@ VirtualColumnsDescription StoragePulsar::createVirtuals()
 
 bool StoragePulsar::checkDependencies(const StorageID & table_id)
 {
-    // Check if all dependencies are attached
-    auto view_ids = DatabaseCatalog::instance().getDependentViews(table_id);
-    if (view_ids.empty())
-        return true;
+    /// The check shared with the other streaming engines: the dependent views and their target tables are
+    /// attached, and the server has finished loading its tables. The dependencies are registered before the
+    /// tables are loaded, and an insert skips a dependent view that is not attached yet, so a cycle that
+    /// ran earlier would acknowledge messages which that view never gets.
+    if (DatabaseCatalog::instance().getReadyDependentViews(table_id, getContext()).empty())
+        return false;
 
-    // Check the dependencies are ready?
-    for (const auto & view_id : view_ids)
-    {
-        auto view = DatabaseCatalog::instance().tryGetTable(view_id, getContext());
-        if (!view)
-            return false;
-
-        // If it materialized view, check it's target table
-        auto * materialized_view = dynamic_cast<StorageMaterializedView *>(view.get());
-        if (materialized_view && !materialized_view->tryGetTargetTable())
-            return false;
-
-        // Check all its dependencies
-        if (!checkDependencies(view_id))
-            return false;
-    }
-
-    return true;
+    /// An insert is pushed further, to the views of the target tables, so wait for all of them as well.
+    NameSet views;
+    return collectDependentViews(table_id, views);
 }
 
 NameSet StoragePulsar::getDependentViewNames(const StorageID & table_id) const
 {
     NameSet views;
-    collectDependentViewNames(table_id, views);
+    collectDependentViews(table_id, views);
     return views;
 }
 
-void StoragePulsar::collectDependentViewNames(const StorageID & table_id, NameSet & views) const
+bool StoragePulsar::collectDependentViews(const StorageID & table_id, NameSet & views) const
 {
+    bool all_attached = true;
     for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table_id))
     {
         /// The dependencies may form a cycle, so a view is visited once.
         if (!views.insert(view_id.getFullTableName()).second)
             continue;
 
-        /// An insert into a materialized view is pushed further, to the views of its target table.
         auto view = DatabaseCatalog::instance().tryGetTable(view_id, getContext());
+        if (!view)
+        {
+            all_attached = false;
+            continue;
+        }
+
+        /// An insert into a materialized view is pushed further, to the views of its target table.
         if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(view.get()))
-            if (auto target = materialized_view->tryGetTargetTable())
-                collectDependentViewNames(target->getStorageID(), views);
+        {
+            auto target = materialized_view->tryGetTargetTable();
+            if (!target || !collectDependentViews(target->getStorageID(), views))
+                all_attached = false;
+        }
     }
+    return all_attached;
 }
 
 void StoragePulsar::scheduleStreamingTasksImpl()

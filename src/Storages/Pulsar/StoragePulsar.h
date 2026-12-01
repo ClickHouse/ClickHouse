@@ -141,11 +141,16 @@ private:
     void scheduleStreamingTasksImpl() override;
 
     void streaming();
+    /// Whether a streaming cycle may run: the table has dependent views, the server has loaded its
+    /// tables, and every view that an insert into the table is pushed to is attached together with
+    /// its target table.
     bool checkDependencies(const StorageID & table_id);
     /// The names of the views that an insert into the table is pushed to: its dependent views and,
     /// through the target tables of the materialized ones, their dependent views as well.
     NameSet getDependentViewNames(const StorageID & table_id) const;
-    void collectDependentViewNames(const StorageID & table_id, NameSet & views) const;
+    /// Adds these names to `views`. Returns false if one of the views, or the target table of
+    /// a materialized one, is not attached.
+    bool collectDependentViews(const StorageID & table_id, NameSet & views) const;
     bool streamToViews(UInt64 cycle_epoch);
 
     ContextMutablePtr addSettings(ContextPtr local_context) const;
