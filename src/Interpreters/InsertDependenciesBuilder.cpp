@@ -1054,8 +1054,15 @@ void registerHiddenPreWriteChecksImpl(
     {
         const auto distributed_columns
             = getForwardedColumns(*distributed, context, context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+        /// Whether a block reaches a local shard depends on the sharding key, so a write through the `Distributed` table
+        /// may not touch the local table at all. The checks behind it are therefore enforced by the `DistributedSink`
+        /// of the nested INSERT, right before it writes into a local shard (see `DistributedSink::runWritingJob` and
+        /// `DistributedSink::writeToLocal`), and not by the outer forwarding sink, which would reject a write routed
+        /// entirely to remote shards. Behind a `Buffer` the checks stay with the buffer: it is the one that writes.
+        const HiddenCheckOrigin distributed_origin
+            = origin.enforced_here ? HiddenCheckOrigin{origin.forwarded_to, storage, /* enforced_here= */ false} : origin;
         registerHiddenPreWriteChecks(
-            tryGetDistributedLocalTarget(*distributed, context), context, gates, origin, depth + 1, result,
+            tryGetDistributedLocalTarget(*distributed, context), context, gates, distributed_origin, depth + 1, result,
             /* follow_dependent_views= */ true, &distributed_columns);
         return;
     }

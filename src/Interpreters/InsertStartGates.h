@@ -76,7 +76,8 @@ public:
         /// with different limits. Not set together with `deferred`.
         std::shared_ptr<DeferredOutcome> isolated;
         /// For a deferred check: whether it is enforced by a sink that is created later, by a nested INSERT -
-        /// the `BufferSink` of a `Buffer` further down the forwarding chain - rather than by the forwarding sink
+        /// the `BufferSink` of a `Buffer` or the `DistributedSink` of a `Distributed` table further down the forwarding
+        /// chain (the latter only when it writes into a local shard) - rather than by the forwarding sink
         /// that registered it. Only the outcome of such a check is handed to a deferred check that is registered
         /// after the decision (see `addCheck`). A check behind a `Buffer` runs with the context of the buffer's
         /// destination write (and of the views behind it), whichever branch of the query has reached the buffer,
@@ -484,9 +485,9 @@ public:
     /// see `PhysicalTable`.
     InsertStartGatePtr get(const StorageIDMaybeEmpty & table_id, const std::shared_ptr<const void> & table)
     {
-        if (participants.empty())
         const PhysicalTable key{table_id, table_id.hasUUID() ? std::weak_ptr<const void>() : std::weak_ptr<const void>(table)};
 
+        if (participants.empty())
         {
             std::lock_guard lock(mutex);
             auto & gate = gates[key];
