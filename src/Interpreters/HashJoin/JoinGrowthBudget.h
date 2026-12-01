@@ -17,13 +17,15 @@ namespace DB
   * A bucket holds the keys whose hash falls into its range, and the hash spreads distinct keys evenly. A repeated key
   * takes one cell, so skewed data adds rows, not cells. The buckets therefore fill at about the same rate and overflow
   * at about the same time. So a bucket judges the growth of all the buckets that have not grown from its size yet.
-  * A yes is kept: every later bucket of the build also takes the smaller table. If the buckets fill unevenly after all,
-  * a bucket overestimates or underestimates the growth. An overestimate switches the hash tables earlier than needed,
-  * which only slows down lookups. An underestimate lets the join spill or fail as it would without the budget.
-  * The buckets that already grew are not counted again: their growth joins the byte
-  * counts when their insert ends. The hash tables of a join with several disjuncts grow at their own rates, so a hash table
-  * counts only once one of its buckets has reached that size: a hash table that grows with this one has reached it when
-  * half full, and one whose keys stay few stays at the size it was reserved at.
+  * A yes is kept: every later bucket of the build also takes the smaller table. The buckets that already grew are not
+  * counted again: their growth joins the byte counts when their insert ends. The hash tables of a join with several
+  * disjuncts grow at their own rates, so a hash table counts only once one of its buckets has reached that size: a hash
+  * table that grows with this one has reached it when half full, and one whose keys stay few stays at the size it was
+  * reserved at.
+  *
+  * If the buckets fill unevenly after all, a bucket overestimates or underestimates the growth. An overestimate switches
+  * the hash tables to the Robin Hood mode earlier than needed, which only slows down lookups. An underestimate lets the
+  * join spill or fail as it would without the budget.
   *
   * The step is judged against two limits:
   *  - the spill threshold, see `SPILL_THRESHOLD_DIVISOR`;

@@ -390,7 +390,7 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     }
 
     /// The smallest size, not below `size_degree_`, that holds `num_elems` elements in the Robin Hood mode.
-    static size_t robinHoodSizeDegree(size_t num_elems, size_t size_degree_)
+    static size_t sizeDegreeInRobinHoodMode(size_t num_elems, size_t size_degree_)
     {
         while (maxFill(static_cast<UInt8>(size_degree_), true) < num_elems)
             ++size_degree_;
@@ -486,7 +486,7 @@ public:
         /// Lookups are slower in the Robin Hood mode, so it is taken only when it needs fewer cells.
         else if (
             robin_hood_mode == RobinHoodMode::OnMemoryPressure && (1ULL << plain_size_degree) > bufSize()
-            && robinHoodSizeDegree(num_elems, initial_size_degree) < plain_size_degree)
+            && sizeDegreeInRobinHoodMode(num_elems, initial_size_degree) < plain_size_degree)
         {
             robin_hood_size = budget->preferSmallerTable((1ULL << plain_size_degree) - bufSize(), bufSize());
             first_size_degree = initial_size_degree;
@@ -498,7 +498,7 @@ public:
             return;
         }
 
-        setSizeDegree(static_cast<UInt8>(robinHoodSizeDegree(num_elems, first_size_degree)), true);
+        setSizeDegree(static_cast<UInt8>(sizeDegreeInRobinHoodMode(num_elems, first_size_degree)), true);
     }
 
     void setBufSize(size_t buf_size_)
