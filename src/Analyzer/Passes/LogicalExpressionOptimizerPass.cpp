@@ -1194,9 +1194,8 @@ static void convertNotEqualsChainToNotIn(
         if (tupleMemberCanContainNull(expr_type))
             all_constants_convert_losslessly = false;
 
-        /// `notEquals` compares floats numerically while the set is keyed on the raw bits:
-        /// `-0.0 != 0.0` is false while `-0.0 NOT IN (0.0)` is true, and `nan != nan` is true
-        /// while `nan NOT IN (nan)` is false.
+        /// `notEquals` compares floats numerically while the set is keyed on the bits:
+        /// `nan != nan` is true while `nan NOT IN (nan)` is false.
         if (containsFloat(expr_type))
             all_constants_convert_losslessly = false;
 
@@ -3018,9 +3017,8 @@ private:
             if (tupleMemberCanContainNull(expr_type))
                 all_constants_convert_losslessly = false;
 
-            /// `equals` compares floats numerically while the set is keyed on the raw bits:
-            /// `-0.0 = 0.0` is true while `-0.0 IN (0.0)` is false, and `nan = nan` is false
-            /// while `nan IN (nan)` is true.
+            /// `equals` compares floats numerically while the set is keyed on the bits:
+            /// `nan = nan` is false while `nan IN (nan)` is true.
             if (containsFloat(expr_type))
                 all_constants_convert_losslessly = false;
 

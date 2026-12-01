@@ -53,9 +53,9 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & left_type, cons
 
 /// Whether the type is a floating-point type or a container that holds one, looking through
 /// `Nullable` and `LowCardinality` and into `Variant` alternatives. `equals` compares floats
-/// numerically, so `-0.0 = 0.0` is true and `nan = nan` is false, while a set is keyed on the raw
-/// bits, so `-0.0 IN (0.0)` is false and `nan IN (nan)` is true. A rewrite of a comparison chain over such an expression into `IN` or
-/// `NOT IN` therefore changes the result and has to decline.
+/// numerically, so `nan = nan` is false, while a set is keyed on the bits (with negative zeros
+/// normalized), so `nan IN (nan)` is true. A rewrite of a comparison chain over such an expression
+/// into `IN` or `NOT IN` therefore changes the result and has to decline.
 bool containsFloat(const DataTypePtr & type);
 
 /// Whether the type is a `Tuple` (possibly nested in tuples or `Variant` alternatives) with a

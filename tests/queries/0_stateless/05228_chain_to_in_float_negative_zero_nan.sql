@@ -2,9 +2,10 @@
 -- The rewrite being fixed here lives in the analyzer, and `EXPLAIN QUERY TREE` is analyzer-only.
 
 -- The analyzer rewrites a comparison chain into `IN`/`NOT IN`, but `equals` compares floats
--- numerically (`-0.0 = 0.0` is true, `nan = nan` is false) while set membership is keyed on the raw
--- bits (`-0.0 IN (0.0)` is false, `nan IN (nan)` is true). With a floating-point column the
--- rewritten chain therefore disagreed with the comparisons it replaced, so such chains are left as-is.
+-- numerically (`nan = nan` is false) while set membership is keyed on the bits (`nan IN (nan)` is
+-- true). Negative zeros are normalized in sets, so `-0.0 IN (0.0)` agrees with `-0.0 = 0.0`, but
+-- `NaN` still makes the rewritten chain disagree with the comparisons it replaced, so such chains
+-- are left as-is.
 
 DROP TABLE IF EXISTS t_chain_float;
 SET allow_suspicious_low_cardinality_types = 1;
