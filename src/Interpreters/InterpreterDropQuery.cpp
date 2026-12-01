@@ -821,6 +821,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             if (!table_ptr->supportsTruncate())
                 continue;
 
+            /// The centroids of a ClusteredVectorMergeTree table are not data: they are dropped with the table, but not truncated.
+            if (isIvfInnerObject(table_ptr->getStorageID(), table_context))
+                continue;
+
             const auto & storage_id = table_ptr->getStorageID();
             const auto & tname = storage_id.table_name;
 

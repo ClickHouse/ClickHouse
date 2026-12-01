@@ -4,5 +4,9 @@ Result limits
 Query-construction settings
 1
 1
+Centroids which can not assign vectors
+0
+TRUNCATE ALL TABLES keeps the centroids
+1
 Limit on the number of tables
 samples

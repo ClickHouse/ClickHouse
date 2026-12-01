@@ -23,3 +23,6 @@ Results of queries which are not rewritten
 0
 Result limits
 0
+Distance of the vector of an outer query
+[0,0]	9
+[100,100]	9

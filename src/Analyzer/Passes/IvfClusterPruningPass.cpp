@@ -276,11 +276,12 @@ public:
         /// subquery, so it must not read columns (neither of the table nor of an outer query, which the centroids subquery can not
         /// see), and must be deterministic across queries: otherwise the clusters would be chosen for another vector than the one of
         /// the ORDER BY.
+        auto data_table_expression = query_node->getJoinTreeNodeTyped();
         const auto * vec_column = dist_arguments[0]->as<ColumnNode>();
-        if (!vec_column || vec_column->getColumnName() != vec_column_name)
+        if (!vec_column || vec_column->getColumnName() != vec_column_name
+            || vec_column->getColumnSourceOrNull().get() != data_table_expression.get())
             return;
 
-        auto data_table_expression = query_node->getJoinTreeNodeTyped();
         QueryTreeNodePtr query_vector = dist_arguments[1]->clone();
         replaceConstantsByValues(query_vector, context);
         if (readsColumns(query_vector) || !isDeterministic(query_vector) || callsQueryLocalFunction(query_vector))

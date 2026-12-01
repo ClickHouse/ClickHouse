@@ -97,6 +97,9 @@ constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoc
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
+/// Whether the table is a hidden object (centroids table or dictionary) of an existing table organized by IVF.
+bool isIvfInnerObject(const StorageID & table_id, ContextPtr context);
+
 /// Removes the settings which limit or reshape the result of the user's query (max_result_rows, max_result_bytes, limit, offset, and the
 /// query-construction settings select, filter, order, sort, page) from the context of an internal query whose rows are used by the server
 /// rather than returned to the user, e.g. the centroids written by training or the nearest clusters found for a search. They would cut

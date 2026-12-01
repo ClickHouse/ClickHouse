@@ -23,6 +23,19 @@ INSERT INTO tab_filter (id, vec) VALUES (1, [0, 0]), (2, [100, 100]);
 SELECT id FROM tab_filter ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS filter = 'id = 1';
 SELECT id FROM tab_filter ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS select = 'id', order = 'id';
 
+SELECT 'Centroids which can not assign vectors';
+CREATE TABLE samples_large (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO samples_large VALUES ([1e19, 0]), ([0, 1e19]);
+CREATE TABLE tab_large (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_large', clustering = groupArray(2)) ORDER BY id FORMAT Null; -- { serverError INCORRECT_DATA }
+EXISTS TABLE tab_large;
+
+SELECT 'TRUNCATE ALL TABLES keeps the centroids';
+TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
+SYSTEM RELOAD DICTIONARIES;
+INSERT INTO tab (id, vec) VALUES (2, [100, 100]);
+SELECT count() FROM tab;
+
 SELECT 'Limit on the number of tables';
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS max_tables = 2;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();

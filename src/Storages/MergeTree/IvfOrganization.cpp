@@ -936,6 +936,22 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
     const UInt64 rows = executeInternalInsertSelect(
         training.select_query, query_context, training.insert_query, insert_context, attach_leaves, /*use_current_thread_group=*/ true);
     executeInternalQuery(training.reload_query, insert_context);
+
+    /// Assigns one vector with the new dictionary, which builds the structures every insert uses and checks the centroids (e.g. their
+    /// range of values): a problem fails the CREATE instead of every insert into the created table.
+    auto check_context = Context::createCopy(insert_context);
+    check_context->makeQueryContext();
+    check_context->setCurrentQueryId({});
+    removeResultSettingsForIvfInternalQuery(check_context);
+    const String check_query = fmt::format("SELECT __ivfAssign(arrayWithConstant({}, toFloat32(0)), {})",
+        training.dimensions, quoteString(getIvfCentroidsDictionaryID(training.table_id).getFullNameNotQuoted()));
+    auto check_io = executeQuery(check_query, check_context, QueryFlags{.internal = true}).second;
+    PullingPipelineExecutor check_executor(check_io.pipeline);
+    Block block;
+    while (check_executor.pull(block))
+    {
+    }
+    check_io.onFinish();
     return rows;
 }
 
@@ -1154,6 +1170,24 @@ void IvfMergeObserver::finish()
         "Merge into part {} of IVF table {}: {} of {} clusters exceed target_cluster_size = {} (largest: cluster {} with {} rows); "
         "they could be split here",
         part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
+}
+
+bool isIvfInnerObject(const StorageID & table_id, ContextPtr context)
+{
+    for (const String prefix : {"_ivf_quantizer_", "_ivf_centroids_dict_"})
+    {
+        if (!table_id.table_name.starts_with(prefix))
+            continue;
+        UUID owner_uuid;
+        if (!tryParse(owner_uuid, table_id.table_name.substr(prefix.size())))
+            return false;
+        const auto owner = DatabaseCatalog::instance().tryGetByUUID(owner_uuid).second;
+        if (!owner)
+            return false;
+        const auto owner_metadata = owner->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        return owner_metadata->hasOrganization();
+    }
+    return false;
 }
 
 void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
