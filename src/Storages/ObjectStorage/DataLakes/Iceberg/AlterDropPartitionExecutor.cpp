@@ -586,6 +586,15 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
                 ErrorCodes::NOT_IMPLEMENTED,
                 "DROP PARTITION would require rewriting a manifest that also contains files from other partitions, "
                 "which is not supported for their partition values");
+        /// The rewriter does not collect the files of a manifest it keeps as it is, so the new snapshot would lose the
+        /// files of the other partitions together with the dropped ones. Carrying the manifest over is not an option
+        /// either: it lists the dropped files.
+        if (!rewriter->getKeptManifestPaths().empty())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DROP PARTITION would require rewriting manifest '{}', which also contains files from other partitions, "
+                "but it has a schema without `schema-id` that is not a schema of the table metadata, so it cannot be rewritten",
+                *rewriter->getKeptManifestPaths().begin());
     }
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();

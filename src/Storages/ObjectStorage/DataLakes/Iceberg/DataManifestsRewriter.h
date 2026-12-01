@@ -60,7 +60,8 @@ public:
     /// with a schema without `schema-id` that is not a schema of metadata.json (see
     /// `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its
     /// schema, and this schema has none, while writing the current schema instead would make the data files be read
-    /// with wrong columns.
+    /// with wrong columns. Their files are not collected, `skip_file` is not applied to them, and `write` does not list
+    /// them: a caller that needs a part of their files to be left out cannot proceed.
     [[nodiscard]] const std::unordered_set<String> & getKeptManifestPaths() const { return kept_manifest_paths; }
 
     /// Whether a collected data file has `key_metadata` (an encrypted data file). A rewrite cannot carry it over,
