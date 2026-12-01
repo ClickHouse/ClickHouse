@@ -121,4 +121,4 @@ This has a few consequences:
 
 ## If the stored column must have the new name {#if-the-stored-column-must-have-the-new-name}
 
-Renaming the stored key column requires a new table. Create it with the column names you want, copy the data with `INSERT INTO ... SELECT`, and swap the two tables with [`EXCHANGE TABLES`](/reference/statements/exchange).
+Renaming the stored key column requires a new table. Create it with the column names you want, copy the data with `INSERT INTO ... SELECT`, and swap the two tables with [`EXCHANGE TABLES`](/reference/statements/exchange). Stop writes to the table before the copy starts and resume them only after the exchange: rows inserted into the old table in between are not in the new one.

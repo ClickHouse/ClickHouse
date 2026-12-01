@@ -68,12 +68,21 @@ Use a name without an extension. The backup is then stored as a directory of fil
 Without `ON CLUSTER`, `RESTORE` creates and fills the table only on the host that runs the statement:
 
 - **A replicated table whose Keeper path contains `{uuid}`**, as the default path `/clickhouse/tables/{uuid}/{shard}` does, gets a new UUID and therefore a new path. The result is a separate table with one replica on that host.
-- **A replicated table with a fixed Keeper path** is restored with the path of the original table. Restoring it under another name on a host that still has the original fails with `REPLICA_ALREADY_EXISTS`. If you dropped the table on this host only, the restored table joins the remaining replicas and receives their data through replication, and `RESTORE` fails with `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`). The table exists after this error and has the data of the other replicas, so nothing is missing. To avoid the error, restore only the definition and let replication bring the data:
+- **A replicated table with a fixed Keeper path** is restored with the path of the original table. Restoring it under another name on a host that still has the original fails with `REPLICA_ALREADY_EXISTS`. If you dropped the table on this host only, the restored table joins the remaining replicas and receives their data through replication. If they have any data, `RESTORE` then fails with `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`). The table exists after this error, but it holds the current data of the other replicas, not the data of the backup: rows that were deleted or changed after the backup was taken are not brought back. If a new replica with the current data is what you want, restore only the definition, which gives the same table without the error:
 
     ```sql
     RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
     SETTINGS structure_only = true;
     ```
+
+    To get the rows of the backup, create an empty table that differs from the original only in its Keeper path (or in its engine: `MergeTree` instead of `ReplicatedMergeTree`), and restore into it:
+
+    ```sql
+    RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+    SETTINGS allow_different_table_def = true;
+    ```
+
+    Do not use `allow_non_empty_tables = true` on the re-created replica for this. It adds the parts of the backup to the data received from the other replicas, so rows that are in both are stored twice.
 
 - **A non-replicated table from an `ON CLUSTER` backup** is filled with the data that was stored for the first replica of the first shard. To take the data of another host, name it with the `RESTORE` settings `shard_num_in_backup` and `replica_num_in_backup`:
 

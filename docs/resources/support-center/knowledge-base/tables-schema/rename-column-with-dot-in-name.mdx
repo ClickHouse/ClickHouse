@@ -147,7 +147,7 @@ SELECT * FROM events_by_status ORDER BY id;
    └────────────────┴────┘
 ```
 
-After the exchange, `events_by_status_new` holds the old data and can be dropped. Rows inserted into the old table after the `INSERT INTO ... SELECT` has started are not copied, so pause writes for the duration of the copy.
+After the exchange, `events_by_status_new` holds the old data and can be dropped. Rows inserted into the old table after the `INSERT INTO ... SELECT` has started are not copied, and after the exchange they are only in the table that you are about to drop. Stop writes before the copy starts and resume them only after `EXCHANGE TABLES`. From then on, an `INSERT` that names the column has to use `payload_status`.
 
 ## Avoid the problem in new tables {#avoid-the-problem-in-new-tables}
 

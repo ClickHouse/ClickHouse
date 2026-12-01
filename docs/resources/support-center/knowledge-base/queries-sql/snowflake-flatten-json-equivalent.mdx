@@ -9,7 +9,7 @@ tags: ['Functions', 'Data Formats']
 keywords: ['Snowflake', 'FLATTEN', 'LATERAL FLATTEN', 'JSON', 'ARRAY JOIN', 'arrayJoin', 'JSONExtractKeysAndValuesRaw', 'migration']
 ---
 
-In ClickHouse, you expand a JSON value into rows by extracting an array from it with a JSON function and unfolding that array with the [`ARRAY JOIN`](/reference/statements/select/array-join) clause or the [`arrayJoin`](/reference/functions/regular-functions/array-join) function. The equivalent of `FLATTEN(input => PARSE_JSON(payload))` in Snowflake is `arrayJoin(JSONExtractKeysAndValuesRaw(payload))`.
+In ClickHouse, you expand a JSON value into rows by extracting an array from it with a JSON function and unfolding that array with the [`ARRAY JOIN`](/reference/statements/select/array-join) clause or the [`arrayJoin`](/reference/functions/regular-functions/array-join) function. The equivalent of `FLATTEN(input => PARSE_JSON(payload))` in Snowflake is `arrayJoin(JSONExtractKeysAndValuesRaw(payload))` when `payload` is a JSON object, and `arrayJoin(JSONExtractArrayRaw(payload))` when it is a JSON array.
 
 ## Flatten the keys of an object {#flatten-the-keys-of-an-object}
 
@@ -80,6 +80,8 @@ ORDER BY id, idx;
 2. │  1 │   2 │ 88    │
    └────┴─────┴───────┘
 ```
+
+Here the array is the value of the key `b`. When the document itself is an array, omit the key: `JSONExtractArrayRaw('[77,88]')` returns `['77','88']`.
 
 `arrayEnumerate` numbers the elements from 1, while the `INDEX` column of `FLATTEN` starts at 0.
 
@@ -162,6 +164,8 @@ Nested objects are flattened into dotted paths, and an array of scalars stays on
 | `OUTER => TRUE` | `LEFT ARRAY JOIN` |
 | `RECURSIVE => TRUE` | `JSONExtractLeafPathsAndValues` (leaves only) |
 | `SEQ`, `THIS` | The columns of the source row, which stay available next to the unfolded values |
+
+`FLATTEN` expands an object or an array, whichever it receives. The ClickHouse functions do not: `JSONExtractKeysAndValuesRaw` returns an empty array for a JSON array, and `JSONExtractArrayRaw` returns an empty array for a JSON object, so a document of the other shape produces no rows and no error. If a column contains both shapes, tell them apart with [`JSONType`](/reference/functions/regular-functions/json-functions#JSONType), which returns `Object` or `Array`, and unfold each shape with its own function.
 
 ## Related pages {#related-pages}
 

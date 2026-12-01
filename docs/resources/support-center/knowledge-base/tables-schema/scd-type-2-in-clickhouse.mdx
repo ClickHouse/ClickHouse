@@ -187,7 +187,7 @@ ORDER BY customer_id, version;
    └─────────────┴───────┴────────┴─────────┴─────────────────────┴─────────────────────┘
 ```
 
-To join facts with the version of the dimension that was valid when the fact happened, use [`ASOF JOIN`](/reference/statements/select/join#asof-join-usage). It needs only `valid_from`:
+To join facts with the version of the dimension that was valid when the fact happened, use [`ASOF JOIN`](/reference/statements/select/join#asof-join-usage). It needs only `valid_from`, which must be different for every version of a key (see [Limitations](#limitations)):
 
 ```sql
 CREATE TABLE orders
@@ -226,6 +226,7 @@ ORDER BY o.order_id;
 - **One writer at a time.** The view reads `customers_history` and then writes to it, and inserts do not lock each other. Two concurrent loads of the same key can both read the same latest version and both store the next number. `ReplacingMergeTree` then keeps only the row inserted last (after a merge, or immediately with `FINAL`), so one of the two changes is lost. Run the loads of a dimension one after another.
 - **One row per key in an insert.** Rows of the same key in one insert all compare with the same stored version and get the same number, and only the last of them is kept. If a batch can contain several changes of a key, send them in separate inserts, oldest first.
 - **Changes must arrive in order.** The view appends after the latest stored version. A late row with an older `updated_at` becomes the newest version.
+- **Two versions of a key must not have the same `valid_from`.** With `DateTime`, this happens when a key changes twice within one second. The interval query then gives the earlier version an empty interval, but `ASOF JOIN` compares only `valid_from` and can return either of the two versions. If the source can send such changes, store `updated_at` and `valid_from` as `DateTime64` with the precision of the source, or join with a subquery that keeps only the latest version for each `valid_from`: `(SELECT * FROM customers_history ORDER BY version DESC LIMIT 1 BY customer_id, valid_from) AS c`.
 - **The tracked attributes are listed twice**, in `row_hash` and in the `WHERE` clause of the view. Keep the two expressions identical when you add an attribute.
 - **Deletions are not recorded.** A key that disappears from the source keeps its last version. To track deletions, have the source send a row with a flag column and include that column in the hash.
 - **Every insert runs a lookup** in `customers_history` for the keys of the inserted block. Prefer a few large loads to many small inserts.

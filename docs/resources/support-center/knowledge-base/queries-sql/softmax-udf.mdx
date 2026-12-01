@@ -13,7 +13,8 @@ Softmax converts a vector of numbers into a probability distribution: every elem
 
 ```sql
 CREATE FUNCTION softmax AS (x) ->
-    arrayMap(v -> exp(v - arrayMax(x)), x) / arraySum(arrayMap(v -> exp(v - arrayMax(x)), x));
+    arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x)
+    / arraySum(arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x));
 ```
 
 ```sql
@@ -35,7 +36,7 @@ The examples round the results to four digits to keep the output short. Without 
 The softmax of the element `x[i]` is `exp(x[i])` divided by the sum of `exp(x[j])` over all elements. The function does it in three steps:
 
 1. [`arrayMax(x)`](/reference/functions/regular-functions/array-functions#arrayMax) finds the largest element.
-2. [`arrayMap`](/reference/functions/regular-functions/array-functions#arrayMap) calculates `exp(v - arrayMax(x))` for every element `v`.
+2. [`arrayMap`](/reference/functions/regular-functions/array-functions#arrayMap) calculates `exp(toFloat64(v) - toFloat64(arrayMax(x)))` for every element `v`.
 3. The resulting array is divided by its sum, which [`arraySum`](/reference/functions/regular-functions/array-functions#arraySum) returns. Dividing an array by a number divides every element.
 
 Subtracting the maximum does not change the result, because the same factor appears in the numerator and in the denominator. It keeps the function numerically stable: the largest argument of `exp` is 0, so `exp` cannot overflow. Without it, large inputs produce `inf` and then `nan`:
@@ -54,6 +55,8 @@ SELECT
 ```
 
 The function accepts an array of any numeric type and returns `Array(Float64)`. The array must not contain `NULL` elements.
+
+`toFloat64` converts both values before the subtraction, so that the difference is calculated in floating point for integer arrays as well. Without the conversion, the difference of two 64-bit integers is calculated in `Int64` and wraps around when the elements are far apart: `toUInt64(0) - toUInt64('18446744073709551615')` returns `1`, and the smaller element would get the larger probability. The price of the conversion is that integers with an absolute value above 2^53 are rounded to the nearest `Float64`, so two such elements that differ by 1 can get the same probability.
 
 ## Two-dimensional arrays {#two-dimensional-arrays}
 
@@ -124,11 +127,11 @@ ORDER BY name;
 ```
 
 ```text
-   ┌─name───────────┬─create_query────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-1. │ softmax        │ CREATE FUNCTION softmax AS x -> (arrayMap(v -> exp(v - arrayMax(x)), x) / arraySum(arrayMap(v -> exp(v - arrayMax(x)), x))) │
-2. │ softmaxColumns │ CREATE FUNCTION softmaxColumns AS m -> arrayTranspose(softmaxRows(arrayTranspose(m)))                                       │
-3. │ softmaxRows    │ CREATE FUNCTION softmaxRows AS m -> arrayMap(row -> softmax(row), m)                                                        │
-   └────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+   ┌─name───────────┬─create_query────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+1. │ softmax        │ CREATE FUNCTION softmax AS x -> (arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x) / arraySum(arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x))) │
+2. │ softmaxColumns │ CREATE FUNCTION softmaxColumns AS m -> arrayTranspose(softmaxRows(arrayTranspose(m)))                                                                                   │
+3. │ softmaxRows    │ CREATE FUNCTION softmaxRows AS m -> arrayMap(row -> softmax(row), m)                                                                                                    │
+   └────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Use `CREATE OR REPLACE FUNCTION` to change a definition and [`DROP FUNCTION`](/reference/statements/drop#drop-function) to remove it:
