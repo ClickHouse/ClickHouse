@@ -10,6 +10,9 @@ SET allow_experimental_parquet_parts = 1;
 SET max_threads = 1;
 SET enable_parallel_replicas = 0;
 SET use_indexes_refiner_in_read_pools = 0;
+-- The column takes about as much as the whole columns cache of the tests, which is more than the default budget
+-- of the estimated writes of a query (half of the cache): here the writes are limited by the memory only.
+SET columns_cache_max_estimated_bytes_to_write_to_cache = 1000000000;
 
 DROP TABLE IF EXISTS t_parquet_cc_memory;
 

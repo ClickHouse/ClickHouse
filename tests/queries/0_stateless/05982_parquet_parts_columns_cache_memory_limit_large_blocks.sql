@@ -13,6 +13,9 @@ SET enable_parallel_replicas = 0;
 SET use_indexes_refiner_in_read_pools = 0;
 -- The blocks are read by `max_block_size` rows.
 SET preferred_block_size_bytes = 0;
+-- The column takes more than the default budget of the estimated writes of a query (half of the columns cache
+-- of the tests): here the writes are limited by the memory only.
+SET columns_cache_max_estimated_bytes_to_write_to_cache = 1000000000;
 
 DROP TABLE IF EXISTS t_parquet_cc_memory_blocks;
 

@@ -47,19 +47,29 @@ public:
 
     void updateAllMarkRanges(const MarkRanges & ranges) override;
 
-    /// The data of a Parquet file is not in compressed blocks, so the reader has no ranges of them to register:
-    /// what it reads is not counted into the input bytes of the runtime dataflow statistics.
-    void registerReadRanges() override {}
+    /// The data of a Parquet file is not in compressed blocks: what is registered is the ranges of the column chunks
+    /// that the reader loads from the file. A column chunk is loaded as a whole when its row group is started.
+    void registerReadRanges() override;
 
-    /// The names of the columns of the part, which a reader of `columns` reads from the file. Such a column is read,
-    /// and written to the columns cache, as a whole, whichever of its subcolumns are requested, so it is what
-    /// a read is charged for in the estimate of the writes to the columns cache.
+    /// A column of the part that a reader reads from the file, see `getColumnsReadFromFile`.
+    struct ColumnReadFromFile
+    {
+        String name;
+        /// The column is stored in the binary format of ClickHouse (see `MergeTreeDataPartWriterParquet::canStoreTypeInParquet`),
+        /// so it is read, and written to the columns cache, as a column of strings.
+        bool binary = false;
+    };
+    using ColumnsReadFromFile = std::vector<ColumnReadFromFile>;
+
+    /// The columns of the part, which a reader of `columns` reads from the file. Such a column is read, and written
+    /// to the columns cache, as a whole, whichever of its subcolumns are requested, so it is what a read is charged
+    /// for in the estimate of the writes to the columns cache, and what the size of a read task is calculated from.
     ///
-    /// The names are resolved by the reader itself, so the estimate cannot diverge from what is read: it accounts
+    /// The columns are resolved by the reader itself, so the estimates cannot diverge from what is read: it accounts
     /// for the pending renames (including the renames of the elements of `Nested`), the subcolumns (including
     /// the dynamic ones, e.g. the paths of `JSON`), the columns dropped by pending mutations, and the columns read
     /// for the offsets of the missing elements of `Nested`. Nothing is read from the part.
-    [[nodiscard]] static Names getNamesOfColumnsInFile(
+    [[nodiscard]] static ColumnsReadFromFile getColumnsReadFromFile(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
         NamesAndTypesList columns_,
         const StorageSnapshotPtr & storage_snapshot_,
@@ -118,6 +128,11 @@ private:
     Block sample_block;
 
     std::unique_ptr<State> state;
+
+    /// The ranges of the column chunks loaded from the data file since the last `registerReadRanges`.
+    CompressedBlockRanges ranges_read;
+    /// Of `read_ranges_registry`, looked up at the first flush.
+    ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
 
     /// The invalidation generation of the columns cache, captured when the first state is created. The state is
     /// created anew for the next task or a backward seek, and the writes of all states are checked against this

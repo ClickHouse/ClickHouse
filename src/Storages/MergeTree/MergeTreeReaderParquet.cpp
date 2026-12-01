@@ -3,6 +3,7 @@
 #if USE_PARQUET
 
 #include <Storages/MergeTree/MergeTreeDataPartParquet.h>
+#include <Storages/MergeTree/MergeTreeDataPartWriterParquet.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -16,6 +17,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/Context.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Hex.h>
@@ -29,6 +31,7 @@
 namespace ProfileEvents
 {
     extern const Event ReadCompressedBytes;
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
 namespace DB
@@ -71,17 +74,16 @@ struct MergeTreeReaderParquet::State
     /// group: the decoders only move forward, so a chunk cannot be decoded whole after some of its rows were.
     bool partial_chunks = false;
 
-    /// The reader initializes only the row groups of the mark ranges of this reader (in the order of the file),
-    /// so the position of a row group in `reader.row_groups` differs from its number (the mark).
-    /// The position of each row group of the file in `reader.row_groups`, or `NOT_READ`.
-    static constexpr size_t NOT_READ = std::numeric_limits<size_t>::max();
-    std::vector<size_t> row_group_positions;
-
+    /// The reader initializes only the row groups of the mark ranges of this reader, in the order of the file,
+    /// so the position of a row group in `reader.row_groups` differs from its number (the mark). It is found
+    /// by a search: the state is created anew for every task, and a table of the positions of all the row groups
+    /// of the part would take more to fill than a small task takes to read.
     Parquet::Reader::RowGroup * findRowGroup(size_t idx)
     {
-        if (idx >= row_group_positions.size() || row_group_positions[idx] == NOT_READ)
+        auto it = std::ranges::lower_bound(reader.row_groups, idx, {}, &Parquet::Reader::RowGroup::row_group_idx);
+        if (it == reader.row_groups.end() || it->row_group_idx != idx)
             return nullptr;
-        return &reader.row_groups[row_group_positions[idx]];
+        return &*it;
     }
 
     Parquet::Reader::RowGroup & getRowGroup(size_t idx)
@@ -140,7 +142,7 @@ MergeTreeReaderParquet::MergeTreeReaderParquet(
 
 MergeTreeReaderParquet::~MergeTreeReaderParquet() = default;
 
-Names MergeTreeReaderParquet::getNamesOfColumnsInFile(
+MergeTreeReaderParquet::ColumnsReadFromFile MergeTreeReaderParquet::getColumnsReadFromFile(
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
     NamesAndTypesList columns_,
     const StorageSnapshotPtr & storage_snapshot_,
@@ -162,11 +164,13 @@ Names MergeTreeReaderParquet::getNamesOfColumnsInFile(
         /*avg_value_size_hints_=*/ {},
         /*profile_callback_=*/ {});
 
-    Names names;
-    names.reserve(reader.columns_in_file.size());
+    /// Whether a column is in the binary format is written in the file, which is not read here: it is what
+    /// the writer decides by the type of the column.
+    ColumnsReadFromFile columns;
+    columns.reserve(reader.columns_in_file.size());
     for (const auto & column : reader.columns_in_file)
-        names.push_back(column.column_in_part.name);
-    return names;
+        columns.push_back({column.column_in_part.name, !MergeTreeDataPartWriterParquet::canStoreTypeInParquet(column.column_in_part.type)});
+    return columns;
 }
 
 size_t MergeTreeReaderParquet::addColumnInFile(const NameAndTypePair & column_in_part, size_t position_in_part)
@@ -341,8 +345,11 @@ std::shared_ptr<const Parquet::ColumnsCacheOptions> MergeTreeReaderParquet::getC
 {
     /// The entries of a part are keyed by the UUID of the table and the name of the part, like the entries of Wide parts,
     /// so they are removed with the part. The names of projection parts are not unique.
+    /// A row group served from the columns cache loads nothing from the file and could not be measured,
+    /// see `IMergeTreeReader::setReadRangesRegistry`.
+    const bool enable_reads = settings.enable_columns_cache_reads && !read_ranges_registry;
     if (!columns_cache
-        || (!settings.enable_columns_cache_reads && !settings.enable_columns_cache_writes)
+        || (!enable_reads && !settings.enable_columns_cache_writes)
         || data_part_info_for_read->getTableUUID() == UUIDHelpers::Nil
         || data_part_info_for_read->isProjectionPart())
         return nullptr;
@@ -355,7 +362,7 @@ std::shared_ptr<const Parquet::ColumnsCacheOptions> MergeTreeReaderParquet::getC
     options->cache = std::move(cache);
     options->file_path = data_part_info_for_read->getPartName();
     options->table_uuid = data_part_info_for_read->getTableUUID();
-    options->enable_reads = settings.enable_columns_cache_reads;
+    options->enable_reads = enable_reads;
     options->enable_writes = settings.enable_columns_cache_writes
         && !(settings.columns_cache_writes_disabled && settings.columns_cache_writes_disabled->load(std::memory_order_relaxed));
     options->max_bytes_to_write = settings.columns_cache_max_bytes_to_write_to_cache;
@@ -486,35 +493,50 @@ void MergeTreeReaderParquet::initState()
 
     /// The row groups of the file correspond to the marks one to one.
     const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
-    size_t num_row_groups = reader.file_metadata().row_groups.size();
-    if (num_row_groups != index_granularity.getMarksCountWithoutFinal())
+    if (num_row_groups_in_file != index_granularity.getMarksCountWithoutFinal())
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Parquet file {} has {} row groups, but the part has {} marks",
-            data_file_name, num_row_groups, index_granularity.getMarksCountWithoutFinal());
-
-    for (size_t i = 0; i < num_row_groups; ++i)
-    {
-        size_t rows_in_row_group = static_cast<size_t>(reader.file_metadata().row_groups[i].num_rows);
-        if (rows_in_row_group != index_granularity.getMarkRows(i))
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Row group {} of Parquet file {} has {} rows, but the mark has {} rows",
-                i, data_file_name, rows_in_row_group, index_granularity.getMarkRows(i));
-    }
+            data_file_name, num_row_groups_in_file, index_granularity.getMarksCountWithoutFinal());
 
     /// There are no filters, so exactly the requested row groups are initialized.
     if (reader.row_groups.size() != row_groups_to_read.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Parquet reader has {} row groups, but {} row groups were requested", reader.row_groups.size(), row_groups_to_read.size());
 
-    state->row_group_positions.assign(num_row_groups, State::NOT_READ);
-    for (size_t i = 0; i < reader.row_groups.size(); ++i)
+    /// Only the row groups of this reader are checked, not all the row groups of the part: the state is created
+    /// anew for every task, so the time to create it must not depend on the size of the part.
+    std::optional<size_t> previous_row_group_idx;
+    for (const auto & row_group : reader.row_groups)
     {
-        size_t row_group_idx = reader.row_groups[i].row_group_idx;
-        if (row_group_idx >= num_row_groups || !row_groups_to_read.contains(row_group_idx))
+        const size_t row_group_idx = row_group.row_group_idx;
+        if (!row_groups_to_read.contains(row_group_idx))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Parquet reader initialized row group {}, which was not requested", row_group_idx);
-        state->row_group_positions[row_group_idx] = i;
+
+        /// `State::findRowGroup` relies on the order.
+        if (previous_row_group_idx && row_group_idx <= *previous_row_group_idx)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Parquet reader initialized row group {} after row group {}", row_group_idx, *previous_row_group_idx);
+        previous_row_group_idx = row_group_idx;
+
+        const size_t rows_in_row_group = static_cast<size_t>(row_group.meta->num_rows);
+        if (rows_in_row_group != index_granularity.getMarkRows(row_group_idx))
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Row group {} of Parquet file {} has {} rows, but the mark has {} rows",
+                row_group_idx, data_file_name, rows_in_row_group, index_granularity.getMarkRows(row_group_idx));
     }
+}
+
+void MergeTreeReaderParquet::registerReadRanges()
+{
+    if (!read_ranges_registry || ranges_read.empty())
+        return;
+
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    if (!read_ranges)
+        read_ranges = &read_ranges_registry->getReadRanges(
+            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartParquet::DATA_FILE_NAME_WITH_EXTENSION);
+    read_ranges_registry->registerRanges(*read_ranges, ranges_read);
 }
 
 void MergeTreeReaderParquet::finishRowGroup(size_t row_group)
@@ -642,12 +664,28 @@ Columns MergeTreeReaderParquet::decodeRows(size_t row_group, size_t start_row, s
     auto & reader = state->reader;
     auto & row_group_state = state->getRowGroup(row_group);
 
-    /// The column chunks are read when the first rows of the row group are read.
+    /// The column chunks are read when the first rows of the row group are read, except the ones served
+    /// from the columns cache, which are not read at all.
     if (!state->row_group_started)
     {
         size_t compressed_bytes = 0;
-        for (const auto & column_info : reader.primitive_columns)
-            compressed_bytes += static_cast<size_t>(reader.getColumnChunk(row_group, column_info.column_idx).meta_data.total_compressed_size);
+        for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
+        {
+            if (row_group_state.columns.at(i).served_from_cache)
+                continue;
+
+            const auto & column_chunk = reader.getColumnChunk(row_group, reader.primitive_columns[i].column_idx).meta_data;
+            const size_t column_chunk_bytes = static_cast<size_t>(column_chunk.total_compressed_size);
+            compressed_bytes += column_chunk_bytes;
+
+            if (read_ranges_registry)
+            {
+                /// A column chunk begins with its dictionary page, if it has one.
+                const size_t column_chunk_begin = static_cast<size_t>(
+                    column_chunk.__isset.dictionary_page_offset ? column_chunk.dictionary_page_offset : column_chunk.data_page_offset);
+                ranges_read.emplace_back(column_chunk_begin, column_chunk_begin + column_chunk_bytes);
+            }
+        }
         ProfileEvents::increment(ProfileEvents::ReadCompressedBytes, compressed_bytes);
         state->row_group_started = true;
     }
