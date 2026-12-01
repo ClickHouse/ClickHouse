@@ -13,6 +13,10 @@ SELECT match(materialize(concat('ab', repeat('1', 137), 'x')), '(?:ab)?[0-9]+x')
 SELECT extract(materialize(concat('a', repeat('1', 20), 'x')), '(\\d)(\\d+)x');
 SELECT extractAll(materialize(concat(repeat('1', 40), 'a', repeat('1', 3), 'a')), '[0-9]{1,30}a');
 SELECT replaceRegexpAll(materialize(concat(repeat('1', 40), 'a1a')), '[0-9]{1,30}a', '<\\0>');
+-- Short and empty runs: the quantifier is tried from every start position, mostly at a byte outside of its set.
+SELECT extract(materialize('metric=1 status=2 latency=3us took=45ms'), '[-+]?[0-9]+ms'), extract(materialize('metric=1 status=2 latency=3us'), '[-+]?[0-9]+ms');
+SELECT extractAll(materialize('1 22b -3ms +44ms 5m ms 678ms 9'), '[-+]?[0-9]+ms'), extractAll(materialize('1x 22 333x 4444'), '\\d\\d+x');
+SELECT extractAll(materialize('a1 12345678901234567890a 123456789012345678901234567890a'), '\\d[0-9]{17,20}a');
 
 -- `repeat` caps its count at 1000000, so nest it to build a 4000000-byte run.
 SELECT '-- the run of a later quantifier can contain later start positions';
