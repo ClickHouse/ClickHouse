@@ -54,13 +54,15 @@ function queries()
     run 'few keys, then many' b "${mt/FROM t/FROM v}"
     run 'few keys, then many' c "${mt/FROM t/FROM v}"
 
+    # Without the byte bound, which would freeze the grown table when its buffer reaches 4 MiB past 2T keys.
+    local nb='adaptive_aggregator_freeze_threshold_bytes = 0'
     echo "CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY tuple();"
     echo "INSERT INTO t SELECT number FROM numbers(27000);"
-    run 'keys grew' a "$mt"
-    run 'keys grew' b "$mt"
+    run 'keys grew' a "$mt" "$nb"
+    run 'keys grew' b "$mt" "$nb"
     echo "INSERT INTO t SELECT number FROM numbers(27000, 200000);"
-    run 'keys grew' c "$mt"
-    run 'keys grew' d "$mt"
+    run 'keys grew' c "$mt" "$nb"
+    run 'keys grew' d "$mt" "$nb"
 
     echo "CREATE TABLE u (k UInt64) ENGINE = MergeTree ORDER BY tuple();"
     echo "INSERT INTO u SELECT number FROM numbers(40000);"
