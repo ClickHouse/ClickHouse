@@ -10,6 +10,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 
 namespace DB
 {
@@ -79,8 +80,11 @@ public:
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        if (auto * query_node = node->as<QueryNode>())
         {
+            /// A shard splits a GROUP BY key that is a `tuple` call when it analyzes the printed query, so split it here too.
+            if (!query_node->isGroupByWithRollup() && !query_node->isGroupByWithCube() && !query_node->isGroupByWithGroupingSets())
+                expandTuplesInList(query_node->getGroupBy().getNodes());
             skip_query_folding.pop_back();
             return;
         }
@@ -146,7 +150,7 @@ private:
 
 /// ROLLUP, CUBE and GROUPING SETS take their grouping sets from the distinct keys, so folding may make two keys
 /// equal only if they are in the same grouping sets; a ROLLUP or CUBE key is told apart by its position.
-/// A key must not fold into a `tuple` call: the analysis of the printed query would split it into its elements.
+/// Such a key must not fold into a `tuple` call either: the analysis of the printed query would split it into its elements.
 bool ifConstantConditionFoldingChangesGroupingKeys(const QueryNode & query_node, const ContextPtr & context)
 {
     auto is_tuple_call = [](const QueryTreeNodePtr & node)
@@ -157,6 +161,8 @@ bool ifConstantConditionFoldingChangesGroupingKeys(const QueryNode & query_node,
 
     if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets())
     {
+        /// A plain GROUP BY key folded into a `tuple` call is split into its elements, which `grouping` does not take for it.
+        QueryTreeNodes tuple_keys;
         for (const auto & key : query_node.getGroupBy().getNodes())
         {
             const auto * function_node = key->as<FunctionNode>();
@@ -166,7 +172,26 @@ bool ifConstantConditionFoldingChangesGroupingKeys(const QueryNode & query_node,
             auto folded_key = key->clone();
             IfConstantConditionVisitor(context).visit(folded_key);
             if (is_tuple_call(folded_key))
-                return true;
+                tuple_keys.push_back(key);
+        }
+
+        std::vector<const IQueryTreeNode *> nodes;
+        if (!tuple_keys.empty())
+            nodes.push_back(&query_node);
+        while (!nodes.empty())
+        {
+            const auto * node = nodes.back();
+            nodes.pop_back();
+            const auto * function_node = node->as<FunctionNode>();
+            if (function_node && function_node->getFunctionName() == "__groupingOrdinary")
+            {
+                for (const auto & argument : function_node->getArguments().getNodes())
+                    if (std::ranges::any_of(tuple_keys, [&](const auto & key) { return compareGroupByKeys(argument, key); }))
+                        return true;
+            }
+            for (const auto & child : node->getChildren())
+                if (child && !isQueryOrUnionNode(child))
+                    nodes.push_back(child.get());
         }
         return false;
     }

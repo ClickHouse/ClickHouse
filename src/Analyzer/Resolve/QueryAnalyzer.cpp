@@ -5087,32 +5087,6 @@ void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type,
 namespace
 {
 
-void expandTupleKey(const QueryTreeNodePtr & key, QueryTreeNodes & expanded_keys)
-{
-    const auto * function = key->as<FunctionNode>();
-    /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
-    if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
-        function = constant->getSourceExpression()->as<FunctionNode>();
-
-    if (function == nullptr || function->getFunctionName() != "tuple")
-    {
-        expanded_keys.push_back(key);
-        return;
-    }
-
-    for (const auto & argument : function->getArguments())
-        expandTupleKey(argument, expanded_keys);
-}
-
-void expandTuplesInList(QueryTreeNodes & key_list)
-{
-    QueryTreeNodes expanded_keys;
-    expanded_keys.reserve(key_list.size());
-    for (const auto & key : key_list)
-        expandTupleKey(key, expanded_keys);
-    key_list = std::move(expanded_keys);
-}
-
 bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
 {
     auto node_type = node->getNodeType();
