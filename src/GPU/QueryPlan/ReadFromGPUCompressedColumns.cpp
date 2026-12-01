@@ -325,7 +325,6 @@ private:
             block.block.method,
             block.block.payload,
             block.block.decompressed_bytes,
-            block.remaining_bytes,
             block.skipped,
             block.kept);
         current->bytes += block.kept;

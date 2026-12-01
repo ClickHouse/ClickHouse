@@ -76,7 +76,6 @@ public:
         UInt8 method,
         std::string_view payload,
         size_t decompressed_bytes,
-        size_t expected_bytes,
         size_t skipped_bytes,
         size_t kept_bytes);
 

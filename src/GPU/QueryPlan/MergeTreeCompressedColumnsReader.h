@@ -41,7 +41,6 @@ public:
 
     /// A block of a stream of column `column`, as it is stored. Of its decompressed bytes, the column takes `kept` from
     /// `skipped` on: a read of a range of marks takes a block whole, and the rows before and after the range out of it.
-    /// `remaining_bytes` is about what is left of the stream, compressed, to size what the caller keeps.
     struct ColumnBlock
     {
         size_t column;
@@ -49,7 +48,6 @@ public:
         CompressedReadBufferBase::CompressedBlock block;
         size_t skipped;
         size_t kept;
-        size_t remaining_bytes;
     };
 
     /// The range read ends: every column has `rows` rows of it.
@@ -92,7 +90,7 @@ public:
     static size_t streamBytesOf(const IMergeTreeDataPart & part, const NameAndTypePair & column, const ISerialization::SubstreamPath & substream_path);
 
 private:
-    struct RangeStream;
+    struct ColumnStream;
     struct ColumnReader;
 
     /// Starts the next range of rows, returns false if there is none.
