@@ -158,6 +158,22 @@ void addDefaultRequiredExpressionsRecursively(
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
+    else if (auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required_column_name);
+             subcolumn && subcolumn->isSubcolumn())
+    {
+        /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
+        /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
+        const String storage_column_name = subcolumn->getNameInStorage();
+        addDefaultRequiredExpressionsRecursively(block,
+            storage_column_name, subcolumn->getTypeInStorage(),
+            columns, default_expr_list_accum, added_columns,
+            /* null_as_default */ false);
+
+        ASTPtr expr = makeASTFunction("getSubcolumn",
+            make_intrusive<ASTIdentifier>(storage_column_name), make_intrusive<ASTLiteral>(subcolumn->getSubcolumnName()));
+        default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
+        added_columns.emplace(required_column_name);
+    }
 }
 
 
