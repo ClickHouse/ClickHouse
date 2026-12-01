@@ -89,24 +89,33 @@ ColumnPtr gatherArrayRows(
     auto res_offsets_column = ColumnArray::ColumnOffsets::create(limit);
     ColumnArray::Offsets & res_offsets = res_offsets_column->getData();
     ColumnArray::Offset total_size = 0;
+    /// Raw pointers, so the stores do not reload the data pointer of `res_offsets`.
+    ColumnArray::Offset * res_offsets_data = res_offsets.data();
+    const ColumnArray::Offset * offsets_data = offsets.data();
     for (size_t i = 0; i < limit; ++i)
     {
-        if (common::addOverflow(total_size, static_cast<ColumnArray::Offset>(size_at(source_row(i))), total_size))
+        const size_t row = source_row(i);
+        if (common::addOverflow(total_size, offsets_data[row] - offsets_data[static_cast<ssize_t>(row) - 1], total_size))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
-        res_offsets[i] = total_size;
+        res_offsets_data[i] = total_size;
     }
     const size_t current_offset = total_size;
 
     /// Writes the positions of the elements of the result rows [begin, end) to `out`.
-    auto fill_nested_indexes = [&](size_t begin, size_t end, UInt64 * out)
+    auto fill_nested_indexes = [&]<typename Index>(size_t begin, size_t end, Index * out)
     {
         for (size_t i = begin; i < end; ++i)
         {
             const size_t row = source_row(i);
-            const size_t offset = offset_at(row);
-            const size_t size = size_at(row);
+            const size_t offset = offsets_data[static_cast<ssize_t>(row) - 1];
+            const size_t size = offsets_data[row] - offset;
+            if (size == 1)
+            {
+                *out++ = static_cast<Index>(offset);
+                continue;
+            }
             for (size_t j = 0; j < size; ++j)
-                out[j] = offset + j;
+                out[j] = static_cast<Index>(offset + j);
             out += size;
         }
     };
@@ -166,72 +175,85 @@ ColumnPtr gatherArrayRows(
         data.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { copy_dictionaries |= subcolumn.lowCardinality(); });
     }
 
-    /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
-    const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
-    if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
-    {
-        if (current_offset == 0)
-            return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
+    if (current_offset == 0)
+        return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
 
-        auto nested_indexes_column = ColumnUInt64::create(current_offset);
-        fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
-        return ColumnArray::create(data.index(*nested_indexes_column, current_offset), std::move(res_offsets_column));
-    }
-
-    /// Do not `mutate` a chunk: it shares parts of `data`, like a `LowCardinality` dictionary, which would be copied whole.
-    /// Clone the first chunk, not `data`: for `Dynamic` an empty clone of `data` is as deep as the data.
-    ColumnPtr first_part;
-    MutableColumnPtr res_data;
-    auto get_res_data = [&]() -> IColumn &
+    /// Gathers with an index of `Index`, the smallest type that holds the positions in `data`.
+    auto gather = [&]<typename Index>() -> ColumnPtr
     {
-        if (!res_data)
+        /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
+        const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
+        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
         {
-            res_data = first_part ? first_part->cloneEmpty() : data.cloneEmpty();
-            if (first_part)
-                res_data->insertRangeFrom(*first_part, 0, first_part->size());
-            first_part = nullptr;
+            auto nested_indexes_column = ColumnVector<Index>::create(current_offset);
+            fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
+            return ColumnArray::create(data.index(*nested_indexes_column, current_offset), std::move(res_offsets_column));
         }
-        return *res_data;
+
+        /// Do not `mutate` a chunk: it shares parts of `data`, like a `LowCardinality` dictionary, which would be copied whole.
+        /// Clone the first chunk, not `data`: for `Dynamic` an empty clone of `data` is as deep as the data.
+        ColumnPtr first_part;
+        MutableColumnPtr res_data;
+        auto get_res_data = [&]() -> IColumn &
+        {
+            if (!res_data)
+            {
+                res_data = first_part ? first_part->cloneEmpty() : data.cloneEmpty();
+                if (first_part)
+                    res_data->insertRangeFrom(*first_part, 0, first_part->size());
+                first_part = nullptr;
+            }
+            return *res_data;
+        };
+        auto append = [&](ColumnPtr part)
+        {
+            if (!res_data && !first_part)
+                first_part = std::move(part);
+            else
+                get_res_data().insertRangeFrom(*part, 0, part->size());
+        };
+
+        auto nested_indexes_column = ColumnVector<Index>::create(std::min(current_offset, max_elements_to_gather_at_once));
+        Index * nested_indexes = nested_indexes_column->getData().data();
+
+        size_t begin = 0;
+        while (begin < limit)
+        {
+            const size_t chunk_start = res_offsets[static_cast<ssize_t>(begin) - 1];
+            const size_t end = std::upper_bound(
+                res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_start + max_elements_to_gather_at_once) - res_offsets.begin();
+
+            if (end == begin)
+            {
+                const size_t row = source_row(begin);
+                get_res_data().insertRangeFrom(data, offset_at(row), size_at(row));
+                ++begin;
+                continue;
+            }
+
+            const size_t chunk_size = res_offsets[end - 1] - chunk_start;
+            if (chunk_size != 0)
+            {
+                fill_nested_indexes(begin, end, nested_indexes);
+                append(data.index(*nested_indexes_column, chunk_size));
+            }
+            begin = end;
+        }
+
+        if (first_part && !copy_dictionaries)
+            return ColumnArray::create(first_part, std::move(res_offsets_column));
+        get_res_data();
+        return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
     };
-    auto append = [&](ColumnPtr part)
-    {
-        if (!res_data && !first_part)
-            first_part = std::move(part);
-        else
-            get_res_data().insertRangeFrom(*part, 0, part->size());
-    };
 
-    auto nested_indexes_column = ColumnUInt64::create(std::min(current_offset, max_elements_to_gather_at_once));
-    UInt64 * nested_indexes = nested_indexes_column->getData().data();
-
-    size_t begin = 0;
-    while (begin < limit)
-    {
-        const size_t chunk_start = res_offsets[static_cast<ssize_t>(begin) - 1];
-        const size_t end = std::upper_bound(
-            res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_start + max_elements_to_gather_at_once) - res_offsets.begin();
-
-        if (end == begin)
-        {
-            const size_t row = source_row(begin);
-            get_res_data().insertRangeFrom(data, offset_at(row), size_at(row));
-            ++begin;
-            continue;
-        }
-
-        const size_t chunk_size = res_offsets[end - 1] - chunk_start;
-        if (chunk_size != 0)
-        {
-            fill_nested_indexes(begin, end, nested_indexes);
-            append(data.index(*nested_indexes_column, chunk_size));
-        }
-        begin = end;
-    }
-
-    if (first_part && !copy_dictionaries)
-        return ColumnArray::create(first_part, std::move(res_offsets_column));
-    get_res_data();
-    return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
+    const size_t data_size = data.size();
+    if (data_size <= std::numeric_limits<UInt8>::max())
+        return gather.template operator()<UInt8>();
+    if (data_size <= std::numeric_limits<UInt16>::max())
+        return gather.template operator()<UInt16>();
+    if (data_size <= std::numeric_limits<UInt32>::max())
+        return gather.template operator()<UInt32>();
+    return gather.template operator()<UInt64>();
 }
 
 }
