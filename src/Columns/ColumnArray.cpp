@@ -158,8 +158,17 @@ ColumnPtr gatherArrayRows(
         return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
     }
 
-    /// One `index` sizes the result exactly. Not in replication, where the index can be as large as the result.
-    if (!for_replication && (data.lowCardinality() || data.byteSize() > data.size() * sizeof(UInt64)))
+    /// A replicated `LowCardinality` copies only the used values, not a dictionary shared with the source.
+    bool copy_dictionaries = false;
+    if (for_replication)
+    {
+        copy_dictionaries = data.lowCardinality();
+        data.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { copy_dictionaries |= subcolumn.lowCardinality(); });
+    }
+
+    /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
+    const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
+    if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
     {
         if (current_offset == 0)
             return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
@@ -219,8 +228,8 @@ ColumnPtr gatherArrayRows(
         begin = end;
     }
 
-    if (first_part)
-        return ColumnArray::create(std::move(first_part), std::move(res_offsets_column));
+    if (first_part && !copy_dictionaries)
+        return ColumnArray::create(first_part, std::move(res_offsets_column));
     get_res_data();
     return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
 }
