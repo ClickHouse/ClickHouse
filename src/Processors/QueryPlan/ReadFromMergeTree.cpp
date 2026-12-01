@@ -5158,25 +5158,9 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     return output_each_partition_through_separate_port = true;
 }
 
-ReadFromMergeTree::PartitionRows ReadFromMergeTree::getPartitionRows(const RangesInDataParts & parts)
+size_t ReadFromMergeTree::getNumPartitions() const
 {
-    /// The parts of a partition are contiguous (see `countPartitions`).
-    PartitionRows result;
-    size_t partition_rows = 0;
-    for (size_t i = 0; i < parts.size(); ++i)
-    {
-        if (i == 0 || parts[i].data_part->info.getPartitionId() != parts[i - 1].data_part->info.getPartitionId())
-        {
-            result.max_rows = std::max(result.max_rows, partition_rows);
-            partition_rows = 0;
-            ++result.partitions;
-        }
-        const size_t rows = parts[i].getRowsCount();
-        partition_rows += rows;
-        result.sum_rows += rows;
-    }
-    result.max_rows = std::max(result.max_rows, partition_rows);
-    return result;
+    return countPartitions(getParts());
 }
 
 /// Like LIMIT BY, set building for `IN (subquery)` is lenient: the ordinary set fill merges all incoming
@@ -5207,8 +5191,18 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForCreating
         /// the number of partitions, and the threshold compares against the average partition rather than
         /// a `max_threads`-based share (the baseline is a serial fill whose cost does not scale with
         /// threads).
-        const auto rows = getPartitionRows(getParts());
-        if (rows.max_rows * rows.partitions > 2 * rows.sum_rows)
+        UnorderedMapWithMemoryTracking<String, size_t> partition_rows;
+        for (const auto & part : getParts())
+            partition_rows[part.data_part->info.getPartitionId()] += part.data_part->rows_count;
+        size_t sum_rows = 0;
+        size_t max_rows = 0;
+        for (const auto & [_, rows] : partition_rows)
+        {
+            sum_rows += rows;
+            max_rows = std::max(max_rows, rows);
+        }
+
+        if (max_rows * partition_rows.size() > 2 * sum_rows)
         {
             LOG_TRACE(
                 log,

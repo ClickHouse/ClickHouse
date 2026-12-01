@@ -2491,9 +2491,6 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     if (!limit_by)
         return;
 
-    if (limit_by->readingInOrderDisabled())
-        return;
-
     auto order_info = buildInputOrderInfo(*limit_by, *node.children.front(), optimization_settings);
     if (!order_info.input_order)
         return;

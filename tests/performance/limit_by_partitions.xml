@@ -53,7 +53,6 @@
 
     <query>SELECT k, payload FROM t_wide_skew LIMIT 3 BY k FORMAT Null</query>
     <query>SELECT k, payload FROM t_wide_skew LIMIT 3 BY k SETTINGS optimize_limit_by_in_order = 0 FORMAT Null</query>
-    <query>SELECT k, payload FROM t_wide_skew LIMIT 1000000 BY k FORMAT Null</query>
 
     <drop_query>DROP TABLE t_wide_skew</drop_query>
 </test>

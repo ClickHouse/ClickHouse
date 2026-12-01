@@ -46,9 +46,8 @@ SELECT count() = (SELECT uniqExact(a) FROM test_in_order_no_partition) FROM (SEL
 1
 DROP TABLE test_in_order_no_partition;
 -- When every LIMIT BY key is a partition key column, each partition is one group. With fewer partitions than
--- streams, LIMIT 1 BY a reads in order and prefilters each stream (no merge per partition); LIMIT 100000 BY a reads
--- each partition by threads, not in order. With one stream per partition or as many partitions as streams, and with
--- one more key, the partitions are read in order.
+-- streams and a small limit, LIMIT 1 BY a reads in order and prefilters each stream (no merge per partition).
+-- With as many partitions as streams, and with one more key, the partitions are read in order.
 DROP TABLE IF EXISTS test_partition_column_in_order;
 CREATE TABLE test_partition_column_in_order (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY (a, b) PARTITION BY a;
 SYSTEM STOP MERGES test_partition_column_in_order;
@@ -61,30 +60,6 @@ LimitBySortedStreamTransform × 8
 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 8 0 → 1
 SELECT (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 0, max_threads = 16)) = (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16));
 1
--- The same plan with a throwing `max_rows_to_read`, which does not apply to reading in order.
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16, max_rows_to_read = 100) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
-LimitByTransform
-Resize 8 → 1
-LimitBySortedStreamTransform × 8
-MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 8 0 → 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 100000 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
-LimitByTransform × 4
-Resize 2 → 1
-Resize 2 → 1
-Resize 2 → 1
-Resize 2 → 1
-SELECT (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 100000 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 0, max_threads = 16)) = (SELECT count() FROM (SELECT a FROM test_partition_column_in_order LIMIT 100000 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 16));
-1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 100000 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 7) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
-LimitBySortedStreamTransform × 4
-MergingSortedTransform 2 → 1
-MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
-MergingSortedTransform 2 → 1
-MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
-MergingSortedTransform 2 → 1
-MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
-MergingSortedTransform 2 → 1
-MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a FROM test_partition_column_in_order LIMIT 1 BY a SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%MergingSortedTransform%' OR explain LIKE '%ReadPoolInOrder%' OR explain LIKE '%Resize%';
 LimitBySortedStreamTransform × 4
 MergingSortedTransform 2 → 1

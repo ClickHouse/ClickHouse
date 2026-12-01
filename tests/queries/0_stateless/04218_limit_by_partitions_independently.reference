@@ -246,8 +246,8 @@ SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 S
 SELECT (SELECT count() FROM (SELECT a FROM test_projection_partitioned_reading LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, optimize_use_projections = 1, force_optimize_projection = 1)) = (SELECT count() FROM (SELECT a FROM test_projection_partitioned_reading LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, optimize_use_projections = 1, force_optimize_projection = 1));
 1
 DROP TABLE test_projection_partitioned_reading;
--- LIMIT BY the partition column with fewer partitions than streams: when it keeps few rows, the ordinary read is
--- prefiltered per stream instead of being read per partition.
+-- LIMIT BY the partition column with fewer partitions than streams: when streams x partitions x (n + m) fits in
+-- max_block_size, the ordinary read is prefiltered per stream instead of being read per partition.
 DROP TABLE IF EXISTS test_limit_by_partition_column;
 CREATE TABLE test_limit_by_partition_column (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY a;
 SYSTEM STOP MERGES test_limit_by_partition_column;
@@ -266,9 +266,12 @@ SELECT a, count() FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFF
 0	3
 1	3
 2	3
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
+SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column WHERE b % 2 = 0 LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 100000 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
+-- 16 x 3 x (18 + 2) = 960 fits, 16 x 3 x (18 + 3) does not.
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 18 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 960) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
+Prefilter each stream: 1
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 18 OFFSET 3 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 960) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 Skip stream merging: 1
 Read each partition through separate port: 1
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 3) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
@@ -277,8 +280,6 @@ Read each partition through separate port: 1
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, allow_asynchronous_read_from_io_pool_for_merge_tree = 1, max_streams_for_merge_tree_reading = 3) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 Skip stream merging: 1
 Read each partition through separate port: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 4) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Prefilter each stream: 1
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column LIMIT 1 BY a, b SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 Skip stream merging: 1
 Read each partition through separate port: 1
@@ -301,42 +302,3 @@ INSERT INTO test_limit_by_partition_column_single SELECT 0, number FROM numbers(
 SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_single LIMIT 3 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
 1
 DROP TABLE test_limit_by_partition_column_single;
--- The rows compared are those the primary key condition selects: the read is per partition with `WHERE b < 2000` and
--- prefiltered without it.
-DROP TABLE IF EXISTS test_limit_by_partition_column_range;
-CREATE TABLE test_limit_by_partition_column_range (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY b PARTITION BY a SETTINGS index_granularity = 64;
-SYSTEM STOP MERGES test_limit_by_partition_column_range;
-INSERT INTO test_limit_by_partition_column_range SELECT if(number < 2000, number % 2, 0), number FROM numbers(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Skip stream merging: 1
-Read each partition through separate port: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_range LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Prefilter each stream: 1
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_range WHERE b < 2000 LIMIT 600 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16) GROUP BY a));
-1
-DROP TABLE test_limit_by_partition_column_range;
--- When fewer rows than selected may reach LIMIT BY (a filter, a sample, deleted rows, ARRAY JOIN), the prefilter needs
--- streams x partitions x (n + m) rows to fit in one block: 16 x 3 x 20 <= 1000 < 16 x 3 x 100.
-DROP TABLE IF EXISTS test_limit_by_partition_column_filtered;
-CREATE TABLE test_limit_by_partition_column_filtered (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY intHash32(b) PARTITION BY a SAMPLE BY intHash32(b);
-INSERT INTO test_limit_by_partition_column_filtered SELECT if(number % 10 < 8, 0, number % 3), number FROM numbers(4e4);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered LIMIT 100 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Prefilter each stream: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered WHERE b % 2 = 0 LIMIT 100 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Skip stream merging: 1
-Read each partition through separate port: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered WHERE b % 2 = 0 LIMIT 20 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Prefilter each stream: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered SAMPLE 1 / 2 LIMIT 100 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Skip stream merging: 1
-Read each partition through separate port: 1
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered ARRAY JOIN [1, 2] AS x LIMIT 100 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Skip stream merging: 1
-Read each partition through separate port: 1
-SELECT (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_filtered WHERE b % 2 = 0 LIMIT 18 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 0, max_threads = 16, max_block_size = 1000) GROUP BY a)) = (SELECT arraySort(groupArray((a, c))) FROM (SELECT a, count() AS c FROM (SELECT a FROM test_limit_by_partition_column_filtered WHERE b % 2 = 0 LIMIT 18 OFFSET 2 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) GROUP BY a));
-1
-DELETE FROM test_limit_by_partition_column_filtered WHERE b % 2 = 0;
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT a FROM test_limit_by_partition_column_filtered LIMIT 100 BY a SETTINGS allow_limit_by_partitions_independently = 1, max_threads = 16, max_block_size = 1000) WHERE explain LIKE '%Prefilter each stream%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
-Skip stream merging: 1
-Read each partition through separate port: 1
-DROP TABLE test_limit_by_partition_column_filtered;

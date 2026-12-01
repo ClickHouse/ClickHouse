@@ -45,9 +45,6 @@ public:
 
     void prefilterEachStream() { prefilter_each_stream = true; }
 
-    void disableReadingInOrder() { reading_in_order_disabled = true; }
-    [[nodiscard]] bool readingInOrderDisabled() const { return reading_in_order_disabled; }
-
 private:
     void updateOutputHeader() override
     {
@@ -65,7 +62,6 @@ private:
 
     bool skip_stream_merging = false;
     bool prefilter_each_stream = false;
-    bool reading_in_order_disabled = false;
 };
 
 }
