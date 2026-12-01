@@ -2393,7 +2393,7 @@ def test_no_backslash_escapes_sql_mode(started_cluster):
         assert node1.query("SELECT v FROM nbse_data WHERE k = 'a\\\\b'") == "backslash\n"
         assert node1.query("SELECT dictGet('nbse_dict', 'v', tuple('a\\\\b'))") == "backslash\n"
 
-        node1.query(f"INSERT INTO nbse_data VALUES ('y\\', (SELECT s FROM nbse_secret)) #', 'a\\\\b\\nc')")
+        node1.query("INSERT INTO nbse_data VALUES ('y\\', (SELECT s FROM nbse_secret)) #', 'a\\\\b\\nc')")
         expected = "y', (SELECT s FROM nbse_secret)) #".encode().hex().upper() + "\t" + b"a\\b\nc".hex().upper()
         assert node1.query("SELECT hex(k), hex(v) FROM nbse_data WHERE v != 'backslash'") == expected + "\n"
     finally:
