@@ -34,7 +34,7 @@ namespace DB
 {
 
 struct StorageLimits;
-using StorageLimitsList = std::list<StorageLimits>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
