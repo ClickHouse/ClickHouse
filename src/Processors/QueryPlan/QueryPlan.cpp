@@ -48,6 +48,9 @@
 #include <Processors/Sources/ReadFromDistributedPlanSource.h>
 
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <Server/StatelessWorker/StatelessWorkerAllocation.h>
+#include <Common/FailPoint.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Planner/Utils.h>
 
@@ -61,6 +64,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char distributed_plan_skip_step_version_switches[];
+}
 
 namespace ErrorCodes
 {
@@ -969,6 +977,63 @@ static void disableProjectionsForDistributedPlan(QueryPlanOptimizationSettings &
 }
 
 
+/// Why the stateless workers cannot run the plan, or nothing after turning off, before `optimize`, the optimizations whose content
+/// their step versions cannot carry; also in the decision contexts, from which some callers build their settings afterwards.
+static std::optional<PreformattedMessage> applyStatelessWorkersCompatibility(
+    QueryPlanOptimizationSettings & settings, const VectorWithMemoryTracking<ContextMutablePtr> & decision_contexts)
+{
+    auto context = CurrentThread::tryGetQueryContext();
+    if (!context)
+        return {};
+
+    const auto compatibility = getStatelessWorkersCompatibility(context);
+    if (!compatibility.incompatibility.empty())
+        return PreformattedMessage::create("The stateless workers cannot run the query: {}", compatibility.incompatibility);
+
+    bool skip_switches = false;
+    fiu_do_on(FailPoints::distributed_plan_skip_step_version_switches, { skip_switches = true; });
+
+    auto turn_off = [&](bool & optimization, std::string_view setting_name)
+    {
+        optimization = false;
+        for (const auto & decision_context : decision_contexts)
+            decision_context->setSetting(String{setting_name}, false);
+    };
+
+    for (const auto & [name, version] : compatibility.plan_step_versions)
+    {
+        const UInt64 newest = QueryPlanStepRegistry::instance().versionToWrite(name, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+        if (version == newest)
+            continue;
+
+        if (skip_switches)
+            continue;
+
+        /// TODO AI made this decision: the Cloud worker read step is matched by name in the shared code, not in a Cloud hook.
+        if (name == "ReadFromMergeTreeAtWorker" && version < 2)
+        {
+            /// Only version 2 carries the read order of a worker read.
+            turn_off(settings.read_in_order, "optimize_read_in_order");
+            turn_off(settings.distinct_in_order, "optimize_distinct_in_order");
+            turn_off(settings.aggregation_in_order, "optimize_aggregation_in_order");
+            turn_off(settings.distributed_plan_read_in_order, "distributed_plan_read_in_order");
+        }
+        else if (name == "BuildRuntimeFilter" && version < 1)
+        {
+            /// Only version 1 carries the filter exchanges.
+            turn_off(settings.distributed_plan_join_runtime_filters, "distributed_plan_join_runtime_filters");
+        }
+        else if (name == "Aggregating")
+        {
+            /// Version 0 leaves out the `GROUP BY` top-K parameters; a worker then returns all its partial states.
+        }
+        else
+            return PreformattedMessage::create(
+                "The stateless workers cannot run the query: they read the query plan step `{}` at version {}, not {}", name, version, newest);
+    }
+    return {};
+}
+
 /// Drop every `StreamInQueryResultCacheStep` from the plan. The step buffers the rows passing through
 /// it into a `QueryResultCacheWriter`, which is node-local state without a serialized representation,
 /// so a fragment carrying it cannot be shipped to a worker. It is a pass-through, so removing it only
@@ -1008,10 +1073,20 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         settings.make_distributed_plan = false;
         return true;
     }
+    /// The optimizations the workers' versions turned off stay off for every caller's settings.
+    if (distributed_plan_decision == DistributedPlanDecision::Distributed)
+    {
+        if (distributed_plan_checked_worker_versions)
+        {
+            /// The cached answer of the decision, which had no reason.
+            [[maybe_unused]] const auto reason = applyStatelessWorkersCompatibility(settings, resources.distributed_plan_decision_contexts);
+            chassert(!reason.has_value());
+        }
+        return false;
+    }
     /// Logical exchanges mark an accepted decision made on another object (e.g. a deserialized
     /// fragment).
-    if (distributed_plan_decision == DistributedPlanDecision::Distributed
-        || QueryPlanOptimizations::planContainsLogicalExchange(*root))
+    if (QueryPlanOptimizations::planContainsLogicalExchange(*root))
         return false;
 
     /// A bad bucket-count setting is a user error and throws regardless of the fallback setting.
@@ -1019,10 +1094,15 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
     /// read-bucket vectors from the raw values.
     QueryPlanOptimizations::validateDistributedPlanBucketCounts(settings);
 
-    const auto reason = QueryPlanOptimizations::getReasonPlanCannotBeDistributed(*root, settings);
+    auto reason = QueryPlanOptimizations::getReasonPlanCannotBeDistributed(*root, settings);
+    const bool check_worker_versions = !reason.has_value() && settings.distributed_plan_check_worker_versions
+        && !settings.distributed_plan_execute_locally;
+    if (check_worker_versions)
+        reason = applyStatelessWorkersCompatibility(settings, resources.distributed_plan_decision_contexts);
     if (!reason.has_value())
     {
         distributed_plan_decision = DistributedPlanDecision::Distributed;
+        distributed_plan_checked_worker_versions = check_worker_versions;
         /// The plan will be split into fragments, so no cache write step may stay in it.
         removeQueryResultCacheWriteSteps(root);
         return false;

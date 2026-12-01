@@ -64,6 +64,68 @@ UInt64 getUInt64OrDefault(const Block & meta, std::string_view name, UInt64 defa
     return meta.getByName(column_name).column->getUInt(0);
 }
 
+/// Against a corrupt reply: a worker reports a handful of formats and some dozens of steps with a few versions each.
+constexpr UInt64 max_protocol_versions = 1000;
+
+UInt64 readProtocolVersionsCount(ReadBuffer & in, std::string_view what)
+{
+    UInt64 count = 0;
+    readVarUInt(count, in);
+    if (count > max_protocol_versions)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many {} in a task status reply: {}", what, count);
+    return count;
+}
+
+void writeProtocolVersionsPayload(const StatelessWorkerProtocolVersions & versions, WriteBuffer & out)
+{
+    writeVarUInt(versions.formats.size(), out);
+    for (const auto & [name, version] : versions.formats)
+    {
+        writeStringBinary(name, out);
+        writeVarUInt(version, out);
+    }
+
+    writeVarUInt(versions.plan_steps.size(), out);
+    for (const auto & [name, step_versions] : versions.plan_steps)
+    {
+        writeStringBinary(name, out);
+        writeVarUInt(step_versions.size(), out);
+        for (UInt64 version : step_versions)
+            writeVarUInt(version, out);
+    }
+}
+
+StatelessWorkerProtocolVersions readProtocolVersionsPayload(ReadBuffer & in)
+{
+    StatelessWorkerProtocolVersions versions;
+    const UInt64 formats_count = readProtocolVersionsCount(in, "protocol versions");
+    for (UInt64 i = 0; i < formats_count; ++i)
+    {
+        String name;
+        readStringBinary(name, in);
+        UInt64 version = 0;
+        readVarUInt(version, in);
+        versions.formats.emplace(std::move(name), version);
+    }
+
+    /// A worker built before it reported its steps ends the payload here.
+    if (in.eof())
+        return versions;
+
+    const UInt64 steps_count = readProtocolVersionsCount(in, "query plan steps");
+    for (UInt64 i = 0; i < steps_count; ++i)
+    {
+        String name;
+        readStringBinary(name, in);
+        const UInt64 versions_count = readProtocolVersionsCount(in, "query plan step versions");
+        VectorWithMemoryTracking<UInt64> step_versions(versions_count);
+        for (auto & version : step_versions)
+            readVarUInt(version, in);
+        versions.plan_steps.emplace(std::move(name), std::move(step_versions));
+    }
+    return versions;
+}
+
 }
 
 TaskCollectors TaskCollectors::parse(std::string_view value)
@@ -94,13 +156,21 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors &
     writeIntBinary(error_code, out);
 
     /// A coordinator that asked for nothing may predate payloads and reads the body up to here.
-    if (!collectors.any())
+    if (!collectors.any() && !protocol_versions)
         return;
 
     if (collectors.logs)
     {
         /// Present on every reply while logs are collected, also when the task has nothing to send.
         writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
+    }
+
+    if (protocol_versions)
+    {
+        WriteBufferFromOwnString payload;
+        writeProtocolVersionsPayload(*protocol_versions, payload);
+        payload.finalize();
+        writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_PROTOCOL_VERSIONS, payload.stringView());
     }
 
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
@@ -124,6 +194,8 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
 {
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
         logs = readTaskLogsPayload(payload);
+    else if (tag == TASK_STATUS_PAYLOAD_PROTOCOL_VERSIONS)
+        protocol_versions = readProtocolVersionsPayload(payload);
 }
 
 void DistributedQueryTaskStatus::forEachTaskStatusPayload(ReadBuffer & in)

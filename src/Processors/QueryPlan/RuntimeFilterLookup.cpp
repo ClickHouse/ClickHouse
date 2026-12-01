@@ -1092,8 +1092,6 @@ void AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness(
         evaluation_state.markKeySetDropped();
 }
 
-static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
-
 void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
 {
     state_serialized = true;

@@ -38,4 +38,23 @@ std::string StatelessWorkerAllocation::getAuthToken() const
     return provider ? provider->getAuthToken() : std::string{};
 }
 
+bool StatelessWorkerAllocation::reportsProtocolVersions() const
+{
+    return provider && provider->reportsProtocolVersions();
+}
+
+StatelessWorkersCompatibility StatelessWorkerAllocation::getCompatibility(const std::function<StatelessWorkersCompatibility()> & check) const
+{
+    std::lock_guard lock(compatibility_mutex);
+    if (!compatibility)
+        compatibility = check();
+    return *compatibility;
+}
+
+std::optional<StatelessWorkersCompatibility> StatelessWorkerAllocation::tryGetCompatibility() const
+{
+    std::lock_guard lock(compatibility_mutex);
+    return compatibility;
+}
+
 }

@@ -30,6 +30,9 @@
 namespace DB
 {
 
+/// Version of the state of a runtime filter that distributed-plan tasks exchange.
+static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
+
 class ReadBuffer;
 class WriteBuffer;
 

@@ -20,6 +20,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
+#include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <QueryPipeline/printPipeline.h>
@@ -797,7 +798,8 @@ ExchangeLookupPtr createExchangeLookup(
 }
 
 
-static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr & context)
+static String serializeQueryPlan(
+    const QueryPlan & query_plan, const ContextPtr & context, const MapWithMemoryTracking<std::string, UInt64, std::less<>> * step_versions = nullptr)
 {
     /// A shipped set must be complete, so the overflow mode is always throw;
     /// `transfer_overflow_mode = 'break'` does not apply to it.
@@ -806,7 +808,7 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits, step_versions);
     return out.str();
 }
 
@@ -1400,6 +1402,69 @@ static WorkerAddress resolveWorkerAddress(
     address.stateless_worker_port = static_cast<UInt16>(dispatch_port);
 
     return address;
+}
+
+/// The URI of the `stateless_worker` endpoint of a resolved worker address.
+static String makeWorkerEndpointUri(const WorkerAddress & worker, const ContextPtr & context)
+{
+    String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
+    auto endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
+    Poco::URI stateless_worker_uri;
+    /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
+    stateless_worker_uri.setScheme(context->getInterserverScheme());
+    stateless_worker_uri.setHost(worker.host);
+    stateless_worker_uri.setPort(worker.stateless_worker_port);
+    stateless_worker_uri.addQueryParameter("endpoint", endpoint);
+    return stateless_worker_uri.toString();
+}
+
+/// Every format must equal this build's; each step gets the newest version all workers read. Asks the workers whose provider does
+/// not report versions; an unreachable worker throws, as dispatching a task to it would.
+static StatelessWorkersCompatibility checkWorkerProtocolVersions(const StatelessWorkerAllocation & allocation, const ContextPtr & context)
+{
+    const auto own = getStatelessWorkerProtocolVersions();
+    VectorWithMemoryTracking<StatelessWorkerProtocolVersions> reported_by_worker;
+    for (const auto & address : allocation.getAddresses())
+    {
+        StatelessWorkerProtocolVersions reported = address.protocol_versions;
+        if (reported.empty() && !allocation.reportsProtocolVersions())
+        {
+            /// TODO: ask a static worker once instead of on every query, and again when it restarts.
+            const auto worker = resolveWorkerAddress(address.host, address.stateless_worker_port, address.streaming_exchange_port, context);
+            reported = getWorkerProtocolVersions(makeWorkerEndpointUri(worker, context), allocation.getAuthToken(), context);
+        }
+
+        if (reported.empty())
+            return {fmt::format("worker {} reported no protocol versions", address.host), {}};
+        /// Every format is written and read at this build's version, so it must be the worker's too.
+        for (const auto & [name, version] : own.formats)
+        {
+            auto it = reported.formats.find(name);
+            if (it == reported.formats.end())
+                return {fmt::format("worker {} reported no version of `{}`", address.host, name), {}};
+            if (it->second != version)
+                return {fmt::format("worker {} has version {} of `{}`, this server {}", address.host, it->second, name, version), {}};
+        }
+        if (reported.plan_steps.empty())
+            return {fmt::format("worker {} reported no query plan step versions", address.host), {}};
+        reported_by_worker.push_back(std::move(reported));
+    }
+
+    VectorWithMemoryTracking<const QueryPlanStepRegistry::ReadableVersions *> peers;
+    peers.reserve(reported_by_worker.size());
+    for (const auto & reported : reported_by_worker)
+        peers.push_back(&reported.plan_steps);
+
+    auto chosen = QueryPlanStepRegistry::instance().chooseVersionsToWrite(DBMS_QUERY_PLAN_SERIALIZATION_VERSION, peers);
+    if (!chosen.unreadable.empty())
+        return {fmt::format("the workers read no version of the query plan step `{}` that this server writes", chosen.unreadable.front()), {}};
+    return {{}, std::move(chosen.versions)};
+}
+
+StatelessWorkersCompatibility getStatelessWorkersCompatibility(const ContextPtr & context)
+{
+    auto allocation = context->getOrCreateStatelessWorkerAllocation();
+    return allocation->getCompatibility([&] { return checkWorkerProtocolVersions(*allocation, context); });
 }
 
 TaskToHostMap::TaskToHostMap(const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_)
@@ -2041,28 +2106,28 @@ protected:
     RunningTaskInfo buildTaskInfo(const DistributedQueryTaskDescription & task_description) const
     {
         const auto & worker = task_to_host_map->getTaskHosts().at(task_description.task.task_id);
-        String stateless_worker_endpoint_uri;
-        {
-            String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
-            auto endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
-            Poco::URI stateless_worker_uri;
-            /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
-            stateless_worker_uri.setScheme(context->getInterserverScheme());
-            stateless_worker_uri.setHost(worker.host);
-            stateless_worker_uri.setPort(worker.stateless_worker_port);
-            stateless_worker_uri.addQueryParameter("endpoint", endpoint);
-            stateless_worker_endpoint_uri = stateless_worker_uri.toString();
-        }
-
         String unique_task_id = toString(unique_query_id) + "::" + task_description.task.task_id;
-        return {stateless_worker_endpoint_uri, unique_task_id};
+        return {makeWorkerEndpointUri(worker, context), unique_task_id};
+    }
+
+    /// Serializes every fragment before the first task is sent, so a step that cannot be written at the workers' versions fails
+    /// the query before any worker runs a part of it.
+    void prepareStages() override
+    {
+        std::optional<StatelessWorkersCompatibility> compatibility;
+        if (const auto allocation = context->getOrCreateStatelessWorkerAllocation())
+            compatibility = allocation->tryGetCompatibility();
+        const auto * step_versions = compatibility ? &compatibility->plan_step_versions : nullptr;
+
+        for (const auto & [stage_name, stage] : distributed_query_plan.stages)
+            serialized_fragments.emplace(stage_name, serializeQueryPlan(stage.query_plan_fragment, context, step_versions));
     }
 
     void startStage(const String & stage_name, const DistributedQueryStage & stage) override
     {
         DistributedQueryTaskDescription task_description;
         task_description.initial_query_id = logicalQueryId(context->getClientInfo());
-        task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
+        task_description.serialized_query_plan = std::move(serialized_fragments.at(stage_name));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         task_description.settings_changes = getTaskSettingsChanges(context);
 
@@ -2129,6 +2194,8 @@ protected:
 
     TaskToHostMapPtr task_to_host_map;
     TaskTracker running_tasks;
+    /// Filled by `prepareStages`; each stage takes its own when it starts.
+    UnorderedMapWithMemoryTracking<String, String> serialized_fragments;
 };
 
 
@@ -2310,6 +2377,7 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
+    prepareStages();
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
     /// consumer before its streaming producers. Entering at an arbitrary stage could start a producer
