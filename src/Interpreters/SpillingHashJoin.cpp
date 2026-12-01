@@ -25,13 +25,11 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int FAULT_INJECTED;
 extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
 {
-extern const char spilling_hash_join_throw_after_maps_release[];
 extern const char spilling_hash_join_halving_does_not_fit[];
 }
 
@@ -326,10 +324,6 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             try
             {
                 hash_join->releaseJoinMaps();
-                fiu_do_on(FailPoints::spilling_hash_join_throw_after_maps_release,
-                {
-                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the in-memory maps were released");
-                });
                 tryConvertBuildStreams(context);
             }
             catch (...)

@@ -76,6 +76,7 @@ namespace ProfileEvents
 namespace DimensionalMetrics
 {
     extern MetricFamily & ObjectStorageQueueFailures;
+    extern MetricFamily & ObjectStorageQueueLastPollTimestamp;
 }
 
 
@@ -530,6 +531,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     for (size_t i = 0; i < task_count; ++i)
     {
         auto task = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, i]{ threadFunc(i); });
+        /// The task is activated in `startup`. Until then `SYSTEM START`/`SYSTEM REFRESH` must not run it:
+        /// if the table is created but `startup` throws or is never called, the storage is destroyed
+        /// without `shutdown`, and a running task would use the members already destroyed.
+        task->deactivate();
         streaming_tasks.emplace_back(std::move(task));
     }
     streaming_task_refresh_epochs.resize(task_count, 0);
@@ -538,6 +543,16 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         streaming_task_reschedule_intervals_ms.resize(task_count, polling_min_timeout_ms);
     }
     max_files_override.reset();
+}
+
+StorageObjectStorageQueue::~StorageObjectStorageQueue()
+{
+    /// Normally `shutdown` has already deactivated the streaming tasks. But a storage can be destroyed
+    /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
+    /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
+    /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
+    for (auto & task : streaming_tasks)
+        task->deactivate();
 }
 
 void StorageObjectStorageQueue::startup()
@@ -600,6 +615,15 @@ void StorageObjectStorageQueue::startup()
 
     /// Start background tasks.
     metadata->startup();
+
+    /// The value 0 means "not polled yet". It is set before the tasks start, because they set the real time.
+    DimensionalMetrics::set(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {getStorageID().getDatabaseName(), getStorageID().getTableName()}, 0);
+    SCOPE_EXIT_SAFE({
+        if (!startup_finished)
+            removeGaugeMetrics(getStorageID(), nullptr);
+    });
+
     for (auto & task : streaming_tasks)
         task->activateAndSchedule();
 
@@ -663,7 +687,31 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
 
         ObjectStorageQueueMetadataFactory::instance().remove(zookeeper_name, zk_path, getStorageID(), is_drop, keep_data_in_keeper);
     }
+
+    /// The table does not consume anymore: remove its gauges, so they do not show stale values.
+    /// After a detach and attach the first poll sets them again.
+    removeGaugeMetrics(getStorageID(), metadata.get());
+
     LOG_TRACE(log, "Shut down storage");
+}
+
+void StorageObjectStorageQueue::removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata)
+{
+    /// The metadata can be shared with other tables and can outlive this one, so the watermarks of this table
+    /// are removed from it together with their gauges.
+    if (metadata)
+        metadata->removePipelineLagMetrics(storage_id);
+
+    DimensionalMetrics::remove(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {storage_id.getDatabaseName(), storage_id.getTableName()});
+}
+
+void StorageObjectStorageQueue::setLastPollTimestamp(const StorageID & storage_id)
+{
+    DimensionalMetrics::set(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp,
+        {storage_id.getDatabaseName(), storage_id.getTableName()},
+        static_cast<DimensionalMetrics::Value>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())));
 }
 
 void StorageObjectStorageQueue::scheduleStreamingTasksImpl()
@@ -687,6 +735,8 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     const auto prev_storage_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
+    /// The gauges of the old name are not removed here on purpose: they stay until the server restarts.
+    /// A running cycle still uses the old name, so a removal here would not be complete.
 }
 
 bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
@@ -972,6 +1022,9 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
 
                 metadata->registerActive(storage_id);
 
+                /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
+                setLastPollTimestamp(storage_id);
+
                 if (streamToViews(streaming_tasks_index, cycle_epoch))
                 {
                     /// Reset the reschedule interval.
@@ -1093,6 +1146,9 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
     {
+        /// Set for every batch, so that it advances during a long backlog.
+        setLastPollTimestamp(table_id);
+
         /// All tasks share a single batch size override so that the halving
         /// converges regardless of which task encounters the bad file.
         const auto batch_size_override = max_files_override.get();
@@ -1289,6 +1345,7 @@ void StorageObjectStorageQueue::postProcess(
             type,
             object_storage,
             getName(),
+            getStorageID(),
             metadata.getTableMetadata(),
             after_processing_settings);
     }
