@@ -33,10 +33,10 @@ def _instance_data():
     life_cycle = Shell.get_output(
         f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text"
     ).replace("None", "on-demand")
-    Shell.check(
-        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled",
-        strict=True,
-    )
+    if not Shell.check(
+        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled"
+    ):
+        print("WARNING: the instance metadata endpoint stays enabled")
     Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
     cache.write_text(life_cycle)
     return instance_id, instance_type, life_cycle
