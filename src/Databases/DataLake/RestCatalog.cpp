@@ -25,6 +25,8 @@
 #include <Common/Base64.h>
 #include <Common/checkStackSize.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/CurrentThread.h>
+#include <Common/NetException.h>
 
 #include <IO/ConnectionTimeouts.h>
 #include <IO/GCPOAuth.h>
@@ -33,7 +35,10 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
+#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
+#include <base/sleep.h>
 #include <filesystem>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
@@ -46,6 +51,7 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/NetException.h>
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SSLManager.h>
 #include <IO/ReadHelpers.h>
@@ -61,6 +67,8 @@
 namespace DB::ErrorCodes
 {
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
@@ -88,13 +96,13 @@ namespace ProfileEvents
 
 namespace DB::DatabaseDataLakeSetting
 {
-    extern const DatabaseDataLakeSettingsString catalog_credential;
-    extern const DatabaseDataLakeSettingsString auth_header;
+    extern const DatabaseDataLakeSettingsSecretString catalog_credential;
+    extern const DatabaseDataLakeSettingsSecretString auth_header;
     extern const DatabaseDataLakeSettingsString onelake_tenant_id;
-    extern const DatabaseDataLakeSettingsString onelake_bearer_token;
-    extern const DatabaseDataLakeSettingsString onelake_refresh_token;
+    extern const DatabaseDataLakeSettingsSecretString onelake_bearer_token;
+    extern const DatabaseDataLakeSettingsSecretString onelake_refresh_token;
     extern const DatabaseDataLakeSettingsString onelake_client_id;
-    extern const DatabaseDataLakeSettingsString onelake_client_secret;
+    extern const DatabaseDataLakeSettingsSecretString onelake_client_secret;
 }
 
 namespace DataLake
@@ -107,7 +115,7 @@ static constexpr auto NAMESPACES_ENDPOINT = "namespaces";
 static constexpr auto UNKNOWN_EXPIRATION_TOKEN_LIFETIME = std::chrono::minutes(1);
 static constexpr auto ONELAKE_DFS_HOST_SUFFIX = ".dfs.fabric.microsoft.com";
 
-DB::HTTPHeaderEntry parseAuthHeader(const std::string & auth_header)
+DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header)
 {
     /// Parse a string of format "Authorization: <auth_scheme> <auth_token>"
     /// into a key-value header "Authorization", "<auth_scheme> <auth_token>"
@@ -146,13 +154,13 @@ std::pair<std::string_view, std::string_view> splitLocationURI(std::string_view 
     return {authority, path};
 }
 
-std::pair<std::string, std::string> parseCatalogCredential(const std::string & catalog_credential)
+std::pair<std::string, DB::SecretString> parseCatalogCredential(std::string_view catalog_credential)
 {
     /// Parse a string of format "<client_id>:<client_secret>"
     /// into separare strings client_id and client_secret.
 
     std::string client_id;
-    std::string client_secret;
+    DB::SecretString client_secret;
     if (!catalog_credential.empty())
     {
         auto pos = catalog_credential.find(':');
@@ -212,6 +220,11 @@ Poco::JSON::Array::Ptr namespaceToJSON(const String & namespace_name)
 /// A 404 status alone does not separate a namespace that is gone from an endpoint the catalog does
 /// not serve: both answer the same status. Only the Iceberg REST error `type` names the cause, so a
 /// body that is absent, unparseable or typed as anything else is not a vanished namespace.
+///
+/// Google APIs (BigLake) answer with the `google.rpc.Status` error model instead, whose typed field is
+/// `status`, e.g. `{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}`.
+/// The callers only ask about a listing scoped to one namespace, so that entity is the namespace. A route
+/// Google does not serve answers with an HTML page instead, which still does not match.
 bool isNamespaceNotFound(const DB::HTTPException & e)
 {
     if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_NOT_FOUND)
@@ -222,7 +235,11 @@ bool isNamespaceNotFound(const DB::HTTPException & e)
         Poco::JSON::Parser parser;
         const auto response = parser.parse(e.getResponseBody()).extract<Poco::JSON::Object::Ptr>();
         const auto error = response->getObject("error");
-        return error && error->getValue<String>("type") == "NoSuchNamespaceException";
+        if (!error)
+            return false;
+        if (error->has("type"))
+            return error->getValue<String>("type") == "NoSuchNamespaceException";
+        return error->has("status") && error->getValue<String>("status") == "NOT_FOUND";
     }
     catch (...) /// Ok: `false` leaves the 404 to be reported by the caller.
     {
@@ -264,9 +281,9 @@ std::string RestCatalog::Config::toString() const
 RestCatalog::RestCatalog(
     const std::string & warehouse_,
     const std::string & base_url_,
-    const std::string & catalog_credential_,
+    std::string_view catalog_credential_,
     const std::string & auth_scope_,
-    const std::string & auth_header_,
+    std::string_view auth_header_,
     const std::string & oauth_server_uri_,
     bool oauth_server_use_request_body_,
     bool flat_namespaces_,
@@ -412,14 +429,14 @@ DB::HTTPHeaderEntries RestCatalog::getAuthHeaders(const CatalogState & catalog_s
         /// request fails with 401/403 and is retried with `update_token = true`, fetching
         /// a token with the snapshot's credentials.
         auto current = access_token.get();
-        if (!current || update_token)
+        if (!current || update_token || current->isExpired())
         {
             access_token.set(std::make_unique<AccessToken>(retrieveAccessToken(catalog_state.client_id, catalog_state.client_secret)));
             current = access_token.get();
         }
 
         DB::HTTPHeaderEntries headers;
-        headers.emplace_back("Authorization", "Bearer " + current->token);
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", current->token));
         return headers;
     }
     return {};
@@ -430,9 +447,9 @@ OneLakeCatalog::OneLakeCatalog(
     const std::string & base_url_,
     const std::string & onelake_tenant_id,
     const std::string & onelake_client_id,
-    const std::string & onelake_client_secret,
-    const std::string & bearer_token_,
-    const std::string & refresh_token_,
+    std::string_view onelake_client_secret,
+    std::string_view bearer_token_,
+    std::string_view refresh_token_,
     const std::string & auth_scope_,
     const std::string & oauth_server_uri_,
     bool oauth_server_use_request_body_,
@@ -452,7 +469,7 @@ OneLakeCatalog::OneLakeCatalog(
             /// Pre-obtained token scoped to https://storage.azure.com. Used for both catalog header
             /// and Azure Blob access. Does not support refresh.
             initial_state.bearer_token = bearer_token_;
-            initial_state.auth_header = DB::HTTPHeaderEntry("Authorization", "Bearer " + bearer_token_);
+            initial_state.auth_header = DB::HTTPHeaderEntry("Authorization", fmt::format("Bearer {}", bearer_token_));
             validateAuthHeaders(initial_state.auth_header.value());
             break;
         }
@@ -594,7 +611,7 @@ void RestCatalog::applySettingsChangesToState(
         /// fail the ALTER right here, and the config reload authenticates with that token
         /// instead of the cached one.
         new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
-        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", "Bearer " + new_access_token->token}};
+        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
 
@@ -616,7 +633,7 @@ std::optional<std::string> OneLakeCatalog::getDefaultTableLocation(
     if (container_end == std::string_view::npos)
         return std::nullopt;
 
-    const auto catalog_host = Poco::URI(base_url.string()).getHost();
+    const auto catalog_host = DB::parseURI(base_url.string()).getHost();
     const auto account = catalog_host.substr(0, catalog_host.find('.'));
     if (account.empty())
         return std::nullopt;
@@ -635,7 +652,7 @@ DB::HTTPHeaderEntries OneLakeCatalog::getAuthHeaders(const CatalogState & catalo
     if (!catalog_state.refresh_token.empty())
     {
         const auto token = getValidAccessToken(catalog_state, update_token);
-        headers.emplace_back("Authorization", "Bearer " + token.token);
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", token.token));
     }
     else
     {
@@ -658,7 +675,7 @@ AccessToken OneLakeCatalog::getValidAccessToken(const CatalogState & catalog_sta
     return *current;
 }
 
-std::pair<std::string, std::chrono::system_clock::time_point> OneLakeCatalog::getCurrentAccessToken() const
+std::pair<DB::SecretString, std::chrono::system_clock::time_point> OneLakeCatalog::getCurrentAccessToken() const
 {
     const auto state_snapshot = state.get();
     const auto token = getValidAccessToken(*state_snapshot, /* force_update */ false);
@@ -722,7 +739,7 @@ void OneLakeCatalog::applySettingsChangesToState(
 
     if (auth_mode == AuthMode::BearerToken)
     {
-        new_state.auth_header = DB::HTTPHeaderEntry("Authorization", "Bearer " + new_state.bearer_token);
+        new_state.auth_header = DB::HTTPHeaderEntry("Authorization", fmt::format("Bearer {}", new_state.bearer_token));
         validateAuthHeaders(new_state.auth_header.value());
     }
     else if (auth_mode == AuthMode::RefreshToken)
@@ -731,7 +748,7 @@ void OneLakeCatalog::applySettingsChangesToState(
         /// fails the ALTER right here, and the config reload authenticates with the fresh
         /// access token instead of the cached one.
         new_access_token = std::make_unique<AccessToken>(retrieveAccessTokenViaRefreshToken(new_state));
-        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", "Bearer " + new_access_token->token}};
+        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
     else if (new_state.client_id != old_state.client_id || new_state.client_secret != old_state.client_secret)
     {
@@ -739,22 +756,22 @@ void OneLakeCatalog::applySettingsChangesToState(
         /// fail the ALTER right here, and the config reload authenticates with that token
         /// instead of the cached one.
         new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
-        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", "Bearer " + new_access_token->token}};
+        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
 
-std::pair<std::string, std::string> HorizonCatalog::parseHorizonCredential(const std::string & catalog_credential)
+std::pair<std::string, DB::SecretString> HorizonCatalog::parseHorizonCredential(std::string_view catalog_credential)
 {
     /// Always secret-only. Snowflake PATs may contain `:`, so we must not split like RestCatalog.
-    return {"", catalog_credential};
+    return {"", DB::SecretString(catalog_credential)};
 }
 
 HorizonCatalog::HorizonCatalog(
     const std::string & warehouse_,
     const std::string & base_url_,
-    const std::string & catalog_credential_,
+    std::string_view catalog_credential_,
     const std::string & auth_scope_,
-    const std::string & auth_header_,
+    std::string_view auth_header_,
     const std::string & oauth_server_uri_,
     bool oauth_server_use_request_body_,
     bool flat_namespaces_,
@@ -824,7 +841,7 @@ void HorizonCatalog::applySettingsChangesToState(
     if (credential_mode && (new_state.client_id != old_state.client_id || new_state.client_secret != old_state.client_secret))
     {
         new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
-        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", "Bearer " + new_access_token->token}};
+        new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
 
@@ -873,7 +890,7 @@ namespace
 
 }
 
-AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, const std::string & client_secret) const
+AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const
 {
     static constexpr auto oauth_tokens_endpoint = "oauth/tokens";
 
@@ -886,12 +903,12 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, cons
 
     if (oauth_server_uri.empty() && !oauth_server_use_request_body)
     {
-        url = Poco::URI(base_url / oauth_tokens_endpoint);
+        url = DB::parseURI(base_url / oauth_tokens_endpoint);
 
         Poco::URI::QueryParameters params = {
             {"grant_type", "client_credentials"},
             {"scope", auth_scope},
-            {"client_secret", client_secret},
+            {"client_secret", String(client_secret)},
         };
         /// Snowflake Horizon OAuth uses secret-only credentials (PAT/JWT); omit empty client_id.
         if (!client_id.empty())
@@ -916,9 +933,9 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, cons
         }
 
         if (oauth_server_uri.empty())
-            url = Poco::URI(base_url / oauth_tokens_endpoint);
+            url = DB::parseURI(base_url / oauth_tokens_endpoint);
         else
-            url = Poco::URI(oauth_server_uri);
+            url = DB::parseURI(oauth_server_uri);
     }
 
     return requestOAuthToken(getContext(), url, body);
@@ -944,9 +961,9 @@ AccessToken OneLakeCatalog::retrieveAccessTokenViaRefreshToken(const CatalogStat
     /// are created.
     Poco::URI url;
     if (!oauth_server_uri.empty())
-        url = Poco::URI(oauth_server_uri);
+        url = DB::parseURI(oauth_server_uri);
     else
-        url = Poco::URI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
+        url = DB::parseURI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
 
     String encoded_auth_scope;
     String encoded_client_id;
@@ -1046,10 +1063,10 @@ BigLakeCatalog::BigLakeCatalog(
     const std::string & google_service_account_,
     const std::string & google_metadata_service_,
     const std::string & google_adc_client_id_,
-    const std::string & google_adc_client_secret_,
-    const std::string & google_adc_refresh_token_,
+    std::string_view google_adc_client_secret_,
+    std::string_view google_adc_refresh_token_,
     const std::string & google_adc_quota_project_id_,
-    const std::string & google_service_account_key_,
+    std::string_view google_service_account_key_,
     DB::ContextPtr context_,
     bool allow_server_credentials_in_user_queries_,
     DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_)
@@ -1098,7 +1115,7 @@ DB::HTTPHeaderEntries BigLakeCatalog::getAuthHeaders(const CatalogState & catalo
         }
 
         DB::HTTPHeaderEntries headers;
-        headers.emplace_back("Authorization", "Bearer " + current->token);
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", current->token));
 
         std::string project_id = google_project_id;
         if (project_id.empty() && !google_adc_quota_project_id.empty())
@@ -1139,7 +1156,7 @@ AccessToken BigLakeCatalog::retrieveGoogleCloudAccessTokenFromServiceAccountKey(
     const auto & context = getContext();
     auto [assertion, token_endpoint] = DB::makeGCPServiceAccountAssertion(google_service_account_key, DB::GCP_CLOUD_PLATFORM_OAUTH_SCOPE);
     /// The token endpoint comes from the user-provided key, validate it against the allowed hosts.
-    context->getRemoteHostFilter().checkURL(Poco::URI(token_endpoint));
+    context->getRemoteHostFilter().checkURL(DB::parseURI(token_endpoint));
 
     auto timeouts = DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
     auto result = DB::fetchGCPOAuthTokenWithJWTAssertion(assertion, token_endpoint, timeouts);
@@ -1282,7 +1299,7 @@ DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -1899,7 +1916,7 @@ bool RestCatalog::getTableMetadataImpl(
     return true;
 }
 
-String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result) const
+String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result, bool allow_retries) const
 {
     std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     if (request_body)
@@ -1927,10 +1944,14 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
     Poco::URI url(endpoint, /* enable_url_encoding */ false);
 
+    auto read_settings = context->getReadSettings();
+    if (!allow_retries)
+        read_settings.http_settings.max_tries = 1;
+
     auto wb = DB::BuilderRWBufferFromHTTP(url)
         .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
         .withMethod(method)
-        .withSettings(context->getReadSettings())
+        .withSettings(read_settings)
         .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
         .withHostFilter(&context->getRemoteHostFilter())
         .withHeaders(headers)
@@ -1959,7 +1980,7 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
         = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name)).generic_string();
     try
     {
-        sendRequest(*state_snapshot, check_endpoint, /* request_body */ nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ true);
+        sendRequest(*state_snapshot, check_endpoint, /* request_body */ nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ true, /* allow_retries */ true);
         return;
     }
     catch (const DB::HTTPException & e)
@@ -1977,7 +1998,7 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & e)
     {
@@ -2083,7 +2104,7 @@ void RestCatalog::createTable(const String & namespace_name, const String & tabl
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -2125,7 +2146,7 @@ void RestCatalog::createTableAtDefaultLocation(const String & namespace_name, co
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -2136,6 +2157,36 @@ void RestCatalog::createTableAtDefaultLocation(const String & namespace_name, co
     }
 }
 
+
+bool RestCatalog::isSnapshotCommitted(const CatalogState & catalog_state, const String & endpoint, const Poco::JSON::Object::Ptr & snapshot) const
+{
+    try
+    {
+        /// Load all snapshots directly from the catalog: another writer may already have advanced `main`.
+        const auto response = sendRequest(
+            catalog_state, endpoint, nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ false, /* allow_retries */ true);
+        Poco::JSON::Parser parser;
+        const auto object = parser.parse(response).extract<Poco::JSON::Object::Ptr>();
+        const auto metadata = object ? object->getObject("metadata") : nullptr;
+        const auto snapshots = metadata ? metadata->getArray("snapshots") : nullptr;
+        if (!snapshots)
+            return false;
+
+        for (size_t i = 0; i < snapshots->size(); ++i)
+        {
+            const auto committed = snapshots->getObject(static_cast<UInt32>(i));
+            if (committed && committed->getValue<Int64>("snapshot-id") == snapshot->getValue<Int64>("snapshot-id")
+                && committed->getValue<String>("manifest-list") == snapshot->getValue<String>("manifest-list"))
+                return true;
+        }
+    }
+    catch (...)
+    {
+        DB::tryLogCurrentException(log, "Cannot establish whether the Iceberg snapshot was committed");
+    }
+    /// Absence or a failed read cannot prove that the commit did not land.
+    return false;
+}
 
 bool RestCatalog::updateMetadata(const String & namespace_name, const String & table_name, const String & /*new_metadata_path*/, const String & /*base_catalog_metadata_location*/, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr /*new_metadata*/) const
 {
@@ -2195,29 +2246,100 @@ bool RestCatalog::updateMetadata(const String & namespace_name, const String & t
         request_body->set("updates", updates);
     }
 
-    try
+    const auto http_settings = getContext()->getReadSettings().http_settings;
+    const size_t max_tries = std::max(size_t{1}, http_settings.max_tries);
+    size_t backoff_ms = http_settings.retry_initial_backoff_ms;
+    bool uncertain = false;
+    String error;
+    for (size_t attempt = 0; attempt < max_tries; ++attempt)
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
-    }
-    catch (const DB::HTTPException & ex)
-    {
-        /// 409 Conflict: caller retries after re-reading the latest metadata tip.
-        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT)
+        bool retry = false;
+        bool conflict = false;
+        bool rejected = false;
+        try
         {
-            LOG_DEBUG(log, "updateMetadata conflict for {}/{}: {}", namespace_name, table_name, ex.displayText());
-            return false;
+            if (attempt)
+            {
+                for (size_t remaining_ms = backoff_ms; remaining_ms;)
+                {
+                    /// The catalog context is global; check the executing query instead.
+                    DB::CurrentThread::checkIfNotCancelled();
+                    if (auto query_context = DB::CurrentThread::tryGetQueryContext())
+                        if (auto process = query_context->getProcessListElementSafe())
+                            process->checkTimeLimit();
+                    const size_t slice_ms = std::min(remaining_ms, size_t{100});
+                    sleepForMilliseconds(slice_ms);
+                    remaining_ms -= slice_ms;
+                }
+            }
+            /// Retry here so a later rejection cannot hide an earlier ambiguous attempt.
+            sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
+            return true;
         }
-        /// TODO: 500, 502 and 504 mean the commit state is unknown. The client should keep the written files
-        /// until it re-reads the table, instead of treating this as a failure and cleaning them up.
-        LOG_ERROR(log, "updateMetadata failed for {}/{}: {}", namespace_name, table_name, ex.displayText());
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "Iceberg catalog commit failed for table {}.{}: {}",
-            namespace_name,
-            table_name,
-            ex.displayText());
+        catch (const DB::HTTPException & ex)
+        {
+            const auto status = ex.getHTTPStatus();
+            conflict = status == Poco::Net::HTTPResponse::HTTP_CONFLICT;
+            rejected = status == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
+                || status == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED
+                || status == Poco::Net::HTTPResponse::HTTP_FORBIDDEN
+                || status == Poco::Net::HTTPResponse::HTTP_NOT_FOUND
+                || status == Poco::Net::HTTPResponse::HTTP_UNPROCESSABLE_ENTITY;
+            retry = DB::isRetriableHTTPError(status);
+            error = ex.displayText();
+        }
+        catch (const DB::NetException & ex)
+        {
+            retry = true;
+            error = ex.displayText();
+        }
+        catch (const Poco::Net::NetException & ex)
+        {
+            retry = true;
+            error = ex.displayText();
+        }
+        catch (const Poco::TimeoutException & ex)
+        {
+            retry = true;
+            error = ex.displayText();
+        }
+        catch (...)
+        {
+            error = DB::getCurrentExceptionMessage(/* with_stacktrace */ false);
+        }
+
+        /// A replay may return `409` after our commit succeeded but its response was lost.
+        if ((!rejected || uncertain) && isSnapshotCommitted(*state_snapshot, endpoint, new_snapshot))
+            return true;
+
+        /// A rejection proves nothing about an earlier ambiguous attempt.
+        if (!uncertain)
+        {
+            if (conflict)
+            {
+                LOG_DEBUG(log, "updateMetadata conflict for {}/{}: {}", namespace_name, table_name, error);
+                return false;
+            }
+            if (rejected)
+                throw DB::Exception(
+                    DB::ErrorCodes::ICEBERG_COMMIT_REJECTED,
+                    "Iceberg catalog rejected commit for table {}.{}: {}",
+                    namespace_name, table_name, error);
+        }
+
+        /// A missing snapshot or a failed refresh cannot prove that the commit did not land.
+        uncertain = true;
+        if (!retry || attempt + 1 == max_tries)
+            break;
+
+        LOG_DEBUG(log, "Retrying Iceberg commit for {}.{} after attempt {}/{}: {}", namespace_name, table_name, attempt + 1, max_tries, error);
+        if (attempt)
+            backoff_ms = std::min(backoff_ms * 2, http_settings.retry_max_backoff_ms);
     }
-    return true;
+    throw DB::Exception(
+        DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+        "Iceberg catalog commit outcome is unknown for table {}.{}, the data may have been committed: {}",
+        namespace_name, table_name, error);
 }
 
 Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
@@ -2306,7 +2428,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
     String response;
     try
     {
-        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -2389,7 +2511,7 @@ bool RestCatalog::updateSchema(
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -2409,7 +2531,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
     Poco::JSON::Object::Ptr request_body = nullptr;
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_DELETE, true);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_DELETE, /* ignore_result */ true, /* allow_retries */ true);
         LOG_INFO(log, "Dropped table {}.{} from the catalog (purgeRequested={})", namespace_name, table_name, delete_data);
     }
     catch (const DB::HTTPException & ex)
@@ -2488,7 +2610,8 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
 ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
     const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
 {
-    return [this, storage_id] () -> std::shared_ptr<IStorageCredentials>
+    /// `self` keeps catalog alive while S3 client holds this callback.
+    return [this, self = shared_from_this(), storage_id] () -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Update credentials in the catalog");
 
