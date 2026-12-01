@@ -897,7 +897,16 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.bucket_top_k)
     {
         const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (is_simple_count)
+        if (params.bucket_top_k_extremum)
+        {
+            /// A `max` ordered descending or a `min` ordered ascending of an integer-like argument (see
+            /// `tryPushBucketTopKIntoAggregation`), ranked by the order-preserving key of its result.
+            bucket_top_k_rank = BucketTopKRank::Extremum;
+            const WhichDataType which(rank_function.getResultType());
+            bucket_top_k_extremum_signed = which.isNativeInt() || which.isDate32();
+            bucket_top_k_extremum_inverted = rank_function.getName() == "min";
+        }
+        else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
         else if (typeid_cast<const AggregateFunctionCount *>(&rank_function))
             bucket_top_k_rank = BucketTopKRank::CountState;
@@ -3229,7 +3238,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
+    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
@@ -3385,9 +3394,9 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// behind its inline buffer.
         static constexpr size_t state_prefetch_distance = 32;
         const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] ColumnUInt64::MutablePtr scratch;
+        [[maybe_unused]] MutableColumnPtr scratch;
         if constexpr (finalized_rank)
-            scratch = ColumnUInt64::create();
+            scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
             TableKey key{};
@@ -3662,16 +3671,40 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
 UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const
 {
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        /// The result of a `max` or `min` of a group with rows always has a value. The scratch column of the result type
+        /// holds only the last result.
+        if (!scratch.empty())
+            scratch.popBack(scratch.size());
+        aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        return extremumRankKeyAt(scratch, 0);
+    }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
-    const size_t rank = params.bucket_top_k_rank_index;
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
     return counts.back();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk) const
+MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
 {
-    return assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index]).getData();
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+        return aggregate_functions[params.bucket_top_k_rank_index]->getResultType()->createColumn();
+    return ColumnUInt64::create();
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const
+{
+    const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        keys.resize(column.size());
+        for (size_t i = 0; i < keys.size(); ++i)
+            keys[i] = extremumRankKeyAt(column, i);
+        return {keys.data(), keys.size()};
+    }
+    return assert_cast<const ColumnUInt64 &>(column).getData();
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -3695,7 +3728,8 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
     ///   the cell instead of a state, and the merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
-    if (final && params.threshold_top_k && !is_simple_count && (!params.bucket_top_k || params.aggregates_size > 1)
+    if (final && params.threshold_top_k && !is_simple_count
+        && (!params.bucket_top_k || params.aggregates_size > 1 || bucket_top_k_rank == BucketTopKRank::Extremum)
         && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && !updater)
         if (auto threshold_chunk = tryMergeAndConvertOneBucketToChunkThresholdTopK(
                 variants, arena, bucket, is_cancelled, threshold_top_k_verdict, merged_group_count))

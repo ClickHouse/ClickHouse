@@ -35,6 +35,14 @@ inline size_t ALWAYS_INLINE bucketCountBin(UInt64 hash)
     return adaptiveCountBin(hash) & (adaptive_count_bins_per_bucket - 1);
 }
 
+/// The bins of an extremum rank (see `AdaptiveTopKCountBins::addExtreme`) each cover eight consecutive count bins. A count
+/// bound sums the groups of its bin, so it needs small bins to stay below the top; the largest key of a bin is attained by
+/// one of its groups, so at the final threshold at most `n` bins stay alive whatever their size. Eight times fewer bins of
+/// eight bytes take 256 KiB per producer, half the count bins, and a stay-alive bin drains eight count bins.
+constexpr size_t adaptive_extreme_bin_shift = 3;
+constexpr size_t adaptive_extreme_bins = adaptive_count_bins >> adaptive_extreme_bin_shift;
+constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_bucket >> adaptive_extreme_bin_shift;
+
 /// A producer's count bins of the top-K pruning (see `AdaptiveTopKPruning`), allocated by its first freeze and kept
 /// through the freezes that follow a write of its table to disk. The counters are narrow, to keep the bins of a producer
 /// in its cache, and saturate: a saturated bin bounds nothing, but it holds that many rows of one producer, so it is
@@ -42,10 +50,27 @@ inline size_t ALWAYS_INLINE bucketCountBin(UInt64 hash)
 class AdaptiveTopKCountBins
 {
 public:
-    [[nodiscard]] bool isAllocated() const { return bins != nullptr; }
+    [[nodiscard]] bool isAllocated() const { return bins != nullptr || extremes != nullptr; }
 
-    /// Allocates the zeroed bins.
-    void allocate() { bins = std::make_unique<UInt16[]>(adaptive_count_bins); }
+    /// Whether the bins hold the largest rank key of their rows instead of their row count (see
+    /// `Aggregator::Params::bucket_top_k_extremum`).
+    [[nodiscard]] bool isExtremum() const { return extremes != nullptr; }
+
+    /// Allocates the zeroed bins: row counts, or the largest rank keys for an extremum rank.
+    void allocate(bool extremum = false)
+    {
+        if (extremum)
+            extremes = std::make_unique<UInt64[]>(adaptive_extreme_bins);
+        else
+            bins = std::make_unique<UInt16[]>(adaptive_count_bins);
+    }
+
+    /// Raises the bin of `hash` to the rank key `key` of a row or a group of an extremum rank.
+    ALWAYS_INLINE void addExtreme(UInt64 hash, UInt64 key)
+    {
+        UInt64 & bin = extremes[adaptiveCountBin(hash) >> adaptive_extreme_bin_shift];
+        bin = std::max(bin, key);
+    }
 
     /// The rows in the bins that hold fewer than `bound` rows each. A saturated bin holds an unknown number
     /// of rows, so it is never among them.
@@ -90,6 +115,10 @@ private:
     friend class AdaptiveTopKPruning;
 
     std::unique_ptr<UInt16[]> bins;
+    /// The largest rank key of the rows and groups of each extremum bin (see `adaptive_extreme_bin_shift`), for an
+    /// extremum rank. A rank key is an exact upper bound of the rank of a group, because the `max` of a group is the
+    /// largest value of its rows.
+    std::unique_ptr<UInt64[]> extremes;
 };
 
 /// The bin-bound top-K pruning of an aggregation that feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact`
@@ -106,14 +135,25 @@ private:
 /// `AdaptiveTopKThreshold`), has `n` groups ahead of it, so the merge skips the units, staged records and source cells
 /// of such bins without draining them. The merge takes the buckets with the largest bounds first, so the threshold
 /// rises early, and it skips a bucket whole once the threshold is above the bound of the bucket (see `bucketBound`).
+///
+/// An extremum rank (`Aggregator::Params::bucket_top_k_extremum`) bounds by the largest rank key of the rows and groups
+/// of each bin instead: the `max` of a group is the largest value of its rows and of the states merged into it, so the
+/// bins and the bounds of every source combine by their largest key rather than their sum. The bound of a bin is then
+/// attained by a group of the bin, so at the final threshold at most `n` bins stay alive.
 class AdaptiveTopKPruning
 {
 public:
+    explicit AdaptiveTopKPruning(bool extremum_ = false) : extremum(extremum_) {}
+
+    /// Whether the bounds are the largest rank keys of an extremum rank instead of row counts.
+    [[nodiscard]] bool isExtremum() const { return extremum; }
+
     /// A producer's finished bins and the largest bin of each bucket.
     struct ProducerBins
     {
         AdaptiveTopKCountBins counts;
         std::array<UInt16, ADAPTIVE_AGGREGATION_NUM_BUCKETS> max_bin_per_bucket{};
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> max_extreme_per_bucket{};
     };
 
     /// The bounds of the bins of a bucket.
@@ -143,6 +183,11 @@ public:
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
         {
+            if (extremum)
+            {
+                count_bound_per_bucket[bucket] = std::max(count_bound_per_bucket[bucket], bins.max_extreme_per_bucket[bucket]);
+                continue;
+            }
             count_bound_per_bucket[bucket] += bins.max_bin_per_bucket[bucket];
             /// A saturated bin holds an unknown number of rows.
             if (bins.max_bin_per_bucket[bucket] == std::numeric_limits<UInt16>::max())
@@ -162,7 +207,9 @@ public:
         merge_counted_tables.push_back(&table);
         if (max_count_per_bucket)
             for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
-                count_bound_per_bucket[bucket] += (*max_count_per_bucket)[bucket];
+                count_bound_per_bucket[bucket] = extremum
+                    ? std::max(count_bound_per_bucket[bucket], (*max_count_per_bucket)[bucket])
+                    : count_bound_per_bucket[bucket] + (*max_count_per_bucket)[bucket];
         else
             bucket_is_unbounded.fill(true);
     }
@@ -216,6 +263,13 @@ public:
         bound = count > std::numeric_limits<UInt64>::max() - bound ? std::numeric_limits<UInt64>::max() : bound + count;
     }
 
+    /// Raises the bound of the bin of a group of `hash` to its rank key `key`, for an extremum rank.
+    static ALWAYS_INLINE void raiseBound(std::span<UInt64> bounds, UInt64 hash, UInt64 key)
+    {
+        UInt64 & bound = bounds[bucketCountBin(hash)];
+        bound = std::max(bound, key);
+    }
+
     /// Takes the producers' finished bins out, to be freed once the merge has bounded its last bucket.
     std::vector<AdaptiveTopKCountBins> takeProducerBins() { return std::exchange(producer_bins, {}); }
 
@@ -226,6 +280,7 @@ public:
     UnitSelection selectUnit(const BucketBounds & bounds, size_t unit, size_t units, UInt64 threshold, AliveBins & alive) const;
 
 private:
+    const bool extremum = false;
     /// The finished bins of the producers that froze, which the bounds of the bins sum (see
     /// `boundsForBucket`).
     std::vector<AdaptiveTopKCountBins> producer_bins;

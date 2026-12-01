@@ -188,6 +188,11 @@ public:
         size_t bucket_top_k = 0;
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
+        /// The rank of `bucket_top_k` is a `max` of an integer-like argument ordered descending, or a `min` ordered
+        /// ascending, read as an order-preserving `UInt64` key of its result, inverted for `min` so that the top-K is
+        /// descending either way (`bucket_top_k_ascending` is false). The adaptive aggregation bounds it by the largest
+        /// key of the rows of each bin instead of their count (see `AdaptiveTopKPruning`).
+        bool bucket_top_k_extremum = false;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -923,10 +928,35 @@ private:
         InlineCount,
         CountState,
         FinalizedResult,
+        /// The order-preserving key of the result of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized
+        /// like `FinalizedResult` into a column of the result type.
+        Extremum,
     };
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
+
+    /// How the `Extremum` rank maps a value to its key: a signed value flips its sign bit, and the key of a `min` is
+    /// inverted, so that the keys order like the values in the direction of the top-K. Set when the rank is `Extremum`.
+    bool bucket_top_k_extremum_signed = false;
+    bool bucket_top_k_extremum_inverted = false;
+
+    /// The `Extremum` key of `value`, read as `getUInt` or `getInt` of the column by `bucket_top_k_extremum_signed`.
+    ALWAYS_INLINE UInt64 extremumRankKey(UInt64 value) const
+    {
+        const UInt64 key = bucket_top_k_extremum_signed ? value ^ (1ULL << 63) : value;
+        return bucket_top_k_extremum_inverted ? ~key : key;
+    }
+
+    /// The `Extremum` key of the value at `row` of `column`.
+    ALWAYS_INLINE UInt64 extremumRankKeyAt(const IColumn & column, size_t row) const
+    {
+        return extremumRankKey(
+            bucket_top_k_extremum_signed ? static_cast<UInt64>(column.getInt(row)) : column.getUInt(row));
+    }
+
+    /// A column for `finalizeBucketTopKRank`: `UInt64` for a count rank, the result type for an `Extremum` rank.
+    MutableColumnPtr createBucketTopKRankScratch() const;
 
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
     /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
@@ -1292,6 +1322,10 @@ private:
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
     /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
+
+    /// Raises the extremum bins of the producer (see `Params::bucket_top_k_extremum`) to the rank keys of the arguments
+    /// of the batch's records.
+    void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     template <typename Method>
     AggregatedChunks mergeAndConvertAdaptiveBucketImpl(
@@ -1858,7 +1892,8 @@ private:
     /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
     /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for every rank the
     /// plan optimization admits.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk) const;
+    /// An `Extremum` rank is mapped to its keys in `keys`, which the span then refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2135,6 +2170,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
         case BucketTopKRank::CountState:
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
+        case BucketTopKRank::Extremum:
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }
