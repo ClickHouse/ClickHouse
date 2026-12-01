@@ -59,6 +59,8 @@ namespace
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
+    /// A quantifier with at most this many repetitions scans few bytes anyway, see `emitKnownRunEnd`.
+    constexpr uint32_t MAX_REPEATS_WITHOUT_KNOWN_RUN = 16;
     constexpr uint32_t UNBOUNDED = std::numeric_limits<uint32_t>::max();
 }
 
@@ -287,8 +289,8 @@ public:
             /// rejected) at `start`. So the search can resume at that run's end instead of `start + 1`.
             /// Without this, patterns like `[0-9]+a` or `()?[0-9]+a` on non-matching input rescan the run at
             /// every offset and are quadratic. This shortcut is sound only for `max == UNBOUNDED`: a finite
-            /// `max` can still match by aligning its bounded window later in the run, so the bounded case
-            /// relies on the `cursor + max` scan cap in `emitCharQuant` instead.
+            /// `max` can still match by aligning its bounded window later in the run. Every other quantifier
+            /// avoids rescanning with `emitKnownRunEnd`, which keeps the whole search linear.
             for (const Op & op : top_ops)
             {
                 if (isZeroWidthOp(op))
@@ -580,6 +582,83 @@ private:
         return run_end;
     }
 
+    /// The end of the run of `set` from `cursor` up to `scan_limit`, reusing what this code location scanned before.
+    ///
+    /// The unanchored search runs the program from every start position, so a quantifier that it enters inside a
+    /// run already scanned from an earlier start would scan it again: `[0-9]+a|x` or `\d\d+x` on a long run of
+    /// digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
+    /// back, see `MAX_NONDET_QUANTIFIERS`), and the cursor it runs at does not decrease from one attempt to the
+    /// next. So the location keeps the range `[run_lo, run_hi)` of bytes of `set` that it scanned last and
+    /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: it scans each byte at most once.
+    llvm::Value * emitKnownRunEnd(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool bounded)
+    {
+        auto & entry = function->getEntryBlock();
+        llvm::IRBuilder<> entry_builder(&entry, entry.begin());
+        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
+        auto * lo_slot = entry_builder.CreateAlloca(bytePtrTy(), nullptr, "run_lo");
+        auto * hi_slot = entry_builder.CreateAlloca(bytePtrTy(), nullptr, "run_hi");
+        entry_builder.CreateStore(null_ptr, lo_slot);
+        entry_builder.CreateStore(null_ptr, hi_slot);
+        /// Only a bounded scan can stop at `scan_limit` inside a run.
+        llvm::AllocaInst * stops_slot = nullptr;
+        if (bounded)
+        {
+            stops_slot = entry_builder.CreateAlloca(b.getInt1Ty(), nullptr, "run_stops");
+            entry_builder.CreateStore(b.getFalse(), stops_slot);
+        }
+
+        auto * known_hi = b.CreateLoad(bytePtrTy(), hi_slot);
+        auto * inside = b.CreateAnd(
+            b.CreateICmpUGE(cursor, b.CreateLoad(bytePtrTy(), lo_slot)), b.CreateICmpULE(cursor, known_hi));
+        auto * check_block = b.GetInsertBlock();
+        auto * done = newBB("run_done");
+        auto * fresh = newBB("run_scan");
+        b.SetInsertPoint(done);
+        auto * run_end = b.CreatePHI(bytePtrTy(), 3);
+        b.SetInsertPoint(check_block);
+
+        auto scan_and_store = [&](llvm::Value * from, bool new_run)
+        {
+            auto * scanned = emitConsumeRun(from, set, scan_limit);
+            if (new_run)
+                b.CreateStore(cursor, lo_slot);
+            b.CreateStore(scanned, hi_slot);
+            if (bounded)
+                b.CreateStore(b.CreateOr(b.CreateICmpNE(scanned, scan_limit), b.CreateICmpEQ(scan_limit, end_arg)), stops_slot);
+            run_end->addIncoming(scanned, b.GetInsertBlock());
+            b.CreateBr(done);
+        };
+
+        if (!bounded)
+        {
+            /// An unbounded scan always goes to the end of the run.
+            run_end->addIncoming(known_hi, check_block);
+            b.CreateCondBr(inside, done, fresh);
+        }
+        else
+        {
+            /// Inside the known range, the run ends at `run_hi` if it stops there, or at `scan_limit` if all bytes
+            /// before it are known. Otherwise, the scan continues from `run_hi`.
+            auto * known = newBB("run_known");
+            auto * extend = newBB("run_extend");
+            b.CreateCondBr(inside, known, fresh);
+
+            b.SetInsertPoint(known);
+            auto * limit_known = b.CreateICmpULE(scan_limit, known_hi);
+            run_end->addIncoming(b.CreateSelect(limit_known, scan_limit, known_hi), known);
+            b.CreateCondBr(b.CreateOr(b.CreateLoad(b.getInt1Ty(), stops_slot), limit_known), done, extend);
+
+            b.SetInsertPoint(extend);
+            scan_and_store(known_hi, /* new_run */ false);
+        }
+
+        b.SetInsertPoint(fresh);
+        scan_and_store(cursor, /* new_run */ true);
+
+        b.SetInsertPoint(done);
+        return run_end;
+    }
+
     void emitLiteral(const Op & op, llvm::Value * cursor, const Cont * rest, llvm::BasicBlock * fail)
     {
         size_t len = op.literal.size();
@@ -614,7 +693,11 @@ private:
             scan_limit = b.CreateSelect(b.CreateICmpUGT(max_ptr, end_arg), end_arg, max_ptr);
         }
 
-        llvm::Value * run_end = emitConsumeRun(cursor, op.set, scan_limit);
+        /// The leading unbounded quantifier needs no known run: a failed attempt resumes past its run.
+        const bool use_known_run = !program.anchored_start && &op != leading_quant_op && op.max > MAX_REPEATS_WITHOUT_KNOWN_RUN;
+        llvm::Value * run_end = use_known_run
+            ? emitKnownRunEnd(cursor, op.set, scan_limit, /* bounded */ op.max != UNBOUNDED)
+            : emitConsumeRun(cursor, op.set, scan_limit);
 
         /// A leading unbounded quantifier lets a failed unanchored attempt skip its whole consumed run
         /// at once (see `emit`); record where that run ends at this start position.
