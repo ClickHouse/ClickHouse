@@ -13042,6 +13042,16 @@ SettingsChanges Settings::changes() const
     return impl->changes();
 }
 
+SettingsChanges Settings::changesWithoutCompatibilityDerived() const
+{
+    if (!hasSettingsChangedByCompatibility())
+        return changes();
+
+    Settings without_derived = *this;
+    without_derived.resetSettingsChangedByCompatibility();
+    return without_derived.changes();
+}
+
 void Settings::applyChanges(const SettingsChanges & changes)
 {
     impl->applyChanges(changes);

@@ -453,6 +453,20 @@ def test_errors_handling():
     assert "Table default.t already exists" in e.display_text
 
 
+def test_explicit_setting_equal_to_its_default_counts_as_set():
+    # `make_distributed_plan = 0` is the default, and passing it still conflicts with a
+    # `distributed_plan_workers_num` that wants a distributed plan.
+    e = query_and_get_error(
+        "SELECT getSetting('make_distributed_plan')",
+        settings={
+            "make_distributed_plan": "0",
+            "distributed_plan_workers_num": "3",
+            "distributed_plan_execute_locally": "1",
+        },
+    )
+    assert "`make_distributed_plan = 0` conflicts with" in e.display_text
+
+
 def test_authentication():
     query("CREATE USER OR REPLACE john IDENTIFIED BY 'qwe123'")
     assert (

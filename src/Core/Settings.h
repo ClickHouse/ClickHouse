@@ -194,6 +194,11 @@ struct Settings
     [[nodiscard]] String toString(bool show_secrets) const;
 
     [[nodiscard]] SettingsChanges changes() const;
+
+    /// The changed settings without the values that the `compatibility` setting derived, for passing to
+    /// another `Settings` or context: it derives them itself from `compatibility`, and passed as changes
+    /// they would arrive as values that the user set.
+    [[nodiscard]] SettingsChanges changesWithoutCompatibilityDerived() const;
     void applyChanges(const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting - `SET name` stands for
