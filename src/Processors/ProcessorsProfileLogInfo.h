@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
+#include <vector>
 #include <base/types.h>
 
 namespace DB
@@ -10,7 +10,7 @@ namespace DB
 struct ProcessorsProfileLogInfo
 {
     UInt64 id = 0;
-    VectorWithMemoryTracking<UInt64> parent_ids;
+    std::vector<UInt64> parent_ids;
     UInt64 plan_step = 0;
     String plan_step_name;
     String plan_step_description;

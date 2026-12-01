@@ -294,10 +294,12 @@ std::tuple<int, uint32_t, Int64> MergeTreeCommitOrderSource::scheduleForEvent()
     return {subscription->fd(), EPOLLIN | EPOLLERR, read_state.calculateTimeToNextIdle(stream_settings)};
 }
 
-void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate MergeTreeCommitOrderSource::updatePipeline()
 {
     chassert(finished_round.has_value() || pending_round.has_value());
     chassert(!current_round.has_value());
+
+    PipelineUpdate update;
 
     /// Tear down the finished read round sub-pipeline.
     if (finished_round.has_value())
@@ -336,6 +338,8 @@ void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)
 
         update.to_add = pipe.getProcessors();
     }
+
+    return update;
 }
 
 void MergeTreeCommitOrderSource::onUpdatePorts()

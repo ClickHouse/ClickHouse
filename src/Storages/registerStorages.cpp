@@ -87,11 +87,11 @@ void registerStorageBigQuery(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
-#if USE_RABBITMQ
+#if USE_AMQPCPP
 void registerStorageRabbitMQ(StorageFactory & factory);
 #endif
 
-#if USE_NATS
+#if USE_NATSIO
 void registerStorageNATS(StorageFactory & factory);
 #endif
 
@@ -201,11 +201,11 @@ void registerStorages()
     registerStorageFileLog(factory);
 #endif
 
-#if USE_RABBITMQ
+#if USE_AMQPCPP
     registerStorageRabbitMQ(factory);
 #endif
 
-#if USE_NATS
+#if USE_NATSIO
     registerStorageNATS(factory);
 #endif
 
