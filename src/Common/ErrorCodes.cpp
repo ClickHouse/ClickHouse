@@ -723,7 +723,9 @@
     M(1025, GPU_ERROR) \
     M(1026, ICEBERG_CATALOG_CONCURRENT_UPDATE) \
     M(1027, AMBER_ERROR) \
-    M(1028, UNEXPECTED_AUDIT_TYPE) \
+    M(1028, ICEBERG_COMMIT_REJECTED) \
+    M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
+    M(1030, UNEXPECTED_AUDIT_TYPE) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES

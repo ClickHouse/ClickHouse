@@ -20,6 +20,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/SignalHandlers.h>
 #include <Common/Stopwatch.h>
+#include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
 
 #include <Interpreters/normalizeDivision.h>
@@ -38,6 +39,7 @@
 #include <Processors/Formats/Impl/NullFormat.h>
 
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -118,7 +120,6 @@
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/Access/ASTSetRoleQuery.h>
 #include <Parsers/stripQuerySettings.h>
-#include <QueryPipeline/printPipeline.h>
 #include <IO/Progress.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #if CLICKHOUSE_CLOUD
@@ -793,11 +794,9 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
 
-    String pipeline_dump;
-    {
-        WriteBufferFromString out(pipeline_dump);
-        printPipeline(query_pipeline.getProcessors(), out, true);
-    }
+    /// The pipeline is reset below, so its dump can only be logged here.
+    if (!processors_profile_infos.empty())
+        logProcessorsPipeline(context, query_pipeline.getProcessors());
 
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
@@ -819,8 +818,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     return QueryPipelineFinalizedInfo{
         .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos),
-        .pipeline_dump = std::move(pipeline_dump)};
+        .processors_profile_infos = std::move(processors_profile_infos)};
 }
 
 static Context::AuditLogTypes classifyAuditType(IAST::QueryKind query_kind, const IAST * ast);
@@ -958,8 +956,13 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
 
 /// A row whose plan could not be written says why, in place of the plan.
-static void writeQueryPlanError(String & query_plan, const String & reason)
+static void writeQueryPlanError(String & query_plan, String reason)
 {
+    /// The reason can be the message of any exception thrown while rendering the plan, which may
+    /// quote what it was rendering.
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(reason);
+
     query_plan.clear();
     try
     {
@@ -986,9 +989,8 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
         return;
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
-    /// write the plan must not fail the query. Producing the document is also the one part of
-    /// profiling that allocates in proportion to the plan, hence the blocker.
-    MemoryTrackerBlockerInThread block_memory_tracker;
+    /// write the plan must not fail the query.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
     const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
 
@@ -1197,7 +1199,7 @@ static void logQueryFinishImpl(
     }
 
     if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos, query_pipeline_finalized_info.pipeline_dump);
+        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
 
     if (audit)
         auditLog(elem, context, query_ast);
@@ -1911,6 +1913,29 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
     removeSettingsFromQuery(ast, limit_settings);
 }
 
+/// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
+static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
+{
+    VectorWithMemoryTracking<ASTPtr> nodes_to_process{ast};
+    while (!nodes_to_process.empty())
+    {
+        auto node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
+            on_cluster->cluster.clear();
+
+        /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
+        if (const auto * execute_as = node->as<ASTExecuteAsQuery>();
+            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
+            nodes_to_process.push_back(execute_as->subquery);
+
+        for (const auto & child : node->children)
+            if (child)
+                nodes_to_process.push_back(child);
+    }
+}
+
 class ImplicitTransactionControlExecutor
 {
 public:
@@ -2382,6 +2407,8 @@ void wrapNestedConstructionSettings(
     if (!ast)
         return;
 
+    checkStackSize();
+
     /// `INSERT … SELECT` and an *immediate* `CREATE … AS SELECT` (`CREATE TABLE … AS SELECT`, or a
     /// `POPULATE`d materialized view) run their source `SELECT` right now, so a construction setting
     /// the source `SELECT` carries in its own `SETTINGS` clause must be materialized onto it — exactly
@@ -2485,6 +2512,8 @@ static void wrapPerArmConstructionSettingsImpl(
 {
     if (!ast)
         return;
+
+    checkStackSize();
 
     /// Descend into an `INSERT … SELECT` / immediate `CREATE … AS SELECT` source `SELECT` and keep the
     /// `select` member in sync, so per-arm settings on a source `UNION` are materialized too (see
@@ -4044,8 +4073,8 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, internal))
-                    context->enablePlanLogCapture();
+                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
+                    context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
@@ -4368,7 +4397,16 @@ static BlockIO executeQueryImpl(
                 {
                     /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                    try
+                    {
+                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                    }
+                    catch (...)
+                    {
+                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
+                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
+                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
+                    }
                 }
             };
 
@@ -4585,6 +4623,9 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// Drop any SETTINGS that would override the fuzz-context resource caps below; otherwise a
         /// seed/fuzzed `SETTINGS max_rows_to_read = 0` (etc.) lets the heavy query run unbounded.
         stripFuzzerSafetyLimitSettings(fuzzed_ast);
+
+        /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
+        removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -5463,9 +5504,11 @@ void executeQuery(
             String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
             String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
 
-            if (std::find_if(key.begin(), key.end(), isControlASCII) != key.end()
-                || std::find_if(value.begin(), value.end(), isControlASCII) != value.end())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys and values of the `http_response_headers` setting cannot contain ASCII control characters");
+            if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
+
+            if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
 
             if (!result_details.additional_headers.emplace(key, value).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");

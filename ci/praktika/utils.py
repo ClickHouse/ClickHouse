@@ -709,7 +709,9 @@ class Utils:
         return res
 
     @staticmethod
-    def traverse_path(path, file_suffixes=None, sorted=False, not_exists_ok=False):
+    def traverse_path(
+        path, file_suffixes=None, sorted=False, not_exists_ok=False, dir_links=False
+    ):
         res = []
 
         def is_valid_file(file):
@@ -722,6 +724,10 @@ class Utils:
                 res.append(path)
         elif os.path.isdir(path):
             for root, dirs, files in os.walk(path):
+                if dir_links:
+                    files = files + [
+                        d for d in dirs if os.path.islink(os.path.join(root, d))
+                    ]
                 for file in files:
                     full_path = os.path.join(root, file)
                     if is_valid_file(full_path):
@@ -753,12 +759,16 @@ class Utils:
         file_suffixes=None,
         sorted=False,
         not_exists_ok=False,
+        dir_links=False,
     ) -> List["str"]:
         included_files_ = set()
         for path in include_paths:
             included_files_.update(
                 cls.traverse_path(
-                    path, file_suffixes=file_suffixes, not_exists_ok=not_exists_ok
+                    path,
+                    file_suffixes=file_suffixes,
+                    not_exists_ok=not_exists_ok,
+                    dir_links=dir_links,
                 )
             )
 
