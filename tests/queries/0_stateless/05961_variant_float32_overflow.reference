@@ -26,3 +26,5 @@ inf	Float32
 1e100	Float64
 1e100	String
 1e30	Float32
+[1e100]	Array(Float64)
+(1e100)	Tuple(Float64)
