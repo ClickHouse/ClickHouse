@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <functional>
@@ -186,6 +187,20 @@ struct AdaptiveAggregationSession
 
     /// Whether some producer froze. Read after the finish barrier.
     bool engaged() const { return frozen_producers > 0; }
+
+    /// Whether some producer spilled staged records, and the memory of those in `producer_buffers`. Read after the
+    /// finish barrier.
+    bool spilledStagedRecords() const
+    {
+        return std::ranges::any_of(spilled_partitions, [](const auto & partition) { return partition.recordCount() > 0; });
+    }
+    size_t stagedBytes() const
+    {
+        size_t bytes = 0;
+        for (const auto & buffer : producer_buffers)
+            bytes += buffer->allocatedChunkBytes();
+        return bytes;
+    }
 
     /// Whether the aggregation has one producer. Nothing merges the table of a lone producer on the ordinary
     /// path, so its thaw weighs the state cost once (see

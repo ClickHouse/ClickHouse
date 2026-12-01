@@ -29,3 +29,15 @@ no parallel single-level merge	3	27003	27003	froze	staged as the run before
 no merge by index	1	27004	27004	froze
 no merge by index	2	27004	27004	froze	staged as the run before
 no merge by index	3	27004	27004	froze	staged as the run before
+heavy states	1	28000	28000	froze
+heavy states	2	28000	28000	froze	staged as the run before
+heavy states	3	28000	28000	froze	staged as the run before
+over the external-aggregation threshold	a	28001	28001	froze
+over the external-aggregation threshold	b	28001	28001	froze	staged as the run before
+over the external-aggregation threshold	c	28001	28001	froze	staged as the run before
+threshold of 30000	1	40000	40000	froze
+threshold of 30000	2	40000	40000	froze	staged as the run before
+threshold of 30000	3	40000	40000	froze	staged as the run before
+long staged keys	1	28000	28000	froze
+long staged keys	2	28000	28000	froze	staged as the run before
+long staged keys	3	28000	28000	froze	staged as the run before

@@ -161,15 +161,20 @@ struct RadixUniqExactEntry
     size_t num_streams = 0;
 };
 
-/// The keys of the last adaptive run with a lone producer, counted from above: its table plus its staged records.
-/// It sets that producer's freeze threshold (see `AggregatingStep::transformPipeline`).
+/// The keys of the last adaptive run with a lone producer, counted from above: its table plus its staged records, and
+/// the memory of a table holding them all, projected from its table's states and buffer.
+/// They set that producer's freeze threshold (see `AggregatingStep::transformPipeline`).
 struct AdaptiveLoneProducerEntry
 {
-    [[nodiscard]] bool shouldBeUpdated(const AdaptiveLoneProducerEntry & new_entry) const { return new_entry.keys != keys; }
+    [[nodiscard]] bool shouldBeUpdated(const AdaptiveLoneProducerEntry & new_entry) const
+    {
+        return new_entry.keys != keys || new_entry.bytes != bytes;
+    }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("keys={}", keys); }
+    [[nodiscard]] std::string dump() const { return fmt::format("keys={}, bytes={}", keys, bytes); }
 
     size_t keys = 0;
+    size_t bytes = 0;
 };
 
 /** Collects observed HashTable-s sizes to avoid redundant intermediate resizes.

@@ -5,7 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A single-stream aggregation whose previous adaptive run had at least `adaptive_aggregator_freeze_threshold` (T)
-# keys but fewer than 2T freezes at 2T, by the hash-table statistics. The previous run's keys are its table's keys
+# keys but fewer than 2T freezes at 2T, by the hash-table statistics, unless a table of all those keys would take
+# more memory than the byte bound or the external-aggregation threshold. The previous run's keys are its table's keys
 # plus its staged records, so a run whose keys repeat after the freeze counts them more than once. Each run prints
 # whether it froze, whether a run that did not freeze took the merge by cell index, and whether it staged as many
 # records as the run before it of the same cell; the `keys grew` cell also prints its staged records, which pin the
@@ -79,6 +80,21 @@ function queries()
         'enable_parallel_single_level_merge = 0'
     runs 'no merge by index' 'SELECT toUInt64(number) AS k, count() AS c FROM numbers(27004) GROUP BY k' \
         'enable_parallel_single_level_merge_by_index = 0'
+
+    # The `uniqExact` states of 28000 keys take about 9 MB, over the byte bound of 4 MiB.
+    runs 'heavy states' 'SELECT toUInt64(number) AS k, uniqExact(number) AS c FROM numbers(28000) GROUP BY k'
+    # A table of 28001 keys takes 1 MiB, over the external-aggregation threshold of runs b and c.
+    local q='SELECT toUInt64(number) AS k, count() AS c FROM numbers(28001) GROUP BY k'
+    run 'over the external-aggregation threshold' a "$q"
+    run 'over the external-aggregation threshold' b "$q" 'max_bytes_before_external_group_by = 1000000'
+    run 'over the external-aggregation threshold' c "$q" 'max_bytes_before_external_group_by = 1000000'
+    # 40000 keys outgrow the 65536 cells that hold T = 30000 keys at half load, and the next buffer takes 4 MiB.
+    runs 'threshold of 30000' 'SELECT toUInt64(number) AS k, count() AS c FROM numbers(40000) GROUP BY k' \
+        'adaptive_aggregator_freeze_threshold = 30000'
+    # 16384 short keys, then 11616 long ones: a table of all of them takes 5.5 MB, which only the staged records show.
+    runs 'long staged keys' \
+        'SELECT [if(number < 16384, toString(number), repeat(toString(number), 20))] AS k, count() AS c FROM numbers(28000) GROUP BY k' \
+        'adaptive_aggregator_freeze_threshold_bytes = 5242880'
 }
 
 $CLICKHOUSE_LOCAL --query "$(queries)" | awk -F'\t' '
