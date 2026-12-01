@@ -376,8 +376,7 @@ float raBitQNumerator(const RaBitQQuery & q, const char * code)
 }
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-/// The counts of `raBitQNumerator` for the R codes `code + r * stride`, which share the loads of the query planes. The
-/// plane counts are weighted inside UDOT, so a row needs two accumulators instead of five. Requires `q.code_bytes >= 16`.
+/// The counts of `raBitQNumerator` for the R codes `code + r * stride`, sharing the query plane loads. Requires `q.code_bytes >= 16`.
 template <size_t R>
 void raBitQCountsOfRows(const RaBitQQuery & q, const char * code, size_t stride, UInt64 * pc, UInt64 * weighted)
 {
