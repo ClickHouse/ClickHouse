@@ -125,6 +125,60 @@ UNUSED_BUILD_OUTPUTS = {
 }
 
 
+# The profiles of the release builds, in the builder image (see ci/docker/binary-builder/Dockerfile).
+PGO_PROFILE = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
+BOLT_PROFILE = "/opt/clickhouse-profiles/clickhouse-bolt.fdata"
+
+
+def bolt_command(binary, output, profile=BOLT_PROFILE):
+    """The BOLT post-link optimization of the release builds (also used by ci/jobs/reproducible_build.py)."""
+    return (
+        f"llvm-bolt {binary} "
+        f"-o {output} "
+        f"-data={profile} "
+        f"-reorder-blocks=ext-tsp "
+        f"-reorder-functions=cdsort "
+        f"-split-functions "
+        f"-split-all-cold "
+        f"-split-eh "
+        f"-dyno-stats "
+        f"-use-gnu-stack"
+    )
+
+
+def checkout_submodules():
+    """Populate the working trees of the submodules (also used by ci/jobs/reproducible_build.py)."""
+    res = Shell.check(
+        f"mkdir -p {build_dir} && git submodule sync && git submodule init",
+        strict=True,
+    )
+
+    if os.path.isdir(".git/modules/contrib") and os.listdir(".git/modules/contrib"):
+        # Submodule cache was restored by runner.py — just populate working trees.
+        # A bare `git submodule update` walks the submodules one by one on a
+        # single core (~40s of the job with nothing else running), so fan the
+        # working-tree checkouts out over the idle cores, the same way
+        # `contrib/update-submodules.sh` and the fast test job do it.
+        print("Submodule cache detected, populating working trees from cache")
+        submodules = Shell.get_output_or_raise(
+            "git config --file .gitmodules --get-regexp '.*path' | sed 's/[^ ]* //'"
+        ).split()
+        assert submodules, "No submodule paths found in .gitmodules"
+        res = res and Shell.check(
+            command=f"xargs --max-procs={min(Utils.cpu_count(), 20)} --null --no-run-if-empty --max-args=1 git submodule update --depth 1 --single-branch --",
+            stdin_str="\0".join(submodules) + "\0",
+            retries=3,
+            strict=True,
+        )
+    else:
+        res = res and Shell.check(
+            "contrib/update-submodules.sh --max-procs 10",
+            retries=3,
+            strict=True,
+        )
+    return res
+
+
 class JobStages(metaclass=MetaClasses.WithIter):
     CHECKOUT_SUBMODULES = "checkout"
     CMAKE = "cmake"
@@ -506,8 +560,8 @@ def main():
     )
 
     # PGO/BOLT profile integration for release builds.
-    pgo_profile = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
-    bolt_profile = "/opt/clickhouse-profiles/clickhouse-bolt.fdata"
+    pgo_profile = PGO_PROFILE
+    bolt_profile = BOLT_PROFILE
     release_type = PERFORMANCE_REFERENCE_TO_RELEASE.get(build_type, build_type)
     use_pgo = not without_thinlto and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
     use_bolt = not without_thinlto and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
@@ -545,42 +599,8 @@ def main():
         )
 
     if res and JobStages.CHECKOUT_SUBMODULES in stages:
-
-        def do_checkout():
-            res = Shell.check(
-                f"mkdir -p {build_dir} && git submodule sync && git submodule init",
-                strict=True,
-            )
-
-            if os.path.isdir(".git/modules/contrib") and os.listdir(
-                ".git/modules/contrib"
-            ):
-                # Submodule cache was restored by runner.py — just populate working trees.
-                # A bare `git submodule update` walks the submodules one by one on a
-                # single core (~40s of the job with nothing else running), so fan the
-                # working-tree checkouts out over the idle cores, the same way
-                # `contrib/update-submodules.sh` and the fast test job do it.
-                print("Submodule cache detected, populating working trees from cache")
-                submodules = Shell.get_output_or_raise(
-                    "git config --file .gitmodules --get-regexp '.*path' | sed 's/[^ ]* //'"
-                ).split()
-                assert submodules, "No submodule paths found in .gitmodules"
-                res = res and Shell.check(
-                    command=f"xargs --max-procs={min(Utils.cpu_count(), 20)} --null --no-run-if-empty --max-args=1 git submodule update --depth 1 --single-branch --",
-                    stdin_str="\0".join(submodules) + "\0",
-                    retries=3,
-                    strict=True,
-                )
-            else:
-                res = res and Shell.check(
-                    "contrib/update-submodules.sh --max-procs 10",
-                    retries=3,
-                    strict=True,
-                )
-            return res
-
         results.append(
-            Result.from_commands_run(name="Checkout Submodules", command=do_checkout)
+            Result.from_commands_run(name="Checkout Submodules", command=checkout_submodules)
         )
         res = results[-1].is_ok()
 
@@ -828,18 +848,7 @@ def main():
         if res and use_bolt:
             clickhouse_binary = f"{build_dir}/programs/clickhouse"
             clickhouse_bolted = f"{build_dir}/programs/clickhouse.bolt"
-            bolt_cmd = (
-                f"llvm-bolt {clickhouse_binary} "
-                f"-o {clickhouse_bolted} "
-                f"-data={bolt_profile} "
-                f"-reorder-blocks=ext-tsp "
-                f"-reorder-functions=cdsort "
-                f"-split-functions "
-                f"-split-all-cold "
-                f"-split-eh "
-                f"-dyno-stats "
-                f"-use-gnu-stack"
-            )
+            bolt_cmd = bolt_command(clickhouse_binary, clickhouse_bolted, bolt_profile)
             bolt_result = Result.from_commands_run(
                 name="BOLT optimization",
                 command=bolt_cmd,
