@@ -24,8 +24,10 @@
 
 #include <boost/algorithm/string/case_conv.hpp>
 
-#include <expected>
 #include <base/sanitizer_defs.h>
+
+#include <expected>
+#include <limits>
 
 
 namespace DB
@@ -859,7 +861,13 @@ namespace
                     if (result = datetime.buildDateTime(time_zone); result.has_value())
                     {
                         if constexpr (return_type == ReturnType::DateTime)
-                            res_data[i] = static_cast<UInt32>(*result);
+                        {
+                            if (*result > std::numeric_limits<UInt32>::max()) [[unlikely]]
+                                result = std::unexpected(ErrorCodeAndMessage(
+                                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Seconds since epoch exceeds the maximum DateTime value"));
+                            else
+                                res_data[i] = static_cast<UInt32>(*result);
+                        }
                         else
                             res_data[i] = static_cast<Int64>(*result) * multiplier + datetime.microsecond;
                     }
@@ -1010,7 +1018,7 @@ namespace
             }
 
             [[nodiscard]]
-            static VoidOrError checkSpace(Pos cur, Pos end, size_t len, const String & msg, const String & fragment)
+            static VoidOrError checkSpace(Pos cur, Pos end, size_t len, std::string_view msg, const String & fragment)
             {
                 if (cur > end || cur + len > end) [[unlikely]]
                     RETURN_ERROR(
@@ -1117,7 +1125,13 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = it->second.first.size();
-                RETURN_ERROR_IF_FAILED(checkSpace(cur, end, expected_remaining_size, "mysqlMonthOfYearTextLong requires the second parg size >= " + std::to_string(expected_remaining_size), fragment))
+                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second parg size >= {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        expected_remaining_size)
                 String text2(cur, expected_remaining_size);
                 boost::to_lower(text2);
                 if (text2 != it->second.first)
@@ -1316,7 +1330,13 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = it->second.first.size();
-                RETURN_ERROR_IF_FAILED(checkSpace(cur, end, expected_remaining_size, "mysqlDayOfWeekTextLong requires the second parg size >= " + std::to_string(expected_remaining_size), fragment))
+                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second parg size >= {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        expected_remaining_size)
                 String text2(cur, expected_remaining_size);
                 boost::to_lower(text2);
                 if (text2 != it->second.first)
