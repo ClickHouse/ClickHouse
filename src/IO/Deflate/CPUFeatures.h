@@ -9,7 +9,10 @@ namespace DB::Deflate
 /** The instruction sets that are checked at runtime, on top of the ones that the code is compiled for.
   * On x86-64, these are the wider vectors and what comes with them. On AArch64, everything that is required
   * (NEON, CRC32, PMULL) is in the baseline of the build, and only the optional SHA3 extension is checked.
-  * The library has its own detection instead of the one from `Common`, because it must not depend on the rest of the code.
+  *
+  * The checks are the ones of `Common/CPUID.h` (a header without dependencies, so the library still can be linked
+  * without the rest of the code). They are done once and kept here: every query there executes `CPUID` again,
+  * which is slow, especially in a virtual machine, and the checksums are calculated for small buffers too.
   */
 struct CPUFeatures
 {
