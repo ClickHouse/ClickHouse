@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
@@ -209,6 +210,39 @@ public:
         }
 
     private:
+        /// Map a native value type to the type tag returned by `JSONType`.
+        static Int8 getJSONTypeTag(const DataTypePtr & type)
+        {
+            if (!type)
+                return 0;
+
+            DataTypePtr unwrapped = removeNullable(type);
+            unwrapped = removeLowCardinality(unwrapped);
+            WhichDataType which(unwrapped);
+
+            if (which.isArray() || which.isTuple())
+                return '[';
+            if (which.isMap() || which.isObject() || which.isDynamic())
+                return '{';
+            if (isBool(unwrapped))
+                return 'b';
+            if (which.isInt())
+                return 'i';
+            if (which.isUInt())
+                return 'u';
+            if (which.isFloat() || which.isDecimal())
+                return 'd';
+            if (which.isStringOrFixedString()
+                || which.isEnum()
+                || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                || which.isUUID()
+                || which.isIPv4()
+                || which.isIPv6())
+                return '"';
+
+            return 0;
+        }
+
         /// Helper to process ColumnObject directly using subcolumns.
         /// Only supports constant string path keys (no indexes or non-const keys).
         /// - Extract literal subcolumn (json.path) for scalar values
@@ -285,12 +319,61 @@ public:
             if (num_index_arguments == 0)
                 return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
 
+            /// Use combined `@` subcolumn that merges literal value and sub-object.
+            /// For typed paths getSubcolumn returns only the literal value. For non-typed paths it returns
+            /// a Dynamic column: literal if present, sub-object as JSON if not, NULL otherwise.
+            /// When type_json_skip_null_typed_paths is enabled, use extractCombinedSubcolumn for every path
+            /// (including typed ones) so a NULL typed literal still surfaces a non-empty sub-object, and
+            /// a parent whose typed descendants are all NULL is treated as absent.
+            String combined_name = DataTypeObject::getCombinedSubcolumnName(path);
+            const bool skip_null = format_settings.json.type_json_skip_null_typed_paths;
+            bool is_typed_path = data_type_object.getTypedPaths().contains(path);
+            bool treat_typed_as_always_present = is_typed_path && !skip_null;
+
+            auto merged = skip_null
+                ? data_type_object.extractCombinedSubcolumn(path, object_column, true)
+                : data_type_object.getSubcolumn(combined_name, object_column);
+            auto merged_type = skip_null
+                ? data_type_object.getDynamicType()
+                : data_type_object.getSubcolumnType(combined_name);
+
+            /// `JSONType` must report the native stored type. A text round-trip cannot preserve
+            /// types such as `Float64` or `Decimal` exactly.
+            constexpr bool is_type = std::string_view(TName::name) == std::string_view("JSONType");
+
+            if constexpr (is_type)
+            {
+                auto result = result_type->createColumn();
+                auto & data = assert_cast<ColumnVector<Int8> &>(*result).getData();
+                data.resize(input_rows_count);
+                const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(merged.get());
+
+                for (size_t row = 0; row < input_rows_count; ++row)
+                {
+                    if (merged->isNullAt(row) && !treat_typed_as_always_present)
+                        data[row] = 0;
+                    else if (dynamic_column)
+                        data[row] = getJSONTypeTag(dynamic_column->getTypeAt(row));
+                    else
+                        data[row] = getJSONTypeTag(merged_type);
+                }
+                return result;
+            }
+
             /// The native subcolumn fast path is case-sensitive, and its generic cast does not
             /// implement function-specific semantics for a real empty first key (for example,
-            /// `JSONLength`, `JSONKey`, `JSONType`, `JSONExtractKeys`, and `JSONExtract` with a
-            /// complex result type). Serialize the native JSON and use the regular parser path
-            /// in such cases, so the result matches the `String` overload.
-            if (first_key_is_empty || case_insensitive)
+            /// `JSONLength`, `JSONKey`, `JSONExtractKeys`, and `JSONExtract` with a complex result
+            /// type). Serialize the native JSON and use the regular parser path in such cases.
+            /// Extraction functions keep using their native subcolumn fast path.
+            constexpr bool supports_object_subcolumn_fast_path = []()
+            {
+                if constexpr (requires { TImpl<DummyJSONParser>::supports_object_subcolumn_fast_path; })
+                    return TImpl<DummyJSONParser>::supports_object_subcolumn_fast_path;
+                else
+                    return false;
+            }();
+
+            if (first_key_is_empty && (case_insensitive || !supports_object_subcolumn_fast_path))
             {
                 /// Do not let user-facing output settings change the result of the internal
                 /// round-trip, for example by quoting 64-bit integers.
@@ -318,24 +401,6 @@ public:
                 parser_arguments[0].type = std::make_shared<DataTypeString>();
                 return run(parser_arguments, result_type, input_rows_count, format_settings);
             }
-
-            /// Use combined `@` subcolumn that merges literal value and sub-object.
-            /// For typed paths getSubcolumn returns only the literal value. For non-typed paths it returns
-            /// a Dynamic column: literal if present, sub-object as JSON if not, NULL otherwise.
-            /// When type_json_skip_null_typed_paths is enabled, use extractCombinedSubcolumn for every path
-            /// (including typed ones) so a NULL typed literal still surfaces a non-empty sub-object, and
-            /// a parent whose typed descendants are all NULL is treated as absent.
-            String combined_name = DataTypeObject::getCombinedSubcolumnName(path);
-            const bool skip_null = format_settings.json.type_json_skip_null_typed_paths;
-            bool is_typed_path = data_type_object.getTypedPaths().contains(path);
-            bool treat_typed_as_always_present = is_typed_path && !skip_null;
-
-            auto merged = skip_null
-                ? data_type_object.extractCombinedSubcolumn(path, object_column, true)
-                : data_type_object.getSubcolumn(combined_name, object_column);
-            auto merged_type = skip_null
-                ? data_type_object.getDynamicType()
-                : data_type_object.getSubcolumnType(combined_name);
 
             /// JSONHas must be UInt8 {0,1} from path presence. The generic `else` below would
             /// cast the extracted value to UInt8 and silently return the value itself.
@@ -1030,6 +1095,8 @@ template <typename JSONParser>
 class JSONHasImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> UInt8";
 
@@ -1200,6 +1267,8 @@ template <typename JSONParser, typename NumberType>
 class JSONExtractNumericImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature =
         std::is_same_v<NumberType, Int64>  ? "(String, ...) -> Int64"  :
@@ -1243,6 +1312,8 @@ template <typename JSONParser>
 class JSONExtractBoolImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> UInt8";
 
@@ -1284,6 +1355,8 @@ template <typename JSONParser>
 class JSONExtractStringImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> String";
 
@@ -1434,6 +1507,8 @@ template <typename JSONParser>
 class JSONExtractRawImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> String";
 

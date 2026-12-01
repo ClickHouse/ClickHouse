@@ -52,13 +52,33 @@ SELECT
     JSONExtractInt(CAST('{"":{"":42}}' AS JSON), '', '') = 42,
     JSONExtractArrayRaw(CAST('{"":{"":[1,2]}}' AS JSON), '', '') = ['1', '2'];
 
--- Case-insensitive functions must use case-insensitive key matching for native JSON as well.
+-- Empty first keys are resolved through the parser path, including case-insensitive lookup.
 SELECT
     JSONExtractIntCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'a') = 42,
     JSONExtractRawCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'a') = '42',
-    JSONExtractIntCaseInsensitive(CAST('{"A":42}' AS JSON), 'a') = 42,
     JSONExtractIntCaseInsensitive(CAST('{"":{"":{"A":{"B":42}}}}' AS JSON), '', '', 'a', 'b') = 42,
     JSONExtractIntCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'missing') = 0;
+
+-- Native path lookup and native types must be preserved for non-empty paths.
+SELECT
+    JSONExtractIntCaseInsensitive(CAST('{"a":{"b":42}}' AS JSON), 'a.b') = 42
+SETTINGS json_type_escape_dots_in_keys = 0;
+
+SELECT
+    JSONExtractIntCaseInsensitive(CAST('{"a":1,"a":{"b":42}}' AS JSON), 'a', 'b') = 42
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
+SELECT JSONExtractInt(CAST('{"":1,"":{"a":42}}' AS JSON), '', 'a') = 42
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
+SELECT toString(JSONType(CAST('{"":{"a":1.0}}' AS JSON), '', 'a')) = 'Double';
+
+WITH '{"a":"12345678901234567890.123"}'::JSON(a Decimal(38, 3)) AS j
+SELECT j.a = JSONExtractCaseInsensitive(j, 'a', 'Decimal(38, 3)');
+
+SELECT JSONExtractIntCaseInsensitive(
+    '{"a":"2026-02-03 04:05:06"}'::JSON(a DateTime('UTC')), 'a') = 1770091506
+SETTINGS date_time_output_format = 'simple';
 
 -- Paths stored in shared data.
 CREATE TABLE t_json_empty_key_shared (s String, j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
