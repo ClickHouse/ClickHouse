@@ -2087,7 +2087,7 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
     auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
-        UInt64 multiplier;
+        UInt64 multiplier = 0;
         if (buf.eof())
         {
             multiplier = base; /// For decimal suffixes, such as k, M, G etc.
