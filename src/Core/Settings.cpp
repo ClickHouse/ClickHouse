@@ -7184,6 +7184,17 @@ Possible values:
 - 1 — A usable projection is chosen regardless of its estimated cost.
 )", 0, \
         {"26.10", false, false, "New setting: choose a usable projection regardless of its estimated cost, like `force_optimize_projection`, but without failing the query when no projection is used."}) \
+    DECLARE(Bool, optimize_use_projections_with_folded_null_checks, false, R"(
+Allows an aggregate [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) to serve a query whose aggregate function arguments contain `isNull(c)` or `isNotNull(c)` (`c IS NULL`, `c IS NOT NULL`) over a non-nullable column `c`, for example `SELECT countIf(c IS NULL) FROM t` with `PROJECTION p (SELECT countIf(c IS NULL))`. Such a null check is folded into a constant by the analyzer, so without this setting the projection cannot be matched.
+
+A projection part is used only if its states were computed from a non-nullable `c`. Changing the nullability of `c` rebuilds the projection, but a projection part written by an older version after `ALTER TABLE ... MODIFY COLUMN c` from `Nullable` can still hold states computed from the old values and return wrong results. Run `ALTER TABLE ... MATERIALIZE PROJECTION` for such projections before enabling the setting.
+
+Possible values:
+
+- 0 — Such projections are not used for these queries.
+- 1 — Such projections can be used for these queries.
+)", 0, \
+        {"26.12", false, false, "New setting: allow aggregate projections to serve queries with `IS NULL` / `IS NOT NULL` over non-nullable columns, which the analyzer folds into constants."}) \
     DECLARE(String, force_optimize_projection_name, "", R"(
 If it is set to a non-empty string, check that this projection is used in the query at least once.
 

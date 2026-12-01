@@ -1,5 +1,7 @@
 -- https://github.com/ClickHouse/ClickHouse/pull/126018#discussion_r4307283951
 
+SET optimize_use_projections_with_folded_null_checks = 1;
+
 DROP TABLE IF EXISTS projection_null_check_drop_readd;
 CREATE TABLE projection_null_check_drop_readd
 (

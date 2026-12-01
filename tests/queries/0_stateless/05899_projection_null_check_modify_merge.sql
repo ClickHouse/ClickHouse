@@ -1,6 +1,8 @@
 -- https://github.com/ClickHouse/ClickHouse/pull/126018#discussion_r4307283951
 -- Projection states computed from a nullable column must not answer `isNull` of the column after it became non-nullable.
 
+SET optimize_use_projections_with_folded_null_checks = 1;
+
 DROP TABLE IF EXISTS projection_null_check_modify;
 CREATE TABLE projection_null_check_modify
 (

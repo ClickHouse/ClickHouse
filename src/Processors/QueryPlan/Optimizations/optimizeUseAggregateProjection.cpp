@@ -62,6 +62,7 @@ namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool optimize_use_projections_with_folded_null_checks;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -928,6 +929,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     AggregateProjectionCandidates candidates;
 
     ContextPtr context = reading.getContext();
+    const bool allow_folded_null_checks = context->getSettingsRef()[Setting::optimize_use_projections_with_folded_null_checks];
 
     bool can_use_minmax_projection = allow_implicit_projections
         && metadata->minmax_count_projection
@@ -1029,7 +1031,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             NameSet non_nullable_part_columns;
             if (auto proj_dag = analyzeAggregateProjection(
                     info, dag, query_index, keys, aggregates, max_set_size_for_match,
-                    /*allow_constant_null_check_match=*/ true, non_nullable_part_columns))
+                    allow_folded_null_checks, non_nullable_part_columns))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
@@ -1067,6 +1069,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
     ContextPtr context = reading.getContext();
+    const bool allow_folded_null_checks = context->getSettingsRef()[Setting::optimize_use_projections_with_folded_null_checks];
 
     AggregateProjectionCandidates candidates;
 
@@ -1117,7 +1120,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         NameSet non_nullable_part_columns;
         if (auto proj_dag = analyzeAggregateProjection(
                 info, dag, query_index, keys, aggregates, max_set_size_for_match,
-                /*allow_constant_null_check_match=*/ true, non_nullable_part_columns))
+                allow_folded_null_checks, non_nullable_part_columns))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;

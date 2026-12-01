@@ -14,6 +14,11 @@ ALTER TABLE test_05401 ADD PROJECTION p_05401_2 (SELECT countIf(type IS NOT NULL
 
 INSERT INTO test_05401 VALUES ('apple'), ('pear');
 
+-- Disabled by default: projection parts written by older versions may hold stale states.
+SELECT countIf(type IS NULL) FROM test_05401 SETTINGS force_optimize_projection = 1, optimize_use_projections_with_folded_null_checks = 0; -- { serverError PROJECTION_NOT_USED }
+
+SET optimize_use_projections_with_folded_null_checks = 1;
+
 SELECT countIf(type IS NULL) FROM test_05401 SETTINGS force_optimize_projection = 1;
 SELECT countIf(type IS NOT NULL) FROM test_05401 SETTINGS force_optimize_projection = 1;
 
