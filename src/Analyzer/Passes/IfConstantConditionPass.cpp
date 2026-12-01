@@ -131,10 +131,16 @@ QueryTreeNodePtr makePlaceholder(const DataTypePtr & type, const ContextPtr & co
     return createResolvedFunction(context, "materialize", {std::move(default_value)});
 }
 
+/// By name, because `IDataType::equals` takes types with different time zones as equal.
+bool isSameType(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return lhs->getName() == rhs->getName();
+}
+
 /// Replace `if` or `multiIf` with the only value that it can return, if the result type stays the same.
 bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument)
 {
-    if (node->getResultType()->equals(*argument->getResultType()))
+    if (isSameType(node->getResultType(), argument->getResultType()))
     {
         node = std::move(argument);
         return true;
@@ -145,7 +151,7 @@ bool tryReplaceWithArgument(QueryTreeNodePtr & node, QueryTreeNodePtr argument)
     const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
         || (argument_node_type == QueryTreeNodeType::FUNCTION && argument->as<FunctionNode &>().isOrdinaryCall());
     if (!argument_can_be_nullable
-        || !node->as<FunctionNode &>().getFunctionOrThrow()->getResultType()->equals(*argument->getResultType()))
+        || !isSameType(node->as<FunctionNode &>().getFunctionOrThrow()->getResultType(), argument->getResultType()))
         return false;
 
     argument = argument->clone();

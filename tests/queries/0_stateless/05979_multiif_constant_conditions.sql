@@ -69,3 +69,7 @@ SELECT multiIf(0, toDateTime(0, 'UTC'), number = 0, toDateTime(0, 'Asia/Tokyo'),
 SELECT 'short circuit';
 SELECT multiIf(number < 2, if(number = 0, toUInt64(42), intDiv(toUInt64(100), number)), 0, toUInt64(111), if(number > 2, intDiv(toUInt64(100), number), toUInt64(43)))
 FROM numbers(4) ORDER BY number SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+SELECT 'the reachable branch has a different time zone';
+SELECT multiIf(0, toDateTime(0, 'UTC'), 0, toDateTime(1, 'UTC'), toDateTime(number, 'Asia/Tokyo')) AS x, toTypeName(x) FROM numbers(1);
+SELECT if(0, toDateTime(0, 'UTC'), toDateTime(number, 'Asia/Tokyo')) AS x, toTypeName(x) FROM numbers(1);
