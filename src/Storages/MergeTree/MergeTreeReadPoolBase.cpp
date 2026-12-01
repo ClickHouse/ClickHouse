@@ -269,12 +269,23 @@ static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & co
         return part.getBytesOnDisk();
 
     size_t data_compressed_size = 0;
+
+    /// The reader of `Parquet` parts reads the whole column for its subcolumn, and the sizes of subcolumns
+    /// are not known for such parts, so every column is counted once, whichever of its subcolumns are read.
+    const bool is_parquet_part = part.getType() == MergeTreeDataPartType::Parquet;
+    NameSet columns_of_parquet_part;
+
     for (const auto & col_name : columns_to_read)
     {
         auto column = part.tryGetColumn(col_name);
         if (column)
         {
-            if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
+            if (is_parquet_part)
+            {
+                if (columns_of_parquet_part.insert(column->getNameInStorage()).second)
+                    data_compressed_size += part.getColumnSize(column->getNameInStorage()).data_compressed;
+            }
+            else if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
                 data_compressed_size += part.getSubcolumnSize(col_name).data_compressed;
             else
                 data_compressed_size += part.getColumnSize(column->getNameInStorage()).data_compressed;
