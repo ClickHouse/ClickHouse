@@ -10,6 +10,7 @@ services:
       cat << EOF > /etc/prometheus/prometheus.yml
         global:
           scrape_interval: 1s
+          scrape_native_histograms: ${PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS:-false}
         scrape_configs:
           - job_name: "prometheus"
             static_configs:
@@ -19,7 +20,7 @@ services:
           tsdb:
             out_of_order_time_window: 100y
       EOF
-      exec /bin/prometheus --config.file="/etc/prometheus/prometheus.yml" --storage.tsdb.path="/prometheus" --web.listen-address="0.0.0.0:${PROMETHEUS_WRITER_PORT}" --enable-feature=promql-experimental-functions ${PROMETHEUS_WRITER_EXTRA_FLAGS:-} &> /var/log/prometheus/prometheus.log
+      exec /bin/prometheus --config.file="/etc/prometheus/prometheus.yml" --storage.tsdb.path="/prometheus" --web.listen-address="0.0.0.0:${PROMETHEUS_WRITER_PORT}" --enable-feature=promql-experimental-functions &> /var/log/prometheus/prometheus.log
       '
     expose:
       - ${PROMETHEUS_WRITER_PORT}
