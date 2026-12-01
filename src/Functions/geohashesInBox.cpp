@@ -118,6 +118,9 @@ public:
                                 getName(), prepared_args.items_count, max_array_size);
             }
 
+            /// Charged before the output grows, so that a deadline that has already passed is seen before a large allocation.
+            budget.chargeUnits(prepared_args.items_count);
+
             res_strings_offsets.reserve(res_strings_offsets.size() + prepared_args.items_count);
             res_strings_chars.resize(res_strings_chars.size() + prepared_args.items_count * prepared_args.precision);
             const auto starting_offset = res_strings_offsets.empty() ? 0 : res_strings_offsets.back();
