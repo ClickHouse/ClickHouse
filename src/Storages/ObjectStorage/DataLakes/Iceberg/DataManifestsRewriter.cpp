@@ -7,10 +7,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromFileBase.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
@@ -320,48 +318,52 @@ void DataManifestsRewriter::collect(
             if (!group.file_paths.insert(entry.file_path_key.serialize()).second)
                 continue;
 
-            DataFile file;
+            ManifestEntry file;
             file.path = entry.file_path_key;
-            file.partition_values = data_file->normalized_partition_key_value;
-            if (!std::ranges::all_of(file.partition_values, canWritePartitionValue))
+            file.partition_value = data_file->normalized_partition_key_value;
+            if (!std::ranges::all_of(file.partition_value, canWritePartitionValue))
                 has_unsupported_partition_values = true;
-            file.record_count = entry.record_count;
-            file.file_size_in_bytes = entry.file_size_in_bytes;
+            file.record_count = static_cast<UInt64>(entry.record_count);
+            file.file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes);
             file.file_format = entry.file_format;
             file.sort_order_id = entry.sort_order_id;
-            file.statistics.split_offsets = entry.split_offsets;
 
             /// Resolve the inherited (null) snapshot id and sequence numbers from the manifest, since EXISTING entries require them.
-            file.lineage.added_snapshot_id = entry.parsed_snapshot_id;
-            if (!file.lineage.added_snapshot_id.has_value())
-                file.lineage.added_snapshot_id = manifest.added_snapshot_id;
-            file.lineage.sequence_number = entry.parsed_sequence_number;
-            if (!file.lineage.sequence_number.has_value())
-                file.lineage.sequence_number = manifest.added_sequence_number;
+            DataFileEntryLineage lineage;
+            lineage.added_snapshot_id = entry.parsed_snapshot_id;
+            if (!lineage.added_snapshot_id.has_value())
+                lineage.added_snapshot_id = manifest.added_snapshot_id;
+            lineage.sequence_number = entry.parsed_sequence_number;
+            if (!lineage.sequence_number.has_value())
+                lineage.sequence_number = manifest.added_sequence_number;
             /// `file_sequence_number` can differ from the data sequence number and, when null, inherits the manifest's sequence number.
-            file.lineage.file_sequence_number = entry.parsed_file_sequence_number;
-            if (!file.lineage.file_sequence_number.has_value())
-                file.lineage.file_sequence_number = manifest.added_sequence_number;
+            lineage.file_sequence_number = entry.parsed_file_sequence_number;
+            if (!lineage.file_sequence_number.has_value())
+                lineage.file_sequence_number = manifest.added_sequence_number;
+            file.existing_lineage = lineage;
 
             /// Carry the per-column stats over verbatim, keeping bounds as the raw serialized bytes so they round-trip.
+            DataFileColumnStatistics statistics;
+            statistics.split_offsets = entry.split_offsets;
             for (const auto & [field_id, column_info] : entry.columns_infos)
             {
                 if (column_info.bytes_size.has_value())
-                    file.statistics.column_sizes.emplace_back(field_id, *column_info.bytes_size);
+                    statistics.column_sizes.emplace_back(field_id, *column_info.bytes_size);
                 if (column_info.rows_count.has_value())
-                    file.statistics.value_counts.emplace_back(field_id, *column_info.rows_count);
+                    statistics.value_counts.emplace_back(field_id, *column_info.rows_count);
                 if (column_info.nulls_count.has_value())
-                    file.statistics.null_value_counts.emplace_back(field_id, *column_info.nulls_count);
+                    statistics.null_value_counts.emplace_back(field_id, *column_info.nulls_count);
                 if (column_info.nans_count.has_value())
-                    file.statistics.nan_value_counts.emplace_back(field_id, *column_info.nans_count);
+                    statistics.nan_value_counts.emplace_back(field_id, *column_info.nans_count);
             }
             for (const auto & [field_id, bounds] : entry.value_bounds)
             {
                 if (!bounds.first.isNull())
-                    file.statistics.lower_bounds.emplace_back(field_id, bounds.first.safeGet<String>());
+                    statistics.lower_bounds.emplace_back(field_id, bounds.first.safeGet<String>());
                 if (!bounds.second.isNull())
-                    file.statistics.upper_bounds.emplace_back(field_id, bounds.second.safeGet<String>());
+                    statistics.upper_bounds.emplace_back(field_id, bounds.second.safeGet<String>());
             }
+            file.statistics = std::move(statistics);
 
             group.files.push_back(std::move(file));
             ++data_files_count;
@@ -384,17 +386,17 @@ void DataManifestsRewriter::collect(
         /// The values are written as they are, so each must fit the partition type the rewritten manifest declares.
         for (const auto & file : group.files)
         {
-            if (file.partition_values.size() != resolved_spec.partition_types.size())
+            if (file.partition_value.size() != resolved_spec.partition_types.size())
                 continue; /// Reported by `writeManifest`.
-            for (size_t i = 0; i < file.partition_values.size(); ++i)
+            for (size_t i = 0; i < file.partition_value.size(); ++i)
             {
-                if (!partitionValueFitsType(file.partition_values[i], resolved_spec.partition_types[i]))
+                if (!partitionValueFitsType(file.partition_value[i], resolved_spec.partition_types[i]))
                 {
                     LOG_DEBUG(
                         log,
                         "Iceberg data file {} has the partition value {} of partition field {}, which does not fit the partition type {}",
                         file.path.serialize(),
-                        applyVisitor(FieldVisitorDump(), file.partition_values[i]),
+                        applyVisitor(FieldVisitorDump(), file.partition_value[i]),
                         resolved_spec.partition_columns[i],
                         resolved_spec.partition_types[i]->getName());
                     has_unsupported_partition_values = true;
@@ -431,9 +433,11 @@ void DataManifestsRewriter::write(
 
         /// Neighbouring partitions end up in the same manifest, which keeps the manifest-list partition bounds narrow.
         std::stable_sort(
-            group.files.begin(), group.files.end(), [](const DataFile & lhs, const DataFile & rhs) { return lhs.partition_values < rhs.partition_values; });
+            group.files.begin(),
+            group.files.end(),
+            [](const ManifestEntry & lhs, const ManifestEntry & rhs) { return lhs.partition_value < rhs.partition_value; });
 
-        std::span<const DataFile> files = group.files;
+        std::span<const ManifestEntry> files = group.files;
         for (size_t begin = 0; begin < files.size(); begin += max_entries_per_manifest)
             writeManifest(generator, new_snapshot, group, files.subspan(begin, std::min(max_entries_per_manifest, files.size() - begin)), result);
     }
@@ -443,7 +447,7 @@ void DataManifestsRewriter::writeManifest(
     FileNamesGenerator & generator,
     Poco::JSON::Object::Ptr new_snapshot,
     const Group & group,
-    std::span<const DataFile> files,
+    std::span<const ManifestEntry> files,
     Result & result)
 {
     const auto & path_resolver = persistent_table_components.path_resolver;
@@ -454,91 +458,44 @@ void DataManifestsRewriter::writeManifest(
         throw Exception(
             ErrorCodes::LOGICAL_ERROR, "Iceberg data manifests of partition spec {} cannot be rewritten", group.partition_spec_id);
 
-    std::vector<IcebergPathFromMetadata> file_paths;
-    std::vector<UInt64> file_row_counts;
-    std::vector<UInt64> file_byte_counts;
-    std::vector<String> file_formats;
-    std::vector<DataFileColumnStatistics> file_statistics;
-    std::vector<std::optional<Int32>> file_sort_order_ids;
-    std::vector<DataFileEntryLineage> file_entry_lineage;
-    std::vector<Row> file_partition_values;
+    auto manifest_path = generator.generateManifestEntryName();
+    Manifest manifest(
+        manifest_path,
+        FileContentType::DATA,
+        ManifestPartitioning{
+            .spec_id = group.partition_spec_id,
+            .spec = resolved_spec.spec,
+            .columns = resolved_spec.partition_columns,
+            .types = resolved_spec.partition_types},
+        write_format,
+        sample_block,
+        /*with_partition_summary=*/ true);
+    manifest.setSchema(getSchemaObjectById(group.schema_id));
 
-    ManifestPartitionSummary partition_summary(resolved_spec.partition_types);
-
-    ManifestListEntryCounts counts;
-    /// Files keep their original sequence numbers, so `min_sequence_number` is the minimum over them.
-    counts.min_sequence_number = std::numeric_limits<Int64>::max();
     for (const auto & file : files)
     {
         /// The partition tuple must match the resolved spec; a mismatch (corrupt or inconsistently-evolved metadata)
         /// would otherwise read past the end of the partition values while writing the manifest.
-        if (file.partition_values.size() != resolved_spec.partition_columns.size())
+        if (file.partition_value.size() != resolved_spec.partition_columns.size())
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                 "Iceberg manifest partition tuple has {} values but partition spec {} defines {} columns",
-                file.partition_values.size(),
+                file.partition_value.size(),
                 group.partition_spec_id,
                 resolved_spec.partition_columns.size());
 
-        file_paths.push_back(file.path);
-        file_row_counts.push_back(static_cast<UInt64>(file.record_count));
-        file_byte_counts.push_back(static_cast<UInt64>(file.file_size_in_bytes));
-        file_formats.push_back(file.file_format);
-        file_statistics.push_back(file.statistics);
-        file_sort_order_ids.push_back(file.sort_order_id);
-        file_entry_lineage.push_back(file.lineage);
-        file_partition_values.push_back(file.partition_values);
-
-        partition_summary.add(file.partition_values);
-
-        ++counts.files_count;
-        counts.rows_count += file.record_count;
-        counts.min_sequence_number = std::min(counts.min_sequence_number, file.lineage.sequence_number.value_or(0));
+        manifest.addEntry(file);
     }
 
-    auto manifest_path = generator.generateManifestEntryName();
-    auto storage_manifest_path = path_resolver.resolve(manifest_path);
-    LOG_DEBUG(log, "Writing manifest {} with {} data files", storage_manifest_path, files.size());
+    LOG_DEBUG(log, "Writing manifest {} with {} data files", path_resolver.resolve(manifest_path), files.size());
 
     /// Track the path before the object is created, so the caller removes it even if a later step throws.
     result.paths.push_back(manifest_path);
+    manifest.writeToObjectStorage(object_storage, path_resolver, metadata_object, new_snapshot, context->getWriteSettings());
 
-    auto buffer = object_storage->writeObject(
-        StoredObject(storage_manifest_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
-
-    generateManifestFile(
-        metadata_object,
-        resolved_spec.partition_columns,
-        file_partition_values,
-        resolved_spec.partition_types,
-        file_paths,
-        file_row_counts,
-        file_byte_counts,
-        std::nullopt,
-        sample_block,
-        new_snapshot,
-        write_format,
-        resolved_spec.spec,
-        group.partition_spec_id,
-        *buffer,
-        FileContentType::DATA,
-        /* user_defined_sequence_number */ std::nullopt,
-        /* user_defined_snapshot_id */ std::nullopt,
-        file_formats,
-        file_statistics,
-        file_sort_order_ids,
-        file_entry_lineage,
-        /* schema_to_serialize */ getSchemaObjectById(group.schema_id));
-
-    buffer->finalize();
-    Int64 manifest_size = buffer->count();
-    if (manifest_size == 0)
-        manifest_size = object_storage->getObjectMetadata(storage_manifest_path, /*with_tags=*/false).size_bytes;
-
-    result.sizes.push_back(manifest_size);
-    result.counts.push_back(counts);
-    result.partition_spec_ids.push_back(group.partition_spec_id);
-    result.partition_summaries.push_back(std::move(partition_summary));
+    /// The files keep their original sequence numbers and stay `EXISTING`, so the manifest-list entry reports their counts
+    /// as existing, with the minimum of their data sequence numbers as its `min_sequence_number`.
+    result.manifests.emplace_back(manifest);
 }
 
 const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::resolvePartitionSpec(Int32 spec_id, Int32 files_schema_id)

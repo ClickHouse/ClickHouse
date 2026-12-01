@@ -27,6 +27,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/Exception.h>
@@ -660,31 +661,11 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
 
     LOG_TRACE(log, "ALTER DROP PARTITION writing new manifest list {}", storage_manifest_list_path);
 
-    auto buf = object_storage->writeObject(
-        StoredObject(storage_manifest_list_path),
-        WriteMode::Rewrite,
-        /*attributes=*/std::nullopt,
-        DBMS_DEFAULT_BUFFER_SIZE,
-        context->getWriteSettings());
-
-    generateManifestList(
-        components.path_resolver,
-        state.metadata_object,
-        object_storage,
-        context,
-        rewritten.paths,
-        new_snapshot,
-        rewritten.sizes,
-        *buf,
-        FileContentType::DATA,
-        /*use_previous_snapshots=*/false,
-        /*per_entry_content_types=*/{},
-        rewritten.counts,
-        carry_forward_manifest_paths,
-        rewritten.partition_spec_ids,
-        rewritten.partition_summaries);
-
-    buf->finalize();
+    Snapshot snapshot(state.metadata_object, new_snapshot, manifest_list_path);
+    for (const auto & manifest : rewritten.manifests)
+        snapshot.addManifest(manifest);
+    snapshot.carryOverParentManifests(std::move(carry_forward_manifest_paths));
+    snapshot.writeManifestListToObjectStorage(object_storage, components.path_resolver, context);
 
     return ManifestListWriteResult{.metadata_info = metadata_info, .new_snapshot = new_snapshot};
 }

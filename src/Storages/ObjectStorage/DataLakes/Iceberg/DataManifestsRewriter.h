@@ -9,8 +9,9 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 
 #include <functional>
 #include <map>
@@ -67,20 +68,19 @@ public:
     [[nodiscard]] bool hasEncryptedDataFiles() const { return has_encrypted_data_files; }
 
     /// Whether a collected data file has a partition value, or the partition spec of a collected data file has a
-    /// partition type or a source column, that `generateManifestFile` cannot write.
+    /// partition type or a source column, that `ManifestEntry::serialize` cannot write.
     [[nodiscard]] bool hasUnsupportedPartitionValues() const { return has_unsupported_partition_values; }
 
     /// The number of manifests `write` produces. `max_entries_per_manifest` is used only with `Grouping::SpanPartitions`.
     [[nodiscard]] size_t getOutputManifestsCount(size_t max_entries_per_manifest) const;
 
-    /// The new manifests, parallel arrays in the form `generateManifestList` takes them.
+    /// The new manifests.
     struct Result
     {
+        /// The paths of the manifests, including one whose write has failed.
         std::vector<IcebergPathFromMetadata> paths;
-        std::vector<Int64> sizes;
-        std::vector<ManifestListEntryCounts> counts;
-        std::vector<Int64> partition_spec_ids;
-        std::vector<ManifestPartitionSummary> partition_summaries;
+        /// The manifest-list entries of the written manifests, in the form `Snapshot::addManifest` takes them.
+        std::vector<ManifestListEntry> manifests;
     };
 
     /// Writes the manifests for the snapshot `new_snapshot`. Each path is appended to `result.paths` before its object
@@ -88,18 +88,6 @@ public:
     void write(FileNamesGenerator & generator, Poco::JSON::Object::Ptr new_snapshot, size_t max_entries_per_manifest, Result & result);
 
 private:
-    struct DataFile
-    {
-        IcebergPathFromMetadata path;
-        Row partition_values;
-        Int64 record_count = 0;
-        Int64 file_size_in_bytes = 0;
-        String file_format;
-        DataFileColumnStatistics statistics;
-        std::optional<Int32> sort_order_id;
-        DataFileEntryLineage lineage;
-    };
-
     struct Group
     {
         /// The partition spec the source files were written with; the rewritten manifest reuses it.
@@ -107,7 +95,9 @@ private:
         /// The schema the source files were written under; files of different schemas are grouped separately so each
         /// rewritten manifest's `schema` header matches all its entries.
         Int32 schema_id = 0;
-        std::vector<DataFile> files;
+        /// The collected data files, as the `EXISTING` entries of the rewritten manifests: each keeps its lineage, format,
+        /// statistics, sort order and partition tuple.
+        std::vector<ManifestEntry> files;
         std::unordered_set<String> file_paths;
     };
 
@@ -134,7 +124,7 @@ private:
         FileNamesGenerator & generator,
         Poco::JSON::Object::Ptr new_snapshot,
         const Group & group,
-        std::span<const DataFile> files,
+        std::span<const ManifestEntry> files,
         Result & result);
 
     Poco::JSON::Object::Ptr metadata_object;

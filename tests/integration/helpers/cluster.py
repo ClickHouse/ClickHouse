@@ -2322,12 +2322,11 @@ class ClickHouseCluster:
         return self.base_prometheus_cmd
 
     def setup_prometheus_writer_native_histograms(self, env_variables):
-        # Prometheus before 3.9 (the compose file pins 3.7.3) scrapes native histograms only with this feature flag, 3.9 and later
-        # use the `scrape_native_histograms` scrape option instead; it then prefers the protobuf scrape format, so the classic
-        # `_bucket` series of a metric which also has a native histogram are no longer scraped. Native histograms with custom
-        # buckets are not sent by Prometheus 3.7 and later over remote-write 1.0, so classic histograms are not converted to them here.
+        # With `scrape_native_histograms` Prometheus prefers the protobuf scrape format, so the classic `_bucket` series of a metric
+        # which also has a native histogram are no longer scraped. Native histograms with custom buckets are not sent by Prometheus
+        # over remote-write 1.0, so classic histograms are not converted to them here.
         self.prometheus_writer_native_histograms = True
-        env_variables["PROMETHEUS_WRITER_EXTRA_FLAGS"] = "--enable-feature=native-histograms"
+        env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
 
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
