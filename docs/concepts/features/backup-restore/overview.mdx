@@ -97,7 +97,7 @@ By default, only one `BACKUP` and one `RESTORE` can run at a time.
 A second `BACKUP` started while another one is running fails with `CONCURRENT_ACCESS_NOT_SUPPORTED`.
 The same applies to `RESTORE`.
 
-For `ON CLUSTER` operations, the limit covers the whole cluster.
+For `ON CLUSTER` operations, the limit covers all clusters that use the same Keeper path (`backups.zookeeper_path`, `/clickhouse/backups` by default).
 
 To allow concurrent backups and restores, set both server settings to `true`:
 
