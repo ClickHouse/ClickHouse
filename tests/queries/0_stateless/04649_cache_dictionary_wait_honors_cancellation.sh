@@ -54,11 +54,19 @@ done
 # 30s wait budget: long enough that an unfixed build blows the limit below, short enough
 # that the timeout case of the test does not take a full minute.
 WAIT_MS=30000
-# Bound for the max_execution_time case only (the KILL case has its own, narrower one below). The
+# Bound for the max_execution_time cases (the KILL cases have their own one below). The
 # server arms that timeout for the query itself, so this measures the whole client invocation: a
 # cancelled query must return in well under WAIT_MS. Generous, so a loaded CI host does not make
 # it timing-fragile, while still failing an unfixed build (which waits 30s).
 LIMIT_MS=15000
+# Bound for the KILL cases. Their timer covers only the KILL and the cancelled clients' exit, so the
+# bound has to separate "returns" from "waits out the remaining dictionary budget". KILL QUERY SYNC
+# polls every 100ms until the query leaves the process list: with the fix that costs one
+# clickhouse-client startup (~8s worst case on a loaded sanitizer host, as measured in
+# 04410_primes_source_cancellation.sh) plus the 100ms wait slice plus the 100ms SYNC
+# granularity; without it the query stays listed for the ~29s left of its 30s budget. 15s
+# separates the two with margin on both sides, so do not re-tighten it.
+KILL_LIMIT_MS=15000
 
 # http_max_tries = 1 keeps the abandoned update in the queue's worker short: the update the
 # cancelled query walks away from keeps running there, and DROP DICTIONARY below joins that
@@ -112,14 +120,6 @@ if [ -z "$KILL_ELAPSED" ] || ! awk "BEGIN{exit !($KILL_ELAPSED > 1)}" 2>/dev/nul
     kill $CLIENT_PID 2>/dev/null ||:
     wait $CLIENT_PID 2>/dev/null ||:
 else
-    # The timer covers only the KILL and the cancelled client's exit, so the bound has to
-    # separate "returns" from "waits out the remaining dictionary budget". KILL QUERY SYNC polls
-    # every 100ms until the query leaves the process list: with the fix that costs one
-    # clickhouse-client startup (~8s worst case on a loaded sanitizer host, as measured in
-    # 04410_primes_source_cancellation.sh) plus the 100ms wait slice plus the 100ms SYNC
-    # granularity; without it the query stays listed for the ~29s left of its 30s budget. 15s
-    # separates the two with margin on both sides, so do not re-tighten it.
-    KILL_LIMIT_MS=15000
     KILL_START=$(date +%s%N)
     ${CLICKHOUSE_CLIENT} --query "KILL QUERY WHERE query_id = '$QUERY_ID' SYNC" > /dev/null
     wait $CLIENT_PID 2>/dev/null ||:
@@ -131,8 +131,9 @@ fi
 # The lookup that finds the update queue full blocks in
 # CacheDictionaryUpdateQueue::tryPushToUpdateQueueOrThrow for up to
 # UPDATE_QUEUE_PUSH_TIMEOUT_MILLISECONDS, and that wait must observe cancellation too. With one
-# update thread and a one-slot queue, the first lookup occupies the thread and the second fills
-# the queue, so the third blocks in the push.
+# update thread and a one-slot queue, of three lookups one runs in the thread, one is queued and one
+# blocks in the push, in whatever order they push. The third is cancelled by max_execution_time and
+# the first two by the KILL below, so the case fails whichever of them blocks in the push.
 echo "--- update queue full: max_execution_time ---"
 ${CLICKHOUSE_CLIENT} --query "
     DROP DICTIONARY IF EXISTS dict_04649_push;
@@ -154,29 +155,42 @@ for KEY in 1 2; do
         SELECT dictGetString('dict_04649_push', 'value', toUInt64($KEY)) SETTINGS max_execution_time = 0
     " > /dev/null 2>&1 &
     PUSH_PIDS+=($!)
-    # Parked in its wait (see the KILL case), so its update is running or queued.
-    PARKED=
+    # The lookup has missed the cache, so its update is pushed or about to be. Its elapsed time is no
+    # proof of that: it counts from the registration of the query.
+    MISSED=
     for _ in $(seq 1 600); do
-        PARKED=$(${CLICKHOUSE_CLIENT} --query "
-            SELECT max(elapsed) FROM system.processes WHERE query_id = '$PUSH_QUERY_ID'")
-        if [ -n "$PARKED" ] && awk "BEGIN{exit !($PARKED > 1)}"; then break; fi
+        MISSED=$(${CLICKHOUSE_CLIENT} --query "
+            SELECT count() FROM system.processes
+            WHERE query_id = '$PUSH_QUERY_ID' AND ProfileEvents['DictCacheKeysNotFound'] > 0")
+        [ "$MISSED" = "1" ] && break
         sleep 0.1
     done
-    if [ -z "$PARKED" ] || ! awk "BEGIN{exit !($PARKED > 1)}" 2>/dev/null; then
-        echo "lookup $KEY did not reach the dictionary wait"
+    if [ "$MISSED" != "1" ]; then
+        echo "lookup $KEY did not reach the dictionary"
     fi
 done
 
+THIRD_QUERY_ID="04649_push_3_${CLICKHOUSE_DATABASE}"
 START=$(date +%s%N)
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --query_id "$THIRD_QUERY_ID" --query "
     SELECT dictGetString('dict_04649_push', 'value', toUInt64(3)) SETTINGS max_execution_time = 3
 " 2>&1 | grep -o -m1 -e "Timeout exceeded" -e "Cannot push to internal update queue"
 ELAPSED_MS=$(( ($(date +%s%N) - START) / 1000000 ))
 if [ "$ELAPSED_MS" -lt "$LIMIT_MS" ]; then echo "stopped early"; else echo "waited out the timeout: ${ELAPSED_MS} ms"; fi
 
-# Without the fix the first two lookups have already timed out here, so nothing may be left to kill.
+echo "--- update queue full: KILL QUERY ---"
+KILL_START=$(date +%s%N)
 ${CLICKHOUSE_CLIENT} --query "KILL QUERY WHERE query_id IN ($PUSH_QUERY_IDS) SYNC" > /dev/null 2>&1
 wait "${PUSH_PIDS[@]}" 2>/dev/null ||:
+KILL_MS=$(( ($(date +%s%N) - KILL_START) / 1000000 ))
+if [ "$KILL_MS" -lt "$KILL_LIMIT_MS" ]; then echo "stopped early"; else echo "waited out the timeout: ${KILL_MS} ms"; fi
+
+# A third lookup cancelled before it reached the dictionary would leave nobody in the push.
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT if(ProfileEvents['DictCacheKeysNotFound'] > 0, 'third lookup missed the cache', 'third lookup did not reach the dictionary')
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '$THIRD_QUERY_ID' AND type != 'QueryStart'"
 
 # Not cancelled: the configured wait budget must still be honoured, i.e. the slice loop
 # must not extend (or shorten) the total deadline.
