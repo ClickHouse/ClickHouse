@@ -1284,20 +1284,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             for (const auto & elem : src_container)
             {
-                if (dst_element_size == 8)
-                {
-                    /// Int8 QBit accepts any numeric field; the value is converted to Int8 below.
-                    if (elem.getType() != Field::Types::Int64 && elem.getType() != Field::Types::UInt64
-                        && elem.getType() != Field::Types::Float64)
-                        throw Exception(
-                            ErrorCodes::TYPE_MISMATCH,
-                            "QBit(Int8) can only be constructed from numeric values, got {}",
-                            elem.getTypeName());
-                }
-                else if (elem.getType() != Field::Types::Float64)
+                if (elem.getType() != Field::Types::Int64 && elem.getType() != Field::Types::UInt64
+                    && elem.getType() != Field::Types::Float64)
                     throw Exception(
                         ErrorCodes::TYPE_MISMATCH,
-                        "QBit can only be constructed from BFloat16, Float32 and Float64 values, got {}",
+                        "QBit can only be constructed from numeric values, got {}",
                         elem.getTypeName());
             }
 
@@ -1317,6 +1308,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 {
                     Word w = 0;
                     ElementType v;
+                    const Field & elem = src_container[i];
                     if constexpr (std::is_same_v<ElementType, Int8>)
                     {
                         /// Truncate (wrap) the numeric field to Int8 so QBit(Int8) construction has a single
@@ -1324,7 +1316,6 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                         /// conversions handle out-of-range values (e.g. 128 -> -128). Non-finite or absurdly
                         /// large Float64 values cannot be wrapped (and casting them to a narrow integer is
                         /// undefined behaviour), so reject them explicitly, as `toInt8` does for inf/nan.
-                        const Field & elem = src_container[i];
                         if (elem.getType() == Field::Types::Float64)
                         {
                             const Float64 f = elem.safeGet<Float64>();
@@ -1341,8 +1332,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                         else
                             v = static_cast<Int8>(elem.safeGet<Int64>());
                     }
+                    else if (elem.getType() == Field::Types::UInt64)
+                        v = static_cast<ElementType>(elem.safeGet<UInt64>());
+                    else if (elem.getType() == Field::Types::Int64)
+                        v = static_cast<ElementType>(elem.safeGet<Int64>());
                     else
-                        v = static_cast<const ElementType>(src_container[i].template safeGet<ElementType>());
+                        v = static_cast<ElementType>(elem.safeGet<Float64>());
                     std::memcpy(&w, &v, sizeof(Word));
 
                     const size_t group = i / dst_stride;
