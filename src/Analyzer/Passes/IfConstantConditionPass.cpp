@@ -90,7 +90,7 @@ Reachability getReachability(const QueryTreeNodes & arguments);
 /// Such a function stays in a query where a key must stay an expression.
 std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node)
 {
-    if (const auto * arguments = tryGetConditionalArguments(node); arguments && !decidesRowCount(node))
+    if (const auto * arguments = tryGetConditionalArguments(node))
     {
         const auto result = getReachability(*arguments).result;
         return result ? tryGetConstantCondition((*arguments)[*result]) : std::nullopt;
@@ -130,6 +130,10 @@ Reachability getReachability(const QueryTreeNodes & arguments)
     reachability.unreachable.append_range(std::views::iota(result_index + 1, arguments.size()));
     if (!has_runtime_condition)
         reachability.result = result_index;
+
+    /// An argument that decides the number of rows must stay.
+    if (std::ranges::any_of(reachability.unreachable, decidesRowCount, [&](size_t i) -> const auto & { return arguments[i]; }))
+        return {};
     return reachability;
 }
 
@@ -226,11 +230,6 @@ public:
             return;
 
         const auto [unreachable, result] = getReachability(*arguments);
-
-        /// An argument that decides the number of rows must stay.
-        if (std::ranges::any_of(unreachable, decidesRowCount, [&](size_t i) -> const auto & { return (*arguments)[i]; }))
-            return;
-
         if (result && tryReplaceWithArgument(node, (*arguments)[*result], folding))
             return;
 
