@@ -19,7 +19,7 @@ struct SlidingIndex
     VectorWithMemoryTracking<int64_t> peer_group_indexes;
 
     /// The first row in [row, rows_count) where a partition starts, or rows_count if there is none.
-    size_t findPartitionStart(size_t row, size_t rows_count) const
+    [[nodiscard]] size_t findPartitionStart(size_t row, size_t rows_count) const
     {
         size_t word = row / 64;
         if (word >= partition_starts.size())
