@@ -94,6 +94,18 @@ SELECT 'array join of a one-row probe',
     sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE SELECT count() FROM t_probe_width_arrays AS l ARRAY JOIN l.a AS x JOIN t_probe_width_dim AS r ON x = r.k);
 
+-- Grouping sets can return more rows than their input.
+SELECT 'grouping sets of a one-granule probe',
+    sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
+    sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats WHERE k = 5 GROUP BY GROUPING SETS ((k), (v)) ORDER BY k, v LIMIT 1000000) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+
+-- Ties can return more rows than the limit.
+SELECT 'ties of an index-derived count',
+    sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
+    sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 10 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+
 -- An exact row count bounds the probe, up to `max_block_size`.
 SELECT 'exact count',
     sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),

@@ -7,6 +7,8 @@ one-granule probe	1	1
 one-granule probe, smaller blocks	4	1
 statistics estimate	4	1
 array join of a one-row probe	4	1
+grouping sets of a one-granule probe	4	1
+ties of an index-derived count	4	1
 exact count	1	1
 exact count, smaller blocks	4	1
 exact count, Memory	1	1

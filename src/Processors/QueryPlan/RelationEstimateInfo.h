@@ -18,7 +18,7 @@ enum class RowEstimateSource : UInt8
     /// Real column statistics (or an exact row count).
     Statistics,
     /// Estimated from the primary index because column statistics are missing: the rows of the selected granules, an upper bound.
-    /// A step above that can add rows (an array join, grouping sets) turns it into `NoStatistics`.
+    /// A step above it whose output can exceed the count (an array join, grouping sets, `LIMIT WITH TIES`) turns it into `NoStatistics`.
     PrimaryIndex,
     /// No estimate could be derived at all while column statistics are missing.
     NoStatistics,

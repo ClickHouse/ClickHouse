@@ -160,7 +160,12 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         }
     }
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
+    {
         stats.estimated_rows = limit;
+        /// The ties can exceed `limit`, so the count is no longer the primary index's bound.
+        if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
+            stats.source = RowEstimateSource::NoStatistics;
+    }
     stats.rows_exact = false;
     return true;
 }
