@@ -24,9 +24,8 @@ class MergeTreeReaderStream;
   * exactly its rows. The streams of a range are read together, always the one that is furthest behind in rows.
   *
   * A column of values of varying width - a `String` - is two streams: its bytes, in the column's own file, and their
-  * sizes, in the `.size` stream. Its sizes are of exactly the rows of a range; its bytes, whose ends the sizes tell, are
-  * the blocks of the range whole, past the end of the range in its last, and their rows are counted as if every row were
-  * as long as the average one.
+  * sizes, in the `.size` stream. Both are of exactly the rows of a range, by the marks of each, and the rows of its bytes
+  * are counted as if every row were as long as the average one, to read the streams together.
   */
 class MergeTreeCompressedColumnsReader
 {
