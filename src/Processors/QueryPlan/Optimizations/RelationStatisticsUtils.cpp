@@ -49,11 +49,21 @@ String dumpRelationStatsForLogs(const RelationStats & stats)
             return fmt::format("{}: {} {}", name, column_stats.num_distinct_values, provenance);
         return fmt::format("{}: {} [{}] {}", name, column_stats.num_distinct_values, fmt::join(fields, ", "), provenance);
     };
+    /// See `RelationStats::distinct_values_from_metadata`. They go last, as tests match the columns.
+    String distinct_values_from_metadata;
+    if (!stats.distinct_values_from_metadata.empty())
+    {
+        auto dump_distinct_values = [](const auto & column) { return fmt::format("{}: {}", column.first, column.second); };
+        distinct_values_from_metadata = fmt::format(
+            ", distinct values from metadata: [{}]",
+            fmt::join(stats.distinct_values_from_metadata | std::views::transform(dump_distinct_values), ", "));
+    }
     return fmt::format(
-        "{}: {} rows, columns: [{}]",
+        "{}: {} rows, columns: [{}]{}",
         stats.table_name.empty() ? "<unknown>" : stats.table_name,
         stats.estimated_rows ? fmt::format("{}", stats.estimated_rows.value()) : "unknown",
-        fmt::join(stats.column_stats | std::views::transform(dump_column), ", "));
+        fmt::join(stats.column_stats | std::views::transform(dump_column), ", "),
+        distinct_values_from_metadata);
 }
 
 /* Read a table statistics hint from the query parameter.

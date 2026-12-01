@@ -21,6 +21,18 @@ struct RelationStats
     std::optional<Float64> avg_row_bytes = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
 
+    /// The effective numbers of distinct values of columns, estimated from the metadata of the data: see the setting
+    /// `estimate_distinct_values_from_metadata`. Such a number tells how often two rows hold equal values: it is the
+    /// number of equally frequent values that would make them equal as often. It does not tell how many values
+    /// there are: a column with one value in most of its rows has about one, whatever the number of its other
+    /// values. So it is kept apart from the distinct counts of `column_stats`, which size the output of an
+    /// aggregation or of a `DISTINCT`, and only the selectivity of an equi-join reads it, see `KeyDistinctValues`.
+    ///
+    /// It describes exactly the rows and the values that a read returns. A step that may drop, repeat or change
+    /// rows forgets it (`addTransformation`), and an expression passes it on only for the columns that hold the
+    /// values of its input (`remapDistinctValuesFromMetadata`).
+    UnorderedMapWithMemoryTracking<String, UInt64> distinct_values_from_metadata = {};
+
     String table_name;
     bool imprecise_estimate = false;
     /// True only when `estimated_rows` is the exact number of rows produced by this node; read it through `exactRows`.
@@ -38,42 +50,58 @@ struct RelationStats
     /// The number of rows produced by this node, if it is known exactly.
     [[nodiscard]] std::optional<UInt64> exactRows() const { return rows_exact ? estimated_rows : std::nullopt; }
 
-    /// Records `transformation` on the statistics of every column.
+    /// Records `transformation` on the statistics of every column. The rows or the values are no longer those of
+    /// the read, so the numbers of distinct values estimated from metadata are forgotten.
     void addTransformation(ColumnStatsTransformation transformation)
     {
         for (auto & [_, stats] : column_stats)
             stats.addTransformation(transformation);
+        distinct_values_from_metadata.clear();
     }
 };
+
+/// Whether the distinct count of `stats` comes from statistics (or from a test-only override) rather than from a guess
+/// of the estimator in their absence.
+inline bool hasMeasuredDistinctCount(const ColumnStats & stats)
+{
+    return stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics
+        || stats.ndv_provenance.origin == ColumnStatsOrigin::SyntheticOverride;
+}
 
 /// The largest numbers of distinct values of the key columns of an equality or an equivalence class.
 struct KeyDistinctValues
 {
     UInt64 max_ndv = 0;
     UInt64 max_ndv_upper_bound = 0;
-    /// The largest row count of a key without a known number of distinct values.
-    UInt64 max_rows_without_ndv = 0;
+    /// The largest row count of a key whose number of distinct values is not measured: it has none, or only a guess.
+    UInt64 max_rows_without_measured_ndv = 0;
     bool has_ndv_from_metadata = false;
 
-    void add(std::optional<UInt64> ndv, UInt64 upper_bound, bool from_metadata)
+    /// Adds a key column.
+    /// `ndv` is its number of distinct values if it has one: measured, guessed by the estimator, or the effective
+    /// number estimated from metadata (`from_metadata`, see `RelationStats::distinct_values_from_metadata`).
+    /// `upper_bound` is `ndv` if there is one, otherwise the row count of the relation of the column.
+    /// `rows_without_measured_ndv` is that row count for a column whose `ndv` is neither measured nor estimated
+    /// from metadata, and 0 for other columns.
+    void add(std::optional<UInt64> ndv, UInt64 upper_bound, bool from_metadata, UInt64 rows_without_measured_ndv)
     {
         max_ndv = std::max(max_ndv, ndv.value_or(0));
         max_ndv_upper_bound = std::max(max_ndv_upper_bound, upper_bound);
-        if (!ndv)
-            max_rows_without_ndv = std::max(max_rows_without_ndv, upper_bound);
+        max_rows_without_measured_ndv = std::max(max_rows_without_measured_ndv, rows_without_measured_ndv);
         has_ndv_from_metadata |= ndv && from_metadata;
     }
 
     /// The number of distinct values that the equality is estimated with, 0 if unknown.
     /// A number of distinct values from metadata can be far below the actual one: a foreign key with 10000 values
     /// of which a few make up most of the rows gets about as many as those few. The key it is joined with, unique in
-    /// its relation of 10000 rows and without a known number of distinct values, would then make the join 100 times
-    /// larger than its foreign key side. With the row count of that key as well, the join of a foreign key with its
-    /// primary key stays as large as the foreign key side, as when no key has a known number of distinct values.
+    /// its relation of 10000 rows, would then make the join 100 times larger than its foreign key side, if it has
+    /// no number of distinct values, or only the guess of the estimator, which is a fraction of its rows. With the
+    /// row count of that key as well, the join of a foreign key with its primary key stays as large as the foreign
+    /// key side, as when no key has a known number of distinct values.
     [[nodiscard]] UInt64 getNumberOfDistinctValues() const
     {
         if (has_ndv_from_metadata)
-            return std::max(max_ndv, max_rows_without_ndv);
+            return std::max(max_ndv, max_rows_without_measured_ndv);
         return max_ndv;
     }
 };
@@ -99,31 +127,19 @@ void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnS
 /// change values records `NDVBoundExpression` and loses the value range, see `keepOnlyEnclosingValueRange`.
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions);
 
+/// Propagate the numbers of distinct values estimated from metadata (`RelationStats::distinct_values_from_metadata`)
+/// through `actions`, rekeying the map in place by output name. An output keeps the number of an input only when it
+/// holds the values of that input in every row: the input itself, an alias of it, or a function known to keep its
+/// values. Another function of the input can make more of its rows equal, so its output gets no number.
+void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, UInt64> & mapped, const ActionsDAG & actions);
+
 /// The statistics of a direct grouping key of GROUP BY over `input_relation`, which preserves its distinct
 /// set and value range. The distinct count is clamped to the input row count. The input NULL fraction is not
 /// preserved because all NULL keys collapse into one output group.
 ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats & input_relation);
 
-/// The smaller of the numbers of distinct values of two columns, which bounds a column whose values are values of
-/// both (the keys of an equi-join, the columns of an `INTERSECT`), together with its origin: whether it is a number
-/// estimated from metadata (`ColumnStatsOrigin::EstimatedFromMetadata`). When both numbers are equal, either may be
-/// the estimate from metadata; the minimum takes that origin then, as it only makes the estimate of a join on the
-/// column more conservative.
-struct MinimumDistinctValues
-{
-    UInt64 value = 0;
-    bool from_metadata = false;
-
-    /// Sets the minimum as the number of distinct values of `stats`. A minimum estimated from metadata sets its
-    /// origin as well, so a measured number that is lowered to an estimate from metadata is marked as such.
-    void applyTo(ColumnStats & stats) const;
-};
-
-MinimumDistinctValues getMinimumDistinctValues(const ColumnStats & left, const ColumnStats & right);
-
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
-/// Anti joins and full joins leave both inputs unchanged. An updated side takes the minimum with its origin, see
-/// `MinimumDistinctValues`.
+/// Anti joins and full joins leave both inputs unchanged.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,

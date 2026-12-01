@@ -283,6 +283,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         {
             const auto & expression_step = static_cast<const ExpressionStep &>(step);
             remapColumnStats(input_stats.column_stats, expression_step.getExpression());
+            remapDistinctValuesFromMetadata(input_stats.distinct_values_from_metadata, expression_step.getExpression());
             return input_stats;
         }
         case UnaryStepStatsKind::ArrayJoin: {
@@ -398,9 +399,6 @@ struct ReadCoverage
     bool may_drop_rows = false;
     /// The read may return values that the statistics did not measure.
     bool may_rewrite_values = false;
-    /// The read skips deleted rows that its parts still hold (lightweight deletes, rows superseded under a
-    /// `UNIQUE KEY`). No row estimate accounts for them.
-    bool has_deleted_rows = false;
     /// The `n` of a top-K read (`ORDER BY ... LIMIT n`), see `mayDropRows`. The `__topKFilter` PREWHERE that a later
     /// optimization pass adds to such a read makes it drop rows as any predicate; the estimates for join planning
     /// are made before that.
@@ -492,35 +490,33 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
         /// `FINAL` read counts, so that new merge modes fail closed.
         .may_rewrite_values = has_on_the_fly_data_changes || query_info.isFinal()
             || reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()) || hasPendingMetadataMutations(reading, parts),
-        .has_deleted_rows = has_deleted_rows,
         .top_k_limit
         = reading.isSelectedForTopKFilterOptimization() ? std::optional<UInt64>(reading.getTopKFilterInfo()->limit_n) : std::nullopt,
     };
 }
 
-/// Sets the numbers of distinct values estimated from the metadata of the parts for the columns of the read that have
-/// none measured by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator
-/// takes a fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`.
+/// Records the effective numbers of distinct values estimated from the metadata of the parts
+/// (`RelationStats::distinct_values_from_metadata`) for the columns of the read that have no distinct count measured
+/// by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator takes a
+/// fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`.
 ///
-/// The metadata describes the values stored in the parts. A read that may return other values gets none of these
-/// numbers: with patch parts or mutations applied on the fly (a lightweight `UPDATE` can make a constant column
-/// unique while its patch is pending), with `FINAL`, with a masking policy, or with a pending `RENAME COLUMN`, see
-/// `ReadCoverage::may_rewrite_values`.
-///
-/// The metadata describes all rows of the parts, and a filter keeps at most as many distinct values as rows, so the row
-/// estimate of the read bounds these numbers. A read without a row estimate, whose filter is estimated neither by the
-/// index nor by statistics, gets none: nothing bounds a number from before the filter, and the readers of the column
-/// statistics would take it as that of the rows the filter keeps. The same holds for a read that skips deleted rows,
-/// which its row estimate still counts: a lightweight `DELETE` of the value that made up most of the rows leaves the
-/// other values, with the size of the column as it was.
+/// The metadata describes the values stored in all rows of the parts, so only a read that returns exactly those
+/// gets the numbers. A read that may drop rows gets none: a filter, also one that the primary key index or
+/// statistics estimate, can keep the rows whose values differ from those of most rows (10000 unique keys behind
+/// 990000 rows of one key are a column of about one value, and a filter that selects them leaves a unique key);
+/// so can a lightweight `DELETE`, a `LIMIT`, sampling or `FINAL`. Neither does a read that may return other values
+/// than the stored ones: with patch parts or mutations applied on the fly (a lightweight `UPDATE` can make a
+/// constant column unique while its patch is pending), with a masking policy or with a pending `RENAME COLUMN`.
+/// See `ReadCoverage`.
 void addDistinctValuesFromMetadata(
     const ReadFromMergeTree & reading,
     const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
     const ConditionSelectivityEstimator * estimator,
     const ReadCoverage & coverage,
+    UInt64 selected_rows,
     RelationStats & stats)
 {
-    if (!stats.estimated_rows || coverage.may_rewrite_values || coverage.has_deleted_rows)
+    if (!stats.estimated_rows || coverage.may_rewrite_values || coverage.mayDropRows(selected_rows))
         return;
 
     const auto & settings = reading.getContext()->getSettingsRef();
@@ -535,11 +531,8 @@ void addDistinctValuesFromMetadata(
         return;
 
     for (const auto & [column_name, distinct_values] : reading.estimateDistinctValuesFromMetadata(column_names, analyzed_result))
-    {
-        auto & column_stats = stats.column_stats[column_name];
-        column_stats.num_distinct_values = std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1));
-        column_stats.ndv_provenance = {.origin = ColumnStatsOrigin::EstimatedFromMetadata};
-    }
+        stats.distinct_values_from_metadata.emplace(
+            column_name, std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1)));
 }
 
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
@@ -666,7 +659,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                     .table_name = table_display_name,
                     .rows_exact = !coverage.mayDropRows(relation_profile.rows),
                     .source = RowEstimateSource::Statistics};
-                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), coverage, stats);
+                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), coverage, relation_profile.rows, stats);
                 coverage.recordIn(stats, relation_profile.rows);
                 LOG_TRACE(getLogger("optimizeJoin"), "estimate statistics {}", dumpRelationStatsForLogs(stats));
                 return stats;
@@ -692,8 +685,9 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
                 .source = RowEstimateSource::PrimaryIndex};
 
-        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, coverage, stats);
-        coverage.recordIn(stats, analyzed_result ? analyzed_result->selected_rows : 0);
+        const UInt64 selected_rows = analyzed_result ? analyzed_result->selected_rows : 0;
+        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, coverage, selected_rows, stats);
+        coverage.recordIn(stats, selected_rows);
         return stats;
     }
 
@@ -719,7 +713,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             .may_drop_rows = estimate->has_delete_files || reading->getFilterActionsDAG() || reading->getPrewhereInfo()
                 || reading->getRowLevelFilter() || mayStopReadingEarly(reading->getQueryInfo()),
             .may_rewrite_values = false,
-            .has_deleted_rows = estimate->has_delete_files,
             .top_k_limit = std::nullopt};
 
         const auto conditions = getConditionsToEstimate(*reading, filter);

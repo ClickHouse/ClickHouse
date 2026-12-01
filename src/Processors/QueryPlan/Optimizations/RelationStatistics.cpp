@@ -37,23 +37,6 @@ void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnS
         keepOnlyEnclosingValueRange(stats);
 }
 
-MinimumDistinctValues getMinimumDistinctValues(const ColumnStats & left, const ColumnStats & right)
-{
-    const UInt64 minimum = std::min(left.num_distinct_values, right.num_distinct_values);
-    const auto is_minimum_from_metadata = [&](const ColumnStats & stats)
-    {
-        return stats.num_distinct_values == minimum && stats.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata;
-    };
-    return {.value = minimum, .from_metadata = is_minimum_from_metadata(left) || is_minimum_from_metadata(right)};
-}
-
-void MinimumDistinctValues::applyTo(ColumnStats & stats) const
-{
-    stats.num_distinct_values = value;
-    if (from_metadata)
-        stats.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
-}
-
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,
@@ -77,11 +60,11 @@ void updateJoinKeyDistinctCounts(
             || kind == JoinKind::Cross || kind == JoinKind::Comma;
     }
 
-    const auto minimum = getMinimumDistinctValues(left_stats, right_stats);
+    const UInt64 minimum = std::min(left_stats.num_distinct_values, right_stats.num_distinct_values);
     if (update_left)
-        minimum.applyTo(left_stats);
+        left_stats.num_distinct_values = minimum;
     if (update_right)
-        minimum.applyTo(right_stats);
+        right_stats.num_distinct_values = minimum;
 }
 
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)
@@ -123,6 +106,29 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
         if (!output_lineage.input->preserves_width)
             stats.avg_bytes = 0;
         mapped[outputs[output_lineage.output_position]->result_name] = stats;
+    }
+}
+
+void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, UInt64> & mapped, const ActionsDAG & actions)
+{
+    if (mapped.empty())
+        return;
+
+    UnorderedMapWithMemoryTracking<String, UInt64> original;
+    original.swap(mapped);
+
+    const auto lineage = traceActionsDAGLineage(actions);
+    const auto & inputs = actions.getInputs();
+    const auto & outputs = actions.getOutputs();
+    for (const auto & output_lineage : lineage)
+    {
+        if (!output_lineage.input || output_lineage.input->kind == ActionsDAGLineageKind::DistinctValuesBound
+            || output_lineage.input->ndv_delta != 0)
+            continue;
+
+        const auto it = original.find(inputs[output_lineage.input->input_position]->result_name);
+        if (it != original.end())
+            mapped[outputs[output_lineage.output_position]->result_name] = it->second;
     }
 }
 

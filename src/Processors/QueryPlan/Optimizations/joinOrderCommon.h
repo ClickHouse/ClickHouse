@@ -39,13 +39,17 @@ struct ColumnDistinctValues
     std::optional<UInt64> ndv;
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
-    /// `ndv` is estimated from the metadata of the data, see `ColumnStatsOrigin::EstimatedFromMetadata`.
+    /// `ndv` is the effective number estimated from the metadata of the data, see
+    /// `RelationStats::distinct_values_from_metadata`.
     bool from_metadata = false;
+    /// The row count of the column's relation when `ndv` is neither measured by statistics nor estimated from
+    /// metadata (there is none, or it is a guess of the estimator), otherwise 0. See `KeyDistinctValues`.
+    UInt64 rows_without_measured_ndv = 0;
 };
 
 inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
 {
-    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata);
+    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata, values.rows_without_measured_ndv);
 }
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
@@ -60,6 +64,17 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
     return stats.num_distinct_values;
 }
 
+/// The number of distinct values of a join-key column with `stats` (nullptr if it has none) in a relation with `rows`.
+inline ColumnDistinctValues getColumnDistinctValues(const ColumnStats * stats, std::optional<UInt64> rows)
+{
+    const UInt64 row_count = rows.value_or(0);
+    if (!stats)
+        return {.ndv = {}, .upper_bound = row_count, .rows_without_measured_ndv = row_count};
+
+    const UInt64 ndv = joinKeyDistinctValues(*stats, rows);
+    return {.ndv = ndv, .upper_bound = ndv, .rows_without_measured_ndv = hasMeasuredDistinctCount(*stats) ? 0 : row_count};
+}
+
 /// Number of distinct values of a join-key column.
 inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
@@ -71,27 +86,24 @@ inline ColumnDistinctValues getColumnStats(
     auto rel_id = rels.getSingleBit();
     if (!rel_id.has_value())
     {
-        /// Look up NDV from the dp_table entry's column_stats (propagated through joins).
+        /// Look up NDV from the dp_table entry's column_stats (propagated through joins). A join keeps no number
+        /// estimated from metadata: it drops and repeats the rows of its inputs.
         if (auto it = dp_table.find(rels); it != dp_table.end())
         {
             auto col_it = it->second->column_stats.find(column_name);
-            if (col_it != it->second->column_stats.end())
-            {
-                const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
-                return {ndv, ndv, col_it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
-            }
-            return {{}, it->second->estimated_rows.value_or(0)};
+            return getColumnDistinctValues(
+                col_it != it->second->column_stats.end() ? &col_it->second : nullptr, it->second->estimated_rows);
         }
         return {};
     }
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
-    if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
-    {
-        const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv, it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
-    }
-    return {{}, relation_stat.estimated_rows.value_or(0)};
+    /// A column without a measured distinct count can have the effective number estimated from metadata instead.
+    if (auto it = relation_stat.distinct_values_from_metadata.find(column_name); it != relation_stat.distinct_values_from_metadata.end())
+        return {.ndv = it->second, .upper_bound = it->second, .from_metadata = true};
+
+    auto it = relation_stat.column_stats.find(column_name);
+    return getColumnDistinctValues(it != relation_stat.column_stats.end() ? &it->second : nullptr, relation_stat.estimated_rows);
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)

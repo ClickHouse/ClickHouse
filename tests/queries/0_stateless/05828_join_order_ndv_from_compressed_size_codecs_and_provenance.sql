@@ -1,7 +1,7 @@
 -- The estimate of the number of distinct values from the compressed size of a column (`estimate_distinct_values_from_metadata`):
 -- it takes the effective codec of a column without one (the default codec of the table), it is not made for adaptive
--- codecs and columns of the sorting key, and a key with this estimate keeps its provenance through joins and aggregations,
--- also in the Cascades optimizer.
+-- codecs and columns of the sorting key, and it is used only for the join of the read itself: a join above another
+-- join does not take it for the rows that the first join returns, also in the Cascades optimizer.
 -- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
 SET use_statistics = 1;
@@ -88,7 +88,7 @@ SETTINGS auto_statistics_types = 'uniq', min_bytes_for_wide_part = 0, enable_ada
     index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 INSERT INTO measured SELECT number, toString(intHash64(number)) FROM numbers(100000);
 
-SELECT 'The key of a nested join takes the estimate of the foreign key: the outer join stays as large as the foreign key side.';
+SELECT 'A join above the join of the foreign key does not take the estimate of the foreign key: the outer join stays as large as the foreign key side.';
 SELECT extract(arrayStringConcat(groupArray(explain), '\n'), 'Output rows: estimated ([^\n]+)') LIKE '% thousand'
 FROM
 (
