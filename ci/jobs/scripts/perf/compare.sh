@@ -98,6 +98,8 @@ function configure
         --top_level_domains_path "$perf_wd/top_level_domains"
         --keeper_server.storage_path coordination0
         --tcp_port $LEFT_SERVER_PORT
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     left/clickhouse-server "${setup_left_server_opts[@]}" &> setup-server-log.log &
     left_pid=$!
@@ -352,6 +354,8 @@ function restart # [static TLS surplus in bytes, for both servers]
         --zookeeper.node.port $LEFT_SERVER_KEEPER_PORT
         --interserver_http_port $LEFT_SERVER_INTERSERVER_PORT
         --jemalloc_profiler_sampling_rate $JEMALLOC_PROFILER_SAMPLING_RATE
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     $pinning_prefix $no_aslr_prefix $tls_prefix left/clickhouse-server "${left_server_opts[@]}" &>> left-server-log.log &
     left_pid=$!
@@ -486,20 +490,10 @@ function run_tests
         fi
     fi
 
-    # For PRs w/o changes in test definitions, test only a subset of queries,
-    # and run them less times. If the corresponding environment variables are
-    # already set, keep those values.
+    # The same limit applies to PRs and to the master branch. If CHPC_MAX_QUERIES
+    # is already set, keep its value.
     #
     # NOTE: too high CHPC_RUNS/CHPC_MAX_QUERIES may hit internal CI timeout.
-    # NOTE: Currently we disabled complete run even for master branch
-    #if [ "$PR_TO_TEST" -ne 0 ] && [ "$(wc -l < changed-test-definitions.txt)" -eq 0 ]
-    #then
-    #    CHPC_RUNS=${CHPC_RUNS:-7}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-10}
-    #else
-    #    CHPC_RUNS=${CHPC_RUNS:-13}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-0}
-    #fi
 
     # CHPC_RUNS has no default any more: it is forwarded to perf.py --runs
     # ("at least N runs per query") only when the caller set it; otherwise the
@@ -547,14 +541,6 @@ function run_tests
         profile_seconds=$(awk "BEGIN { print ($profile_seconds_left > 0 ? 10 : 0) }")
 
         max_queries=0
-# TODO: remove?
-#        if rg --quiet "$(basename $test)" changed-test-definitions.txt
-#        then
-#          # Run all queries from changed test files to ensure that all new queries will be tested.
-#          max_queries=0
-#        else
-#          max_queries=$CHPC_MAX_QUERIES
-#        fi
 
         (
             set +x
