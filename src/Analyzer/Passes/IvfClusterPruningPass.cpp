@@ -1,5 +1,6 @@
 #include <Analyzer/Passes/IvfClusterPruningPass.h>
 
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -10,6 +11,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -95,6 +97,44 @@ std::optional<NameAndTypePair> findColumn(const NamesAndTypesList & columns, con
     return {};
 }
 
+/// Whether the node is a constant integer count of rows, which is positive (or zero, with allow_zero). A negative LIMIT or OFFSET
+/// counts from the end of the result and a fractional one is a share of the rows: neither is a count of nearest rows.
+bool isCountOfRows(const QueryTreeNodePtr & node, bool allow_zero)
+{
+    const auto * constant = node->as<ConstantNode>();
+    if (!constant)
+        return false;
+    const Field & value = constant->getValue();
+    if (value.getType() == Field::Types::UInt64)
+        return allow_zero || value.safeGet<UInt64>() > 0;
+    if (value.getType() == Field::Types::Int64)
+    {
+        const Int64 count = value.safeGet<Int64>();
+        return count > 0 || (allow_zero && count == 0);
+    }
+    return false;
+}
+
+/// The rewrite reads only the rows of the nearest clusters, which approximates the first rows of the order. The query must therefore
+/// return the first rows of the order and nothing that depends on the other rows: no aggregation, window functions, DISTINCT,
+/// LIMIT BY or INTERPOLATE, and a LIMIT (and OFFSET) which counts rows from the start.
+bool isNearestRowsQuery(const QueryNode & query_node)
+{
+    if (!query_node.hasOrderBy() || !query_node.hasLimit() || query_node.isLimitWithTies() || query_node.hasLimitAfter())
+        return false;
+    if (!isCountOfRows(query_node.getLimit(), /*allow_zero=*/ false))
+        return false;
+    if (query_node.hasOffset() && !isCountOfRows(query_node.getOffset(), /*allow_zero=*/ true))
+        return false;
+    if (query_node.hasGroupBy() || query_node.hasHaving() || query_node.hasWindow() || query_node.hasQualify() || query_node.isDistinct()
+        || query_node.hasLimitBy() || query_node.hasInterpolate() || query_node.isGroupByWithTotals())
+        return false;
+    for (const auto & node : {query_node.getProjectionNode(), query_node.getOrderByNode()})
+        if (hasAggregateFunctionNodes(node) || hasWindowFunctionNodes(node))
+            return false;
+    return true;
+}
+
 class IvfClusterPruningVisitor : public InDepthQueryTreeVisitorWithContext<IvfClusterPruningVisitor>
 {
 public:
@@ -107,8 +147,7 @@ public:
         if (!query_node)
             return;
 
-        /// Must be ORDER BY ... LIMIT k without WITH TIES.
-        if (!query_node->hasOrderBy() || !query_node->hasLimit() || query_node->isLimitWithTies())
+        if (!isNearestRowsQuery(*query_node))
             return;
 
         /// FROM must be a single physical table.

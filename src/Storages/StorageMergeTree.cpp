@@ -4859,6 +4859,10 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "BACKUP is not supported for UNIQUE KEY tables yet: a restored part is renamed, and "
             "the delete bitmaps held for it are filed under its old name.");
 
+    /// The centroids of a table organized by IVF are in its hidden objects, which a backup of the table does not contain.
+    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BACKUP is not supported for ClusteredVectorMergeTree tables");
+
     DataPartsVector data_parts;
     if (partitions)
         data_parts = getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));

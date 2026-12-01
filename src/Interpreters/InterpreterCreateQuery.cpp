@@ -2754,12 +2754,26 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         return doCreateOrReplaceTemporaryTable(create, properties, mode);
     }
 
+    /// The inner table of a materialized view is created internally, without the training which creates the table.
+    if (!create.attach && create.is_materialized_view)
+    {
+        const auto * inner_engine = create.getTargetInnerEngine(ViewTarget::To);
+        if (inner_engine && inner_engine->engine && inner_engine->engine->name == "ClusteredVectorMergeTree")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ClusteredVectorMergeTree is not supported as the engine of the inner table of a materialized view");
+    }
+
     if (!create.attach && hasIvfOrganization(create))
     {
         /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the table.
         if (create.replace_table || create.isCreateQueryWithImmediateInsertSelect())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for ClusteredVectorMergeTree tables");
+
+        /// The hidden objects with the centroids are not part of a backup (see StorageMergeTree::backupData), and a restored table
+        /// would be trained again from its samples table.
+        if (is_restore_from_backup)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "RESTORE is not supported for ClusteredVectorMergeTree tables");
 
         /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the __ivfAssign references of the source.
         if (!as_table_saved.empty())

@@ -916,7 +916,7 @@ The engine arguments are:
 | `samples` | The sample table. An unqualified name refers to the database of the IVF table. |
 | `clustering` | The aggregate function which trains the centroids, with its parameters. The first parameter is always the number of clusters. |
 | `cluster_id_column` | Optional. The name of the cluster id column the engine adds, `cid` by default. The table must not declare a column with this name, and `ORDER BY` and `PRIMARY KEY` must not contain it. |
-| `target_cluster_size` | Optional. Clusters with more than this number of rows are split in two in the background, so that the number of clusters grows with the table. A split cluster keeps its rows; new rows go to the two new clusters. Without it, clusters are not split. |
+| `target_cluster_size` | Optional. When parts are merged, the clusters of the new part with more than this number of rows are reported in the server log as candidates for splitting. Clusters are not split automatically yet. |
 
 The parameters of `hierarchicalKMeans` are `(k, branching, max_iter, sample_cap, seed, cosine_distance)`; use `cosine_distance = 1` together with `cosineDistance`.
 
@@ -991,7 +991,7 @@ Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids>
 | `ivf_nprobe` | 64 | The number of nearest clusters to probe. `0` disables the restriction to the probed clusters. |
 | `ivf_epsilon` | 0 | If greater than 0, probe every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. |
 
-The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a `LIMIT` clause.
+The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a positive `LIMIT`. Queries with aggregation, window functions, `DISTINCT`, `LIMIT BY`, `LIMIT ... WITH TIES`, a negative or fractional `LIMIT` or `OFFSET` depend on rows outside the nearest clusters and are not rewritten.
 
 #### Internal objects {#ivf-internal-objects}
 
@@ -1003,8 +1003,8 @@ They are accessed with the grants of the user: inserting into an IVF table also 
 also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
 them already; other users must be granted them explicitly, for example
 ``GRANT dictGet ON db.`_ivf_centroids_dict_<uuid>`, SELECT ON db.`_ivf_quantizer_<uuid>` TO user``.
-The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including clusters
-retired by splits and the coarse level.
+The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including retired clusters
+and the coarse level.
 
 #### Limitations {#ivf-limitations}
 
@@ -1015,6 +1015,7 @@ retired by splits and the coarse level.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
 - Cluster ids supplied by `INSERT` are not checked against the centroids.
+- Not supported yet: `BACKUP` and `RESTORE` of IVF tables (the backup of a table would not contain its centroids), `UNDROP TABLE`, and `ClusteredVectorMergeTree` as the engine of the inner table of a materialized view (a materialized view with `TO` an IVF table works).
 
 ### References {#references}
 

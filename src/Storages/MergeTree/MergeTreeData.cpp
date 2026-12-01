@@ -2162,10 +2162,6 @@ void MergeTreeData::setProperties(
     }
 
     updateCachesAfterMetadataPublish(new_metadata, old_metadata);
-
-    /// Tables with an IVF organization are maintained by a background task, which visits only registered tables.
-    if (new_metadata.hasOrganization())
-        registerIvfTable(getStorageID().uuid);
 }
 
 void MergeTreeData::updateCachesAfterMetadataPublish(

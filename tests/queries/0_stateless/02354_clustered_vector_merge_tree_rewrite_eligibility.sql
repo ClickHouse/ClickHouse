@@ -1,0 +1,34 @@
+-- Tests that the IVF rewrite (reading only the nearest clusters) applies only to queries which return the first rows of the order:
+-- queries whose result depends on other rows (a negative or fractional LIMIT or OFFSET, window functions, aggregation, DISTINCT,
+-- LIMIT BY, WITH TIES) read all rows.
+
+SET allow_experimental_clustered_vector_merge_tree = 1;
+
+CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO samples VALUES ([0, 0]), ([100, 100]);
+
+-- Two clusters: rows 0-5 near [0, 0], rows 6-9 near [100, 100].
+CREATE TABLE tab (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id FORMAT Null;
+INSERT INTO tab (id, vec) SELECT number, if(number < 6, [toFloat32(number), 0], [toFloat32(100 + number), 100]) FROM numbers(10);
+
+SET ivf_nprobe = 1;
+
+SELECT 'Rewritten';
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3 OFFSET 1);
+SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3);
+
+SELECT 'Not rewritten';
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT -1);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 0.5);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3 OFFSET -1);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 WITH TIES);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id, count() OVER () FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id, count() FROM tab GROUP BY id, vec ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT DISTINCT id, vec FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 BY id LIMIT 3);
+
+SELECT 'Results of queries which are not rewritten';
+SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT -1;
+SELECT id, count() OVER () FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1;

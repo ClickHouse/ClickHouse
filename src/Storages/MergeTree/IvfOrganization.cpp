@@ -8,7 +8,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/typeid_cast.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/Stopwatch.h>
@@ -39,7 +38,6 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/ISource.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <Core/BackgroundSchedulePool.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -1081,236 +1079,67 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
     return !rewritten.empty();
 }
 
-namespace
+std::shared_ptr<IvfMergeObserver> IvfMergeObserver::tryCreate(
+    const StorageInMemoryMetadata & metadata, const StorageID & table_id, const String & part_name)
 {
-
-/// A cluster is split when it has more rows than the target cluster size of its table, into IVF_SPLIT_CHILDREN children. Rows
-/// are not moved: the split cluster keeps its rows, and the children receive the new ones, so every cluster stops growing at
-/// about the target size; a region which keeps receiving rows is split again in later rounds.
-constexpr UInt64 IVF_SPLIT_CHILDREN = 2;
-/// At most this many clusters are split per round, all in one generation.
-constexpr UInt64 IVF_SPLITS_PER_ROUND = 64;
-/// The children of a cluster are trained on a random sample of at most this many of its rows, which bounds the memory of a
-/// split independently of the clustering function.
-constexpr UInt64 IVF_SPLIT_SAMPLE_ROWS = 20000;
-
-/// Runs an internal query and returns its result as one block (for small results).
-Block executeInternalSelect(const String & query, ContextPtr context)
-{
-    auto query_context = Context::createCopy(context);
-    query_context->makeQueryContext();
-    query_context->setCurrentQueryId({});
-    auto thread_group = ThreadGroup::createForQuery(query_context);
-    ThreadGroupSwitcher switcher(thread_group, ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
-    auto io = executeQuery(query, query_context, QueryFlags{.internal = true}).second;
-    PullingPipelineExecutor executor(io.pipeline);
-    Blocks blocks;
-    Block block;
-    while (executor.pull(block))
-        if (block.rows() != 0)
-            blocks.push_back(std::move(block));
-    io.onFinish();
-    return blocks.empty() ? Block{} : concatenateBlocks(blocks);
-}
-
-/// Splits the active clusters of an IVF table with more rows than its target cluster size (at most IVF_SPLITS_PER_ROUND, the
-/// largest first): trains IVF_SPLIT_CHILDREN centroids for each on a sample of its rows, written as one new generation with
-/// split_from = the cluster, which retires the cluster, and reloads the dictionary. All children are written by one insert, so a
-/// round of splits happens completely or not at all. The rows of a retired cluster keep its id and are still found by the
-/// search, which ranks retired clusters too; new rows are assigned to the active ones.
-void trySplitLargeClusters(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
-{
+    if (!metadata.hasOrganization())
+        return nullptr;
     const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
     if (arguments.target_cluster_size == 0)
-        return;
-
-    const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
-    if (!DatabaseCatalog::instance().isTableExist(centroids_table_id, context))
-        return;
-    const String centroids = centroids_table_id.getFullTableName();
-    const String table = table_id.getFullTableName();
-
-    /// The rows per cluster are counted from the table itself, so the counts are exact (deletes and partition operations
-    /// included). Only the cluster id column is read, which is sorted and therefore compresses very well. A leaf is retired if
-    /// it is not active or another leaf was split from it.
-    const String cluster_id_column = backQuoteIfNeed(arguments.cluster_id_column);
-    const Block large = executeInternalSelect(fmt::format(
-        "WITH active_leaves AS (SELECT cid, cid_end, parent FROM {0} WHERE level = 0 AND active "
-        "AND cid NOT IN (SELECT split_from FROM {0} WHERE split_from != 0)) "
-        "SELECT s.cid, s.n, c.parent, c.cid_end "
-        "FROM (SELECT {2} AS cid, count() AS n FROM {1} GROUP BY cid) AS s "
-        "INNER JOIN active_leaves AS c ON s.cid = c.cid "
-        "WHERE s.n > {3} "
-        "ORDER BY c.cid_end - s.cid >= 3 DESC, s.n DESC, s.cid LIMIT {4}",
-        centroids, table, cluster_id_column, arguments.target_cluster_size, IVF_SPLITS_PER_ROUND), context);
-    if (large.rows() == 0)
-        return;
-
-    /// The children of a cluster with the ids [cid, cid_end) get [cid + 1, middle) and [middle, cid_end). A cluster whose range has
-    /// fewer than 3 ids can not be split (this needs about 30 consecutive splits of one cluster with 10 million initial clusters).
-    auto log = getLogger("IvfMaintenance");
-    Strings clusters;
-    Strings parents;
-    Strings sample_rates;
-    Strings first_children;
-    Strings first_children_ends;
-    Strings second_children_ends;
-    for (size_t row = 0; row < large.rows(); ++row)
-    {
-        const UInt64 cluster = large.getByPosition(0).column->getUInt(row);
-        const UInt64 rows = large.getByPosition(1).column->getUInt(row);
-        const UInt64 cluster_end = large.getByPosition(3).column->getUInt(row);
-        if (cluster_end - cluster < 3)
-        {
-            LOG_WARNING(log, "Cluster {} of IVF table {} has {} rows but can not be split: its range of cluster ids is used up",
-                cluster, table_id.getNameForLogs(), rows);
-            continue;
-        }
-        const UInt64 middle = cluster + 1 + (cluster_end - cluster - 1) / 2;
-        clusters.push_back(toString(cluster));
-        parents.push_back(toString(large.getByPosition(2).column->getUInt(row)));
-        sample_rates.push_back(toString(std::min(1.0, static_cast<Float64>(IVF_SPLIT_SAMPLE_ROWS) / static_cast<Float64>(rows))));
-        first_children.push_back(toString(cluster + 1));
-        first_children_ends.push_back(toString(middle));
-        second_children_ends.push_back(toString(cluster_end));
-    }
-    if (clusters.empty())
-        return;
-
-    /// The clustering function of the table, with IVF_SPLIT_CHILDREN clusters. Only plain centroids for now.
-    const String & vector_column = arguments.vector_column;
-    Array parameters = arguments.clustering_parameters;
-    parameters[0] = IVF_SPLIT_CHILDREN;
-    AggregateFunctionProperties properties;
-    const auto clustering = AggregateFunctionFactory::instance().get(
-        arguments.clustering_function, NullsAction::EMPTY, {metadata.getColumns().getPhysical(vector_column).type}, parameters, properties);
-    if (checkClusteringResultType(clustering->getResultType(), arguments.clustering_function).is_tree)
-        return;
-    Strings parameter_strings;
-    for (const auto & parameter : parameters)
-        parameter_strings.push_back(applyVisitor(FieldVisitorToString(), parameter));
-
-    LOG_INFO(log, "Splitting clusters [{}] of IVF table {} (target size {})",
-        fmt::join(clusters, ", "), table_id.getNameForLogs(), arguments.target_cluster_size);
-
-    /// Clusters whose sample does not give the centroids (e.g. identical vectors) are skipped. One insert writes all children
-    /// as one generation, whose size is the number of rows actually written.
-    const String centroid = arguments.distance_function == "cosineDistance" ? "L2Normalize(centroid)" : "centroid";
-    const String cluster_list = fmt::format("[{}]", fmt::join(clusters, ", "));
-    const String first_child_ends = fmt::format("[{}]", fmt::join(first_children_ends, ", "));
-    executeInternalQuery(fmt::format(
-        "INSERT INTO {0} (level, cid, cid_end, parent, vec, active, generation, generation_size, split_from) "
-        "SELECT 0, if(position = 1, transform(cluster, {1}, [{12}], toUInt64(0)), transform(cluster, {1}, {13}, toUInt64(0))), "
-        "if(position = 1, transform(cluster, {1}, {13}, toUInt64(0)), transform(cluster, {1}, [{14}], toUInt64(0))), "
-        "transform(cluster, {1}, [{2}], toUInt64(0)), {3}, true, (SELECT max(generation) FROM {0}) + 1, count() OVER (), cluster "
-        "FROM (SELECT {4} AS cluster, {5}({6})({7}) AS result FROM {8} "
-        "WHERE {4} IN {1} AND rand() / 4294967295. < transform({4}, {1}, [{9}], 0.) GROUP BY cluster "
-        "HAVING length(result) = {10} AND arrayAll(c -> length(c) = {11}, result)) "
-        "ARRAY JOIN result AS centroid, arrayEnumerate(result) AS position",
-        centroids, cluster_list, fmt::join(parents, ", "), centroid, cluster_id_column,
-        backQuoteIfNeed(arguments.clustering_function), fmt::join(parameter_strings, ", "), backQuoteIfNeed(vector_column),
-        table, fmt::join(sample_rates, ", "), IVF_SPLIT_CHILDREN, arguments.dimensions,
-        fmt::join(first_children, ", "), first_child_ends, fmt::join(second_children_ends, ", ")), context);
-
-    executeInternalQuery(fmt::format("SYSTEM RELOAD DICTIONARY {}",
-        getIvfCentroidsDictionaryID(table_id).getFullTableName()), context);
-
-    LOG_INFO(log, "Split clusters [{}] of IVF table {}", fmt::join(clusters, ", "), table_id.getNameForLogs());
+        return nullptr;
+    return std::shared_ptr<IvfMergeObserver>(
+        new IvfMergeObserver(arguments.cluster_id_column, arguments.target_cluster_size, table_id, part_name));
 }
 
-/// The tables with an IVF organization, by UUID, so that the background task does not have to look at every table of the server.
-struct IvfTables
+IvfMergeObserver::IvfMergeObserver(String cluster_id_column_, UInt64 target_cluster_size_, StorageID table_id_, String part_name_)
+    : cluster_id_column(std::move(cluster_id_column_))
+    , target_cluster_size(target_cluster_size_)
+    , table_id(std::move(table_id_))
+    , part_name(std::move(part_name_))
 {
-    std::mutex mutex;
-    UnorderedSetWithMemoryTracking<UUID> uuids;
+}
 
-    static IvfTables & instance()
-    {
-        static IvfTables tables;
-        return tables;
-    }
-};
-
-void runIvfMaintenance(ContextPtr global_context)
+void IvfMergeObserver::consume(const Block & block)
 {
-    auto context = Context::createCopy(global_context);
-    auto thread_group = ThreadGroup::createForQuery(context);
-    ThreadGroupSwitcher switcher(thread_group, ThreadName::BACKGROUND_QUERY);
-
-    auto & tables = IvfTables::instance();
-    VectorWithMemoryTracking<UUID> uuids;
+    const auto column = block.getByName(cluster_id_column).column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+    const auto & cluster_ids = assert_cast<const ColumnUInt64 &>(*column).getData();
+    for (const UInt64 cluster_id : cluster_ids)
     {
-        std::lock_guard lock(tables.mutex);
-        uuids.assign(tables.uuids.begin(), tables.uuids.end());
-    }
-
-    for (const auto & uuid : uuids)
-    {
-        /// A table which was dropped is no longer found by its UUID (or is marked as dropped) and leaves the registry.
-        const auto table = DatabaseCatalog::instance().tryGetByUUID(uuid).second;
-        if (!table || table->is_dropped)
+        if (!has_cluster || cluster_id != cluster)
         {
-            std::lock_guard lock(tables.mutex);
-            tables.uuids.erase(uuid);
-            continue;
+            closeCluster();
+            has_cluster = true;
+            cluster = cluster_id;
         }
-        if (!castStorage<MergeTreeData>(table, DeferredTable::Skip))
-            continue;
-        const auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-        if (!metadata->hasOrganization())
-            continue;
-        try
-        {
-            trySplitLargeClusters(table->getStorageID(), *metadata, context);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(getLogger("IvfMaintenance"),
-                fmt::format("Failed to maintain IVF table {}", table->getStorageID().getNameForLogs()));
-        }
+        ++cluster_rows;
     }
 }
 
-void startIvfMaintenance()
+void IvfMergeObserver::closeCluster()
 {
-    static std::once_flag started;
-    std::call_once(started, []
-    {
-        auto global_context = Context::getGlobalContextInstance();
-        if (!global_context || global_context->getApplicationType() != Context::ApplicationType::SERVER)
-            return;
-
-        const UInt64 interval_ms = global_context->getConfigRef().getUInt64("ivf_maintenance_interval_ms", 3600000);
-        /// Never destroyed: the task lives as long as the schedule pool of the server.
-        auto * task = new BackgroundSchedulePoolTaskHolder; /// NOLINT
-        *task = global_context->getSchedulePool()->createTask(StorageID::createEmpty(), "IvfMaintenance",
-            [task, interval_ms, global_context]
-            {
-                try
-                {
-                    runIvfMaintenance(global_context);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(getLogger("IvfMaintenance"));
-                }
-                (*task)->scheduleAfter(interval_ms);
-            });
-        (*task)->activate();
-        (*task)->scheduleAfter(interval_ms);
-    });
-}
-
-}
-
-void registerIvfTable(const UUID & table_uuid)
-{
-    if (table_uuid == UUIDHelpers::Nil)
+    if (!has_cluster)
         return;
-    startIvfMaintenance();
-    auto & tables = IvfTables::instance();
-    std::lock_guard lock(tables.mutex);
-    tables.uuids.insert(table_uuid);
+    ++num_clusters;
+    if (cluster_rows > target_cluster_size)
+        ++num_large_clusters;
+    if (cluster_rows > largest_cluster_rows)
+    {
+        largest_cluster = cluster;
+        largest_cluster_rows = cluster_rows;
+    }
+    has_cluster = false;
+    cluster_rows = 0;
+}
+
+void IvfMergeObserver::finish()
+{
+    closeCluster();
+    if (num_large_clusters == 0)
+        return;
+    LOG_INFO(getLogger("IvfMergeObserver"),
+        "Merge into part {} of IVF table {}: {} of {} clusters exceed target_cluster_size = {} (largest: cluster {} with {} rows); "
+        "they could be split here",
+        part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
 }
 
 }

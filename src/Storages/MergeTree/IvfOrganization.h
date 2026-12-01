@@ -41,7 +41,7 @@ struct IvfOrganization
     /// centroids as Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32)) with k leaves.
     String clustering_function;
     Array clustering_parameters;
-    /// If not 0, clusters with more than this number of rows are split in the background (their rows stay where they are).
+    /// If not 0, merges report the clusters of the new part with more than this number of rows (see IvfMergeObserver).
     UInt64 target_cluster_size = 0;
 };
 
@@ -72,7 +72,7 @@ bool isSharedCatalogReplay(const ContextPtr & context);
 
 /// Internal objects of an IVF table : the centroids table (level, cid, cid_end, parent, vec, active, generation,
 /// generation_size, split_from, created_at = the time of the write) and a dictionary over it. Level 0 holds the leaves; each write
-/// (training, split) is a generation with its expected size. A leaf is retired if it is not active or another leaf has it as
+/// (the training, and later each round of splits) is a generation with its expected size. A leaf is retired if it is not active or another leaf has it as
 /// split_from. Every leaf owns the range of cluster ids [cid, cid_end): training spreads the leaves over the ids of its epoch (see
 /// below), and the children of a split take the two halves of the rest of the range of their parent, so that a cluster and all
 /// clusters split from it are one range of the primary key.
@@ -97,10 +97,41 @@ constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoc
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
-/// Registers a table with an IVF organization for the background task which splits overgrown clusters, and starts the task (once
-/// per server). The task visits only registered tables. Called whenever the metadata of such a table is set (CREATE, ATTACH,
-/// startup); tables which no longer exist are removed by the task itself.
-void registerIvfTable(const UUID & table_uuid);
+/// Observes the rows written by a merge of a table organized by IVF with a `target_cluster_size`, and reports the clusters of the new
+/// part which exceed it. The merged rows are sorted by the cluster id, so each cluster of the part arrives as one contiguous run of
+/// rows: a merge sees whole clusters one after another, and is therefore the place to split them. A cluster [cid, cid_end) split
+/// into children [cid + 1, middle) and [middle, cid_end) keeps the part sorted, provided the rows of the first child are written
+/// before those of the second. For now the merge only reports the clusters which could be split; it changes neither the rows nor
+/// the centroids.
+class IvfMergeObserver
+{
+public:
+    /// Returns nullptr if the table is not organized by IVF or has no target cluster size.
+    static std::shared_ptr<IvfMergeObserver> tryCreate(const StorageInMemoryMetadata & metadata, const StorageID & table_id, const String & part_name);
+
+    /// Takes the merged rows in order.
+    void consume(const Block & block);
+    /// Writes the report to the server log.
+    void finish();
+
+private:
+    IvfMergeObserver(String cluster_id_column_, UInt64 target_cluster_size_, StorageID table_id_, String part_name_);
+    void closeCluster();
+
+    const String cluster_id_column;
+    const UInt64 target_cluster_size;
+    const StorageID table_id;
+    const String part_name;
+
+    bool has_cluster = false;
+    UInt64 cluster = 0;
+    UInt64 cluster_rows = 0;
+
+    UInt64 num_clusters = 0;
+    UInt64 num_large_clusters = 0;
+    UInt64 largest_cluster = 0;
+    UInt64 largest_cluster_rows = 0;
+};
 
 /// In a new table, replaces references to the table itself in __ivfAssign(..., 'table') (e.g. in the DEFAULT expression of the
 /// cluster id column) by the name of its centroids dictionary, which stays valid after RENAME and EXCHANGE. Returns whether

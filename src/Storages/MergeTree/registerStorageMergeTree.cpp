@@ -2795,7 +2795,8 @@ The engine adds the cluster id column `cid UInt64 MATERIALIZED __ivfAssign(vec, 
 `cluster_id_column`), puts it first in `ORDER BY`, and adds the constraint `_ivf_dimensions CHECK length(vec) = dimensions`.
 Precomputed cluster ids can be inserted with the setting `insert_allow_materialized_columns`. `CREATE TABLE` trains the centroids
 from the samples table, stores them in hidden objects that belong to the table, and creates the table once training is complete;
-it returns one row per phase. Clusters with more than `target_cluster_size` rows are split in the background.
+it returns one row per phase. Merges report the clusters of the new part with more than `target_cluster_size` rows in the
+server log as candidates for splitting.
 
 The engine is experimental: enable the setting `allow_experimental_clustered_vector_merge_tree` to use it.
 )DOCS_MD"),
