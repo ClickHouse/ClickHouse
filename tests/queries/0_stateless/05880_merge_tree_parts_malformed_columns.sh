@@ -3,9 +3,9 @@
 # no-shared-merge-tree: custom disk
 # no-random-merge-tree-settings: the table function is given the granularity of the source table explicitly
 
-# `mergeTreeParts` builds its reader from the files of the part, so a part whose `columns.txt` lists no
-# columns, or lists other columns than `columns_substreams.txt` describes, has to be reported as
-# corrupted, the same way a table reports it when it loads the part.
+# `mergeTreeParts` builds its reader from the files of the part, so a part without `columns.txt`, or whose
+# `columns.txt` lists no columns, or lists other columns than `columns_substreams.txt` describes, has to be
+# reported as corrupted, the same way a table reports it when it loads the part.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -79,6 +79,14 @@ do
     printf 'columns format version: 1\n2 columns:\n`id` Int64\n`extra` Int64\n' > "${part}/columns.txt"
     read_part ${kind} "${kind}_other_columns" "count()"
     read_part ${kind} "${kind}_other_columns" "sum(id)"
+
+    # Without the column list of the part there is nothing to check the description against
+    # (e.g. `has_lightweight_delete`), so the part is rejected instead of trusting the query structure.
+    echo "--- ${kind}: no columns.txt"
+    part=$(copy_part ${kind} "${kind}_missing_columns")
+    rm -f "${part}/columns.txt" "${part}/columns_substreams.txt" "${part}/serialization.json"
+    read_part ${kind} "${kind}_missing_columns" "count()"
+    read_part ${kind} "${kind}_missing_columns" "sum(id)"
 done
 
 rm -rf "${BASE_ROOT}"

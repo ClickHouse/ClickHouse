@@ -63,7 +63,6 @@ private:
         const ReadFromPart & part, const VolumePtr & volume, const std::string & part_root, const std::string & part_name) const;
 
     const ReadFromPartsInfo read_from_parts_info;
-    const NamesAndTypesList storage_columns;
     const NamesAndTypesList requested_columns;
 
     /// The defaults with the settings carried in `table_settings(...)` applied.

@@ -71,7 +71,6 @@ MergeTreeReadPoolStatelessParts::MergeTreeReadPoolStatelessParts(
           context_,
           /*updater_=*/ nullptr)
     , read_from_parts_info(std::move(read_from_parts_info_))
-    , storage_columns(storage_snapshot_->metadata->getColumns().getAllPhysical())
     , requested_columns(storage_snapshot_->getSampleBlockForColumns(column_names_).getNamesAndTypesList())
     , storage_settings(read_from_parts_info.buildStorageSettings())
     , min_marks_per_task(
@@ -269,10 +268,6 @@ MergeTreeReadTaskPtr MergeTreeReadPoolStatelessParts::getTask(size_t task_idx, M
 MergeTreeDataPartInfoForReaderPtr MergeTreeReadPoolStatelessParts::buildReaderInfoFromDisk(
     const ReadFromPart & part, const VolumePtr & volume, const std::string & part_root, const std::string & part_name) const
 {
-    auto all_columns = storage_columns;
-    if (part.has_lightweight_delete)
-        all_columns.emplace_back(RowExistsColumn::name, RowExistsColumn::type);
-
     auto [data_part_storage, mark_type] = MergeTreeDataPartBuilder::getPartStorageAndMarkType(volume, part_root, part_name, getReadSettings());
     if (!data_part_storage || !mark_type)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot determine part storage type and mark type from disk");
@@ -287,11 +282,14 @@ MergeTreeDataPartInfoForReaderPtr MergeTreeReadPoolStatelessParts::buildReaderIn
     auto metadata_read_settings = getContext()->getReadSettings().adjustBufferSize(4096);
 
     /// Part's physical columns; columns absent from the part fill from defaults. Fresh list (readText appends).
+    /// A table can rebuild the column list of a wide part without `columns.txt` from its own metadata, but there is
+    /// no such metadata here: the query structure says nothing about which columns (e.g. `_row_exists`) the part
+    /// physically has, so trusting it would skip the checks below. A part without the file is rejected.
+    auto columns_buf = data_part_storage->readFileIfExists("columns.txt", metadata_read_settings, {});
+    if (!columns_buf)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Part {} with path {} has no `columns.txt`", part_name, part_root);
     NamesAndTypesList serialization_columns;
-    if (auto columns_buf = data_part_storage->readFileIfExists("columns.txt", metadata_read_settings, {}))
-        serialization_columns.readText(*columns_buf);
-    else
-        serialization_columns = all_columns;
+    serialization_columns.readText(*columns_buf);
 
     /// The lightweight delete mask is stored in the part as the `_row_exists` column, so whether it exists is a fact
     /// of the part. Trusting a wrong flag would return rows hidden as deleted, or fail to read a missing column.

@@ -9,9 +9,15 @@ CORRUPTED_DATA
 --- compact: columns.txt with other columns than columns_substreams.txt
 CORRUPTED_DATA
 CORRUPTED_DATA
+--- compact: no columns.txt
+CORRUPTED_DATA
+CORRUPTED_DATA
 --- wide: columns.txt without columns
 CORRUPTED_DATA
 CORRUPTED_DATA
 --- wide: columns.txt with other columns than columns_substreams.txt
+CORRUPTED_DATA
+CORRUPTED_DATA
+--- wide: no columns.txt
 CORRUPTED_DATA
 CORRUPTED_DATA
