@@ -123,9 +123,6 @@ private:
     /// Recorded in the manifest entries of the sorted data files; unset for a key ClickHouse orders differently from Iceberg.
     std::optional<Int32> data_file_sort_order_id;
     bool write_column_sketches = false;
-    /// Of the sinks which have finished without an error.
-    std::mutex column_sketches_mutex;
-    VectorWithMemoryTracking<IcebergColumnSketches::Finished> column_sketches;
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
     void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
@@ -152,9 +149,11 @@ private:
     Poco::JSON::Object::Ptr partititon_spec;
     Int64 partition_spec_id = 0;
 
+    std::mutex sinks_mutex;
     /// The writers of all the sinks. A list: the sinks keep references to them.
-    std::mutex writers_mutex;
     std::list<PartitionWriter> partition_writers;
+    /// Of the sinks which have finished without an error.
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> column_sketches;
 
     /// Serializes the commits of the snapshots of the insert.
     std::mutex commit_mutex;

@@ -506,7 +506,7 @@ IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(Iceber
 void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
 {
     auto finished = finishColumnSketches(sketches);
-    std::lock_guard lock(column_sketches_mutex);
+    std::lock_guard lock(sinks_mutex);
     column_sketches.push_back(std::move(finished));
 }
 
@@ -525,7 +525,7 @@ IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const Chun
         write_format,
         sample_block);
 
-    std::lock_guard lock(writers_mutex);
+    std::lock_guard lock(sinks_mutex);
     return partition_writers.emplace_back(partition_key, std::move(writer));
 }
 
@@ -740,19 +740,15 @@ void IcebergStorageSink::finalizeBuffers()
 void IcebergWriteSession::commit()
 {
     std::vector<PartitionWriter *> writers;
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
     {
-        std::lock_guard lock(writers_mutex);
+        std::lock_guard lock(sinks_mutex);
         /// A sink which got an error has cancelled its writers.
         for (auto & partition_writer : partition_writers)
         {
             if (!partition_writer.writer.isCancelled() && !partition_writer.committed)
                 writers.push_back(&partition_writer);
         }
-    }
-
-    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
-    {
-        std::lock_guard lock(column_sketches_mutex);
         sketches = std::move(column_sketches);
     }
 
