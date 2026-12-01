@@ -588,6 +588,8 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(value);
                 }
                 case Field::Types::Float64:
+                    if (value_schema->type() == avro::AVRO_FLOAT)
+                        return avro::GenericDatum(static_cast<Float32>(partition_values[i].safeGet<Float64>()));
                     return avro::GenericDatum(partition_values[i].safeGet<Float64>());
                 case Field::Types::Decimal32:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
