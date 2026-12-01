@@ -6,7 +6,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ParallelSyncFiles.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -27,6 +26,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
+#include <IO/NullWriteBuffer.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -87,43 +87,26 @@ size_t columnUncompressedBytes(const IColumn & column)
     return bytes;
 }
 
-/// The size of the values of all the rows of a `LowCardinality` column, every value in full, as they are serialized
-/// one by one for a column in the binary format.
-size_t lowCardinalityFullBytes(const ColumnLowCardinality & column)
-{
-    const auto & indexes = column.getIndexes();
-    const auto & dictionary = *column.getDictionary().getNestedColumn();
-    if (dictionary.isFixedAndContiguous())
-        return indexes.size() * dictionary.sizeOfValueIfFixed();
-
-    size_t bytes = 0;
-    for (size_t row = 0; row < indexes.size(); ++row)
-        bytes += dictionary.byteSizeAt(indexes.getUInt(row));
-    return bytes;
-}
-
-/// The size of the values of a column for the limit on the size of row groups: what `writeColumnChunks` counts when it
-/// writes the rows, i.e. the size of the full values, without the special representations of columns (see
-/// `removeSpecialRepresentations`). It is calculated without converting the column: the full values of all the rows
-/// of a block can take many times more memory than the block does, while they are written a row group at a time.
-///
-/// The values of a column in the binary format are serialized only when they are written, so their size is estimated
-/// by the size in memory, with every value of `LowCardinality` in full and with the states of aggregate functions.
-size_t columnBytesForRowGroups(const IColumn & column, bool binary)
+/// The size of the values of a column that is stored natively, for the limit on the size of row groups: what
+/// `writeColumnChunks` counts when it writes the rows, i.e. the size of the full values, without the special
+/// representations of columns (see `removeSpecialRepresentations`). It is calculated without converting the column:
+/// the full values of all the rows of a block can take many times more memory than the block does, while they are
+/// written a row group at a time.
+size_t nativeColumnBytesForRowGroups(const IColumn & column)
 {
     if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
     {
         /// The first of the values is the default one, the others are the values of the rows that are not default.
         const auto & values = sparse->getValuesColumn();
         const size_t default_bytes = values.byteSizeAt(0);
-        return columnBytesForRowGroups(values, binary) - default_bytes + sparse->getNumberOfDefaultRows() * default_bytes;
+        return nativeColumnBytesForRowGroups(values) - default_bytes + sparse->getNumberOfDefaultRows() * default_bytes;
     }
 
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
-        return binary ? lowCardinalityFullBytes(*low_cardinality) : lowCardinalityBytes(*low_cardinality);
+        return lowCardinalityBytes(*low_cardinality);
 
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
-        return column_const->size() * columnBytesForRowGroups(column_const->getDataColumn(), binary);
+        return column_const->size() * nativeColumnBytesForRowGroups(column_const->getDataColumn());
 
     if (typeid_cast<const ColumnReplicated *>(&column))
     {
@@ -137,24 +120,46 @@ size_t columnBytesForRowGroups(const IColumn & column, bool binary)
     {
         size_t bytes = 0;
         for (const auto & element : tuple->getColumns())
-            bytes += columnBytesForRowGroups(*element, binary);
+            bytes += nativeColumnBytesForRowGroups(*element);
         return bytes;
     }
 
     if (const auto * array = typeid_cast<const ColumnArray *>(&column))
-        return array->getOffsetsColumn().byteSize() + columnBytesForRowGroups(array->getData(), binary);
+        return array->getOffsetsColumn().byteSize() + nativeColumnBytesForRowGroups(array->getData());
 
     if (const auto * map = typeid_cast<const ColumnMap *>(&column))
-        return columnBytesForRowGroups(map->getNestedColumn(), binary);
+        return nativeColumnBytesForRowGroups(map->getNestedColumn());
 
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return nullable->getNullMapColumn().byteSize() + columnBytesForRowGroups(nullable->getNestedColumn(), binary);
-
-    /// The size in memory of a column of states of aggregate functions does not count the data of the states.
-    if (const auto * aggregate = typeid_cast<const ColumnAggregateFunction *>(&column))
-        return std::max(aggregate->byteSize(), aggregate->serializedSizeEstimate());
+        return nullable->getNullMapColumn().byteSize() + nativeColumnBytesForRowGroups(nullable->getNestedColumn());
 
     return column.byteSize();
+}
+
+/// The same for a column that is stored in the binary format: the size of the serialized values. The values are
+/// serialized only when they are written, and that can be expensive (e.g. for the states of aggregate functions),
+/// so the size is estimated by the values of a few rows of the block.
+size_t binaryColumnBytesForRowGroups(const ColumnPtr & column, const IDataType & type)
+{
+    const size_t rows = column->size();
+    if (rows == 0)
+        return 0;
+
+    /// At most 64 rows, and at most one row of 16.
+    const size_t sampled_rows = std::clamp<size_t>(rows / 16, 1, 64);
+
+    auto serialization = type.getDefaultSerialization();
+    FormatSettings format_settings;
+    NullWriteBuffer buf;
+    for (size_t i = 0; i < sampled_rows; ++i)
+    {
+        /// A row is serialized as in `writeColumnChunks`: without the special representations of columns.
+        ColumnPtr value = removeSpecialRepresentations(column->cut(i * rows / sampled_rows, 1))->convertToFullColumnIfConst();
+        serialization->serializeBinary(*value, 0, buf, format_settings);
+    }
+    buf.finalize();
+
+    return static_cast<size_t>(static_cast<double>(buf.count()) * static_cast<double>(rows) / static_cast<double>(sampled_rows));
 }
 
 /// Whether the type is stored as a Parquet column without definition and repetition levels, i.e. without nulls and arrays.
@@ -554,7 +559,11 @@ size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroupGranularity(const 
     /// that shares its dictionary, as a column read from a `Wide` part does, does not count the dictionary at all.
     size_t res = 0;
     for (const auto & column_to_write : columns_to_write)
-        res += columnBytesForRowGroups(*block.getByName(column_to_write.name_and_type.name).column, column_to_write.binary);
+    {
+        const auto & [name, type] = column_to_write.name_and_type;
+        const auto & column = block.getByName(name).column;
+        res += column_to_write.binary ? binaryColumnBytesForRowGroups(column, *type) : nativeColumnBytesForRowGroups(*column);
+    }
     return res;
 }
 

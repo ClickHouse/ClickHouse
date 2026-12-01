@@ -11,6 +11,9 @@ mutation
 Parquet
 1	1000
 1000	1024000
+binary
+Parquet	10000	1	1	1
+10000	49995000
 memory
 Parquet	256
 1

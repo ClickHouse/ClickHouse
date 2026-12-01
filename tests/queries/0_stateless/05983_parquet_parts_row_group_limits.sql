@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_parquet_rg_rows;
 DROP TABLE IF EXISTS t_parquet_rg_bytes;
 DROP TABLE IF EXISTS t_parquet_rg_merge;
 DROP TABLE IF EXISTS t_parquet_rg_mutation;
+DROP TABLE IF EXISTS t_parquet_rg_binary;
 DROP TABLE IF EXISTS t_parquet_rg_memory_src;
 DROP TABLE IF EXISTS t_parquet_rg_memory_dst;
 
@@ -64,6 +65,21 @@ SELECT part_type FROM system.parts WHERE database = currentDatabase() AND table 
 SELECT max(rows_in_granule) < 100, sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_mutation);
 SELECT count(), sum(length(s)) FROM t_parquet_rg_mutation;
 
+SELECT 'binary';
+
+-- The values of a column that is stored in the binary format are counted as they are serialized,
+-- and a serialized value of `JSON` has the names of the paths.
+CREATE TABLE t_parquet_rg_binary (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id
+SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 100000, parquet_row_group_granularity_bytes = 65536;
+
+INSERT INTO t_parquet_rg_binary
+SELECT number, concat('{"a_long_name_of_the_path_', toString(number % 10), '" : ', toString(number), '}') FROM numbers(10000);
+
+-- The row groups without the last one are as large as the limit allows.
+SELECT part_type, rows, marks > 2, data_uncompressed_bytes / (marks - 1) <= 65536, data_uncompressed_bytes / (marks - 2) > 60000
+FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_binary' AND active;
+SELECT count(), sum(id) FROM t_parquet_rg_binary;
+
 SELECT 'memory';
 
 -- The size of the values for the limit for bytes is calculated without the full values of all the rows of a block
@@ -90,5 +106,6 @@ DROP TABLE t_parquet_rg_rows;
 DROP TABLE t_parquet_rg_bytes;
 DROP TABLE t_parquet_rg_merge;
 DROP TABLE t_parquet_rg_mutation;
+DROP TABLE t_parquet_rg_binary;
 DROP TABLE t_parquet_rg_memory_src;
 DROP TABLE t_parquet_rg_memory_dst;
