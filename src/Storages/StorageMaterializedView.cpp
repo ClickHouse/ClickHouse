@@ -53,6 +53,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
 #include <Core/UUID.h>
+#include <base/scope_guard.h>
 
 #include <Backups/BackupEntriesCollector.h>
 
@@ -868,13 +869,14 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// only apply to a fresh definition (e.g. `checkKeyExpressionNamesForCollision`) would otherwise make every
         /// refresh of a view created by an earlier version fail. Only the `CREATE` is marked, not the `INSERT` below.
         refresh_context->setRecoveryFromStoredMetadata(true);
+        /// Cleared at the end of this block, also when the `CREATE` throws.
+        SCOPE_EXIT({ refresh_context->setRecoveryFromStoredMetadata(false); });
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
         /// Notice that we discard the BlockIO that execute() returns. This means that in case of DatabaseReplicated we don't wait
         /// for other replicas to execute the query, only the current replica. Same in exchangeTargetTable() and dropTempTable().
         create_interpreter.execute();
-        refresh_context->setRecoveryFromStoredMetadata(false);
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;
