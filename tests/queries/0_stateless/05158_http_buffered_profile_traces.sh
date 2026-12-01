@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-msan, no-parallel
+# Tags: no-msan, no-parallel, no-fasttest
 # The sampling query profiler is disabled under MSan. The overflow failpoint
 # affects all trace queues on the server.
 

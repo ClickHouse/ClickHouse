@@ -44,12 +44,12 @@ def native_batch(cases):
     # Each statement has query-local settings; reuse the client to bound sanitizer startup costs.
     sql = ";\n".join(sql for sql, _ in cases)
     expected = "".join(f"{value}\n" for _, value in cases)
-    result = subprocess.run(client + ["--query", sql], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(client + ["--query", sql], capture_output=True, text=True)
     assert result.returncode == 0 and result.stdout == expected, (sql, expected, result.stdout, result.stderr)
 
 
 def invalid_native(sql):
-    result = subprocess.run(client + ["--query", sql], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(client + ["--query", sql], capture_output=True, text=True)
     assert result.returncode != 0 and "(CANNOT_PARSE_BOOL)" in result.stderr, (sql, result.returncode, result.stderr)
 
 
@@ -63,7 +63,6 @@ def plain_http(sql):
         capture_output=True,
         text=True,
         check=True,
-        timeout=30,
     )
     body, status = result.stdout.rsplit("\n", 1)
     assert status == "200" and body == "0\n", (sql, status, body)

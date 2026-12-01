@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-msan, no-parallel
+# Tags: no-msan, no-parallel, no-darwin
 # The sampling query profiler is disabled under MSan.
+# Symbol names of the HTTP write path differ on macOS, so result delivery samples are not recognized there.
 # Millisecond sampling can exhaust the shared profiler pipe and delay trace delivery.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
