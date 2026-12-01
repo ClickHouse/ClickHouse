@@ -247,7 +247,7 @@ public:
     /// Creates a table with these types, from which a remote server builds the same set, and returns its name there. The name is
     /// unique: a server that gets the table can be an initiator too, with a set of the same subquery over other tables.
     String createTableOfElements(const DataTypes & types, const ContextPtr & context);
-    /// The set must be built and have all its elements.
+    /// The set must be built and have all its elements. Returns nullptr if it was replaced with a set of other types.
     StoragePtr fillTableOfElements();
 
     [[nodiscard]] const QueryPlan * getQueryPlan() const { return source.get(); }

@@ -399,9 +399,12 @@ String FutureSetFromSubquery::createTableOfElements(const DataTypes & types, con
 StoragePtr FutureSetFromSubquery::fillTableOfElements()
 {
     auto table = table_of_elements->getTable();
+    auto metadata = table->getInMemoryMetadataPtr(nullptr, false);
+    if (!equals(getTypes(), metadata->getSampleBlock().getDataTypes()))
+        return nullptr;
+
     callOnce(fill_table_of_elements_once, [&]
     {
-        auto metadata = table->getInMemoryMetadataPtr(nullptr, false);
         auto pipeline = QueryPipeline(table->write({}, metadata, nullptr, /*async_insert=*/ false));
         PushingPipelineExecutor executor(pipeline);
         const auto blocks = get()->getElementBlocks().value();

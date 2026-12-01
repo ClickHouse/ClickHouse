@@ -49,6 +49,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/checkStackSize.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Client/ConnectionPool.h>
@@ -295,7 +296,8 @@ static std::optional<std::pair<UInt64, UInt64>> getSizeIfCanBeSent(const FutureS
     /// The query can be sent before the set is built, to build another set. The elements are lost if the set spills.
     const auto set = future_set.get();
     const auto blocks = set && !set->isTruncated() ? set->getElementBlocks() : std::nullopt;
-    if (!blocks)
+    /// A mutation takes a set from its cache by the subquery only, and it could be built with another `transform_null_in`.
+    if (!blocks || set->transformNullIn() != settings[Setting::transform_null_in])
         return {};
 
     const UInt64 rows = set->getTotalRowCount();
@@ -317,6 +319,7 @@ static std::optional<std::pair<UInt64, UInt64>> getSizeIfCanBeSent(const FutureS
 
 static void collectIdentifiers(const IAST & ast, NameSet & names)
 {
+    checkStackSize();
     if (const auto * identifier = ast.as<ASTIdentifier>())
         names.insert(identifier->name());
     for (const auto & child : ast.children)
@@ -367,8 +370,12 @@ void SetsToSend::addTables(ASTPtr & condition, Tables & external_tables, const S
             || !fits(2 * bytes * num_servers, settings[Setting::max_network_bytes]))
             return false;
 
+        Tables tables;
         for (const auto & name : names)
-            external_tables.emplace(name, sets.at(name)->fillTableOfElements());
+            if (!(tables[name] = sets.at(name)->fillTableOfElements()))
+                return false;
+
+        external_tables.merge(tables);
         added.merge(names);
         added_rows = rows;
         added_bytes = bytes;
@@ -424,6 +431,7 @@ using TablesOfInFunctions = UnorderedMapWithMemoryTracking<const IAST *, TableFo
 
 static bool collectSets(const IAST & ast, const TablesOfInFunctions & tables, SetsToSend & result, bool & has_set_engine)
 {
+    checkStackSize();
     if (auto it = tables.find(&ast); it != tables.end())
     {
         has_set_engine |= it->second.has_set_engine;
