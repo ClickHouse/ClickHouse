@@ -36,6 +36,7 @@ class Block;
  * Decimal512              | \x05 binary, \x00 binary subtype, size = 64
  * Int128/UInt128          | \x05 binary, \x00 binary subtype, size = 16
  * Int256/UInt256          | \x05 binary, \x00 binary subtype, size = 32
+ * Int512/UInt512          | \x05 binary, \x00 binary subtype, size = 64
  * String/FixedString      | \x05 binary, \x00 binary subtype or \x02 string if setting output_format_bson_string_as_string is enabled
  * UUID                    | \x05 binary, \x04 uuid subtype, size = 16
  * Array                   | \x04 array

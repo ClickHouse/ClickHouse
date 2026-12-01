@@ -315,12 +315,16 @@ private:
                 return execute2<KeyType, Int128>(row_count, args, res_type);
             case TypeIndex::Int256:
                 return execute2<KeyType, Int256>(row_count, args, res_type);
+            case TypeIndex::Int512:
+                return execute2<KeyType, Int512>(row_count, args, res_type);
             case TypeIndex::UInt64:
                 return execute2<KeyType, UInt64>(row_count, args, res_type);
             case TypeIndex::UInt128:
                 return execute2<KeyType, UInt128>(row_count, args, res_type);
             case TypeIndex::UInt256:
                 return execute2<KeyType, UInt256>(row_count, args, res_type);
+            case TypeIndex::UInt512:
+                return execute2<KeyType, UInt512>(row_count, args, res_type);
             case TypeIndex::Float64:
                 return execute2<KeyType, Float64>(row_count, args, res_type);
             case TypeIndex::Decimal128:
@@ -446,6 +450,8 @@ private:
                 return execute1<Int128>(row_count, res_type, res_value_type, args);
             case TypeIndex::Int256:
                 return execute1<Int256>(row_count, res_type, res_value_type, args);
+            case TypeIndex::Int512:
+                return execute1<Int512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt8:
                 return execute1<UInt8>(row_count, res_type, res_value_type, args);
             case TypeIndex::Date:
@@ -460,6 +466,8 @@ private:
                 return execute1<UInt128>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt256:
                 return execute1<UInt256>(row_count, res_type, res_value_type, args);
+            case TypeIndex::UInt512:
+                return execute1<UInt512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UUID:
                 return execute1<UUID>(row_count, res_type, res_value_type, args);
             case TypeIndex::FixedString:

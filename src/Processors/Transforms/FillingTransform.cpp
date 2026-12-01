@@ -434,6 +434,11 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         max_type = Field::Types::Int256;
         to_type = type;
     }
+    else if (which.isInt512() || which.isUInt512())
+    {
+        max_type = Field::Types::Int512;
+        to_type = type;
+    }
     else if (isInteger(type) || which.isDate() || which.isDate32() || which.isDateTime())
     {
         max_type = Field::Types::Int64;
@@ -455,10 +460,19 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
     else
         return false;
 
-    if (descr.fill_from.getType() > max_type
-        || descr.fill_to.getType() > max_type
-        || descr.fill_step.getType() > max_type
-        || descr.fill_staleness.getType() > max_type)
+    auto is_incompatible = [&](const Field & field)
+    {
+        auto field_type = field.getType();
+        /// The 512-bit types are at the end of `Field::Types`, after the types which are not numbers.
+        if (max_type == Field::Types::Int512)
+            return field_type > Field::Types::Int256 && field_type < Field::Types::Decimal512;
+        return field_type > max_type;
+    };
+
+    if (is_incompatible(descr.fill_from)
+        || is_incompatible(descr.fill_to)
+        || is_incompatible(descr.fill_step)
+        || is_incompatible(descr.fill_staleness))
         return false;
 
     if (!descr.fill_from.isNull())

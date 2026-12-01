@@ -152,16 +152,31 @@ const Int256 exp10_i256_table[] = {
 
 Int512 exp10_i512(int x)
 {
+    /// The powers from 10^0 to 10^153: the last one is the largest that fits into 511 bits.
+    static constexpr int max_power = 153;
+
+    struct Table
+    {
+        Int512 values[max_power + 1];
+
+        Table()
+        {
+            values[0] = 1;
+            for (int i = 1; i <= max_power; ++i)
+                values[i] = values[i - 1] * 10;
+        }
+    };
+
+    /// Initialized on first use rather than as a global, so that it does not depend on the order
+    /// of initialization of other translation units.
+    static const Table table;
+
     if (x < 0)
         return 0;
-    // Max precision for Decimal512 is 154
-    if (x > 154)
+    if (x > max_power)
         return std::numeric_limits<Int512>::max();
 
-    Int512 res = 1;
-    for (int i = 0; i < x; ++i)
-        res *= 10;
-    return res;
+    return table.values[x];
 }
 
 

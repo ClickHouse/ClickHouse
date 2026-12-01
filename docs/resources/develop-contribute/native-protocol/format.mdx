@@ -82,12 +82,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64 | 8     | Little-endian                                 |
 | UInt128| 16    | Little-endian                                 |
 | UInt256| 32    | Little-endian                                 |
+| UInt512| 64    | Little-endian                                 |
 | Int8   | 1     | Raw byte, two's complement                    |
 | Int16  | 2     | Little-endian, two's complement               |
 | Int32  | 4     | Little-endian, two's complement               |
 | Int64  | 8     | Little-endian, two's complement               |
 | Int128 | 16    | Little-endian, two's complement               |
 | Int256 | 32    | Little-endian, two's complement               |
+| Int512 | 64    | Little-endian, two's complement               |
 | Float32| 4     | IEEE 754 single-precision, little-endian      |
 | Float64| 8     | IEEE 754 double-precision, little-endian      |
 
@@ -440,12 +442,14 @@ Each value occupies a constant number of bytes. A column of `M` rows occupies ex
 | `UInt64`            | 8               | Unsigned 64-bit integer                           | Little-endian |
 | `UInt128`           | 16              | Unsigned 128-bit integer                          | Little-endian |
 | `UInt256`           | 32              | Unsigned 256-bit integer                          | Little-endian |
+| `UInt512`           | 64              | Unsigned 512-bit integer                          | Little-endian |
 | `Int8`              | 1               | Signed 8-bit, two's complement                    | Raw byte      |
 | `Int16`             | 2               | Signed 16-bit, two's complement                   | Little-endian |
 | `Int32`             | 4               | Signed 32-bit, two's complement                   | Little-endian |
 | `Int64`             | 8               | Signed 64-bit, two's complement                   | Little-endian |
 | `Int128`            | 16              | Signed 128-bit, two's complement                  | Little-endian |
 | `Int256`            | 32              | Signed 256-bit, two's complement                  | Little-endian |
+| `Int512`            | 64              | Signed 512-bit, two's complement                  | Little-endian |
 | `Float32`           | 4               | IEEE 754 single-precision                         | Little-endian |
 | `Float64`           | 8               | IEEE 754 double-precision                         | Little-endian |
 | `BFloat16`          | 2               | High 16 bits of an IEEE 754 `Float32`             | Little-endian |
@@ -468,7 +472,7 @@ Each value occupies a constant number of bytes. A column of `M` rows occupies ex
 
 #### Integer types {#integer-types}
 
-`UInt8`–`UInt256` and `Int8`–`Int256` are direct binary encodings of integer values. A decoder reads `bytes_per_row × num_rows` bytes and interprets them according to the type.
+`UInt8`–`UInt512` and `Int8`–`Int512` are direct binary encodings of integer values. A decoder reads `bytes_per_row × num_rows` bytes and interprets them according to the type.
 
 A `UInt32` column holding `[1, 256, 65536]`:
 
@@ -686,10 +690,11 @@ A signed integer scaled by a power of 10. The integer's byte width is implied by
 | 10 ≤ P ≤ 18     | Int64           | 8     |
 | 19 ≤ P ≤ 38     | Int128          | 16    |
 | 39 ≤ P ≤ 76     | Int256          | 32    |
+| 77 ≤ P ≤ 153    | Int512          | 64    |
 
 The wire encoding is the backing integer in little-endian two's complement, and the logical decimal value is `wire_integer × 10^(-S)`.
 
-ClickHouse always emits `Decimal(P, S)` regardless of how the type was declared. `Decimal32(S)`, `Decimal64(S)`, and so on all normalize to `Decimal(P, S)` on the wire (with `P` set to the natural maximum for the width: 9, 18, 38, 76). A decoder that recognizes only `Decimal(P, S)` covers every spelling the server emits.
+ClickHouse always emits `Decimal(P, S)` regardless of how the type was declared. `Decimal32(S)`, `Decimal64(S)`, and so on all normalize to `Decimal(P, S)` on the wire (with `P` set to the natural maximum for the width: 9, 18, 38, 76, 153). A decoder that recognizes only `Decimal(P, S)` covers every spelling the server emits.
 
 `Decimal(9, 4)` value `123.4567` → backing integer `1234567`:
 

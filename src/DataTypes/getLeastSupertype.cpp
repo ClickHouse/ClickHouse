@@ -142,7 +142,7 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         /// If unsigned is not covered by signed.
         if (max_bits_of_signed_integer && max_bits_of_unsigned_integer >= max_bits_of_signed_integer)
         {
-            // Because 128 and 256 bit integers are significantly slower, we should not promote to them.
+            // Because 128, 256 and 512 bit integers are significantly slower, we should not promote to them.
             // But if we already have wide numbers, promotion is necessary.
             if (min_bit_width_of_integer != 64)
                 ++min_bit_width_of_integer;
@@ -185,6 +185,8 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeInt256>();
+            if (min_bit_width_of_integer <= 512)
+                return std::make_shared<DataTypeInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " because some of them are signed integers and some are unsigned integers,"
@@ -206,6 +208,8 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeUInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeUInt256>();
+            if (min_bit_width_of_integer <= 512)
+                return std::make_shared<DataTypeUInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " but as all data types are unsigned integers, we must have found maximum unsigned integer type",

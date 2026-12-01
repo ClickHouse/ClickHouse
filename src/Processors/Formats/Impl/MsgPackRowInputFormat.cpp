@@ -266,8 +266,14 @@ static void insertString(IColumn & column, DataTypePtr type, const char * value,
             case TypeIndex::Int256:
                 insertFromBinaryRepresentation<ColumnInt256>(column, type, value, size);
                 return;
+            case TypeIndex::Int512:
+                insertFromBinaryRepresentation<ColumnInt512>(column, type, value, size);
+                return;
             case TypeIndex::UInt256:
                 insertFromBinaryRepresentation<ColumnUInt256>(column, type, value, size);
+                return;
+            case TypeIndex::UInt512:
+                insertFromBinaryRepresentation<ColumnUInt512>(column, type, value, size);
                 return;
             case TypeIndex::Decimal128:
                 insertFromBinaryRepresentation<ColumnDecimal<Decimal128>>(column, type, value, size);
@@ -863,10 +869,10 @@ ClickHouse supports reading and writing [MessagePack](https://msgpack.org/) data
 | `uint 32`                                                          | [`IPv4`](/reference/data-types/ipv4)                                                       | `uint 32`                        |
 | `bin 8`                                                            | [`String`](/reference/data-types/string)                                                   | `bin 8`                          |
 | `int 8`                                                            | [`Enum8`](/reference/data-types/enum)                                                      | `int 8`                          |
-| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`](/reference/data-types/int-uint)                                    | `bin 8`                          |
+| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`/`(U)Int512`](/reference/data-types/int-uint)                        | `bin 8`                          |
 | `int 32`                                                           | [`Decimal32`](/reference/data-types/decimal)                                               | `int 32`                         |
 | `int 64`                                                           | [`Decimal64`](/reference/data-types/decimal)                                               | `int 64`                         |
-| `bin 8`                                                            | [`Decimal128`/`Decimal256`](/reference/data-types/decimal)                                   | `bin 8 `                         |
+| `bin 8`                                                            | [`Decimal128`/`Decimal256`/`Decimal512`](/reference/data-types/decimal)                      | `bin 8 `                         |
 
 ## Example usage {#example-usage}
 

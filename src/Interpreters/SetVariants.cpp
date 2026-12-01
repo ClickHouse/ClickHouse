@@ -171,8 +171,6 @@ typename SetVariantsTemplate<Variant>::Type SetVariantsTemplate<Variant>::choose
                 return Type::nullable_keys128;
             if ((std::tuple_size_v<KeysNullMap<UInt256>> + keys_bytes) <= 32)
                 return Type::nullable_keys256;
-            if ((std::tuple_size_v<KeysNullMap<UInt512>> + keys_bytes) <= 64)
-                return Type::nullable_keys512;
         }
 
         /// Fallback case.
@@ -195,7 +193,10 @@ typename SetVariantsTemplate<Variant>::Type SetVariantsTemplate<Variant>::choose
             return Type::keys128;
         if (size_of_field == 32)
             return Type::keys256;
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Numeric column has sizeOfField not in 1, 2, 4, 8, 16, 32.");
+        /// The 512-bit numbers have no method of their own.
+        if (size_of_field == 64)
+            return Type::hashed;
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Numeric column has sizeOfField not in 1, 2, 4, 8, 16, 32, 64.");
     }
 
     /// If the keys fit in N bits, we will use a hash table for N-bit-packed keys

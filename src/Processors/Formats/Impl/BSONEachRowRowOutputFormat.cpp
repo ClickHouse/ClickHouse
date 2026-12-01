@@ -182,9 +182,11 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         {
             return size + sizeof(BSONSizeT) + 1 + sizeof(UInt256); // Size of a binary + binary subtype + 32 bytes of value
         }
+        case TypeIndex::Int512: [[fallthrough]];
+        case TypeIndex::UInt512: [[fallthrough]];
         case TypeIndex::Decimal512:
         {
-            return size + sizeof(BSONSizeT) + 1 + sizeof(Decimal512::NativeType); // Size of a binary + binary subtype + value bytes
+            return size + sizeof(BSONSizeT) + 1 + sizeof(UInt512); // Size of a binary + binary subtype + 64 bytes of value
         }
         case TypeIndex::String:
         {
@@ -379,6 +381,16 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
         case TypeIndex::UInt256:
         {
             writeBSONBigInteger<ColumnUInt256>(column, row_num, name, out);
+            break;
+        }
+        case TypeIndex::Int512:
+        {
+            writeBSONBigInteger<ColumnInt512>(column, row_num, name, out);
+            break;
+        }
+        case TypeIndex::UInt512:
+        {
+            writeBSONBigInteger<ColumnUInt512>(column, row_num, name, out);
             break;
         }
         case TypeIndex::Decimal32:

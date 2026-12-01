@@ -33,7 +33,7 @@ namespace ErrorCodes
 namespace
 {
 
-using BitToArrayTypes = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256>;
+using BitToArrayTypes = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, UInt512, Int8, Int16, Int32, Int64, Int128, Int256, Int512>;
 
 class FunctionBitmaskToList final : public IFunction
 {
@@ -192,12 +192,14 @@ public:
             tryExecute<UInt64>(in_column, out_column) ||
             tryExecute<UInt128>(in_column, out_column) ||
             tryExecute<UInt256>(in_column, out_column) ||
+            tryExecute<UInt512>(in_column, out_column) ||
             tryExecute<Int8>(in_column, out_column) ||
             tryExecute<Int16>(in_column, out_column) ||
             tryExecute<Int32>(in_column, out_column) ||
             tryExecute<Int64>(in_column, out_column) ||
             tryExecute<Int128>(in_column, out_column) ||
-            tryExecute<Int256>(in_column, out_column))
+            tryExecute<Int256>(in_column, out_column) ||
+            tryExecute<Int512>(in_column, out_column))
             return out_column;
 
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",

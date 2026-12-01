@@ -69,10 +69,6 @@ public:
         {
             return x != 0;
         }
-        else if constexpr (std::is_same_v<Decimal512, T>)
-        {
-            return Int512(x);
-        }
         else
         {
             if constexpr (!is_floating_point<T>)
@@ -98,6 +94,10 @@ public:
             if constexpr (std::is_same_v<Decimal256, T>)
             {
                 return Int256(x);
+            }
+            else if constexpr (std::is_same_v<Decimal512, T>)
+            {
+                return Int512(x);
             }
             else
             {

@@ -2349,11 +2349,11 @@ void SchemaConverter::processPrimitiveColumn(
             }
         }
 
-        if (precision > 76)
+        if (precision > DecimalUtils::max_precision<Decimal512>)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
-                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision 76; an explicit compatible wide-integer structure is required",
-                precision);
+                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision {}; an explicit compatible wide-integer structure is required",
+                precision, DecimalUtils::max_precision<Decimal512>);
 
         /// Precision of the Decimal type exactly as wide as one decoded value. Legal parquet can
         /// make it exceed `precision` (e.g. INT64 with precision 9), so it, not `precision`,
@@ -2397,7 +2397,7 @@ void SchemaConverter::processPrimitiveColumn(
             }
             else
             {
-                max_precision = 154;
+                max_precision = 153;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int512>>(input_size, scale);
             }
         }
@@ -2425,7 +2425,7 @@ void SchemaConverter::processPrimitiveColumn(
             }
             else
             {
-                max_precision = 154;
+                max_precision = 153;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int512>>(scale);
             }
         }
@@ -2596,21 +2596,8 @@ void SchemaConverter::processPrimitiveColumn(
                     return;
                 }
 
-                /// Decimal512 written without DECIMAL annotation (fixed_string(64) encoding).
-                /// ConverterDecimal<Decimal512> writes big-endian bytes; use BigEndianDecimalFixedSizeConverter
-                /// to byteswap back to little-endian on read.
-                if (which.isDecimal512() && size_t(element.type_length) == sizeof(Decimal512))
-                {
-                    out_inferred_type = type_hint;
-                    UInt32 scale = getDecimalScale(*type_hint);
-                    out_decoder.fixed_size_converter =
-                        std::make_shared<BigEndianDecimalFixedSizeConverter<Int512>>(sizeof(Decimal512), scale);
-                    out_decoder.allow_stats = false;
-                    return;
-                }
-
-                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256.
-                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32) but without logical types.
+                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256, and the only one for [U]Int512.
+                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32/64) but without logical types.
                 if (which.isInteger() && !which.isNativeInteger() &&
                     type_hint->getSizeOfValueInMemory() == size_t(element.type_length))
                 {

@@ -139,7 +139,7 @@ public:
 private:
 
     template <typename RangeStorageType>
-    using IntervalMap = IntervalMap<Interval<RangeStorageType>, size_t>;//todo:test me
+    using IntervalMap = IntervalMap<Interval<RangeStorageType>, size_t>;
 
     template <typename RangeStorageType>
     using KeyAttributeContainerType = std::conditional_t<

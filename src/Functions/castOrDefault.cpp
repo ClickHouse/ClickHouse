@@ -598,7 +598,7 @@ If no `default` value is passed then `0` is returned in case of an error.
         {"Failed conversion", "SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))", "0"}
     };
     FunctionDocumentation::Category toUInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation::IntroducedIn toUInt512OrDefault_introduced_in = {21, 11};
+    FunctionDocumentation::IntroducedIn toUInt512OrDefault_introduced_in = {26, 12};
     FunctionDocumentation toUInt512OrDefault_documentation = {toUInt512OrDefault_description, toUInt512OrDefault_syntax, toUInt512OrDefault_arguments, {}, toUInt512OrDefault_returned_value, toUInt512OrDefault_examples, toUInt512OrDefault_introduced_in, toUInt512OrDefault_category};
 
     factory.registerFunction("toUInt512OrDefault", [](ContextPtr context)
@@ -747,7 +747,7 @@ If no `default` value is passed then `0` is returned in case of an error.
         {"Failed conversion", "SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))", "-1"}
     };
     FunctionDocumentation::Category toInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation::IntroducedIn toInt512OrDefault_introduced_in = {21, 11};
+    FunctionDocumentation::IntroducedIn toInt512OrDefault_introduced_in = {26, 12};
     FunctionDocumentation toInt512OrDefault_documentation = {toInt512OrDefault_description, toInt512OrDefault_syntax, toInt512OrDefault_arguments, {}, toInt512OrDefault_returned_value, toInt512OrDefault_examples, toInt512OrDefault_introduced_in, toInt512OrDefault_category};
 
     factory.registerFunction("toInt512OrDefault", [](ContextPtr context)
@@ -980,16 +980,16 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation::Syntax toDecimal512OrDefault_syntax = "toDecimal512OrDefault(expr, S[, default])";
     FunctionDocumentation::Arguments toDecimal512OrDefault_arguments = {
         {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*", "Decimal*"}},
-        {"S", "Scale of the resulting type, between 0 and 154."},
+        {"S", "Scale of the resulting type, between 0 and 153."},
         {"default", "Optional. The default value to return if parsing is unsuccessful.", {"Decimal512(S)"}}
     };
-    FunctionDocumentation::ReturnedValue toDecimal512OrDefault_returned_value = {"Value of type Decimal(154, S) if successful, otherwise returns the default value if passed or 0 if not.", {"Decimal512(S)"}};
+    FunctionDocumentation::ReturnedValue toDecimal512OrDefault_returned_value = {"Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not.", {"Decimal512(S)"}};
     FunctionDocumentation::Examples toDecimal512OrDefault_examples = {
-        {"Successful conversion", "SELECT toDecimal512OrDefault(toString(1/42), 154)", "0.023809523809523808"},
+        {"Successful conversion", "SELECT toDecimal512OrDefault(toString(1/42), 153)", "0.023809523809523808"},
         {"Failed conversion", "SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))", "-1"}
     };
     FunctionDocumentation::Category toDecimal512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation::IntroducedIn toDecimal512OrDefault_introduced_in = {21, 11};
+    FunctionDocumentation::IntroducedIn toDecimal512OrDefault_introduced_in = {26, 12};
     FunctionDocumentation toDecimal512OrDefault_documentation = {toDecimal512OrDefault_description, toDecimal512OrDefault_syntax, toDecimal512OrDefault_arguments, {}, toDecimal512OrDefault_returned_value, toDecimal512OrDefault_examples, toDecimal512OrDefault_introduced_in, toDecimal512OrDefault_category};
 
     factory.registerFunction("toDecimal512OrDefault", [](ContextPtr context)

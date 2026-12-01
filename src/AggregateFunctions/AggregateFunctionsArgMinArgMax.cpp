@@ -442,6 +442,7 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
         if (which.idx == TypeIndex::TYPE) \
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, parameters, return_both)); /// NOLINT
         FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
+        FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
         if (which.idx == TypeIndex::Date)

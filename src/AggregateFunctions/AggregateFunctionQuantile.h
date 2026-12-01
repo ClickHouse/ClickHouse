@@ -121,7 +121,7 @@ public:
             if constexpr (!requires { Data::second_argument_is_determinator; })
             {
                 const WhichDataType which_weight(argument_types_[1]);
-                weight_is_wide = which_weight.isUInt128() || which_weight.isUInt256();
+                weight_is_wide = which_weight.isUInt128() || which_weight.isUInt256() || which_weight.isUInt512();
             }
         }
         else if constexpr (std::is_same_v<SecondArgumentType, Float64>)
@@ -272,9 +272,13 @@ public:
         if (unlikely(weight_is_wide))
         {
             const Field weight = column[row_num];
-            const bool fits = weight.getType() == Field::Types::UInt128
-                ? weight.safeGet<UInt128>() <= std::numeric_limits<UInt64>::max()
-                : weight.safeGet<UInt256>() <= std::numeric_limits<UInt64>::max();
+            bool fits = false;
+            if (weight.getType() == Field::Types::UInt128)
+                fits = weight.safeGet<UInt128>() <= std::numeric_limits<UInt64>::max();
+            else if (weight.getType() == Field::Types::UInt256)
+                fits = weight.safeGet<UInt256>() <= std::numeric_limits<UInt64>::max();
+            else
+                fits = weight.safeGet<UInt512>() <= std::numeric_limits<UInt64>::max();
             if (!fits)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The weight {} of function {} is too large: weights are at most the maximum of UInt64",
                     weight.dump(), Name::name);

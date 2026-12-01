@@ -506,6 +506,8 @@ void RecordBatchEncoder::encodeValues(
         case TypeIndex::UInt128: appendFixedWidth<ColumnVector<UInt128>>(*this, column, begin, end); return;
         case TypeIndex::Int256: appendFixedWidth<ColumnVector<Int256>>(*this, column, begin, end); return;
         case TypeIndex::UInt256: appendFixedWidth<ColumnVector<UInt256>>(*this, column, begin, end); return;
+        case TypeIndex::Int512: appendFixedWidth<ColumnVector<Int512>>(*this, column, begin, end); return;
+        case TypeIndex::UInt512: appendFixedWidth<ColumnVector<UInt512>>(*this, column, begin, end); return;
         case TypeIndex::IPv6: appendFixedWidth<ColumnVector<IPv6>>(*this, column, begin, end); return;
         case TypeIndex::Interval: appendFixedWidth<ColumnVector<Int64>>(*this, column, begin, end); return;
         case TypeIndex::UUID:

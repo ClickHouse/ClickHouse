@@ -42,6 +42,7 @@ inline Int256 exp10_i256(int x)
     return exp10_i256_table[x];
 }
 
+/// Not inline: the table of 154 powers of 512 bits each is built on first use.
 Int512 exp10_i512(int x);
 
 }

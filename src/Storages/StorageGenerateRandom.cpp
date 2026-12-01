@@ -170,6 +170,8 @@ T randomInteger(pcg64 & rng)
         return T({rng(), rng()});
     else if constexpr (sizeof(T) == 32)
         return T({rng(), rng(), rng(), rng()});
+    else if constexpr (sizeof(T) == 64)
+        return T({rng(), rng(), rng(), rng(), rng(), rng(), rng(), rng()});
     else
         static_assert(false, "unexpected sizeof(T)");
 }
@@ -1496,6 +1498,13 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             fillBufferWithRandomNumbers<UInt256>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
             return column;
         }
+        case TypeIndex::UInt512:
+        {
+            auto column = ColumnUInt512::create();
+            column->getData().resize(limit);
+            fillBufferWithRandomNumbers<UInt512>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            return column;
+        }
         case TypeIndex::UUID:
         {
             auto column = ColumnUUID::create();
@@ -1544,6 +1553,13 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             auto column = ColumnInt256::create();
             column->getData().resize(limit);
             fillBufferWithRandomNumbers<UInt256>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            return column;
+        }
+        case TypeIndex::Int512:
+        {
+            auto column = ColumnInt512::create();
+            column->getData().resize(limit);
+            fillBufferWithRandomNumbers<UInt512>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
             return column;
         }
         case TypeIndex::Float32:
@@ -1618,8 +1634,7 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             data.resize(limit);
             /// Generate numbers from range [-10^P + 1, 10^P - 1]
             Int512 range = common::exp10_i512(decimal_type.getPrecision());
-            for (size_t i = 0; i != limit; ++i)
-                data[i] = Int512({rng(), rng(), rng(), rng(), rng(), rng(), rng(), rng()}) % range;
+            fillRandomDecimals<Int512>(reinterpret_cast<char *>(data.data()), limit, range, rng, fuzzy);
             return column;
         }
         case TypeIndex::FixedString:

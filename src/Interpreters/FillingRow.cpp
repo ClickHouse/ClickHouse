@@ -116,6 +116,8 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(static_cast<UInt128>(0)), Field(std::numeric_limits<UInt128>::max())};
             case TypeIndex::UInt256:
                 return {Field(static_cast<UInt256>(0)), Field(std::numeric_limits<UInt256>::max())};
+            case TypeIndex::UInt512:
+                return {Field(static_cast<UInt512>(0)), Field(std::numeric_limits<UInt512>::max())};
             case TypeIndex::Int8:
                 return {Field(static_cast<Int64>(std::numeric_limits<Int8>::min())), Field(static_cast<Int64>(std::numeric_limits<Int8>::max()))};
             case TypeIndex::Int16:
@@ -128,6 +130,8 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(std::numeric_limits<Int128>::min()), Field(std::numeric_limits<Int128>::max())};
             case TypeIndex::Int256:
                 return {Field(std::numeric_limits<Int256>::min()), Field(std::numeric_limits<Int256>::max())};
+            case TypeIndex::Int512:
+                return {Field(std::numeric_limits<Int512>::min()), Field(std::numeric_limits<Int512>::max())};
             default:
                 break;
         }

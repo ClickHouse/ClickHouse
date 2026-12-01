@@ -199,7 +199,7 @@ static_assert(
 char * itoa(UInt128 i, char * p);
 char * itoa(Int128 i, char * p);
 
-/// The 256-bit types are taken by reference. By value they are `byval` aggregates holding an array, and
+/// The 256-bit and 512-bit types are taken by reference. By value they are `byval` aggregates holding an array, and
 /// that alone puts a `-fstack-protector-strong` canary on the function.
 char * itoa(const UInt256 & i, char * p);
 char * itoa(const Int256 & i, char * p);
@@ -209,6 +209,7 @@ char * itoa(const Int512 & i, char * p);
 char * writeFixedDigits(UInt64 value, UInt32 width, char * p);
 char * writeFixedDigits(UInt128 value, UInt32 width, char * p);
 char * writeFixedDigits(const UInt256 & value, UInt32 width, char * p);
+char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p);
 
 void setUseAVX512ItoaForTests(bool value);
 bool getUseAVX512ItoaForTests();

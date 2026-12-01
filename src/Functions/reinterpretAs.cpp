@@ -840,7 +840,38 @@ SELECT
     FunctionDocumentation documentation_reinterpretAsUInt256 = {description_reinterpretAsUInt256, syntax_reinterpretAsUInt256, arguments_reinterpretAsUInt256, {}, returned_value_reinterpretAsUInt256, examples_reinterpretAsUInt256, introduced_in_reinterpretAsUInt256, category_reinterpretAsUInt256};
 
     factory.registerFunction<FunctionReinterpretAsUInt256>(documentation_reinterpretAsUInt256);
-    factory.registerFunction<FunctionReinterpretAsUInt512>({});
+
+    FunctionDocumentation::Description description_reinterpretAsUInt512 = R"(
+Reinterprets the input value as a value of type UInt512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    )";
+    FunctionDocumentation::Syntax syntax_reinterpretAsUInt512 = "reinterpretAsUInt512(x)";
+    FunctionDocumentation::Arguments arguments_reinterpretAsUInt512 = {
+        {"x", "Value to reinterpret as UInt512.", {"(U)Int*", "Float*", "Date", "DateTime", "UUID", "String", "FixedString"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_reinterpretAsUInt512 = {"Returns the reinterpreted value `x`.", {"UInt512"}};
+    FunctionDocumentation::Examples examples_reinterpretAsUInt512 = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+        )",
+        R"(
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
+└─────┴───────────────┴─────┴─────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_reinterpretAsUInt512 = {26, 12};
+    FunctionDocumentation::Category category_reinterpretAsUInt512 = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_reinterpretAsUInt512 = {description_reinterpretAsUInt512, syntax_reinterpretAsUInt512, arguments_reinterpretAsUInt512, {}, returned_value_reinterpretAsUInt512, examples_reinterpretAsUInt512, introduced_in_reinterpretAsUInt512, category_reinterpretAsUInt512};
+
+    factory.registerFunction<FunctionReinterpretAsUInt512>(documentation_reinterpretAsUInt512);
 
     FunctionDocumentation::Description description_reinterpretAsInt8 = R"(
 Reinterprets the input value as a value of type Int8.
@@ -1033,7 +1064,38 @@ SELECT
     FunctionDocumentation documentation_reinterpretAsInt256 = {description_reinterpretAsInt256, syntax_reinterpretAsInt256, arguments_reinterpretAsInt256, {}, returned_value_reinterpretAsInt256, examples_reinterpretAsInt256, introduced_in_reinterpretAsInt256, category_reinterpretAsInt256};
 
     factory.registerFunction<FunctionReinterpretAsInt256>(documentation_reinterpretAsInt256);
-    factory.registerFunction<FunctionReinterpretAsInt512>({});
+
+    FunctionDocumentation::Description description_reinterpretAsInt512 = R"(
+Reinterprets the input value as a value of type Int512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    )";
+    FunctionDocumentation::Syntax syntax_reinterpretAsInt512 = "reinterpretAsInt512(x)";
+    FunctionDocumentation::Arguments arguments_reinterpretAsInt512 = {
+        {"x", "Value to reinterpret as Int512.", {"(U)Int*", "Float*", "Date", "DateTime", "UUID", "String", "FixedString"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_reinterpretAsInt512 = {"Returns the reinterpreted value `x`.", {"Int512"}};
+    FunctionDocumentation::Examples examples_reinterpretAsInt512 = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+        )",
+        R"(
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_reinterpretAsInt512 = {26, 12};
+    FunctionDocumentation::Category category_reinterpretAsInt512 = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_reinterpretAsInt512 = {description_reinterpretAsInt512, syntax_reinterpretAsInt512, arguments_reinterpretAsInt512, {}, returned_value_reinterpretAsInt512, examples_reinterpretAsInt512, introduced_in_reinterpretAsInt512, category_reinterpretAsInt512};
+
+    factory.registerFunction<FunctionReinterpretAsInt512>(documentation_reinterpretAsInt512);
 
     FunctionDocumentation::Description description_reinterpretAsFloat32 = R"(
 Reinterprets the input value as a value of type Float32.

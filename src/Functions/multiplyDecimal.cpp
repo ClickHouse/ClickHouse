@@ -18,18 +18,21 @@ struct MultiplyDecimalsImpl
     static constexpr auto suitable_for_short_circuit = false;
     static constexpr bool valid_on_default_arguments = true;
 
-    template <typename FirstType, typename SecondType>
-    static Decimal256
+    /// `ResultDecimal` is `Decimal256`, or `Decimal512` when an argument is a `Decimal512`.
+    template <typename ResultDecimal, typename FirstType, typename SecondType>
+    static ResultDecimal
     execute(FirstType a, SecondType b, UInt16 scale_a, UInt16 scale_b, UInt16 result_scale)
     {
+        using Wide = typename ResultDecimal::NativeType;
+
         if (a.value == 0 || b.value == 0)
-            return Decimal256(0);
+            return ResultDecimal(0);
 
-        Int256 sign_a = a.value < 0 ? -1 : 1;
-        Int256 sign_b = b.value < 0 ? -1 : 1;
+        Wide sign_a = a.value < 0 ? -1 : 1;
+        Wide sign_b = b.value < 0 ? -1 : 1;
 
-        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits(a.value * sign_a);
-        VectorWithMemoryTracking<UInt8> b_digits = DecimalOpHelpers::toDigits(b.value * sign_b);
+        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::toDigits<Wide>(a.value * sign_a);
+        VectorWithMemoryTracking<UInt8> b_digits = DecimalOpHelpers::toDigits<Wide>(b.value * sign_b);
 
         VectorWithMemoryTracking<UInt8> multiplied = DecimalOpHelpers::multiply(a_digits, b_digits);
 
@@ -47,12 +50,12 @@ struct MultiplyDecimalsImpl
         }
 
         if (multiplied.empty())
-            return Decimal256(0);
+            return ResultDecimal(0);
 
-        if (multiplied.size() > DecimalUtils::max_precision<Decimal256>)
-            throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that Decimal256");
+        if (multiplied.size() > DecimalUtils::max_precision<ResultDecimal>)
+            throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that {}", TypeName<ResultDecimal>);
 
-        return Decimal256(sign_a * sign_b * DecimalOpHelpers::fromDigits(multiplied));
+        return ResultDecimal(sign_a * sign_b * DecimalOpHelpers::fromDigits<Wide>(multiplied));
     }
 };
 
@@ -61,8 +64,8 @@ struct MultiplyDecimalsImpl
 REGISTER_FUNCTION(MultiplyDecimals)
 {
     FunctionDocumentation::Description description = R"(
-Performs multiplication on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal).
-Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`). If not specified, the result scale is the max scale of given arguments.
+Performs multiplication on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal), or of type [Decimal512](/reference/data-types/decimal) if one of the arguments is a `Decimal512`.
+Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`, or `[0, 153]` for a `Decimal512` result). If not specified, the result scale is the max scale of given arguments.
 
 <Note>
 These functions work significantly slower than usual `multiply`.
@@ -75,7 +78,7 @@ In case you don't really need controlled precision and/or need fast computation,
         {"b", "Second value.", {"Decimal"}},
         {"result_scale", "Scale of result.", {"(U)Int*"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"The result of multiplication with the given scale. Type:", {"Decimal256"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"The result of multiplication with the given scale. Type:", {"Decimal256", "Decimal512"}};
     FunctionDocumentation::Examples examples = {
         {"Usage example", "SELECT multiplyDecimal(toDecimal256(-12, 0), toDecimal32(-2.1, 1), 1)", "25.2"},
         {"Difference with regular multiplication", R"(

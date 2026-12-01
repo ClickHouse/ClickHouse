@@ -287,7 +287,9 @@ static bool canBeDeserializedFromFixed(const DataTypePtr & target_type, size_t f
         case TypeIndex::Int128: [[fallthrough]];
         case TypeIndex::UInt128: [[fallthrough]];
         case TypeIndex::Int256: [[fallthrough]];
-        case TypeIndex::UInt256:
+        case TypeIndex::UInt256: [[fallthrough]];
+        case TypeIndex::Int512: [[fallthrough]];
+        case TypeIndex::UInt512:
             return target_type->getSizeOfValueInMemory() == fixed_size;
         default:
             return false;
@@ -373,6 +375,8 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 return createDecimalDeserializeFn<DataTypeDecimal128>(root_node, target_type, false);
             if (target.isDecimal256())
                 return createDecimalDeserializeFn<DataTypeDecimal256>(root_node, target_type, false);
+            if (target.isDecimal512())
+                return createDecimalDeserializeFn<DataTypeDecimal512>(root_node, target_type, false);
             if (target.isDateTime64())
                 return createDecimalDeserializeFn<DataTypeDateTime64>(root_node, target_type, false);
             break;

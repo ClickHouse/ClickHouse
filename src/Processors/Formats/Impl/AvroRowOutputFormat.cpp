@@ -187,6 +187,10 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             return createBigIntegerSchemaWithSerializeFn<Int256>(data_type, type_name_increment);
         case TypeIndex::UInt256:
             return createBigIntegerSchemaWithSerializeFn<UInt256>(data_type, type_name_increment);
+        case TypeIndex::Int512:
+            return createBigIntegerSchemaWithSerializeFn<Int512>(data_type, type_name_increment);
+        case TypeIndex::UInt512:
+            return createBigIntegerSchemaWithSerializeFn<UInt512>(data_type, type_name_increment);
         case TypeIndex::Date:
         {
             auto schema = avro::IntSchema();

@@ -538,6 +538,10 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
+        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
+        /// so they are always written as raw bytes, like the narrower wide integers are by default.
+        case TypeIndex::UInt512: fixed_string(64); break;
+        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
@@ -545,10 +549,7 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         case TypeIndex::Decimal64:  decimal(8, getDecimalPrecision(*type), getDecimalScale(*type)); break;
         case TypeIndex::Decimal128: decimal(16, getDecimalPrecision(*type), getDecimalScale(*type)); break;
         case TypeIndex::Decimal256: decimal(32, getDecimalPrecision(*type), getDecimalScale(*type)); break;
-        /// Arrow/parquet-cpp do not have a native Decimal512 type. Store as FIXED_LEN_BYTE_ARRAY(64)
-        /// (big-endian raw bytes, same layout as ConverterDecimal<Decimal512> in Write.cpp).
-        /// SchemaConverter.cpp recognizes this by the 64-byte length + Decimal512 type hint.
-        case TypeIndex::Decimal512: fixed_string(64); break;
+        case TypeIndex::Decimal512: decimal(64, getDecimalPrecision(*type), getDecimalScale(*type)); break;
 
         default:
             throw Exception(ErrorCodes::UNKNOWN_TYPE, "Internal type '{}' of column '{}' is not supported for conversion into Parquet data format.", type->getFamilyName(), name);

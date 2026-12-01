@@ -257,6 +257,12 @@ private:
                 case Field::Types::UInt256:
                     in_range = accurate::convertNumeric(value.safeGet<UInt256>(), result);
                     break;
+                case Field::Types::Int512:
+                    in_range = accurate::convertNumeric(value.safeGet<Int512>(), result);
+                    break;
+                case Field::Types::UInt512:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt512>(), result);
+                    break;
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                                     "Unexpected value of type {} for argument {} ({}) of function {}.",

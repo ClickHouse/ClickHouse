@@ -48,7 +48,8 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
-            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), nullptr, "UInt8/UInt16/UInt32/UInt64/UInt128/UInt256"},
+            /// The 512-bit integers are not supported.
+            {"n", [](const IDataType & type) { return isUInt(type) && !isUInt512(type); }, nullptr, "UInt8/UInt16/UInt32/UInt64/UInt128/UInt256"},
         };
         FunctionArgumentDescriptors optional_args{
             {"rounds",

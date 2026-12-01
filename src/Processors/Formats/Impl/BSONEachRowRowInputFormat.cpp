@@ -646,6 +646,16 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
             readAndInsertBigInteger<ColumnUInt256>(*in, column, data_type, bson_type);
             return true;
         }
+        case TypeIndex::Int512:
+        {
+            readAndInsertBigInteger<ColumnInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
+        case TypeIndex::UInt512:
+        {
+            readAndInsertBigInteger<ColumnUInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
         case TypeIndex::Float32:
         {
             readAndInsertDouble<Float32>(*in, column, data_type, bson_type);
@@ -1195,8 +1205,10 @@ For output it uses the following correspondence between ClickHouse types and BSO
 | [Decimal64](/reference/data-types/decimal)                                                             | `\x12` int64                                                                                                  |
 | [Decimal128](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Decimal256](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Decimal512](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [Int128/UInt128](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Int256/UInt256](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Int512/UInt512](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring) | `\x05` binary, `\x00` binary subtype or \x02 string if setting output_format_bson_string_as_string is enabled |
 | [UUID](/reference/data-types/uuid)                                                                     | `\x05` binary, `\x04` uuid subtype, size = 16                                                                 |
 | [Array](/reference/data-types/array)                                                                   | `\x04` array                                                                                                  |
@@ -1230,7 +1242,7 @@ For input it uses the following correspondence between BSON types and ClickHouse
 Other BSON types are not supported. Additionally, it performs conversion between different integer types. 
 For example, it is possible to insert a BSON `int32` value into ClickHouse as [`UInt8`](/reference/data-types/int-uint).
 
-Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
+Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
 In this case, the format will validate that the size of the binary data equals the size of the expected value.
 
 <Note>

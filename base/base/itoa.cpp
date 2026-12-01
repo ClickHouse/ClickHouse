@@ -573,8 +573,6 @@ ALWAYS_INLINE inline char * writeUInt64Text(UInt64 value, char * p)
 
 constexpr uint64_t max_multiple_of_hundred_that_fits_in_64_bits = 1'00'00'00'00'00'00'00'00'00ull;
 static_assert(max_multiple_of_hundred_that_fits_in_64_bits % 100 == 0);
-/// The number of two-digit blocks in `max_multiple_of_hundred_that_fits_in_64_bits`.
-constexpr int max_multiple_of_hundred_blocks = 9;
 
 /// Divide a 128-bit unsigned integer by 10^18 using Barrett reduction.
 /// Returns the quotient and stores the remainder in `remainder`.
@@ -624,17 +622,19 @@ ALWAYS_INLINE inline unsigned __int128 divmod_1e18(unsigned __int128 n, uint64_t
     return q;
 }
 
-/// Divide a 256-bit value by 10^18 in place and return the remainder, one limb at a time from the
+/// Divide a 256-bit or a 512-bit value by 10^18 in place and return the remainder, one limb at a time from the
 /// most significant one down. `wide::integer` divides bit by bit, which is ~70 times slower.
 /// The quotient of every step fits into a limb because the previous remainder is below 10^18.
-ALWAYS_INLINE inline uint64_t divmod_1e18(UInt256 & value)
+template <size_t Bits>
+ALWAYS_INLINE inline uint64_t divmod_1e18(wide::integer<Bits, unsigned> & value)
 {
+    using Integer = wide::integer<Bits, unsigned>;
     uint64_t remainder = 0;
-    for (unsigned i = 4; i > 0; --i)
+    for (unsigned i = Bits / 64; i > 0; --i)
     {
         unsigned __int128 current
-            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[UInt256::_impl::little(i - 1)];
-        value.items[UInt256::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
+            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[Integer::_impl::little(i - 1)];
+        value.items[Integer::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
     }
     return remainder;
 }
@@ -950,79 +950,49 @@ ALWAYS_INLINE inline char * writeUIntText(const UInt256 & _x, char * p)
     return writeUIntTextAbove128(_x, p);
 }
 
-ALWAYS_INLINE inline char * writeUIntText(UInt512 _x, char * p)
+/// Only values above the 256-bit range reach here. Groups of 18 digits are split off from the low end
+/// until the rest fits into 256 bits. Every division by 10^18 removes almost 60 bits, so five of them
+/// bring any 512-bit value below 2^256.
+NO_INLINE char * writeUIntTextAbove256(UInt512 x, char * p)
+{
+    uint64_t groups[5];
+    size_t num_groups = 0;
+
+    while (x.items[UInt512::_impl::little(7)] || x.items[UInt512::_impl::little(6)]
+        || x.items[UInt512::_impl::little(5)] || x.items[UInt512::_impl::little(4)])
+    {
+        groups[num_groups] = divmod_1e18(x);
+        ++num_groups;
+    }
+
+    p = writeUIntText(
+        UInt256{x.items[UInt512::_impl::little(0)], x.items[UInt512::_impl::little(1)],
+                x.items[UInt512::_impl::little(2)], x.items[UInt512::_impl::little(3)]},
+        p);
+
+    while (num_groups)
+    {
+        --num_groups;
+        writeFixedDigits(groups[num_groups], 18, p);
+        p += 18;
+    }
+
+    return p;
+}
+
+ALWAYS_INLINE inline char * writeUIntText(const UInt512 & x, char * p)
 {
     /// If possible, treat it as a smaller integer as they are much faster to print
-    if (_x.items[UInt512::_impl::little(7)] == 0 && _x.items[UInt512::_impl::little(6)] == 0
-        && _x.items[UInt512::_impl::little(5)] == 0 && _x.items[UInt512::_impl::little(4)] == 0)
+    if (likely(x.items[UInt512::_impl::little(7)] == 0 && x.items[UInt512::_impl::little(6)] == 0
+        && x.items[UInt512::_impl::little(5)] == 0 && x.items[UInt512::_impl::little(4)] == 0))
     {
-        return writeUIntText(UInt256{_x.items[UInt512::_impl::little(0)], _x.items[UInt512::_impl::little(1)],
-                                   _x.items[UInt512::_impl::little(2)], _x.items[UInt512::_impl::little(3)]}, p);
+        return writeUIntText(
+            UInt256{x.items[UInt512::_impl::little(0)], x.items[UInt512::_impl::little(1)],
+                    x.items[UInt512::_impl::little(2)], x.items[UInt512::_impl::little(3)]},
+            p);
     }
 
-    /// If available (x86) we transform from our custom class to _BitInt(512) which has better support in the compiler
-    /// and produces better code
-    using T =
-#if defined(__x86_64__)
-#    pragma clang diagnostic push
-#    pragma clang diagnostic ignored "-Wbit-int-extension"
-        unsigned _BitInt(512)
-#    pragma clang diagnostic pop
-#else
-        UInt512
-#endif
-        ;
-
-#if defined(__x86_64__)
-    T x = (T(_x.items[UInt512::_impl::little(7)]) << 448) + (T(_x.items[UInt512::_impl::little(6)]) << 384)
-        + (T(_x.items[UInt512::_impl::little(5)]) << 320) + (T(_x.items[UInt512::_impl::little(4)]) << 256)
-        + (T(_x.items[UInt512::_impl::little(3)]) << 192) + (T(_x.items[UInt512::_impl::little(2)]) << 128)
-        + (T(_x.items[UInt512::_impl::little(1)]) << 64) + T(_x.items[UInt512::_impl::little(0)]);
-#else
-    T x = _x;
-#endif
-
-    /// Similar to writeUIntText(UInt256) only that in this case we will stop as soon as we reach the largest u256
-    /// and switch to that function
-    uint8_t two_values[78] = {0}; // 155 Max characters / 2 (rounded up)
-    int current_pos = 0;
-
-    static const T large_divisor = max_multiple_of_hundred_that_fits_in_64_bits;
-    static const T largest_uint256 = (T(std::numeric_limits<uint64_t>::max()) << 192)
-        | (T(std::numeric_limits<uint64_t>::max()) << 128)
-        | (T(std::numeric_limits<uint64_t>::max()) << 64)
-        | T(std::numeric_limits<uint64_t>::max());
-
-    while (x > largest_uint256)
-    {
-        uint64_t u64_remainder = uint64_t(x % large_divisor);
-        x /= large_divisor;
-
-        int pos = current_pos;
-        while (u64_remainder)
-        {
-            two_values[pos] = uint8_t(u64_remainder % 100);
-            pos++;
-            u64_remainder /= 100;
-        }
-        current_pos += max_multiple_of_hundred_blocks;
-    }
-
-#if defined(__x86_64__)
-    UInt256 pending{uint64_t(x), uint64_t(x >> 64), uint64_t(x >> 128), uint64_t(x >> 192)};
-#else
-    UInt256 pending{x.items[UInt512::_impl::little(0)], x.items[UInt512::_impl::little(1)],
-                    x.items[UInt512::_impl::little(2)], x.items[UInt512::_impl::little(3)]};
-#endif
-
-    char * highest_part_print = writeUIntText(pending, p);
-    for (int i = 0; i < current_pos; i++)
-    {
-        outTwoDigits(highest_part_print, two_values[current_pos - 1 - i]);
-        highest_part_print += 2;
-    }
-
-    return highest_part_print;
+    return writeUIntTextAbove256(x, p);
 }
 
 ALWAYS_INLINE inline char * writeLeadingMinus(char * pos)
@@ -1151,7 +1121,7 @@ char * itoa(const Int512 & i, char * p)
 
 char * writeFixedDigits(UInt64 value, UInt32 width, char * p)
 {
-    chassert(width <= std::numeric_limits<UInt256>::digits10);
+    chassert(width <= std::numeric_limits<UInt512>::digits10);
 #if defined(__x86_64__)
     if (has_avx512_ifma && width >= 1 && width <= 19)
         return avx512ifma::fixedDigits(p, value, width);
@@ -1239,6 +1209,49 @@ char * writeFixedDigits(const UInt256 & value, UInt32 width, char * p)
     }
 
     return writeFixedDigitsAbove128(value, width, p);
+}
+
+/// Only values above the 256-bit range reach here.
+static NO_INLINE char * writeFixedDigitsAbove256(UInt512 value, UInt32 width, char * p)
+{
+    char * const end = p + width;
+
+    while (width > 18)
+    {
+        uint64_t block = divmod_1e18(value);
+        writeFixedDigits(block, 18, p + width - 18);
+        width -= 18;
+
+        if (value.items[UInt512::_impl::little(7)] == 0 && value.items[UInt512::_impl::little(6)] == 0
+            && value.items[UInt512::_impl::little(5)] == 0 && value.items[UInt512::_impl::little(4)] == 0)
+        {
+            writeFixedDigits(
+                UInt256{value.items[UInt512::_impl::little(0)], value.items[UInt512::_impl::little(1)],
+                        value.items[UInt512::_impl::little(2)], value.items[UInt512::_impl::little(3)]},
+                width, p);
+            return end;
+        }
+    }
+
+    /// At most 18 digits are left, and they are the remainder of one more division.
+    uint64_t block = divmod_1e18(value);
+    writeFixedDigits(block, width, p);
+    return end;
+}
+
+char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p)
+{
+    if (likely(value.items[UInt512::_impl::little(7)] == 0 && value.items[UInt512::_impl::little(6)] == 0
+        && value.items[UInt512::_impl::little(5)] == 0 && value.items[UInt512::_impl::little(4)] == 0))
+    {
+        writeFixedDigits(
+            UInt256{value.items[UInt512::_impl::little(0)], value.items[UInt512::_impl::little(1)],
+                    value.items[UInt512::_impl::little(2)], value.items[UInt512::_impl::little(3)]},
+            width, p);
+        return p + width;
+    }
+
+    return writeFixedDigitsAbove256(value, width, p);
 }
 
 void setUseAVX512ItoaForTests([[maybe_unused]] bool value)

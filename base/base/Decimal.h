@@ -58,8 +58,6 @@ struct Decimal
 
     constexpr operator T () const { return value; } // NOLINT(google-explicit-constructor)
 
-    const T & getValue() const { return value; }
-
     template <typename U>
     [[nodiscard]] constexpr U convertTo() const
     {
@@ -232,14 +230,10 @@ namespace std
     {
         size_t operator()(const DB::Decimal512 & x) const
         {
-            const UInt64 * p = reinterpret_cast<const UInt64 *>(&x.value);
-            size_t seed = 0;
-            std::hash<UInt64> hasher;
-            for (size_t i = 0; i < 8; ++i)
-            {
-                seed ^= hasher(p[i]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-            }
-            return seed;
+            size_t res = 0;
+            for (UInt64 item : x.value.items)
+                res ^= std::hash<UInt64>()(item) + 0x9e3779b97f4a7c15ULL + (res << 6) + (res >> 2);
+            return res;
         }
     };
 }

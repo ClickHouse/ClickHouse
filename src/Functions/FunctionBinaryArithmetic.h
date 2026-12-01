@@ -112,6 +112,8 @@ template <> inline constexpr bool IsExtended<DataTypeUInt128> = true;
 template <> inline constexpr bool IsExtended<DataTypeUInt256> = true;
 template <> inline constexpr bool IsExtended<DataTypeInt128> = true;
 template <> inline constexpr bool IsExtended<DataTypeInt256> = true;
+template <> inline constexpr bool IsExtended<DataTypeUInt512> = true;
+template <> inline constexpr bool IsExtended<DataTypeInt512> = true;
 
 template <typename DataType> constexpr bool IsIntegralOrExtended = IsIntegral<DataType> || IsExtended<DataType>;
 template <typename DataType> constexpr bool IsIntegralOrExtendedOrDecimal =
@@ -970,8 +972,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     static bool castType(const IDataType * type, auto && f)
     {
         using IntegerTypes = TypeList<
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256>;
+            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
 
         using DecimalTypes = TypeList<DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256, DataTypeDecimal512>;
 
@@ -3286,12 +3288,13 @@ template <typename LeftColumnType, typename A, typename B>
             /// `DivisionUtils.h`) for backward compatibility with existing MergeTree partition
             /// keys, so it is pruned via the plain wider-of-the-two-original-types rule below,
             /// unconditionally on width.
-            /// A `UInt256` operand cannot be widened to a signed type that holds its full range (no
-            /// 512-bit integer type exists), so a mixed-sign `modulo`/`moduloOrNull` pair with it is not
-            /// pruned: the direct kernel needs no such cast and stays exact for every width.
+            /// A `UInt256` or `UInt512` operand is not widened to a signed type that holds its full range
+            /// (there is none for `UInt512`, and `UInt256` keeps the kernel it always had), so a mixed-sign
+            /// `modulo`/`moduloOrNull` pair with it is not pruned: the direct kernel needs no such cast and
+            /// stays exact for every width.
             constexpr bool modulo_unsigned_operand_too_wide_to_prune = (is_modulo || IsOperation<Op>::modulo_or_null)
                 && (is_signed_v<T0> || is_signed_v<T1>)
-                && ((is_unsigned_v<T0> && sizeof(T0) == 32) || (is_unsigned_v<T1> && sizeof(T1) == 32));
+                && ((is_unsigned_v<T0> && sizeof(T0) >= 32) || (is_unsigned_v<T1> && sizeof(T1) >= 32));
             constexpr bool op_is_prunable_modulo = (is_modulo || IsOperation<Op>::modulo_or_null || IsOperation<Op>::modulo_legacy)
                 && is_integer<T0> && is_integer<T1>
                 && !modulo_unsigned_operand_too_wide_to_prune
@@ -3424,8 +3427,8 @@ template <typename LeftColumnType, typename A, typename B>
                     /// `castColumn` below would then silently reinterpret it as negative before `%` ever
                     /// runs, changing what the value MEANS, not just how it is stored. `Int256` exists and
                     /// holds the full `UInt128` range, so widen up to it specifically for this pruning.
-                    /// (A `UInt256` operand has no such wider signed type to widen into - that case is
-                    /// excluded from `op_is_prunable_modulo` above and never reaches this branch.)
+                    /// (A `UInt256` or `UInt512` operand is excluded from `op_is_prunable_modulo` above
+                    /// and never reaches this branch.)
                     constexpr auto next_integer_size = [](size_t size) { return size < 32 ? size * 2 : size; };
                     using SafeSignedT0 = typename NumberTraits::Construct<true, false,
                         is_signed_v<T0> ? sizeof(T0) : next_integer_size(sizeof(T0))>::Type;
@@ -4406,12 +4409,14 @@ public:
                     : which.isUInt64()  ? overflows(std::type_identity<UInt64>{})
                     : which.isUInt128() ? overflows(std::type_identity<UInt128>{})
                     : which.isUInt256() ? overflows(std::type_identity<UInt256>{})
+                    : which.isUInt512() ? overflows(std::type_identity<UInt512>{})
                     : which.isInt8()    ? overflows(std::type_identity<Int8>{})
                     : which.isInt16()   ? overflows(std::type_identity<Int16>{})
                     : which.isInt32()   ? overflows(std::type_identity<Int32>{})
                     : which.isInt64()   ? overflows(std::type_identity<Int64>{})
                     : which.isInt128()  ? overflows(std::type_identity<Int128>{})
                     : which.isInt256()  ? overflows(std::type_identity<Int256>{})
+                    : which.isInt512()  ? overflows(std::type_identity<Int512>{})
                     : true; /// unknown type — conservatively assume overflow
 
                 if (overflow)
@@ -4478,7 +4483,7 @@ public:
     {
         const size_t width_bytes = arg_type->getSizeOfValueInMemory();
         // `D = 2^(8 * width_bytes - 1)` is the first unsigned value that reinterprets as negative.
-        const UInt256 wrap_point = UInt256(1) << (8 * width_bytes - 1);
+        const UInt512 wrap_point = UInt512(1) << (8 * width_bytes - 1);
         const Field wrap_field(wrap_point);
 
         // left_point < D: a null left bound is -inf over the unsigned domain (== 0 < D), so it crosses.
@@ -4505,7 +4510,7 @@ public:
         if (arg_type->getSizeOfValueInMemory() > divisor_type->getSizeOfValueInMemory())
             return false;
         const size_t divisor_width_bytes = divisor_type->getSizeOfValueInMemory();
-        const Field wrap_field(UInt256(1) << (8 * divisor_width_bytes - 1));
+        const Field wrap_field(UInt512(1) << (8 * divisor_width_bytes - 1));
         return accurateLessOrEqual(wrap_field, constant);
     }
 
@@ -4521,7 +4526,7 @@ public:
         if (!isUInt(dividend_type) || !isInt(divisor_type))
             return false;
         const size_t width_bytes = dividend_type->getSizeOfValueInMemory();
-        const Field wrap_field(UInt256(1) << (8 * width_bytes - 1));
+        const Field wrap_field(UInt512(1) << (8 * width_bytes - 1));
         return accurateLessOrEqual(wrap_field, constant);
     }
 

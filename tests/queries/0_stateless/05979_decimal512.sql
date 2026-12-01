@@ -1,0 +1,90 @@
+-- `Decimal512`: the decimal type for precisions from 77 to 153.
+
+SELECT '-- types';
+SELECT
+    toTypeName(CAST('1' AS Decimal512(10))),
+    toTypeName(CAST('1' AS Decimal(77, 5))),
+    toTypeName(CAST('1' AS Decimal(153, 153))),
+    toTypeName(toDecimal512('1', 2)),
+    toTypeName(CAST('1' AS Decimal(76, 5)))
+FORMAT Vertical;
+SELECT CAST('1' AS Decimal(154, 0)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT CAST('1' AS Decimal512(154)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT toDecimal512('1', 154); -- { serverError ARGUMENT_OUT_OF_BOUND }
+
+SELECT '-- limits';
+SELECT toDecimal512(repeat('9', 153), 0) AS max, toDecimal512(concat('-', repeat('9', 153)), 0) AS min FORMAT Vertical;
+SELECT toDecimal512(concat('0.', repeat('9', 153)), 153) AS max, toDecimal512(concat('-0.', repeat('1', 153)), 153) AS negative FORMAT Vertical;
+SELECT toDecimal512(concat('1', repeat('0', 153)), 0); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT toDecimal512(concat('1.', repeat('0', 153)), 153); -- { serverError ARGUMENT_OUT_OF_BOUND }
+
+SELECT '-- text';
+-- Scales on both sides of what a 256-bit decimal holds.
+SELECT toString(CAST('1234567890.5' AS Decimal(153, 1)));
+SELECT toString(CAST(concat('-12345.', repeat('6', 76)) AS Decimal(153, 76))) = concat('-12345.', repeat('6', 76));
+SELECT toString(CAST(concat('-12345.', repeat('6', 77)) AS Decimal(153, 77))) = concat('-12345.', repeat('6', 77));
+SELECT toString(CAST(concat('12345.', repeat('6', 78)) AS Decimal(153, 78))) = concat('12345.', repeat('6', 78));
+SELECT toString(CAST(concat('9.', repeat('0', 151), '1') AS Decimal(153, 152))) = concat('9.', repeat('0', 151), '1');
+SELECT toString(CAST(concat('0.', repeat('0', 152), '1') AS Decimal(153, 153))) = concat('0.', repeat('0', 152), '1');
+SELECT CAST('1.50' AS Decimal(153, 100)), CAST('-0.000' AS Decimal(153, 100)), CAST('1e2' AS Decimal(153, 100)), CAST('-1.5e-3' AS Decimal(153, 100));
+SELECT CAST(1.5 AS Decimal512(100)), CAST(123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890.5 AS Decimal512(1));
+SELECT toDecimalString(CAST('1.5' AS Decimal(153, 100)), 120) = concat('1.5', repeat('0', 119)), toDecimalString(CAST('1.25' AS Decimal(153, 100)), 1);
+
+SELECT '-- arithmetic';
+WITH
+    toDecimal512('12345678901234567890123456789012345678901234567890.12345678901234567890', 20) AS a,
+    toDecimal512('-0.00000000000000000003', 20) AS b
+SELECT a + b AS plus, a - b AS minus, a * b AS multiply, a / b AS divide, -a AS negate, abs(b) AS abs,
+       toTypeName(a + b) AS plus_type, toTypeName(a * b) AS multiply_type, toTypeName(a / b) AS divide_type
+FORMAT Vertical;
+
+SELECT
+    toDecimal512('1.5', 1) + toDecimal32('2.25', 2) AS a, toTypeName(a),
+    toDecimal64('1.5', 1) * toDecimal512('2', 100) AS b, toTypeName(b),
+    toDecimal512('7', 0) + 1 AS c, toTypeName(c),
+    toDecimal256('7.5', 1) - toDecimal512('0.25', 2) AS d, toTypeName(d),
+    toDecimal512('10', 0) / 4 AS e, toTypeName(e)
+FORMAT Vertical;
+SELECT toDecimal512('1', 0) / toDecimal512('0', 0); -- { serverError ILLEGAL_DIVISION }
+SELECT intDiv(toDecimal512('7.9', 1), 2), toDecimal512('7.5', 1) % toDecimal512('2', 0), sign(toDecimal512('-0.1', 100)), sign(toDecimal512('0', 100));
+SELECT materialize(toDecimal512('1.5', 100)) * number, materialize(toDecimal512('1.5', 100)) + materialize(toDecimal512('0.5', 50)) FROM numbers(3);
+
+SELECT '-- comparisons';
+SELECT
+    toDecimal512('1.10', 2) = toDecimal512('1.1', 100),
+    toDecimal512('1.1', 50) < toDecimal32('1.2', 1),
+    toDecimal512('-1', 0) < 0,
+    toDecimal512('1.5', 1) > 1.4,
+    toDecimal512('1', 0) = toInt512(1),
+    toDecimal512('2', 100) != toDecimal256('2', 5),
+    least(toDecimal512('1', 100), toDecimal512('2', 100)),
+    greatest(toDecimal512('1', 100), toDecimal512('2', 100));
+SELECT if(number % 2 = 0, toDecimal512('1.5', 100), toDecimal512('2.5', 100)) AS x, multiIf(number = 0, toDecimal512('1', 5), number = 1, toDecimal512('2', 5), toDecimal512('3', 5)) AS y, toTypeName(x), toTypeName(y) FROM numbers(3);
+
+SELECT '-- conversions';
+SELECT toDecimal512(42, 3), toDecimal512(-42.5, 1), toDecimal512(toInt512('-123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890'), 2);
+SELECT toDecimal512(toDecimal256('1.23', 2), 5), toDecimal256(toDecimal512('1.23', 100), 2), toDecimal32(toDecimal512('1.23', 100), 1), toInt512(toDecimal512('123.99', 2)), toUInt8(toDecimal512('12.5', 100));
+SELECT toFloat64(toDecimal512('0.5', 150)), toFloat64(toDecimal512(concat('1', repeat('0', 100)), 0)), toString(toDecimal512('-0.5', 150));
+SELECT toDecimal512(bitShiftLeft(toUInt512(1), 400), 0) = toDecimal512(toString(bitShiftLeft(toUInt512(1), 400)), 0), toUInt512(toDecimal512(bitShiftLeft(toUInt512(1), 400), 0)) = bitShiftLeft(toUInt512(1), 400);
+SELECT toDecimal256(toDecimal512(repeat('9', 100), 0), 0); -- { serverError DECIMAL_OVERFLOW }
+SELECT toDecimal512(bitNot(toUInt512(0)), 0); -- { serverError DECIMAL_OVERFLOW }
+SELECT toDecimal512OrZero('x', 2), toDecimal512OrNull('x', 2), toDecimal512OrDefault('x', 2, toDecimal512('-1', 2)), toDecimal512OrZero('1.5', 100), toDecimal512OrNull('1.5', 100);
+SELECT accurateCastOrNull(toDecimal512(repeat('9', 100), 0), 'Decimal(76, 0)'), accurateCast(toDecimal512('5', 100), 'Int8'), CAST(toDecimal512('1.5', 100) AS String);
+
+SELECT '-- multiplyDecimal and divideDecimal';
+SELECT multiplyDecimal(toDecimal512('1.5', 1), toDecimal512('2.5', 1)) AS a, toTypeName(a), multiplyDecimal(toDecimal512('1.5', 100), toDecimal32('2', 0), 120) AS b, toTypeName(b) FORMAT Vertical;
+SELECT divideDecimal(toDecimal512('1', 0), toDecimal512('3', 0), 150) AS a, toTypeName(a), divideDecimal(toDecimal64('1', 0), toDecimal512('7', 0), 100) AS b, toTypeName(b) FORMAT Vertical;
+SELECT multiplyDecimal(materialize(toDecimal512('1.5', 80)), materialize(toDecimal256('2', 0)), 90), divideDecimal(materialize(toDecimal512('3', 0)), toDecimal512('2', 0), 80) FROM numbers(2);
+SELECT multiplyDecimal(toDecimal512('1', 0), toDecimal512('1', 0), 154); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT divideDecimal(toDecimal512('1', 0), toDecimal512('0', 0)); -- { serverError ILLEGAL_DIVISION }
+
+SELECT '-- rounding';
+WITH toDecimal512('12345.678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567895', 100) AS x
+SELECT round(x, 3), floor(x, 3), ceil(x, 3), trunc(x, 3), round(x, 99), round(x, -2), roundBankers(toDecimal512('2.5', 100), 0), toTypeName(round(x, 3)) FORMAT Vertical;
+
+SELECT '-- other functions';
+SELECT sqrt(toDecimal512('4', 100)), exp(toDecimal512('0', 100)), toTypeName(sqrt(toDecimal512('4', 100)));
+SELECT [toDecimal512('1.5', 100), toDecimal512('2.5', 100)] AS a, toTypeName(a), arraySum(a) AS s, toTypeName(s), arrayAvg(a), arrayMax(a), arrayCumSum(a), arrayDifference(a), has(a, toDecimal512('2.5', 100)), indexOf(a, toDecimal256('2.5', 1));
+SELECT arraySort([toDecimal512('3', 100), toDecimal512('-3', 100), toDecimal512('0', 100)]), arrayCompact([toDecimal512('1', 100), toDecimal512('1', 100)]), arrayDistinct([toDecimal512('1', 100), toDecimal512('1', 100)]);
+SELECT hex(toDecimal512('1', 0)) = concat('01', repeat('0', 126)), sipHash64(toDecimal512('1', 100)) != sipHash64(toDecimal512('2', 100)), toTypeName(reinterpret(toInt512(15), 'Decimal(153, 1)')), reinterpret(toInt512(15), 'Decimal(153, 1)');
+SELECT isNull(CAST(NULL AS Nullable(Decimal(153, 100)))), ifNull(CAST(NULL AS Nullable(Decimal(153, 100))), toDecimal512('1', 100)), assumeNotNull(toNullable(toDecimal512('1', 100)));

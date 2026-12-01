@@ -23,7 +23,6 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int DECIMAL_OVERFLOW;
     extern const int NOT_IMPLEMENTED;
-    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 
@@ -550,7 +549,11 @@ ReturnType convertToDecimalImpl(const typename FromDataType::FieldType & value, 
     {
         if constexpr (is_big_int_v<FromFieldType>)
         {
-            if (!fitsIntermediate<Int256>(value))
+            /// The 512-bit integers need an intermediate of their own width, the rest fit into 256 bits.
+            using Intermediate = std::conditional_t<(sizeof(FromFieldType) > sizeof(Int256)), Int512, Int256>;
+            using IntermediateDecimal = Decimal<Intermediate>;
+
+            if (!fitsIntermediate<Intermediate>(value))
             {
                 if constexpr (throw_exception)
                     throwDecimalRangeOverflow(
@@ -558,7 +561,7 @@ ReturnType convertToDecimalImpl(const typename FromDataType::FieldType & value, 
                 else
                     return ReturnType(false);
             }
-            return ReturnType(convertDecimalsImpl<DataTypeDecimal<Decimal256>, ToDataType, ReturnType>(static_cast<Int256>(value), 0, scale, result));
+            return ReturnType(convertDecimalsImpl<DataTypeDecimal<IntermediateDecimal>, ToDataType, ReturnType>(static_cast<Intermediate>(value), 0, scale, result));
         }
         else if constexpr (std::is_same_v<FromFieldType, UInt64>)
             return ReturnType(convertDecimalsImpl<DataTypeDecimal<Decimal128>, ToDataType, ReturnType>(static_cast<Int128>(value), 0, scale, result));
@@ -622,11 +625,12 @@ NO_SANITIZE_UNDEFINED void convertToDecimalBatch(
     {
         /// For integer types, widen to match convertToDecimalImpl which delegates to
         /// convertDecimalsImpl. The intermediate type must be at least as wide as both:
-        ///   1. The source intermediate: big ints → Int256, UInt64 → Int128, else → Int64
+        ///   1. The source intermediate: 512-bit ints → Int512, other big ints → Int256, UInt64 → Int128, else → Int64
         ///   2. The target ToNativeType (e.g. Int128 for Decimal128)
         /// convertDecimalsImpl picks MaxNativeType = max(sizeof(From), sizeof(To)).
-        using FromIntermediate = std::conditional_t<is_big_int_v<FromFieldType>, Int256,
-                                 std::conditional_t<std::is_same_v<FromFieldType, UInt64>, Int128, Int64>>;
+        using FromIntermediate = std::conditional_t<(sizeof(FromFieldType) > sizeof(Int256)), Int512,
+                                 std::conditional_t<is_big_int_v<FromFieldType>, Int256,
+                                 std::conditional_t<std::is_same_v<FromFieldType, UInt64>, Int128, Int64>>>;
         using WideType = std::conditional_t<(sizeof(FromIntermediate) > sizeof(ToNativeType)),
                                             FromIntermediate, ToNativeType>;
 
@@ -741,10 +745,6 @@ FOR_EACH_DECIMAL_TYPE(INVOKE);
 template <typename T>
 DataTypePtr createDecimalMaxPrecision(UInt64 scale)
 {
-    if (scale > DecimalUtils::max_precision<T>)
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                        "Scale {} is out of bounds (max scale: {})",
-                        std::to_string(scale), DecimalUtils::max_precision<T>);
     return std::make_shared<DataTypeDecimal<T>>(DecimalUtils::max_precision<T>, scale);
 }
 

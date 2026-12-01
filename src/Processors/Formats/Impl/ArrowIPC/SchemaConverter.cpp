@@ -797,6 +797,11 @@ buildField(
                 type_type = flatbuf::Type_FixedSizeBinary;
                 type_offset = flatbuf::CreateFixedSizeBinary(b, 32).Union();
                 break;
+            case TypeIndex::Int512:
+            case TypeIndex::UInt512:
+                type_type = flatbuf::Type_FixedSizeBinary;
+                type_offset = flatbuf::CreateFixedSizeBinary(b, 64).Union();
+                break;
             case TypeIndex::Interval:
             {
                 const IntervalKind::Kind kind = assert_cast<const DataTypeInterval &>(*t).getKind();
@@ -1204,6 +1209,7 @@ DataTypePtr writerTypeOfUnionChild(const DataTypePtr & inferred, const String & 
     const size_t width = which.isFixedString() ? assert_cast<const DataTypeFixedString &>(*inferred).getN() : 0;
     const bool stored_as = (width == 16 && (name == "UUID" || name == "IPv6" || name == "Int128" || name == "UInt128"))
         || (width == 32 && (name == "Int256" || name == "UInt256"))
+        || (width == 64 && (name == "Int512" || name == "UInt512"))
         || (which.isUInt32() && (name == "IPv4" || name == "DateTime"))
         || (which.isUInt16() && name == "Date");
     return stored_as ? DataTypeFactory::instance().get(name) : nullptr;

@@ -27,9 +27,9 @@ namespace ErrorCodes
 /// Int64   18
 /// Int128  38
 /// Int256  76
-/// Int512  154
+/// Int512  153
 /// Operation between two decimals leads to Decimal(P, S), where
-///     P is one of (9, 18, 38, 76, 154); equals to the maximum precision for the biggest underlying type of operands.
+///     P is one of (9, 18, 38, 76, 153); equals to the maximum precision for the biggest underlying type of operands.
 ///     S is maximum scale of operands. The allowed valuas are [0, precision]
 template <is_decimal T>
 class DataTypeDecimal final : public DataTypeDecimalBase<T>

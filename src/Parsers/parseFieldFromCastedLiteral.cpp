@@ -88,6 +88,8 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Decimal128>(literal_value, scale);
     if (tryParseDecimalTypeName(type_name, "Decimal256", scale))
         return convertFieldTo<Decimal256>(literal_value, scale);
+    if (tryParseDecimalTypeName(type_name, "Decimal512", scale))
+        return convertFieldTo<Decimal512>(literal_value, scale);
 
     if (type_name == "Bool")
         return convertFieldTo<bool>(literal_value);
@@ -108,6 +110,10 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Int256>(literal_value);
     if (type_name == "UInt256")
         return convertFieldTo<UInt256>(literal_value);
+    if (type_name == "Int512")
+        return convertFieldTo<Int512>(literal_value);
+    if (type_name == "UInt512")
+        return convertFieldTo<UInt512>(literal_value);
 
     if (type_name == "UUID")
         return convertFieldTo<UUID>(literal_value);

@@ -275,10 +275,13 @@ bool isDateTime64TicksSourceFieldType(Field::Types::Which which)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
         case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
         case Field::Types::Float64:
             return true;
         default:
@@ -298,22 +301,24 @@ std::optional<Int64> int64FromInteger(const T & value)
 /// The ticks of a `Decimal` at the target scale, or nullopt when they do not fit the `Int64` ticks. The shrinking
 /// direction truncates like the plain `Decimal` conversion, except under `strict`, where a value that loses its
 /// fraction cannot equal any stored value (`toTime64('00:00:01', 0) IN (1.9)` is 0, as `CAST('33.3', 'Decimal64(1)')
-/// IN (33.33)` is). The arithmetic is done in `Int256`, wide enough for every `Decimal` carrier.
+/// IN (33.33)` is). The arithmetic is done in `Int256`, or in `Int512` for a `Decimal512`: wide enough for the carrier.
 template <typename DecimalType>
 std::optional<Int64> ticksFromDecimalField(const DecimalField<DecimalType> & from, Int64 scale_multiplier_to, bool strict)
 {
-    const Int256 value = static_cast<Int256>(from.getValue().value);
-    const Int256 scale_multiplier_from = static_cast<Int256>(from.getScaleMultiplier().value);
-    const Int256 multiplier_to = static_cast<Int256>(scale_multiplier_to);
+    using Wide = std::conditional_t<(sizeof(DecimalType) > sizeof(Int256)), Int512, Int256>;
 
-    Int256 ticks = 0;
+    const Wide value = static_cast<Wide>(from.getValue().value);
+    const Wide scale_multiplier_from = static_cast<Wide>(from.getScaleMultiplier().value);
+    const Wide multiplier_to = static_cast<Wide>(scale_multiplier_to);
+
+    Wide ticks = 0;
     if (scale_multiplier_from == multiplier_to)
     {
         ticks = value;
     }
     else if (scale_multiplier_from > multiplier_to)
     {
-        const Int256 divisor = scale_multiplier_from / multiplier_to;
+        const Wide divisor = scale_multiplier_from / multiplier_to;
         if (strict && value % divisor != 0)
             return std::nullopt;
         ticks = value / divisor;
@@ -376,6 +381,7 @@ bool isNegativeDateTime64TicksSource(const Field & src)
         case Field::Types::UInt64:
         case Field::Types::UInt128:
         case Field::Types::UInt256:
+        case Field::Types::UInt512:
             return false;
         case Field::Types::Int64:
             return src.safeGet<Int64>() < 0;
@@ -383,6 +389,8 @@ bool isNegativeDateTime64TicksSource(const Field & src)
             return src.safeGet<Int128>() < 0;
         case Field::Types::Int256:
             return src.safeGet<Int256>() < 0;
+        case Field::Types::Int512:
+            return src.safeGet<Int512>() < 0;
         case Field::Types::Decimal32:
             return src.safeGet<DecimalField<Decimal32>>().getValue().value < 0;
         case Field::Types::Decimal64:
@@ -391,6 +399,8 @@ bool isNegativeDateTime64TicksSource(const Field & src)
             return src.safeGet<DecimalField<Decimal128>>().getValue().value < 0;
         case Field::Types::Decimal256:
             return src.safeGet<DecimalField<Decimal256>>().getValue().value < 0;
+        case Field::Types::Decimal512:
+            return src.safeGet<DecimalField<Decimal512>>().getValue().value < 0;
         case Field::Types::Float64:
             return src.safeGet<Float64>() < 0;
         default:
@@ -464,6 +474,10 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
             return ticksFromIntegerField(src.safeGet<UInt256>(), scale_multiplier_to);
         case Field::Types::Int256:
             return ticksFromIntegerField(src.safeGet<Int256>(), scale_multiplier_to);
+        case Field::Types::UInt512:
+            return ticksFromIntegerField(src.safeGet<UInt512>(), scale_multiplier_to);
+        case Field::Types::Int512:
+            return ticksFromIntegerField(src.safeGet<Int512>(), scale_multiplier_to);
         case Field::Types::Decimal32:
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal32>>(), scale_multiplier_to, strict);
         case Field::Types::Decimal64:
@@ -472,6 +486,8 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal128>>(), scale_multiplier_to, strict);
         case Field::Types::Decimal256:
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal256>>(), scale_multiplier_to, strict);
+        case Field::Types::Decimal512:
+            return ticksFromDecimalField(src.safeGet<DecimalField<Decimal512>>(), scale_multiplier_to, strict);
         case Field::Types::Float64:
             return ticksFromFloatField(src.safeGet<Float64>(), scale_multiplier_to, strict);
         default:
@@ -480,7 +496,7 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
 }
 
 /// Splits a decimal integer literal into sign and magnitude; `magnitude_overflowed` leaves only the sign meaningful.
-bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt256 & magnitude, bool & magnitude_overflowed)
+bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt512 & magnitude, bool & magnitude_overflowed)
 {
     negative = false;
     magnitude = 0;
@@ -496,10 +512,10 @@ bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt2
         return false;
 
     /// `common::mulOverflow` does not report overflow for the widest integers, so room is checked instead.
-    const UInt256 max_magnitude = std::numeric_limits<UInt256>::max();
+    const UInt512 max_magnitude = std::numeric_limits<UInt512>::max();
     for (char c : literal)
     {
-        const UInt256 digit = static_cast<UInt256>(c - '0');
+        const UInt512 digit = static_cast<UInt512>(c - '0');
         if (magnitude > (max_magnitude - digit) / 10)
         {
             magnitude_overflowed = true;
@@ -512,7 +528,7 @@ bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt2
 }
 
 template <typename T>
-IntegerLiteralRange classifyAgainstIntegerType(bool negative, const UInt256 & magnitude, bool magnitude_overflowed)
+IntegerLiteralRange classifyAgainstIntegerType(bool negative, const UInt512 & magnitude, bool magnitude_overflowed)
 {
     if (negative)
     {
@@ -520,8 +536,8 @@ IntegerLiteralRange classifyAgainstIntegerType(bool negative, const UInt256 & ma
             return magnitude_overflowed || magnitude != 0 ? IntegerLiteralRange::BelowMin : IntegerLiteralRange::NotApplicable;
         else
         {
-            /// The minimum of an integer type fits no unsigned type, but its magnitude `max + 1` fits `UInt256`.
-            const UInt256 min_magnitude = static_cast<UInt256>(std::numeric_limits<T>::max()) + 1;
+            /// The minimum of an integer type fits no unsigned type, but its magnitude `max + 1` fits `UInt512`.
+            const UInt512 min_magnitude = static_cast<UInt512>(std::numeric_limits<T>::max()) + 1;
             if (magnitude_overflowed || accurate::greaterOp(magnitude, min_magnitude))
                 return IntegerLiteralRange::BelowMin;
             return IntegerLiteralRange::InRange;
@@ -590,6 +606,10 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
 
     const WhichDataType which(type);
     if (type->getCustomSerialization() || (!which.isInt() && !which.isUInt()))
+        return nullptr;
+
+    /// The 512-bit integers are wider than the carriers already.
+    if (which.isInt512() || which.isUInt512())
         return nullptr;
 
     const bool to_signed = carrier == WideIntegerCarrier::Signed
@@ -1603,7 +1623,7 @@ IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const 
         return IntegerLiteralRange::NotApplicable;
 
     bool negative = false;
-    UInt256 magnitude = 0;
+    UInt512 magnitude = 0;
     bool magnitude_overflowed = false;
     if (!parseDecimalIntegerLiteral(literal, negative, magnitude, magnitude_overflowed))
         return IntegerLiteralRange::NotApplicable;
@@ -1616,12 +1636,14 @@ IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const 
         case TypeIndex::UInt64:  return classifyAgainstIntegerType<UInt64>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::UInt128: return classifyAgainstIntegerType<UInt128>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::UInt256: return classifyAgainstIntegerType<UInt256>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt512: return classifyAgainstIntegerType<UInt512>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int8:    return classifyAgainstIntegerType<Int8>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int16:   return classifyAgainstIntegerType<Int16>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int32:   return classifyAgainstIntegerType<Int32>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int64:   return classifyAgainstIntegerType<Int64>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int128:  return classifyAgainstIntegerType<Int128>(negative, magnitude, magnitude_overflowed);
         case TypeIndex::Int256:  return classifyAgainstIntegerType<Int256>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int512:  return classifyAgainstIntegerType<Int512>(negative, magnitude, magnitude_overflowed);
         default:                 return IntegerLiteralRange::NotApplicable;
     }
 }

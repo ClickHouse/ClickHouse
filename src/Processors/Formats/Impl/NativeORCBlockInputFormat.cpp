@@ -2784,10 +2784,11 @@ static bool orcUnionBranchMatchesType(
             return which.isStringOrFixedString();
         case ORC::TypeKind::BINARY:
             return which.isStringOrFixedString() || which.isIPv6() || which.isInt128() || which.isUInt128() || which.isInt256()
-                || which.isUInt256() || which.isDecimal256() || (which.isUUID() && isIcebergUUIDBinary(*orc_branch_type));
+                || which.isUInt256() || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512()
+                || (which.isUUID() && isIcebergUUIDBinary(*orc_branch_type));
         case ORC::TypeKind::CHAR:
             return which.isStringOrFixedString() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
-                || which.isDecimal256();
+                || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512();
         case ORC::TypeKind::LIST:
             return which.isArray() && orc_branch_type->getSubtypeCount() == 1
                 && orcUnionBranchMatchesType(
@@ -3908,8 +3909,8 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Map`                                 | [Map](/reference/data-types/map)                                                                   | `Map`                    |
 | `Int`                                 | [IPv4](/reference/data-types/int-uint)                                                             | `Int`                    |
 | `Binary`                              | [IPv6](/reference/data-types/ipv6)                                                                 | `Binary`                 |
-| `Binary`                              | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint)                                    | `Binary`                 |
-| `Binary`                              | [Decimal256](/reference/data-types/decimal)                                                        | `Binary`                 |
+| `Binary`                              | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/reference/data-types/int-uint)                     | `Binary`                 |
+| `Binary`                              | [Decimal256/Decimal512](/reference/data-types/decimal)                                             | `Binary`                 |
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.

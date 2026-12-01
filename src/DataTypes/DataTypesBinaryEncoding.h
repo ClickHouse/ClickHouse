@@ -194,8 +194,8 @@ Aggregate function parameter binary encoding (binary encoding of a Field, see sr
 | Object                 | 0x14<var_uint_size><var_uint_key_size_1><key_data_1><value_encoding_1>...<var_uint_key_size_N><key_data_N><value_encoding_N> |
 | AggregateFunctionState | 0x15<var_uint_name_size><name_data><var_uint_data_size><data>                                                                |
 | Decimal512             | 0x16<var_uint_scale><int512_little_endian_value>                                                                             |
-| UInt512                 | 0x17<uint512_little_endian_value>                                                                                            |
-| Int512                  | 0x18<int512_little_endian_value>                                                                                             |
+| UInt512                | 0x17<uint512_little_endian_value>                                                                                            |
+| Int512                 | 0x18<int512_little_endian_value>                                                                                             |
 | Negative infinity      | 0xFE                                                                                                                         |
 | Positive infinity      | 0xFF                                                                                                                         |
 |------------------------|------------------------------------------------------------------------------------------------------------------------------|

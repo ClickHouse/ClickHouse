@@ -568,3 +568,69 @@ GTEST_TEST(Field, RestoreFromDumpDecimalMantissaOverflow)
     round_trip(DecimalField<Decimal64>(0, 3));
     round_trip(DecimalField<Decimal64>(-1000, 18));
 }
+
+/// The 512-bit values are stored on the heap, so that a `Field` does not grow for them.
+GTEST_TEST(Field, WideValuesAreStoredOutOfLine)
+{
+    static_assert(sizeof(Field) <= 56);
+
+    const UInt512 big = (UInt512(1) << 500) + 12345;
+    const Int512 negative = -(Int512(1) << 400);
+    const DecimalField<Decimal512> decimal(Decimal512(Int512(1) << 300), 100);
+
+    Field a = big;
+    ASSERT_EQ(a.getType(), Field::Types::UInt512);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// A copy has a value of its own.
+    Field b = a;
+    ASSERT_EQ(b.safeGet<UInt512>(), big);
+    b.safeGet<UInt512>() += 1;
+    ASSERT_EQ(b.safeGet<UInt512>(), big + 1);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// Another out-of-line type replaces the value.
+    b = negative;
+    ASSERT_EQ(b.getType(), Field::Types::Int512);
+    ASSERT_EQ(b.safeGet<Int512>(), negative);
+
+    Field c = std::move(b);
+    ASSERT_EQ(c.safeGet<Int512>(), negative);
+
+    /// A type stored in place replaces the value, and the other way around.
+    c = String("a string longer than the small string optimization of the standard library holds");
+    ASSERT_EQ(c.getType(), Field::Types::String);
+    c = decimal;
+    ASSERT_EQ(c.getType(), Field::Types::Decimal512);
+    ASSERT_EQ(c.safeGet<DecimalField<Decimal512>>().getValue(), decimal.getValue());
+    ASSERT_EQ(c.safeGet<DecimalField<Decimal512>>().getScale(), 100u);
+
+    /// An assignment of the same type, from a value and from a `Field`.
+    a = UInt512(7);
+    ASSERT_EQ(a.safeGet<UInt512>(), UInt512(7));
+    a = Field(big);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+    const Field & self = a;
+    a = self;
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// A reallocation of a vector moves the values.
+    std::vector<Field> fields;
+    for (size_t i = 0; i < 100; ++i)
+        fields.emplace_back(big + i);
+    for (size_t i = 0; i < 100; ++i)
+        ASSERT_EQ(fields[i].safeGet<UInt512>(), big + i);
+
+    /// Nested in a container, which is copied and destroyed by its own code.
+    Field nested = Array{a, c, Field(negative), Field(UInt64(1))};
+    Field nested_copy = nested;
+    ASSERT_EQ(nested_copy.safeGet<Array>().size(), 4u);
+    ASSERT_TRUE(nested_copy == nested);
+    nested = Field();
+    ASSERT_EQ(nested_copy.safeGet<Array>()[2].safeGet<Int512>(), negative);
+
+    ASSERT_TRUE(Field(big) == Field(big));
+    ASSERT_TRUE(Field(UInt512(1)) < Field(UInt512(2)));
+    ASSERT_TRUE(Field(Int512(-2)) <= Field(Int512(-1)));
+    ASSERT_FALSE(Field(decimal) < Field(decimal));
+}

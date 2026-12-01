@@ -341,7 +341,59 @@ toUInt256('256'):   256
     FunctionDocumentation toUInt256_documentation = {toUInt256_description, toUInt256_syntax, toUInt256_arguments, {}, toUInt256_returned_value, toUInt256_examples, toUInt256_introduced_in, toUInt256_category};
 
     factory.registerFunction<detail::FunctionToUInt256>(toUInt256_documentation);
-    factory.registerFunction<detail::FunctionToUInt512>({});
+
+    FunctionDocumentation::Description toUInt512_description = R"(
+Converts an input value to a value of type UInt512.
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of UInt512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax toUInt512_syntax = "toUInt512(expr)";
+    FunctionDocumentation::Arguments toUInt512_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}}
+    };
+    FunctionDocumentation::ReturnedValue toUInt512_returned_value = {"Returns a 512-bit unsigned integer value.", {"UInt512"}};
+    FunctionDocumentation::Examples toUInt512_examples = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+         )",
+         R"(
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn toUInt512_introduced_in = {26, 12};
+    FunctionDocumentation::Category toUInt512_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation toUInt512_documentation = {toUInt512_description, toUInt512_syntax, toUInt512_arguments, {}, toUInt512_returned_value, toUInt512_examples, toUInt512_introduced_in, toUInt512_category};
+
+    factory.registerFunction<detail::FunctionToUInt512>(toUInt512_documentation);
 
     /// toInt8 documentation
     FunctionDocumentation::Description toInt8_description = R"(
@@ -682,7 +734,59 @@ toInt256('-256'):   -256
     FunctionDocumentation toInt256_documentation = {toInt256_description, toInt256_syntax, toInt256_arguments, {}, toInt256_returned_value, toInt256_examples, toInt256_introduced_in, toInt256_category};
 
     factory.registerFunction<detail::FunctionToInt256>(toInt256_documentation);
-    factory.registerFunction<detail::FunctionToInt512>({});
+
+    FunctionDocumentation::Description toInt512_description = R"(
+Converts an input value to a value of type [Int512](/reference/data-types/int-uint).
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of Int512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax toInt512_syntax = "toInt512(expr)";
+    FunctionDocumentation::Arguments toInt512_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}}
+    };
+    FunctionDocumentation::ReturnedValue toInt512_returned_value = {"Returns a 512-bit integer value.", {"Int512"}};
+    FunctionDocumentation::Examples toInt512_examples = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+        )",
+        R"(
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn toInt512_introduced_in = {26, 12};
+    FunctionDocumentation::Category toInt512_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation toInt512_documentation = {toInt512_description, toInt512_syntax, toInt512_arguments, {}, toInt512_returned_value, toInt512_examples, toInt512_introduced_in, toInt512_category};
+
+    factory.registerFunction<detail::FunctionToInt512>(toInt512_documentation);
 
     /// toBFloat16 documentation
     FunctionDocumentation::Description toBFloat16_description = R"(
@@ -1051,7 +1155,63 @@ type_c: Decimal(76, 3)
     factory.registerFunction<detail::FunctionToDecimal64>(documentation_toDecimal64);
     factory.registerFunction<detail::FunctionToDecimal128>(documentation_toDecimal128);
     factory.registerFunction<detail::FunctionToDecimal256>(documentation_toDecimal256);
-    factory.registerFunction<detail::FunctionToDecimal512>({});
+
+    FunctionDocumentation::Description description_toDecimal512 = R"(
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) with scale of `S`. Throws an exception in case of an error.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values or string representations of type Float*.
+
+Unsupported arguments:
+- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values, e.g. `SELECT toDecimal512('0xc0fe', 1);`.
+
+<Note>
+An overflow can occur if the value of `expr` exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`.
+Excessive digits in a fraction are discarded (not rounded).
+Excessive digits in the integer part will lead to an exception.
+</Note>
+
+<Warning>
+Conversions drop extra digits and could operate in an unexpected way when working with Float32/Float64 inputs as the operations are performed using floating point instructions.
+For example: `toDecimal512(1.15, 2)` is equal to `1.14` because 1.15 * 100 in floating point is 114.99.
+You can use a String input so the operations use the underlying integer type: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+    )";
+    FunctionDocumentation::Syntax syntax_toDecimal512 = "toDecimal512(expr, S)";
+    FunctionDocumentation::Arguments arguments_toDecimal512 = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toDecimal512 = {"Returns a value of type `Decimal(153, S)`.", {"Decimal512(S)"}};
+    FunctionDocumentation::Examples examples_toDecimal512 = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+        )",
+        R"(
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512 = {26, 12};
+    FunctionDocumentation::Category category_toDecimal512 = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toDecimal512 = {description_toDecimal512, syntax_toDecimal512, arguments_toDecimal512, {}, returned_value_toDecimal512, examples_toDecimal512, introduced_in_toDecimal512, category_toDecimal512};
+
+    factory.registerFunction<detail::FunctionToDecimal512>(documentation_toDecimal512);
 
     /// toDate documentation
     FunctionDocumentation::Description description_toDate = R"(
@@ -1935,7 +2095,54 @@ toUInt256OrZero('abc'): 0
     FunctionDocumentation documentation_toUInt256OrZero = {description_toUInt256OrZero, syntax_toUInt256OrZero, arguments_toUInt256OrZero, {}, returned_value_toUInt256OrZero, examples_toUInt256OrZero, introduced_in_toUInt256OrZero, category_toUInt256OrZero};
 
     factory.registerFunction<detail::FunctionToUInt256OrZero>(documentation_toUInt256OrZero);
-    factory.registerFunction<detail::FunctionToUInt512OrZero>({});
+
+    FunctionDocumentation::Description description_toUInt512OrZero = R"(
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `0` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `0`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrZero('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toUInt512OrZero = "toUInt512OrZero(x)";
+    FunctionDocumentation::Arguments arguments_toUInt512OrZero = {
+        {"x", "A String representation of a number.", {"String"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toUInt512OrZero = {"Returns a value of type UInt512, otherwise `0` if the conversion is unsuccessful.", {"UInt512"}};
+    FunctionDocumentation::Examples examples_toUInt512OrZero = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+        )",
+        R"(
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toUInt512OrZero = {26, 12};
+    FunctionDocumentation::Category category_toUInt512OrZero = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toUInt512OrZero = {description_toUInt512OrZero, syntax_toUInt512OrZero, arguments_toUInt512OrZero, {}, returned_value_toUInt512OrZero, examples_toUInt512OrZero, introduced_in_toUInt512OrZero, category_toUInt512OrZero};
+
+    factory.registerFunction<detail::FunctionToUInt512OrZero>(documentation_toUInt512OrZero);
 
     /// toInt8OrZero documentation
     FunctionDocumentation::Description description_toInt8OrZero = R"(
@@ -2203,7 +2410,46 @@ SELECT toInt256OrZero('abc')
     FunctionDocumentation documentation_toInt256OrZero = {description_toInt256OrZero, syntax_toInt256OrZero, arguments_toInt256OrZero, {}, returned_value_toInt256OrZero, examples_toInt256OrZero, introduced_in_toInt256OrZero, category_toInt256OrZero};
 
     factory.registerFunction<detail::FunctionToInt256OrZero>(documentation_toInt256OrZero);
-    factory.registerFunction<detail::FunctionToInt512OrZero>({});
+
+    FunctionDocumentation::Description description_toInt512OrZero = R"(
+Converts an input value to type [Int512](/reference/data-types/int-uint) but returns `0` in case of an error.
+Like [`toInt512`](#toInt512) but returns `0` instead of throwing an exception.
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toInt512OrZero = "toInt512OrZero(x)";
+    FunctionDocumentation::Arguments arguments_toInt512OrZero = {
+        {"x", "Input value to convert.", {"String", "FixedString", "Float*", "Decimal", "(U)Int*", "Date", "DateTime"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toInt512OrZero = {"Returns the converted input value, otherwise `0` if conversion fails.", {"Int512"}};
+    FunctionDocumentation::Examples examples_toInt512OrZero = {
+    {
+        "Usage example",
+        R"(
+SELECT toInt512OrZero('123')
+        )",
+        R"(
+123
+        )"
+    },
+    {
+        "Failed conversion returns zero",
+        R"(
+SELECT toInt512OrZero('abc')
+        )",
+        R"(
+0
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toInt512OrZero = {26, 12};
+    FunctionDocumentation::Category category_toInt512OrZero = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toInt512OrZero = {description_toInt512OrZero, syntax_toInt512OrZero, arguments_toInt512OrZero, {}, returned_value_toInt512OrZero, examples_toInt512OrZero, introduced_in_toInt512OrZero, category_toInt512OrZero};
+
+    factory.registerFunction<detail::FunctionToInt512OrZero>(documentation_toInt512OrZero);
 
     /// toBFloat16OrZero documentation
     FunctionDocumentation::Description toBFloat16OrZero_description = R"(
@@ -2701,7 +2947,52 @@ SELECT toDecimal256OrZero('42.7', 2), toDecimal256OrZero('invalid', 2)
     FunctionDocumentation documentation_toDecimal256OrZero = {description_toDecimal256OrZero, syntax_toDecimal256OrZero, arguments_toDecimal256OrZero, {}, returned_value_toDecimal256OrZero, examples_toDecimal256OrZero, introduced_in_toDecimal256OrZero, category_toDecimal256OrZero};
 
     factory.registerFunction<detail::FunctionToDecimal256OrZero>(documentation_toDecimal256OrZero);
-    factory.registerFunction<detail::FunctionToDecimal512OrZero>({});
+
+    FunctionDocumentation::Description description_toDecimal512OrZero = R"(
+Converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns `0` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `0` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values or string representations of type Float*.
+
+Unsupported arguments (return `0`):
+- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+
+<Note>
+If the input value exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, the function returns `0`.
+</Note>
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrNull`](#toDecimal512OrNull).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toDecimal512OrZero = "toDecimal512OrZero(expr, S)";
+    FunctionDocumentation::Arguments arguments_toDecimal512OrZero = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrZero = {"Returns a Decimal(153, S) value if successful, otherwise `0`.", {"Decimal512(S)"}};
+    FunctionDocumentation::Examples examples_toDecimal512OrZero = {
+    {
+        "Usage example",
+        R"(
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+        )",
+        R"(
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512OrZero = {26, 12};
+    FunctionDocumentation::Category category_toDecimal512OrZero = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toDecimal512OrZero = {description_toDecimal512OrZero, syntax_toDecimal512OrZero, arguments_toDecimal512OrZero, {}, returned_value_toDecimal512OrZero, examples_toDecimal512OrZero, introduced_in_toDecimal512OrZero, category_toDecimal512OrZero};
+
+    factory.registerFunction<detail::FunctionToDecimal512OrZero>(documentation_toDecimal512OrZero);
 
     /// toUUIDOrZero documentation
     FunctionDocumentation::Description description_toUUIDOrZero = R"(
@@ -3125,7 +3416,55 @@ toUInt256OrNull('abc'): ᴺᵁᴸᴸ
     FunctionDocumentation documentation_toUInt256OrNull = {description_toUInt256OrNull, syntax_toUInt256OrNull, arguments_toUInt256OrNull, {}, returned_value_toUInt256OrNull, examples_toUInt256OrNull, introduced_in_toUInt256OrNull, category_toUInt256OrNull};
 
     factory.registerFunction<detail::FunctionToUInt256OrNull>(documentation_toUInt256OrNull);
-    factory.registerFunction<detail::FunctionToUInt512OrNull>({});
+
+    FunctionDocumentation::Description description_toUInt512OrNull = R"(
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toUInt512OrNull = "toUInt512OrNull(x)";
+    FunctionDocumentation::Arguments arguments_toUInt512OrNull =
+    {
+        {"x", "A String representation of a number.", {"String"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toUInt512OrNull = {"Returns a value of type UInt512, otherwise `NULL` if the conversion is unsuccessful.", {"UInt512", "NULL"}};
+    FunctionDocumentation::Examples examples_toUInt512OrNull = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+        )",
+        R"(
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toUInt512OrNull = {26, 12};
+    FunctionDocumentation::Category category_toUInt512OrNull = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toUInt512OrNull = {description_toUInt512OrNull, syntax_toUInt512OrNull, arguments_toUInt512OrNull, {}, returned_value_toUInt512OrNull, examples_toUInt512OrNull, introduced_in_toUInt512OrNull, category_toUInt512OrNull};
+
+    factory.registerFunction<detail::FunctionToUInt512OrNull>(documentation_toUInt512OrNull);
 
     /// toInt8OrNull documentation
     FunctionDocumentation::Description description_toInt8OrNull = R"(
@@ -3426,7 +3765,55 @@ toInt256OrNull('abc'):  ᴺᵁᴸᴸ
     FunctionDocumentation documentation_toInt256OrNull = {description_toInt256OrNull, syntax_toInt256OrNull, arguments_toInt256OrNull, {}, returned_value_toInt256OrNull, examples_toInt256OrNull, introduced_in_toInt256OrNull, category_toInt256OrNull};
 
     factory.registerFunction<detail::FunctionToInt256OrNull>(documentation_toInt256OrNull);
-    factory.registerFunction<detail::FunctionToInt512OrNull>({});
+
+    FunctionDocumentation::Description description_toInt512OrNull = R"(
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [Int512](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toInt512OrNull = "toInt512OrNull(x)";
+    FunctionDocumentation::Arguments arguments_toInt512OrNull =
+    {
+        {"x", "A String representation of a number.", {"String"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toInt512OrNull = {"Returns a value of type Int512, otherwise `NULL` if the conversion is unsuccessful.", {"Int512", "NULL"}};
+    FunctionDocumentation::Examples examples_toInt512OrNull = {
+    {
+        "Usage example",
+        R"(
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+        )",
+        R"(
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toInt512OrNull = {26, 12};
+    FunctionDocumentation::Category category_toInt512OrNull = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toInt512OrNull = {description_toInt512OrNull, syntax_toInt512OrNull, arguments_toInt512OrNull, {}, returned_value_toInt512OrNull, examples_toInt512OrNull, introduced_in_toInt512OrNull, category_toInt512OrNull};
+
+    factory.registerFunction<detail::FunctionToInt512OrNull>(documentation_toInt512OrNull);
 
     /// toBFloat16OrNull documentation
     FunctionDocumentation::Description toBFloat16OrNull_description = R"(
@@ -3959,7 +4346,50 @@ SELECT toDecimal256OrNull('42.7', 2), toDecimal256OrNull('invalid', 2)
     FunctionDocumentation documentation_toDecimal256OrNull = {description_toDecimal256OrNull, syntax_toDecimal256OrNull, arguments_toDecimal256OrNull, {}, returned_value_toDecimal256OrNull, examples_toDecimal256OrNull, introduced_in_toDecimal256OrNull, category_toDecimal256OrNull};
 
     factory.registerFunction<detail::FunctionToDecimal256OrNull>(documentation_toDecimal256OrNull);
-    factory.registerFunction<detail::FunctionToDecimal512OrNull>({});
+
+    FunctionDocumentation::Description description_toDecimal512OrNull = R"(
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) but returns `NULL` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `NULL` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values or string representations of type Float*.
+
+Unsupported arguments (return `NULL`):
+- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+- Values that exceed the bounds of `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrZero`](#toDecimal512OrZero).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    )";
+    FunctionDocumentation::Syntax syntax_toDecimal512OrNull = "toDecimal512OrNull(expr, S)";
+    FunctionDocumentation::Arguments arguments_toDecimal512OrNull =
+    {
+        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrNull = {"Returns a Decimal(153, S) value if successful, otherwise `NULL`.", {"Decimal512(S)", "NULL"}};
+    FunctionDocumentation::Examples examples_toDecimal512OrNull = {
+    {
+        "Usage example",
+        R"(
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+        )",
+        R"(
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512OrNull = {26, 12};
+    FunctionDocumentation::Category category_toDecimal512OrNull = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation documentation_toDecimal512OrNull = {description_toDecimal512OrNull, syntax_toDecimal512OrNull, arguments_toDecimal512OrNull, {}, returned_value_toDecimal512OrNull, examples_toDecimal512OrNull, introduced_in_toDecimal512OrNull, category_toDecimal512OrNull};
+
+    factory.registerFunction<detail::FunctionToDecimal512OrNull>(documentation_toDecimal512OrNull);
 
     /// toUUIDOrNull documentation
     FunctionDocumentation::Description description_toUUIDOrNull = R"(

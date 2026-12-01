@@ -10,7 +10,6 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <base/extended_types.h>
 #include <fmt/format.h>
 
 namespace DB
@@ -607,10 +606,17 @@ public:
     [[nodiscard]] Field resolveNumberLiteral() const;
 
 private:
+    /// The 512-bit values are larger than anything else a Field holds. If they were stored in place, every Field
+    /// would grow from 56 to 80 bytes, so they live on the heap and the Field keeps only a pointer to them.
+    template <typename T>
+    static constexpr bool is_stored_out_of_line
+        = std::is_same_v<T, UInt512> || std::is_same_v<T, Int512> || std::is_same_v<T, DecimalField<Decimal512>>;
+
     AlignedUnionT<DBMS_MIN_FIELD_SIZE - sizeof(Types::Which),
-        Null, UInt64, UInt128, UInt256, UInt512, Int64, Int128, Int256, Int512, UUID, IPv4, IPv6, Float64, String, Array, Tuple, Map,
-        DecimalField<Decimal32>, DecimalField<Decimal64>, DecimalField<Decimal128>, DecimalField<Decimal256>, DecimalField<Decimal512>,
-        AggregateFunctionStateData, CustomType, NumberLiteral
+        Null, UInt64, UInt128, UInt256, Int64, Int128, Int256, UUID, IPv4, IPv6, Float64, String, Array, Tuple, Map,
+        DecimalField<Decimal32>, DecimalField<Decimal64>, DecimalField<Decimal128>, DecimalField<Decimal256>,
+        AggregateFunctionStateData, CustomType, NumberLiteral,
+        UInt512 *, Int512 *, DecimalField<Decimal512> *
         > storage; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - raw union storage; the active value is always placement-constructed by `create`/`createConcrete` before any read, and zero-initializing it would clear the whole buffer on every construction of this very hot object
 
     Types::Which which{};
@@ -626,7 +632,11 @@ private:
         // value to a different and incompatible type.
         // For example, a Float32 value is stored as Float64, and it is incorrect to
         // return a reference to this value as Float32.
-        return *reinterpret_cast<NearestFieldType<std::decay_t<T>>*>(&storage);
+        using StorageType = NearestFieldType<std::decay_t<T>>;
+        if constexpr (is_stored_out_of_line<StorageType>)
+            return **reinterpret_cast<StorageType **>(&storage);
+        else
+            return *reinterpret_cast<StorageType *>(&storage);
     }
 
     template <typename T>
@@ -647,7 +657,10 @@ private:
         // we must initialize the entire wide stored type, and not just the
         // nominal type.
         using StorageType = NearestFieldType<UnqualifiedType>;
-        new (&storage) StorageType(std::forward<T>(x));
+        if constexpr (is_stored_out_of_line<StorageType>)
+            new (&storage) StorageType *(new StorageType(std::forward<T>(x)));
+        else
+            new (&storage) StorageType(std::forward<T>(x));
         which = TypeToEnum<UnqualifiedType>::value;
     }
 
@@ -657,8 +670,15 @@ private:
     {
         using JustT = std::decay_t<T>;
         chassert(which == TypeToEnum<JustT>::value);
-        JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
-        *ptr = std::forward<T>(x);
+        if constexpr (is_stored_out_of_line<JustT>)
+        {
+            **reinterpret_cast<JustT **>(&storage) = std::forward<T>(x);
+        }
+        else
+        {
+            JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
+            *ptr = std::forward<T>(x);
+        }
     }
 
     template <typename CharT>
@@ -762,6 +782,15 @@ private:
             case Types::Number:
                 destroy<NumberLiteral>();
                 break;
+            case Types::UInt512:
+                destroyOutOfLine<UInt512>();
+                break;
+            case Types::Int512:
+                destroyOutOfLine<Int512>();
+                break;
+            case Types::Decimal512:
+                destroyOutOfLine<DecimalField<Decimal512>>();
+                break;
             default: [[likely]]
                  break;
         }
@@ -774,6 +803,12 @@ private:
         ptr->~T();
     }
 
+    template <typename T>
+    NO_INLINE void destroyOutOfLine()
+    {
+        delete *reinterpret_cast<T **>(&storage);
+    }
+
     /// Placement-construct an empty container of the given type into raw (or Null) storage.
     void initEmptyContainer(Types::Which w);
 
@@ -784,6 +819,9 @@ private:
 };
 
 #undef DBMS_MIN_FIELD_SIZE
+
+/// Fields are copied and stored in large numbers (literals, sets, key ranges), so the size matters.
+static_assert(sizeof(Field) <= 56);
 
 
 using Row = std::vector<Field>;

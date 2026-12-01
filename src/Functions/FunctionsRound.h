@@ -523,11 +523,13 @@ private:
     using Op = IntegerRoundingComputation<T, rounding_mode, scale_mode, tie_breaking_mode>;
     using Container = typename ColumnVector<T>::Container;
 
-    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76, `UInt256` also holds 10^77.
+    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76 (at 10^153 for the 512-bit
+    /// integers), `UInt256` also holds 10^77 (and `UInt512` holds 10^154).
     static T exactIntExp10(int digits) requires is_big_int_v<T>
     {
-        if (digits > 76)
-            return T(intExp10OfSize<T>(76)) * 10;
+        constexpr int table_max = sizeof(T) > sizeof(UInt256) ? 153 : 76;
+        if (digits > table_max)
+            return T(intExp10OfSize<T>(table_max)) * 10;
         return intExp10OfSize<T>(digits);
     }
 

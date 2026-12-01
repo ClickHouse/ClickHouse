@@ -24,6 +24,11 @@ static Float64 decimalFieldToFloat64(const DecimalField<T> & decimal)
     return DecimalUtils::convertTo<Float64>(decimal.getValue(), decimal.getScale());
 }
 
+/// The decimal type an integer is converted to when it is compared with a decimal.
+/// Only the 512-bit integers need the 512-bit decimal, which is slower to compare.
+template <typename T>
+using DecimalForInteger = std::conditional_t<(sizeof(T) > sizeof(Int256)), Decimal512, Decimal256>;
+
 /** Same-scale decimals compare as raw native integers, skipping the out-of-line
   * `decimalLess`/`decimalEqual`/`decimalLessOrEqual` -> `DecimalComparison` machinery
   * (scale alignment, overflow checks). When the scales differ we fall back to the
@@ -117,12 +122,12 @@ public:
                 return accurate::equalsOp(static_cast<Float64>(l), decimalFieldToFloat64(r));
             }
 
-            /// Decimal vs Integer: convert integer to Decimal512 for precise comparison.
+            /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l == DecimalField<Decimal512>(Decimal512(r), 0);
+                return l == DecimalField<DecimalForInteger<U>>(DecimalForInteger<U>(r), 0);
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return DecimalField<Decimal512>(Decimal512(l), 0) == r;
+                return DecimalField<DecimalForInteger<T>>(DecimalForInteger<T>(l), 0) == r;
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {
@@ -214,12 +219,12 @@ public:
                 return accurate::lessOp(static_cast<Float64>(l), decimalFieldToFloat64(r));
             }
 
-            /// Decimal vs Integer: convert integer to Decimal512 for precise comparison.
+            /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l < DecimalField<Decimal512>(Decimal512(r), 0);
+                return l < DecimalField<DecimalForInteger<U>>(DecimalForInteger<U>(r), 0);
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return DecimalField<Decimal512>(Decimal512(l), 0) < r;
+                return DecimalField<DecimalForInteger<T>>(DecimalForInteger<T>(l), 0) < r;
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {
@@ -289,6 +294,8 @@ bool accurateEquals(const Field & left, const Field & right)
                 return decimalFieldEquals(left.safeGet<DecimalField<Decimal128>>(), right.safeGet<DecimalField<Decimal128>>());
             case Field::Types::Decimal256:
                 return decimalFieldEquals(left.safeGet<DecimalField<Decimal256>>(), right.safeGet<DecimalField<Decimal256>>());
+            case Field::Types::Decimal512:
+                return decimalFieldEquals(left.safeGet<DecimalField<Decimal512>>(), right.safeGet<DecimalField<Decimal512>>());
             default:
                 break;
         }
@@ -348,6 +355,8 @@ bool accurateLess(const Field & left, const Field & right)
                 return decimalFieldLess(left.safeGet<DecimalField<Decimal128>>(), right.safeGet<DecimalField<Decimal128>>());
             case Field::Types::Decimal256:
                 return decimalFieldLess(left.safeGet<DecimalField<Decimal256>>(), right.safeGet<DecimalField<Decimal256>>());
+            case Field::Types::Decimal512:
+                return decimalFieldLess(left.safeGet<DecimalField<Decimal512>>(), right.safeGet<DecimalField<Decimal512>>());
             default:
                 break;
         }
@@ -405,6 +414,8 @@ bool accurateLessOrEqual(const Field & left, const Field & right)
                 return decimalFieldLessOrEqual(left.safeGet<DecimalField<Decimal128>>(), right.safeGet<DecimalField<Decimal128>>());
             case Field::Types::Decimal256:
                 return decimalFieldLessOrEqual(left.safeGet<DecimalField<Decimal256>>(), right.safeGet<DecimalField<Decimal256>>());
+            case Field::Types::Decimal512:
+                return decimalFieldLessOrEqual(left.safeGet<DecimalField<Decimal512>>(), right.safeGet<DecimalField<Decimal512>>());
             default:
                 break;
         }

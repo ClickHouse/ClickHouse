@@ -179,7 +179,7 @@ private:
         const auto right = recursiveRemoveLowCardinality(arguments[1].type);
         const bool constant_unsigned_divisor_fits = isUInt(right) && arguments[1].column
             && isColumnConst(*arguments[1].column)
-            && accurateLess((*arguments[1].column)[0], Field(UInt256(1) << (8 * right->getSizeOfValueInMemory() - 1)));
+            && accurateLess((*arguments[1].column)[0], Field(UInt512(1) << (8 * right->getSizeOfValueInMemory() - 1)));
         /// Reuse `intDiv` where its operand casts preserve every input value, including a signed
         /// dividend with a narrower unsigned divisor or a constant that fits its signed cast.
         /// This retains its constant-divisor kernels and monotonicity metadata, under the stable

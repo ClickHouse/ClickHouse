@@ -72,6 +72,7 @@ ColumnTypeSpec convertArrayTypeToPostgresColumnTypeSpec(const DataTypePtr & arra
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
             return {ColumnType::NUMERIC_ARRAY, -1, encodeNumericTypeModifier(getDecimalPrecision(*element), getDecimalScale(*element))};
 
         case TypeIndex::UUID:
