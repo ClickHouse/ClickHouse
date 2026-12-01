@@ -1534,8 +1534,17 @@ public:
             using T0 = typename Types::LeftType;
             using T1 = typename Types::RightType;
 
-            res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
-            return res != nullptr;
+            /// A pair of different types with a 512-bit type has no kernel of its own: there would be many of them
+            /// for the types that are rarely used. The generic implementation converts both branches to the result type.
+            if constexpr (!std::is_same_v<T0, T1> && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512)))
+            {
+                return false;
+            }
+            else
+            {
+                res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
+                return res != nullptr;
+            }
         };
 
         DataTypePtr left_type = arg_then.type;

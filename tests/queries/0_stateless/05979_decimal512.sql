@@ -1,10 +1,13 @@
 -- `Decimal512`: the decimal type for precisions from 77 to 153.
 
+-- The names of the columns in the `Vertical` format are not cut, so that the output is easy to read.
+SET output_format_pretty_max_column_name_width_cut_to = 0;
+
 SELECT '-- types';
 SELECT
     toTypeName(CAST('1' AS Decimal512(10))),
     toTypeName(CAST('1' AS Decimal(77, 5))),
-    toTypeName(CAST('1' AS Decimal(153, 153))),
+    toTypeName(CAST('0.1' AS Decimal(153, 153))),
     toTypeName(toDecimal512('1', 2)),
     toTypeName(CAST('1' AS Decimal(76, 5)))
 FORMAT Vertical;
@@ -45,7 +48,32 @@ SELECT
     toDecimal256('7.5', 1) - toDecimal512('0.25', 2) AS d, toTypeName(d),
     toDecimal512('10', 0) / 4 AS e, toTypeName(e)
 FORMAT Vertical;
+-- A value that does not fit into the narrower decimals, with an argument of another type on either side.
+WITH CAST('12345678901234567890123456789012345678901234567890123456789012345678901234567890.12345678901234567890' AS Decimal(153, 20)) AS a
+SELECT
+    a + toDecimal32('1.5', 4) AS plus_decimal32,
+    toDecimal64('-0.00000001', 8) + a AS decimal64_plus,
+    a - toDecimal128('1', 30) AS minus_decimal128,
+    toDecimal256('0.5', 40) - a AS decimal256_minus,
+    a * toDecimal256('2', 0) AS multiply_decimal256,
+    toDecimal32('-0.001', 3) * a AS decimal32_multiply,
+    a / toInt8(-2) AS divide_int8,
+    toUInt64(3) * a AS uint64_multiply,
+    a - toInt256('1000000000000000000000000000000000000000000000000000000000000') AS minus_int256,
+    a / toDecimal64('0.5', 1) AS divide_decimal64,
+    intDiv(a, toDecimal128('1000000000000000000000000000000', 0)) AS int_div_decimal128,
+    least(a, toDecimal256('1', 30)) AS least_decimal256,
+    toTypeName(least(a, toDecimal256('1', 30))) AS least_type,
+    toTypeName(toDecimal32('-0.001', 3) * a) AS multiply_type
+FORMAT Vertical;
+SELECT materialize(toDecimal512('1.5', 10)) + materialize(toDecimal32('2.25', 2)), toDecimal64('2', 3) * materialize(toDecimal512('1.5', 10)), materialize(toDecimal512('7.5', 1)) - toUInt8(2), toInt128(3) * materialize(toDecimal512('1.5', 1));
 SELECT toDecimal512('1', 0) / toDecimal512('0', 0); -- { serverError ILLEGAL_DIVISION }
+-- The result of a narrower decimal with a 512-bit integer is of the type of the decimal, as with the other integers.
+SELECT toDecimal64('1.5', 2) * toInt512(2) AS a, toTypeName(a), toUInt512(3) + toDecimal256('0.5', 10) AS b, toTypeName(b), materialize(toDecimal32('7.5', 1)) / materialize(toInt512(-3)) AS c, toTypeName(c);
+SELECT toDecimal32('1', 0) + bitShiftLeft(toInt512(1), 300); -- { serverError CANNOT_CONVERT_TYPE }
+-- A narrower decimal is compared with a 512-bit integer in 512 bits, so the integer does not have to fit into the type of the decimal.
+SELECT toDecimal256('1.5', 10) < toInt512(2), toUInt512(2) > toDecimal32('1.5', 2), toDecimal64('2', 3) = toUInt512(2), materialize(toInt512(-2)) < materialize(toDecimal128('-1.5', 20)),
+    toDecimal32('1.5', 2) < bitShiftLeft(toInt512(1), 400), -bitShiftLeft(toInt512(1), 400) < toDecimal256('-1.5', 70), bitShiftLeft(toUInt512(1), 300) > materialize(toDecimal64('1.5', 2));
 SELECT intDiv(toDecimal512('7.9', 1), 2), toDecimal512('7.5', 1) % toDecimal512('2', 0), sign(toDecimal512('-0.1', 100)), sign(toDecimal512('0', 100));
 SELECT materialize(toDecimal512('1.5', 100)) * number, materialize(toDecimal512('1.5', 100)) + materialize(toDecimal512('0.5', 50)) FROM numbers(3);
 
@@ -60,6 +88,14 @@ SELECT
     least(toDecimal512('1', 100), toDecimal512('2', 100)),
     greatest(toDecimal512('1', 100), toDecimal512('2', 100));
 SELECT if(number % 2 = 0, toDecimal512('1.5', 100), toDecimal512('2.5', 100)) AS x, multiIf(number = 0, toDecimal512('1', 5), number = 1, toDecimal512('2', 5), toDecimal512('3', 5)) AS y, toTypeName(x), toTypeName(y) FROM numbers(3);
+
+SELECT '-- common types';
+SELECT
+    toTypeName([toDecimal512('1', 100), toDecimal32('1', 2)]),
+    toTypeName([toDecimal256('1', 10), toDecimal512('1', 5)]),
+    toTypeName([toDecimal512('1', 100), toInt64(1)]),
+    toTypeName(if(1, toDecimal512('1', 100), toUInt8(1)))
+FORMAT Vertical;
 
 SELECT '-- conversions';
 SELECT toDecimal512(42, 3), toDecimal512(-42.5, 1), toDecimal512(toInt512('-123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890'), 2);

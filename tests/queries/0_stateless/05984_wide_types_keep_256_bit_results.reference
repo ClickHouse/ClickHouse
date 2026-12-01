@@ -1,0 +1,59 @@
+-- arithmetic on 256-bit integers
+Row 1:
+──────
+plus_signed:    Int256
+plus_unsigned:  UInt256
+plus_mixed:     Int256
+minus_unsigned: Int256
+multiply_mixed: Int256
+int_div:        Int256
+modulo:         Int16
+negate:         Int256
+abs:            UInt256
+bit_not:        UInt256
+bit_and:        Int256
+-- arithmetic on 256-bit decimals
+Row 1:
+──────
+plus:             Decimal(76, 20)
+multiply:         Decimal(76, 30)
+divide:           Decimal(76, 20)
+plus_narrow:      Decimal(76, 10)
+multiply_integer: Decimal(76, 10)
+multiply_128:     Decimal(38, 30)
+multiply_decimal: Decimal(76, 20)
+divide_decimal:   Decimal(76, 30)
+round:            Decimal(76, 10)
+-- aggregate functions
+Row 1:
+──────
+sum_signed:        Int256
+sum_unsigned:      UInt256
+sum_decimal:       Decimal(76, 10)
+sum_decimal_64:    Decimal(38, 10)
+avg_decimal:       Float64
+max:               Int256
+quantile:          Decimal(76, 10)
+array_sum_decimal: Decimal(76, 10)
+array_sum:         Int256
+array_difference:  Array(Int256)
+sum_map:           Tuple(Array(UInt8), Array(Decimal(76, 10)))
+-- common types
+Row 1:
+──────
+signed:              Array(Int256)
+unsigned:            Array(UInt256)
+mixed_128_64:        Array(Int128)
+mixed_128:           Array(Int256)
+decimals:            Array(Decimal(76, 10))
+decimal_and_integer: Decimal(76, 10)
+mixed_256_128:       Int256
+Row 1:
+──────
+mixed_256:           Array(Variant(Int256, UInt256))
+mixed_256_64:        Variant(Int64, UInt256)
+decimal_and_integer: Array(Variant(Decimal(76, 60), Int64))
+-- types of declarations and literals
+Decimal(76, 0)	Decimal(39, 0)	Decimal(76, 76)	Int256
+Float64	Float64
+Float64	Float64

@@ -35,6 +35,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
+#include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -202,9 +203,57 @@ static inline bool callOnAtLeastOneDecimalType(TypeIndex type_num1, TypeIndex ty
     return false;
 }
 
+/** A 512-bit integer is compared by a kernel of its own only with a 512-bit integer, `Float64`, `Decimal512`,
+  * `DateTime64` and `Time64`, and `Decimal512` only with these and with itself: the kernels for every pair with another
+  * numeric type would take a lot of code for the types that are rarely used. The other argument is converted
+  * in advance (see `convertArgumentsFor512BitKernels.h`). The conversions keep the value of every row and the scale of a decimal,
+  * and a comparison depends on nothing else, so the result is identical.
+  * A narrower decimal that is compared with a 512-bit integer is converted to `Decimal512` as well, so the comparison
+  * is done in 512 bits and the integer does not have to fit into the type of the decimal.
+  */
+template <typename T>
+constexpr bool is_512_bit_integer = std::is_same_v<T, Int512> || std::is_same_v<T, UInt512>;
+
+template <typename T0, typename T1>
+constexpr bool has_number_comparison_kernel
+    = (!is_512_bit_integer<T0> && !is_512_bit_integer<T1>)
+    || ((is_512_bit_integer<T0> || std::is_same_v<T0, Float64>) && (is_512_bit_integer<T1> || std::is_same_v<T1, Float64>));
+
+template <typename T>
+constexpr bool is_widened_for_comparison_with_decimal_512
+    = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64> || std::is_same_v<T, Decimal128> || std::is_same_v<T, Decimal256>
+    || (is_integer<T> && sizeof(T) < sizeof(Int512));
+
+template <typename T>
+constexpr bool is_decimal_narrower_than_512
+    = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64> || std::is_same_v<T, Decimal128> || std::is_same_v<T, Decimal256>;
+
+template <typename T0, typename T1>
+constexpr bool has_decimal_comparison_kernel
+    = !(std::is_same_v<T0, Decimal512> && is_widened_for_comparison_with_decimal_512<T1>)
+    && !(std::is_same_v<T1, Decimal512> && is_widened_for_comparison_with_decimal_512<T0>)
+    && !(is_512_bit_integer<T0> && is_decimal_narrower_than_512<T1>)
+    && !(is_512_bit_integer<T1> && is_decimal_narrower_than_512<T0>);
+
 template <template <typename, typename> class Operation, typename Name>
-ColumnPtr executeDecimal(const ColumnWithTypeAndName & col_left, const ColumnWithTypeAndName & col_right, bool check_decimal_overflow)
+ColumnPtr executeDecimal(
+    const ColumnWithTypeAndName & col_left_original, const ColumnWithTypeAndName & col_right_original, bool check_decimal_overflow)
 {
+    /// See `has_decimal_comparison_kernel`.
+    const WhichDataType which_left(col_left_original.type);
+    const WhichDataType which_right(col_right_original.type);
+    ColumnWithTypeAndName col_left = col_left_original;
+    ColumnWithTypeAndName col_right = col_right_original;
+    if (which_left.isDecimal512() != which_right.isDecimal512())
+    {
+        col_left = widenArgumentForDecimal512(col_left_original);
+        col_right = widenArgumentForDecimal512(col_right_original);
+    }
+    else if (which_left.isInt512() || which_left.isUInt512())
+        col_right = widenDecimalTo512(col_right_original);
+    else if (which_right.isInt512() || which_right.isUInt512())
+        col_left = widenDecimalTo512(col_left_original);
+
     TypeIndex left_number = col_left.type->getTypeId();
     TypeIndex right_number = col_right.type->getTypeId();
     ColumnPtr res;
@@ -215,8 +264,11 @@ ColumnPtr executeDecimal(const ColumnWithTypeAndName & col_left, const ColumnWit
         using LeftDataType = typename Types::LeftType;
         using RightDataType = typename Types::RightType;
 
-        return (res = DecimalComparison<LeftDataType, RightDataType, Operation>::apply(col_left, col_right, check_decimal_overflow))
-            != nullptr;
+        if constexpr (has_decimal_comparison_kernel<LeftDataType, RightDataType>)
+            return (res = DecimalComparison<LeftDataType, RightDataType, Operation>::apply(col_left, col_right, check_decimal_overflow))
+                != nullptr;
+        else
+            return false;
     };
 
     if (!callOnAtLeastOneDecimalType<true, false, true, true>(left_number, right_number, call))
@@ -1135,8 +1187,9 @@ private:
         {
             TypeListUtils::forEach(ComparisonNumberTypes{}, [&]<typename T1>(TypeList<T1>)
             {
-                if (!res)
-                    res = executeNumRightType<T0, T1>(col_left, col_right_untyped);
+                if constexpr (has_number_comparison_kernel<T0, T1>)
+                    if (!res)
+                        res = executeNumRightType<T0, T1>(col_left, col_right_untyped);
             });
             if (res)
                 return res;
@@ -1147,8 +1200,9 @@ private:
         {
             TypeListUtils::forEach(ComparisonNumberTypes{}, [&]<typename T1>(TypeList<T1>)
             {
-                if (!res)
-                    res = executeNumConstRightType<T0, T1>(col_left_const, col_right_untyped);
+                if constexpr (has_number_comparison_kernel<T0, T1>)
+                    if (!res)
+                        res = executeNumConstRightType<T0, T1>(col_left_const, col_right_untyped);
             });
             if (res)
                 return res;
@@ -2199,10 +2253,23 @@ public:
         if (left_is_num && right_is_num && !date_and_time_datetime
             && (!left_is_interval || !right_is_interval || types_equal))
         {
+            /// See `has_number_comparison_kernel`.
+            ColumnPtr col_left_number = col_with_type_and_name_left.column;
+            ColumnPtr col_right_number = col_with_type_and_name_right.column;
+            const TypeIndex left_number_type = col_left_number->getDataType();
+            const TypeIndex right_number_type = col_right_number->getDataType();
+            if (left_number_type != right_number_type
+                && (left_number_type == TypeIndex::Int512 || left_number_type == TypeIndex::UInt512
+                    || right_number_type == TypeIndex::Int512 || right_number_type == TypeIndex::UInt512))
+            {
+                col_left_number = widenNumberColumnFor512BitInteger(col_left_number);
+                col_right_number = widenNumberColumnFor512BitInteger(col_right_number);
+            }
+
             TypeListUtils::forEach(ComparisonNumberTypes{}, [&]<typename T0>(TypeList<T0>)
             {
                 if (!res)
-                    res = executeNumLeftType<T0>(col_left_untyped, col_right_untyped);
+                    res = executeNumLeftType<T0>(col_left_number.get(), col_right_number.get());
             });
             if (!res)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the first argument of function {}",

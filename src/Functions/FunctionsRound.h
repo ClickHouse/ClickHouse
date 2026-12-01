@@ -896,8 +896,25 @@ public:
                     using ScaleTypes = std::decay_t<decltype(scaleTypes)>;
                     using ScaleType = typename ScaleTypes::RightType;
 
-                    res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<ScaleType>(value_arg.column.get(), scale_column.column.get());
-                    return true;
+                    if constexpr (sizeof(ScaleType) == sizeof(Int512))
+                    {
+                        /// The scale is a native integer (see the signature), so there is no kernel for a scale of 512 bits.
+                        return false;
+                    }
+                    else if constexpr (sizeof(DataType) == sizeof(Int512) && !std::is_same_v<ScaleType, Int64>)
+                    {
+                        /// The 512-bit types are rarely used, and a kernel for every type of the scale takes a lot
+                        /// of code, so they have the kernel for a scale of `Int64` only. A scale that does not fit
+                        /// into `Int64` is out of bounds anyway.
+                        const ColumnPtr scale_as_int64 = castColumnAccurate(scale_column, std::make_shared<DataTypeInt64>());
+                        res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<Int64>(value_arg.column.get(), scale_as_int64.get());
+                        return true;
+                    }
+                    else
+                    {
+                        res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<ScaleType>(value_arg.column.get(), scale_column.column.get());
+                        return true;
+                    }
                 };
 
                 TypeIndex right_index = scale_column.type->getTypeId();

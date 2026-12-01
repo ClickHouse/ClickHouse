@@ -1,0 +1,24 @@
+-- Parquet
+1
+i	FixedString(64)					
+u	FixedString(64)					
+d	Decimal(153, 100)					
+1
+2
+-- ORC
+1
+-- Arrow
+1
+i	FixedString(64)					
+u	FixedString(64)					
+1
+-- Avro
+1
+-- BSONEachRow
+1
+-- MsgPack
+1
+-- CapnProto
+1
+-- Protobuf
+1

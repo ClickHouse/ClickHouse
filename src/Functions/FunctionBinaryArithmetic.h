@@ -47,6 +47,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
 #include <Functions/castTypeToEither.h>
+#include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <base/TypeList.h>
@@ -151,6 +152,47 @@ template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal256>, Da
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal32>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal64>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal64>, DataTypeDecimal<Decimal32>> = true;
+
+/** A pair of `Decimal512` with a narrower decimal or with an integer of up to 256 bits has no kernel of its own:
+  * there would be many of them for a type that is rarely used. Instead, a narrower decimal is converted to `Decimal512`
+  * of the same scale, and an integer is converted to `Int512`, and the kernels of `Decimal512` with `Decimal512`
+  * and with `Int512` do the calculation (`widenArgumentForDecimal512`). The conversions keep the value, the scale,
+  * and whether the argument is a decimal, and the calculation depends on nothing else, so the result is identical.
+  */
+template <typename DataType> constexpr bool IsDecimalNarrowerThan512 = false;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal32>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal64>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal128>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal256>> = true;
+
+template <typename DataType> constexpr bool IsIntegerNarrowerThan512 = false;
+template <typename T> constexpr bool IsIntegerNarrowerThan512<DataTypeNumber<T>> = is_integer<T> && sizeof(T) < sizeof(Int512);
+
+template <typename DataType>
+using WidenedForDecimal512 = std::conditional_t<IsDecimalNarrowerThan512<DataType>, DataTypeDecimal<Decimal512>,
+    std::conditional_t<IsIntegerNarrowerThan512<DataType>, DataTypeInt512, DataType>>;
+
+template <typename LeftDataType, typename RightDataType>
+constexpr bool IsPairWidenedForDecimal512
+    = (std::is_same_v<LeftDataType, DataTypeDecimal<Decimal512>>
+        && (IsDecimalNarrowerThan512<RightDataType> || IsIntegerNarrowerThan512<RightDataType>))
+    || (std::is_same_v<RightDataType, DataTypeDecimal<Decimal512>>
+        && (IsDecimalNarrowerThan512<LeftDataType> || IsIntegerNarrowerThan512<LeftDataType>));
+
+/** A pair of a narrower decimal with a 512-bit integer has no kernel of its own either. The result of such a pair
+  * is of the type of the decimal, as with any other integer, so the integer has to fit into it anyway:
+  * it is converted to the 256-bit integer of the same signedness (`narrowIntegerFrom512`), and the kernel of
+  * the decimal with that integer does the calculation. A value that does not fit into 256 bits is an error
+  * of the conversion, whatever `decimal_check_overflow` is.
+  */
+template <typename DataType>
+using NarrowedFrom512 = std::conditional_t<std::is_same_v<DataType, DataTypeInt512>, DataTypeInt256,
+    std::conditional_t<std::is_same_v<DataType, DataTypeUInt512>, DataTypeUInt256, DataType>>;
+
+template <typename LeftDataType, typename RightDataType>
+constexpr bool IsPairOfNarrowerDecimalAnd512BitInteger
+    = (IsDecimalNarrowerThan512<LeftDataType> && (std::is_same_v<RightDataType, DataTypeInt512> || std::is_same_v<RightDataType, DataTypeUInt512>))
+    || (IsDecimalNarrowerThan512<RightDataType> && (std::is_same_v<LeftDataType, DataTypeInt512> || std::is_same_v<LeftDataType, DataTypeUInt512>));
 
 template <typename DataType> constexpr bool IsFixedString = false;
 template <> inline constexpr bool IsFixedString<DataTypeFixedString> = true;
@@ -3237,6 +3279,41 @@ template <typename LeftColumnType, typename A, typename B>
             /// Big integers and BFloat16 are not supported together.
             return nullptr;
         }
+        else if constexpr (IsPairWidenedForDecimal512<LeftDataType, RightDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>::ResultDataType,
+                ResultDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>::DecimalResultDataType,
+                DecimalResultType>)
+        {
+            /// See `IsPairWidenedForDecimal512`. The pair keeps its own kernel if the result type depends on the width
+            /// of an argument, as it does for `intDiv` with a narrower dividend.
+            const ColumnsWithTypeAndName widened_arguments{widenArgumentForDecimal512(arguments[0]), widenArgumentForDecimal512(arguments[1])};
+            return executeNumeric(
+                widened_arguments,
+                assert_cast<const WidenedForDecimal512<LeftDataType> &>(*widened_arguments[0].type),
+                assert_cast<const WidenedForDecimal512<RightDataType> &>(*widened_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
+        }
+        else if constexpr (IsPairOfNarrowerDecimalAnd512BitInteger<LeftDataType, RightDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>::ResultDataType,
+                ResultDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>::DecimalResultDataType,
+                DecimalResultType>)
+        {
+            /// See `IsPairOfNarrowerDecimalAnd512BitInteger`.
+            const ColumnsWithTypeAndName narrowed_arguments{narrowIntegerFrom512(arguments[0]), narrowIntegerFrom512(arguments[1])};
+            return executeNumeric(
+                narrowed_arguments,
+                assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),
+                assert_cast<const NarrowedFrom512<RightDataType> &>(*narrowed_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
+        }
         else // we can't avoid the else because otherwise the compiler may assume the ResultDataType may be Invalid
              // and that would produce the compile error.
         {
@@ -3308,6 +3385,17 @@ template <typename LeftColumnType, typename A, typename B>
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
 
+            /// The pairs of different types with a 512-bit integer are many, and the type is rarely used, so, unlike
+            /// the pairs of narrower integers, they get no kernel of `plus`, `minus` and `multiply` either, and no
+            /// kernel of an operation that declares `is_computed_in_result_type`. All of these convert both
+            /// arguments to the result type and only then calculate, so the kernel of the result type gives the same
+            /// on the columns converted in advance.
+            constexpr bool op_declares_computed_in_result_type = requires { requires Op<T0, T1>::is_computed_in_result_type; };
+            constexpr bool op_is_prunable_512_bit_integer_pair = is_wide_mixed_number_pair
+                && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512))
+                && is_integer<T0> && is_integer<T1>
+                && (is_plus || is_minus || is_multiply || op_declares_computed_in_result_type);
+
             ColumnPtr left_col = nullptr;
             ColumnPtr right_col = nullptr;
 
@@ -3372,7 +3460,8 @@ template <typename LeftColumnType, typename A, typename B>
                 return nullptr;
             }
             else if constexpr (is_wide_mixed_number_pair
-                && (op_computes_in_result_type || op_is_prunable_int_div || op_is_prunable_modulo || op_is_prunable_positive_modulo))
+                && (op_computes_in_result_type || op_is_prunable_int_div || op_is_prunable_modulo || op_is_prunable_positive_modulo
+                    || op_is_prunable_512_bit_integer_pair))
             {
                 /// Mixed-type pairs involving a 128/256-bit integer are rare, but their kernels are
                 /// the largest ones (wide multiplication and division do not vectorize and inline a
@@ -3381,7 +3470,7 @@ template <typename LeftColumnType, typename A, typename B>
                 /// arguments to a common type chosen so that the same-type kernel performs exactly
                 /// the same arithmetic as the fused kernel for the original pair would, and execute
                 /// the same-type kernel.
-                if constexpr (op_computes_in_result_type)
+                if constexpr (op_computes_in_result_type || op_is_prunable_512_bit_integer_pair)
                 {
                     return executeNumericViaCommonType<ResultDataType, ResultDataType>(arguments, right_nullmap, result_nullmap);
                 }

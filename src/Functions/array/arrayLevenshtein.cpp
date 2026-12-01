@@ -77,6 +77,14 @@ public:
                     toString(index + 1),
                     getName(),
                     nested_type->getName());
+            /// The function has a kernel for every pair of the types of elements and weights, so there are none for the weights of 512 bits.
+            if (WhichDataType(nested_type).isInt512() || WhichDataType(nested_type).isUInt512())
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Argument {} of function {} must not be an array of 512-bit integers. Found {}.",
+                    toString(index + 1),
+                    getName(),
+                    nested_type->getName());
         }
 
         if (nested_types[0]->getName() != nested_types[1]->getName())
@@ -140,14 +148,12 @@ private:
                     || levenshteinWeightedString<N, UInt64>(columns, res_values)
                     || levenshteinWeightedString<N, UInt128>(columns, res_values)
                     || levenshteinWeightedString<N, UInt256>(columns, res_values)
-                    || levenshteinWeightedString<N, UInt512>(columns, res_values)
                     || levenshteinWeightedString<N, Int8>(columns, res_values)
                     || levenshteinWeightedString<N, Int16>(columns, res_values)
                     || levenshteinWeightedString<N, Int32>(columns, res_values)
                     || levenshteinWeightedString<N, Int64>(columns, res_values)
                     || levenshteinWeightedString<N, Int128>(columns, res_values)
                     || levenshteinWeightedString<N, Int256>(columns, res_values)
-                    || levenshteinWeightedString<N, Int512>(columns, res_values)
                     || levenshteinWeightedString<N, Float32>(columns, res_values)
                     || levenshteinWeightedString<N, Float64>(columns, res_values)))
                     throw Exception(
@@ -207,14 +213,12 @@ private:
                     || levenshteinWeightedNumber<N, UInt64>(columns, res_values)
                     || levenshteinWeightedNumber<N, UInt128>(columns, res_values)
                     || levenshteinWeightedNumber<N, UInt256>(columns, res_values)
-                    || levenshteinWeightedNumber<N, UInt512>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int8>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int16>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int32>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int64>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int128>(columns, res_values)
                     || levenshteinWeightedNumber<N, Int256>(columns, res_values)
-                    || levenshteinWeightedNumber<N, Int512>(columns, res_values)
                     || levenshteinWeightedNumber<N, Float32>(columns, res_values)
                     || levenshteinWeightedNumber<N, Float64>(columns, res_values)))
                     throw Exception(
@@ -262,14 +266,12 @@ private:
                     || levenshteinWeightedGeneric<UInt64>(columns, res_values)
                     || levenshteinWeightedGeneric<UInt128>(columns, res_values)
                     || levenshteinWeightedGeneric<UInt256>(columns, res_values)
-                    || levenshteinWeightedGeneric<UInt512>(columns, res_values)
                     || levenshteinWeightedGeneric<Int8>(columns, res_values)
                     || levenshteinWeightedGeneric<Int16>(columns, res_values)
                     || levenshteinWeightedGeneric<Int32>(columns, res_values)
                     || levenshteinWeightedGeneric<Int64>(columns, res_values)
                     || levenshteinWeightedGeneric<Int128>(columns, res_values)
                     || levenshteinWeightedGeneric<Int256>(columns, res_values)
-                    || levenshteinWeightedGeneric<Int512>(columns, res_values)
                     || levenshteinWeightedGeneric<Float32>(columns, res_values)
                     || levenshteinWeightedGeneric<Float64>(columns, res_values)))
                     throw Exception(
@@ -623,11 +625,9 @@ ColumnPtr FunctionArrayLevenshtein<Similarity>::execute(VectorWithMemoryTracking
         similarity<UInt8>(columns, distance, res_values) || similarity<UInt16>(columns, distance, res_values)
         || similarity<UInt32>(columns, distance, res_values) || similarity<UInt64>(columns, distance, res_values)
         || similarity<UInt128>(columns, distance, res_values) || similarity<UInt256>(columns, distance, res_values)
-        || similarity<UInt512>(columns, distance, res_values)
         || similarity<Int8>(columns, distance, res_values) || similarity<Int16>(columns, distance, res_values)
         || similarity<Int32>(columns, distance, res_values) || similarity<Int64>(columns, distance, res_values)
         || similarity<Int128>(columns, distance, res_values) || similarity<Int256>(columns, distance, res_values)
-        || similarity<Int512>(columns, distance, res_values)
         || similarity<Float32>(columns, distance, res_values) || similarity<Float64>(columns, distance, res_values)))
         throw Exception(
                 ErrorCodes::LOGICAL_ERROR,

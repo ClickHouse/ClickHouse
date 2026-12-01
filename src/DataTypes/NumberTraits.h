@@ -193,11 +193,16 @@ struct ResultOfIf
     static constexpr size_t max_size_of_integer = max(is_integer<A> ? sizeof(A) : 0, is_integer<B> ? sizeof(B) : 0);
     static constexpr size_t max_size_of_float = max(is_floating_point<A> ? sizeof(A) : 0, is_floating_point<B> ? sizeof(B) : 0);
 
-    using ConstructedType = typename Construct<has_signed, has_float,
-        ((has_float && has_integer && max_size_of_integer >= max_size_of_float)
-            || (has_signed && has_unsigned && max_size_of_unsigned_integer >= max_size_of_signed_integer))
-                ? max(sizeof(A), sizeof(B)) * 2
-                : max(sizeof(A), sizeof(B))>::Type;
+    static constexpr bool needs_wider_type = (has_float && has_integer && max_size_of_integer >= max_size_of_float)
+        || (has_signed && has_unsigned && max_size_of_unsigned_integer >= max_size_of_signed_integer);
+
+    /// The widening stops at 256 bits: `UInt256` with a signed integer has no result, as it was before the 512-bit
+    /// integers existed (the size of zero gives `Error`).
+    static constexpr size_t size_of_result = !needs_wider_type
+        ? max(sizeof(A), sizeof(B))
+        : (max(sizeof(A), sizeof(B)) >= 32 ? 0 : max(sizeof(A), sizeof(B)) * 2);
+
+    using ConstructedType = typename Construct<has_signed, has_float, size_of_result>::Type;
 
     using Type =
         std::conditional_t<std::is_same_v<A, B>, A,

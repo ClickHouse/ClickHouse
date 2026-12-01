@@ -1,5 +1,8 @@
 -- The 512-bit types in aggregate functions and as keys of `GROUP BY`, `DISTINCT`, `ORDER BY`, `IN`, `JOIN`, `LIMIT BY` and `WITH FILL`.
 
+-- The names of the columns in the `Vertical` format are not cut, so that the output is easy to read.
+SET output_format_pretty_max_column_name_width_cut_to = 0;
+
 DROP TABLE IF EXISTS t_wide;
 CREATE TABLE t_wide (id UInt32, i Int512, u UInt512, d Decimal(153, 100), ni Nullable(Int512), nd Nullable(Decimal512(100))) ENGINE = Memory;
 
@@ -22,12 +25,20 @@ SELECT argMin(id, i), argMax(id, u), argMin(u, id) - bitShiftLeft(toUInt512(1), 
 SELECT uniq(i), uniqExact(i), uniqExact(u), uniqExact(d), uniqHLL12(i), uniqCombined(u), uniqUpTo(3)(u), count(ni), count(nd), uniqExact(ni) FROM t_wide;
 -- More distinct values than the small set of `uniqHLL12` holds.
 SELECT uniqHLL12(bitShiftLeft(toUInt512(1), 300) + number) BETWEEN 900 AND 1100, uniqExact(bitShiftLeft(toInt512(1), 300) - number) FROM numbers(1000);
-SELECT quantileExact(0.5)(u) - bitShiftLeft(toUInt512(1), 500), quantilesExact(0, 1)(d), median(d), quantileExactLow(u) - bitShiftLeft(toUInt512(1), 500), toTypeName(quantileExact(i)), toTypeName(quantileExact(d)) FROM t_wide;
-SELECT arraySort(groupUniqArray(d)), length(groupArray(i)), arraySort(arrayMap(x -> x - bitShiftLeft(toUInt512(1), 500), groupUniqArray(u))), arraySort(topK(2)(d)) FROM t_wide;
+SELECT quantileExact(0.5)(u) - bitShiftLeft(toUInt512(1), 500), quantilesExact(0, 1)(d), median(d), quantileExactLow(d), toTypeName(quantileExact(i)), toTypeName(quantileExact(d)) FROM t_wide;
+SELECT arraySort(groupUniqArray(d)), length(groupArray(i)), arraySort(arrayMap(x -> x - bitShiftLeft(toUInt512(1), 500), groupUniqArray(u))), topK(1)(d) FROM t_wide;
 SELECT sumMap([id % 2], [d]), sumIf(d, id < 3), sumOrNull(nd), avgOrNull(ni) IS NOT NULL, sumWithOverflow(u) = sum(u), minIf(ni, id > 0) FROM t_wide FORMAT Vertical;
 SELECT varPop(d) >= 0, stddevSamp(d) >= 0, toTypeName(varPop(d)), groupBitAnd(u) >= bitShiftLeft(toUInt512(1), 500), groupBitXor(toUInt512(id)), groupBitOr(toUInt512(id)) FROM t_wide;
+-- A number and its bitwise complement are different values for the functions that count the hashes of the values.
+SELECT uniq(x), uniqHLL12(x), uniqCombined(x), uniqCombined64(x), uniqExact(x) FROM (SELECT arrayJoin([toInt512(5), toInt512(-6), bitShiftLeft(toInt512(1), 400), -bitShiftLeft(toInt512(1), 400) - 1]) AS x);
+-- A function that has a kernel for every pair of types has none for the 512-bit integers.
+SELECT avgWeighted(toInt512(1), 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT avgWeighted(1, toUInt512(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sparkbar(3)(toUInt512(1), 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sparkbar(3)(toUInt8(1), toInt512(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- States are finalized after a round trip through the binary form.
-SELECT finalizeAggregation(CAST(unhex(hex(sumState(d))), 'AggregateFunction(sum, Decimal(153, 100))')) = sum(d), finalizeAggregation(maxState(i)) = max(i), uniqExactMerge(s) FROM (SELECT sumState(d), maxState(i), uniqExactState(u) AS s FROM t_wide);
+SELECT finalizeAggregation(s1) = (SELECT sum(d) FROM t_wide), finalizeAggregation(s2) = (SELECT max(i) FROM t_wide), finalizeAggregation(s3)
+FROM (SELECT CAST(unhex(hex(sumState(d))), 'AggregateFunction(sum, Decimal(153, 100))') AS s1, maxState(i) AS s2, uniqExactState(u) AS s3 FROM t_wide);
 SELECT sum(toInt512(number)) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS w, toTypeName(w) FROM numbers(3);
 
 SELECT '-- GROUP BY';
@@ -38,7 +49,7 @@ SELECT ni, count() FROM t_wide GROUP BY ni ORDER BY ni NULLS FIRST;
 SELECT nd, count() FROM t_wide GROUP BY nd ORDER BY nd NULLS LAST;
 SELECT d, ni, count() FROM t_wide GROUP BY d, ni ORDER BY d, ni NULLS FIRST;
 SELECT d, id % 2 AS p, count() FROM t_wide GROUP BY d, p WITH ROLLUP ORDER BY d, p, count();
-SELECT k, count() FROM (SELECT CAST(d AS LowCardinality(Decimal(153, 100))) AS k FROM t_wide) GROUP BY k ORDER BY k SETTINGS allow_suspicious_low_cardinality_types = 1;
+SELECT k - bitShiftLeft(toUInt512(1), 500), count() FROM (SELECT CAST(u AS LowCardinality(UInt512)) AS k FROM t_wide) GROUP BY k ORDER BY k SETTINGS allow_suspicious_low_cardinality_types = 1;
 SELECT count() FROM (SELECT u FROM t_wide GROUP BY u SETTINGS max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0, group_by_two_level_threshold = 1);
 SELECT count(), sum(c) FROM (SELECT bitShiftLeft(toUInt512(1), 300) + number % 1000 AS k, count() AS c FROM numbers(100000) GROUP BY k SETTINGS group_by_two_level_threshold = 100, max_threads = 4);
 

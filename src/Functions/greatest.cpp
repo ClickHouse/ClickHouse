@@ -11,6 +11,9 @@ template <typename A, typename B>
 struct GreatestBaseImpl
 {
     using ResultType = NumberTraits::ResultOfGreatest<A, B>;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 

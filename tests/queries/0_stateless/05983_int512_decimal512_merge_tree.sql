@@ -1,5 +1,8 @@
 -- The 512-bit types in `MergeTree` tables: keys, indexes, statistics, codecs, mutations and `ALTER`, and in dictionaries.
 
+-- The names of the columns in the `Vertical` format are not cut, so that the output is easy to read.
+SET output_format_pretty_max_column_name_width_cut_to = 0;
+
 DROP TABLE IF EXISTS t_wide_mt;
 DROP TABLE IF EXISTS t_wide_mt_partitioned;
 DROP DICTIONARY IF EXISTS d_wide;
@@ -72,12 +75,14 @@ SELECT '-- the partition key and the sorting key';
 CREATE TABLE t_wide_mt_partitioned (p Int512, d Decimal(153, 2), v UInt32) ENGINE = MergeTree PARTITION BY p ORDER BY (d, p);
 INSERT INTO t_wide_mt_partitioned SELECT (number % 3 - 1) * bitShiftLeft(toInt512(1), 400), toDecimal512(toString(number % 7), 2) / 4, number FROM numbers(100);
 SELECT count(), uniqExact(partition_id) FROM system.parts WHERE database = currentDatabase() AND table = 't_wide_mt_partitioned' AND active;
-SELECT partition FROM system.parts WHERE database = currentDatabase() AND table = 't_wide_mt_partitioned' AND active ORDER BY partition;
+-- The partition identifier is a hash of the value, as for the other wide integers. It is a part of the format on disk.
+SELECT partition, partition_id FROM system.parts WHERE database = currentDatabase() AND table = 't_wide_mt_partitioned' AND active ORDER BY partition;
 SELECT p, count(), sum(v), min(d), max(d) FROM t_wide_mt_partitioned GROUP BY p ORDER BY p;
 SELECT count() FROM t_wide_mt_partitioned WHERE p = -bitShiftLeft(toInt512(1), 400) AND d < 1;
-ALTER TABLE t_wide_mt_partitioned DROP PARTITION ID '0';
+ALTER TABLE t_wide_mt_partitioned DROP PARTITION 0;
 SELECT count() FROM t_wide_mt_partitioned;
-ALTER TABLE t_wide_mt_partitioned DROP PARTITION 0; -- { serverError INVALID_PARTITION_VALUE, BAD_ARGUMENTS }
+ALTER TABLE t_wide_mt_partitioned DROP PARTITION '-2582249878086908589655919172003011874329705792829223512830659356540647622016841194629645353280137831435903171972747493376';
+SELECT count() FROM t_wide_mt_partitioned;
 SELECT d, count() FROM t_wide_mt_partitioned GROUP BY d ORDER BY d LIMIT 3;
 
 SELECT '-- dictionaries';

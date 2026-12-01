@@ -30,8 +30,10 @@ SELECT '-- Arrow';
 INSERT INTO FUNCTION file(currentDatabase() || '_wide.arrow', Arrow, 'i Int512, u UInt512') SELECT i, u FROM t_wide_binary;
 SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM file(currentDatabase() || '_wide.arrow', Arrow, 'i Int512, u UInt512') ORDER BY u)) = (SELECT groupArray((i, u)) FROM (SELECT * FROM t_wide_binary ORDER BY u));
 DESCRIBE file(currentDatabase() || '_wide.arrow', Arrow) SETTINGS schema_inference_make_columns_nullable = 0;
--- Arrow has no decimal of 512 bits.
-INSERT INTO FUNCTION file(currentDatabase() || '_wide_decimal.arrow', Arrow, 'd Decimal(153, 100)') SELECT d FROM t_wide_binary; -- { serverError NOT_IMPLEMENTED }
+-- Arrow has no decimal of 512 bits, so the values are written as an opaque binary column.
+INSERT INTO FUNCTION file(currentDatabase() || '_wide_decimal.arrow', Arrow, 'd Decimal(153, 100)') SELECT d FROM t_wide_binary;
+SELECT (SELECT groupArray(d) FROM (SELECT d FROM file(currentDatabase() || '_wide_decimal.arrow', Arrow, 'd Decimal(153, 100)') ORDER BY d)) = (SELECT groupArray(d) FROM (SELECT d FROM t_wide_binary ORDER BY d));
+INSERT INTO FUNCTION file(currentDatabase() || '_wide_decimal_strict.arrow', Arrow, 'd Decimal(153, 100)') SELECT d FROM t_wide_binary SETTINGS output_format_arrow_unsupported_types = 'throw'; -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- Avro';
 INSERT INTO FUNCTION file(currentDatabase() || '_wide.avro', Avro, 'i Int512, u UInt512, d Decimal(153, 100)') SELECT i, u, d FROM t_wide_binary;

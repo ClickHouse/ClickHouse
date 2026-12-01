@@ -246,6 +246,20 @@ inline size_t DefaultHash64(T key)
 }
 
 
+/// Mixes the eight limbs of a 512-bit integer into 64 bits.
+/// The limbs are not folded with XOR, as the limbs of the narrower integers are: the number of limbs is even,
+/// so a number and its bitwise complement (`x` and `-x - 1`) fold to the same value, and then `uniq` and
+/// the other functions that count the hashes undercount a column that has both.
+template <typename T>
+requires (is_big_int_v<T> && sizeof(T) == 64)
+inline UInt64 hashLimbsOf512BitInteger(const T & key)
+{
+    UInt64 res = 0;
+    for (const UInt64 limb : key.items)
+        res = CityHash_v1_0_2::Hash128to64({res, limb});
+    return res;
+}
+
 template <typename T>
 requires (sizeof(T) > sizeof(UInt64))
 inline size_t DefaultHash64(T key)
@@ -273,15 +287,7 @@ inline size_t DefaultHash64(T key)
     }
     else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
     {
-        return intHash64(
-            static_cast<UInt64>(key) ^
-            static_cast<UInt64>(key >> 64) ^
-            static_cast<UInt64>(key >> 128) ^
-            static_cast<UInt64>(key >> 192) ^
-            static_cast<UInt64>(key >> 256) ^
-            static_cast<UInt64>(key >> 320) ^
-            static_cast<UInt64>(key >> 384) ^
-            static_cast<UInt64>(key >> 448));
+        return hashLimbsOf512BitInteger(key);
     }
     UNREACHABLE();
 }
@@ -444,14 +450,7 @@ struct UInt512Hash
 {
     size_t operator()(UInt512 x) const
     {
-        /// NOTE suboptimal
-        return CityHash_v1_0_2::Hash128to64({
-            CityHash_v1_0_2::Hash128to64({
-                CityHash_v1_0_2::Hash128to64({x.items[0], x.items[1]}),
-                CityHash_v1_0_2::Hash128to64({x.items[2], x.items[3]})}),
-            CityHash_v1_0_2::Hash128to64({
-                CityHash_v1_0_2::Hash128to64({x.items[4], x.items[5]}),
-                CityHash_v1_0_2::Hash128to64({x.items[6], x.items[7]})})});
+        return hashLimbsOf512BitInteger(x);
     }
 };
 
@@ -578,9 +577,7 @@ struct IntHash32
         }
         else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
         {
-            return intHash32<salt>(
-                key.items[0] ^ key.items[1] ^ key.items[2] ^ key.items[3]
-                ^ key.items[4] ^ key.items[5] ^ key.items[6] ^ key.items[7]);
+            return intHash32<salt>(hashLimbsOf512BitInteger(key));
         }
         else if constexpr (sizeof(T) <= sizeof(UInt64))
         {

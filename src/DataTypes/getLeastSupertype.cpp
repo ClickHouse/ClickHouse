@@ -139,10 +139,14 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
 
         size_t min_bit_width_of_integer = std::max(max_bits_of_signed_integer, max_bits_of_unsigned_integer);
 
+        /// The 512-bit integers are a common type only of themselves and of narrower integers, and never a promotion
+        /// of the 256-bit ones: `Int256` and `UInt256` have no common type, as it was before the 512-bit integers existed.
+        const bool has_512_bit_integer = min_bit_width_of_integer == 512;
+
         /// If unsigned is not covered by signed.
         if (max_bits_of_signed_integer && max_bits_of_unsigned_integer >= max_bits_of_signed_integer)
         {
-            // Because 128, 256 and 512 bit integers are significantly slower, we should not promote to them.
+            // Because 128 and 256 bit integers are significantly slower, we should not promote to them.
             // But if we already have wide numbers, promotion is necessary.
             if (min_bit_width_of_integer != 64)
                 ++min_bit_width_of_integer;
@@ -185,7 +189,7 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeInt256>();
-            if (min_bit_width_of_integer <= 512)
+            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
                 return std::make_shared<DataTypeInt512>();
             return throwOrReturn<on_error>(
                 types,
@@ -208,7 +212,7 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeUInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeUInt256>();
-            if (min_bit_width_of_integer <= 512)
+            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
                 return std::make_shared<DataTypeUInt512>();
             return throwOrReturn<on_error>(
                 types,
@@ -902,12 +906,18 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     min_precision = DataTypeDecimal<Decimal64>::maxPrecision();
             }
 
-            if (min_precision > DataTypeDecimal<Decimal512>::maxPrecision())
+            /// `Decimal512` is a common type only when it is among the types: narrower decimals are not promoted to it,
+            /// so that their common type stays what it was before `Decimal512` existed.
+            const size_t max_precision = have_decimal512
+                ? DataTypeDecimal<Decimal512>::maxPrecision()
+                : DataTypeDecimal<Decimal256>::maxPrecision();
+
+            if (min_precision > max_precision)
                 return throwOrReturn<on_error>(types, "because the least supertype is Decimal("
                                 + toString(min_precision) + ',' + toString(max_scale) + ')',
                                 ErrorCodes::NO_COMMON_TYPE);
 
-            if (have_decimal512 || min_precision > DataTypeDecimal<Decimal256>::maxPrecision())
+            if (have_decimal512)
                 return std::make_shared<DataTypeDecimal<Decimal512>>(DataTypeDecimal<Decimal512>::maxPrecision(), max_scale);
             if (have_decimal256 || min_precision > DataTypeDecimal<Decimal128>::maxPrecision())
                 return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), max_scale);

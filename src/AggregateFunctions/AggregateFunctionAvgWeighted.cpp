@@ -208,7 +208,8 @@ bool allowTypes(const DataTypePtr& left, const DataTypePtr& right) noexcept
 
     constexpr auto allow = [](WhichDataType t)
     {
-        return t.isInt() || t.isUInt() || t.isNativeFloat();
+        /// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
+        return (t.isInt() || t.isUInt() || t.isNativeFloat()) && !t.isInt512() && !t.isUInt512();
     };
 
     return allow(l_dt) && allow(r_dt);
@@ -217,8 +218,8 @@ bool allowTypes(const DataTypePtr& left, const DataTypePtr& right) noexcept
 #define AT_SWITCH(LINE) \
     switch (which.idx) \
     { \
-        LINE(Int8); LINE(Int16); LINE(Int32); LINE(Int64); LINE(Int128); LINE(Int256); LINE(Int512); \
-        LINE(UInt8); LINE(UInt16); LINE(UInt32); LINE(UInt64); LINE(UInt128); LINE(UInt256); LINE(UInt512); \
+        LINE(Int8); LINE(Int16); LINE(Int32); LINE(Int64); LINE(Int128); LINE(Int256); \
+        LINE(UInt8); LINE(UInt16); LINE(UInt32); LINE(UInt64); LINE(UInt128); LINE(UInt256); \
         LINE(Float32); LINE(Float64); \
         default: return nullptr; \
     }
