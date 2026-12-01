@@ -42,6 +42,16 @@ public:
     /// Get snapshot version.
     size_t getVersion() const;
 
+    /// The version and the Delta table identity (the `id` of its `metaData` action), read from one
+    /// loaded state. A table dropped and recreated at the same location gets a new identity, while
+    /// its version counter restarts and may repeat a version of the old table.
+    struct VersionAndTableId
+    {
+        size_t version;
+        std::string table_id;
+    };
+    VersionAndTableId getVersionAndTableId() const;
+
     /// Nothing is installed and every waiter gave up on the only load.
     bool isAbandonedWithoutWaiters() const;
 
@@ -106,6 +116,7 @@ private:
         KernelSnapshot snapshot;
         KernelScan scan;
         size_t snapshot_version;
+        std::string table_id;
         DB::UInt128 credentials_fingerprint{};
     };
     mutable std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;

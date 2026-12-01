@@ -121,6 +121,8 @@ private:
     mutable TableSnapshotCache snapshots TSA_GUARDED_BY(snapshots_mutex);
     mutable std::mutex snapshots_mutex;
     mutable std::optional<SnapshotVersion> latest_snapshot_version;
+    /// The Delta table identity of the published "latest" resolution; the cached snapshots belong to it.
+    mutable std::optional<std::string> latest_table_id TSA_GUARDED_BY(snapshots_mutex);
     /// "Latest" resolutions are numbered in the order they start; only one which started after the
     /// published one may publish (see `resolveLatestSnapshot`).
     mutable UInt64 latest_resolutions_started TSA_GUARDED_BY(snapshots_mutex) = 0;

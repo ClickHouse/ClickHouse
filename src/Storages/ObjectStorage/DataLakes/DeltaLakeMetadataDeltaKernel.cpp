@@ -196,9 +196,12 @@ DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resol
 
     /// May block on object storage, so not under `snapshots_mutex`.
     SnapshotVersion version = 0;
+    std::string table_id;
     try
     {
-        version = snapshot->getVersion();
+        auto version_and_table_id = snapshot->getVersionAndTableId();
+        version = version_and_table_id.version;
+        table_id = std::move(version_and_table_id.table_id);
     }
     catch (...)
     {
@@ -219,11 +222,14 @@ DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resol
     if (resolution < latest_published_resolution)
         return LatestSnapshot{.snapshot = snapshot, .version = version, .created = true};
 
-    /// A newer resolution which finds a lower version means the table was replaced at this
-    /// location: the cached versions belong to the old table.
-    if (latest_snapshot_version.has_value() && version < latest_snapshot_version.value())
+    /// A newer resolution which finds another table identity, or a lower version, means the table was
+    /// replaced at this location: the cached versions belong to the old table. The identity check is
+    /// needed because the version counter of the new table restarts and may repeat a cached version.
+    if ((latest_table_id.has_value() && *latest_table_id != table_id)
+        || (latest_snapshot_version.has_value() && version < latest_snapshot_version.value()))
         snapshots.clear();
     latest_snapshot_version = version;
+    latest_table_id = std::move(table_id);
     latest_published_resolution = resolution;
 
     /// Keep an initialized cached entry; replace only one which never got a state (e.g. a stuck load).

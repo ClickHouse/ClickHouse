@@ -741,6 +741,14 @@ size_t TableSnapshot::getVersion() const
     return getVersionUnlocked();
 }
 
+TableSnapshot::VersionAndTableId TableSnapshot::getVersionAndTableId() const
+{
+    initOrUpdateSnapshot();
+    std::lock_guard lock(mutex);
+    auto state = getKernelSnapshotState();
+    return VersionAndTableId{.version = state->snapshot_version, .table_id = state->table_id};
+}
+
 bool TableSnapshot::isAbandonedWithoutWaiters() const
 {
     std::lock_guard lock(mutex);
@@ -1291,6 +1299,44 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(
         "snapshot_builder_build");
 
     snapshot_version = ::version(snapshot.get());
+
+    {
+        using KernelMetadata = KernelPointerWrapper<::SharedMetadata, ::free_metadata>;
+        KernelMetadata metadata(::snapshot_get_metadata(snapshot.get()));
+
+        struct TableIdVisitor
+        {
+            std::string table_id;
+            /// The callback runs inside a Rust `extern "C"` frame, which a C++ exception must not cross.
+            std::exception_ptr exception;
+
+            static void visit(
+                ::NullableCvoid context,
+                ::KernelStringSlice id,
+                const ::KernelStringSlice * /* name */,
+                const ::KernelStringSlice * /* description */,
+                ::KernelStringSlice /* format_provider */,
+                bool /* has_created_time */,
+                int64_t /* created_time_ms */)
+            {
+                auto * visitor = static_cast<TableIdVisitor *>(context);
+                try
+                {
+                    visitor->table_id = KernelUtils::fromDeltaString(id);
+                }
+                catch (...)
+                {
+                    visitor->exception = std::current_exception();
+                }
+            }
+        };
+        TableIdVisitor visitor;
+        ::visit_metadata(metadata.get(), &visitor, TableIdVisitor::visit);
+        if (visitor.exception)
+            std::rethrow_exception(visitor.exception);
+        table_id = std::move(visitor.table_id);
+    }
+
     scan = KernelUtils::unwrapResult(
         ::scan(snapshot.get(), engine.get(), /* predicate */{}, /* engine_schema */nullptr),
         "scan");

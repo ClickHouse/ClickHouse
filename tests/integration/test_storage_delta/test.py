@@ -7369,9 +7369,12 @@ def test_writes_timestamp_ntz_annotation_partition_column(started_cluster):
     instance.query(f"DROP TABLE {table_name}")
 
 
-def test_table_replaced_at_same_location(started_cluster):
+@pytest.mark.parametrize("initial_versions", [1, 3])
+def test_table_replaced_at_same_location(started_cluster, initial_versions):
     """A Delta table deleted and recreated at the same location starts again at version 0. The
-    replacement must be read, although its version is lower than the one the table has cached."""
+    replacement must be read, although its version is lower than the one the table has cached
+    (`initial_versions` = 3) or equal to it (`initial_versions` = 1): then only the Delta table
+    identity tells the tables apart."""
     instance = started_cluster.instances["node1"]
     bucket = started_cluster.minio_bucket
     minio_client = started_cluster.minio_client
@@ -7383,15 +7386,15 @@ def test_table_replaced_at_same_location(started_cluster):
     def rows(count):
         return pa.Table.from_arrays([pa.array(range(count), type=pa.int64())], schema=schema)
 
-    # Versions 0, 1 and 2.
-    for _ in range(3):
+    # Versions 0 .. initial_versions - 1.
+    for _ in range(initial_versions):
         write_deltalake_with_retry(table_uri, rows(10), storage_options, mode="append")
 
     url = f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}/{bucket}/{TABLE_NAME}/"
     instance.query(
         f"CREATE TABLE {TABLE_NAME} (id Int64) ENGINE = DeltaLake('{url}', 'minio', '{minio_secret_key}')"
     )
-    assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 30
+    assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 10 * initial_versions
 
     # Replace the table: a new one at the same location starts again at version 0.
     # The listed names are relative to the prefix.
