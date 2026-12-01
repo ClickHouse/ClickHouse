@@ -1791,7 +1791,7 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
         sort_description.emplace_back(column);
         SortingStep sorting(input.step->getOutputHeader(), std::move(sort_description), 0, join_step->getSortingSettings());
         auto order = getInputOrderIfReadInOrderIsUseful(sorting, reading->getStorageMetadata()->getSortingKey(), input);
-        return order && order->direction == 1 && !order->sort_description_for_merging.empty();
+        return order && !order->sort_description_for_merging.empty();
     };
 
     for (const auto & condition : join_step->getJoinOperator().expression)
