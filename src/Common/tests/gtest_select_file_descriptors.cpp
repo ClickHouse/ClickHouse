@@ -11,6 +11,7 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <vector>
 
 /// `select` with the randomized file descriptors of the bundled musl (see `Common/KernelFileDescriptor.h`
 /// and `contrib/musl/include/sys/select.h`): the descriptors are large numbers, so `fd_set` is a list
@@ -192,42 +193,53 @@ TEST(SelectFileDescriptors, LargeKernelDescriptor)
     EXPECT_EQ(0, ::close(fd));
 }
 
-/// A set holds a limited number of descriptors. One more is an error of `select` instead of a lost descriptor.
-TEST(SelectFileDescriptors, TooManyDescriptors)
+/// A set holds `FD_SETSIZE` descriptors, as with any libc, whatever their numbers are.
+/// One more is an error of `select` instead of a write outside of the set.
+TEST(SelectFileDescriptors, SetCapacity)
 {
     if (!descriptorsAreRandomized())
         GTEST_SKIP() << "File descriptors are not randomized";
 
-    constexpr size_t capacity = sizeof(fd_set) / sizeof(int);
+    constexpr size_t capacity = FD_SETSIZE;
     TestPipe pipe;
     pipe.writeByte();
 
-    std::array<int, capacity + 1> fds{};
+    std::vector<int> fds;
     int max_fd = 0;
-    for (int & fd : fds)
+    while (fds.size() <= capacity)
     {
-        fd = ::fcntl(pipe.read_fd, F_DUPFD_CLOEXEC, 0);
-        ASSERT_GE(fd, 0);
+        int fd = ::fcntl(pipe.read_fd, F_DUPFD_CLOEXEC, 0);
+        if (fd < 0)
+            break;
+        fds.push_back(fd);
         max_fd = std::max(max_fd, fd);
     }
 
-    fd_set read_set{};
-    FD_ZERO(&read_set);
-    for (size_t i = 0; i < capacity; ++i)
-        FD_SET(fds[i], &read_set);
-    EXPECT_EQ(static_cast<int>(capacity), selectNow(max_fd, &read_set));
+    if (fds.size() > capacity)
+    {
+        fd_set read_set{};
+        FD_ZERO(&read_set);
+        for (size_t i = 0; i < capacity; ++i)
+            FD_SET(fds[i], &read_set);
+        EXPECT_EQ(static_cast<int>(capacity), selectNow(max_fd, &read_set));
+        EXPECT_TRUE(FD_ISSET(fds[0], &read_set));
+        EXPECT_TRUE(FD_ISSET(fds[capacity - 1], &read_set));
 
-    FD_SET(fds[capacity], &read_set);
-    errno = 0;
-    EXPECT_EQ(-1, selectNow(max_fd, &read_set));
-    EXPECT_EQ(EINVAL, errno);
+        FD_SET(fds[capacity], &read_set);
+        errno = 0;
+        EXPECT_EQ(-1, selectNow(max_fd, &read_set));
+        EXPECT_EQ(EINVAL, errno);
 
-    FD_ZERO(&read_set);
-    FD_SET(fds[capacity], &read_set);
-    EXPECT_EQ(1, selectNow(max_fd, &read_set));
+        FD_ZERO(&read_set);
+        FD_SET(fds[capacity], &read_set);
+        EXPECT_EQ(1, selectNow(max_fd, &read_set));
+    }
 
+    const bool enough_descriptors = fds.size() > capacity;
     for (int fd : fds)
         EXPECT_EQ(0, ::close(fd));
+    if (!enough_descriptors)
+        GTEST_SKIP() << "The limit of open files is too low";
 }
 
 #endif
