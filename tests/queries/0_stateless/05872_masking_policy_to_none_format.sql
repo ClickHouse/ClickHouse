@@ -8,7 +8,8 @@ SELECT formatQuery('ALTER MASKING POLICY p ON db.t TO NONE');
 SELECT formatQuery(formatQuery('CREATE MASKING POLICY p ON db.t UPDATE x = 1 TO `NONE`'));
 SELECT formatQuery(formatQuery('CREATE MASKING POLICY p ON db.t UPDATE x = 1 TO `none`, `ALL`, `CURRENT_USER`, `currentUser`'));
 SELECT formatQuery(formatQuery('CREATE MASKING POLICY p ON db.t UPDATE x = 1 TO ALL EXCEPT `NONE`, `EXCEPT`'));
--- The same for a role named `DEFAULT`, which `SET ROLE` reads as the default roles. The bare keyword stays a keyword.
+-- The same for a role named `DEFAULT` after `SET ROLE`, which reads it as the default roles. The bare keyword stays a keyword,
+-- and `DEFAULT` is not a keyword in other role lists, so the user `default` is not quoted there.
 SELECT formatQuery(formatQuery('SET ROLE `DEFAULT`'));
 SELECT formatQuery(formatQuery('SET ROLE `default`, r1'));
 SELECT formatQuery(formatQuery('SET DEFAULT ROLE `DEFAULT` TO u'));

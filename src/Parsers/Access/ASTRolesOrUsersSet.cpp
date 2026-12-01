@@ -12,16 +12,16 @@ namespace DB
 namespace
 {
     /// `ParserRolesOrUsersSet` reads these bare words as keywords, so a role or user with such a name must stay quoted.
-    /// `DEFAULT` too: `ParserSetRoleQuery` reads `SET ROLE DEFAULT` before the roles list.
-    bool isRolesOrUsersSetKeyword(std::string_view name)
+    /// `DEFAULT` only where the set says so (`quote_default`), so the user `default` is not quoted everywhere.
+    bool isRolesOrUsersSetKeyword(std::string_view name, bool quote_default)
     {
-        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER", "DEFAULT"})
+        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER"})
             if (equalsCaseInsensitive(name, keyword))
                 return true;
-        return false;
+        return quote_default && equalsCaseInsensitive(name, "DEFAULT");
     }
 
-    void formatNameOrID(const ASTUserNameWithHost & name, bool is_id, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatNameOrID(const ASTUserNameWithHost & name, bool is_id, bool quote_default, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         if (is_id)
             ostr << "ID(" << quoteString(name.toString()) << ")";
@@ -29,7 +29,7 @@ namespace
         /// would otherwise be formatted bare, and the query sent to the other hosts would read it as the keyword.
         /// A parameter that is not substituted yet keeps its placeholder, which is not a keyword. The user name is checked
         /// without the host, and the whole `name@host` is quoted, because a bare keyword would end the list before `@`.
-        else if (isRolesOrUsersSetKeyword(name.getBaseName()))
+        else if (isRolesOrUsersSetKeyword(name.getBaseName(), quote_default))
             ostr << backQuote(name.toString());
         else if (name.usernameWasQueryParameter())
             name.format(ostr, settings);
@@ -63,7 +63,7 @@ void ASTRolesOrUsersSet::formatImpl(WriteBuffer & ostr, const FormatSettings & s
             {
                 if (std::exchange(need_comma, true))
                     ostr << ", ";
-                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, ostr, settings);
+                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, quote_default, ostr, settings);
             }
         }
 
@@ -86,7 +86,7 @@ void ASTRolesOrUsersSet::formatImpl(WriteBuffer & ostr, const FormatSettings & s
             {
                 if (std::exchange(need_comma, true))
                     ostr << ", ";
-                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, ostr, settings);
+                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, quote_default, ostr, settings);
             }
         }
 
