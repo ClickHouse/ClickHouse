@@ -532,13 +532,16 @@ void addDistinctValuesFromMetadata(
     if (column_names.empty())
         return;
 
-    /// The estimator keeps the parts of the read, not the read: the statistics can outlive the step.
-    const auto parts = analyzed_result
-        ? std::shared_ptr<const RangesInDataParts>(analyzed_result, &analyzed_result->parts_with_ranges)
-        : std::make_shared<const RangesInDataParts>(reading.getParts());
+    /// The estimator keeps the data parts themselves, not the read or its analysis: the statistics can outlive the
+    /// step, and the read moves the parts out of its analysis when it builds the pipeline.
+    const auto & parts_with_ranges = analyzed_result ? analyzed_result->parts_with_ranges : reading.getParts();
+    auto data_parts = std::make_shared<DataPartsVector>();
+    data_parts->reserve(parts_with_ranges.size());
+    for (const auto & part : parts_with_ranges)
+        data_parts->push_back(part.data_part);
     stats.distinct_values_from_metadata.set(
         column_names,
-        [parts, metadata = reading.getStorageMetadata(), rows = std::max<UInt64>(*stats.estimated_rows, 1)](
+        [parts = std::move(data_parts), metadata = reading.getStorageMetadata(), rows = std::max<UInt64>(*stats.estimated_rows, 1)](
             const String & column_name) -> std::optional<UInt64>
         {
             const auto distinct_values = estimateDistinctValuesFromMetadata(*parts, metadata, {column_name});

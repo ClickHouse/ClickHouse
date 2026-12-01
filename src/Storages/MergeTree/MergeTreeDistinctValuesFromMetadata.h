@@ -27,6 +27,6 @@ namespace DB
 /// per file. So a few such rows leave the estimate as it is, many of them make the column close to unique, and a
 /// table that is on a remote disk as a whole gets no estimate.
 UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadata(
-    const RangesInDataParts & parts, const StorageMetadataPtr & metadata, const Names & column_names);
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata, const Names & column_names);
 
 }

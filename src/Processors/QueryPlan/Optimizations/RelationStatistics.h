@@ -31,7 +31,8 @@ class ActionsDAG;
 /// whole.
 ///
 /// The estimate of a column can read from the disk (the beginning of each data file of the column), so it is made
-/// on request, for the columns that an equality between join keys asks for, and once for a column.
+/// on request, for the columns that an equality between join keys asks for, and once for a column. The copies of
+/// the statistics share the estimates without a lock: the plan of a query is optimized in one thread.
 struct DistinctValuesFromMetadata
 {
     /// Estimates the number of a column of the read by its name there; nullopt if the column gets none.

@@ -107,7 +107,7 @@ UInt64 getCompressedSize(const IMergeTreeDataPart::ColumnSizeByNameConstPtr & pa
 }
 
 UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadata(
-    const RangesInDataParts & parts, const StorageMetadataPtr & metadata, const Names & column_names)
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata, const Names & column_names)
 {
     const auto & columns = metadata->getColumns();
 
@@ -124,7 +124,7 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
     /// a specialized codec or without compression (see `IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`),
     /// but not when the default codec was the smallest for that block: telling it apart from a part written without
     /// the setting would take the codec of every block of the file.
-    if ((*parts.front().data_part->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection])
+    if ((*parts.front()->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection])
         return {};
 
     /// The rows and the compressed bytes of a column in the parts whose size of the column tells its number of
@@ -164,9 +164,8 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
         sizes.emplace(column_name, CompressedSize{.uses_default_codec = uses_default_codec});
     }
 
-    for (const auto & part : parts)
+    for (const auto & data_part : parts)
     {
-        const auto & data_part = part.data_part;
         const auto part_sizes = getColumnSizesIfUsable(*data_part);
 
         /// The default codec of a part is the one of the table (`default_compression_codec`), of the `<compression>`
@@ -196,12 +195,11 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
     /// by its size either, so its rows have no size. That is checked only for the columns with an estimate by their
     /// sizes, as it reads the beginning of each data file of the column in every part.
     std::erase_if(sizes, [](const auto & column) { return !column.second.estimateDistinctValues(); });
-    for (const auto & part : parts)
+    for (const auto & data_part : parts)
     {
         if (sizes.empty())
             return {};
 
-        const auto & data_part = part.data_part;
         const auto part_sizes = getColumnSizesIfUsable(*data_part);
         for (auto & [column_name, size] : sizes)
         {

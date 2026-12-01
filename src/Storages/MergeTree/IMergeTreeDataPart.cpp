@@ -2517,7 +2517,11 @@ bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & c
     }
 
     const bool result = has_data && only_general_purpose;
-    columns_stored_with_general_purpose_codecs.emplace(column_name, result);
+    {
+        /// Part-lifetime metadata: not charged to the query that asks for it, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        columns_stored_with_general_purpose_codecs.emplace(column_name, result);
+    }
     return result;
 }
 
