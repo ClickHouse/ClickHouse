@@ -866,6 +866,7 @@ def main():
                 if os.path.exists(LLD_PROFDATA_PATH):
                     os.remove(LLD_PROFDATA_PATH)
             results.extend(lld_results)
+            clean_dirs(CH_LLD_PROFILE_BUILD_DIR, LLD_PGO_LINKER_DIR, LLD_PROFRAW_DIR)
 
         # Merge profraw files with the matching `llvm-profdata` (it supports the zlib-compressed
         # profile format the instrumented clang can emit)
@@ -898,7 +899,7 @@ def main():
 
         # Clean up to free disk space (~80 GB)
         print("Cleaning Stage 1 build and CH profile build to free disk space")
-        clean_dirs(STAGE1_BUILD_DIR, CH_PROFILE_BUILD_DIR, CH_LLD_PROFILE_BUILD_DIR, LLD_PGO_LINKER_DIR, LLD_PROFRAW_DIR, STAGE1_INSTALL_DIR)
+        clean_dirs(STAGE1_BUILD_DIR, CH_PROFILE_BUILD_DIR, STAGE1_INSTALL_DIR)
 
     # Stage 3: Build PGO-optimized clang with all projects/targets and BOLT-ready flags
     if res and JobStages.STAGE2_BUILD in stages:
