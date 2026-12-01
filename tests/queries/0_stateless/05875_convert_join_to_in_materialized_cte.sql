@@ -6,6 +6,7 @@
 
 SET enable_materialized_cte = 1;
 SET query_plan_convert_join_to_in = 1;
+SET join_algorithm = 'hash';
 SET use_index_for_in_with_subqueries = 1;
 
 DROP TABLE IF EXISTS t_join_to_in_cte;
