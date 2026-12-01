@@ -226,9 +226,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
 
-            /// An exchange leaves source-view edges on the names: the `MV`'s `select_table_id` is not rewritten, so
-            /// moving them with the data would orphan the `MV`. A plain `RENAME` re-keys them to the new name (needed
-            /// when the table is moved across databases, see `01155_rename_move_materialized_view`).
+            /// An exchange leaves source-view edges on the names: an `MV`'s `select_table_id` is not rewritten by a rename.
+            /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
             if (!exchange_tables)
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
 
