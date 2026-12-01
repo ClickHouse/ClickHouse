@@ -45,3 +45,6 @@ Compact	9999
 2
 -- a patch part of another column keeps the order
 1
+-- a well-compressed wide string is moved to PREWHERE with the cheap condition
+1
+0

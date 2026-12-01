@@ -39,9 +39,11 @@ using ConditionSelectivityEstimatorPtr = std::shared_ptr<ConditionSelectivityEst
 class MergeTreeWhereOptimizer : private boost::noncopyable
 {
 public:
-    /// `column_sizes_rows_` is the number of rows `column_sizes_` describe, or 0 if they describe all rows.
+    /// `column_sizes_` are compressed and `column_decoded_sizes_` decoded sizes of the same columns.
+    /// `column_sizes_rows_` is the number of rows they describe, or 0 if they describe all rows.
     MergeTreeWhereOptimizer(
         UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
+        UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes_,
         UInt64 column_sizes_rows_,
         const StorageSnapshotPtr & storage_snapshot,
         ConditionSelectivityEstimatorPtr estimator_,
@@ -187,7 +189,7 @@ private:
     /// Transform conjunctions chain in WHERE expression to Conditions list.
     [[nodiscard]] Conditions analyze(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
 
-    [[nodiscard]] UInt64 getColumnsSize(const NameSet & columns) const;
+    [[nodiscard]] static UInt64 getColumnsSize(const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns);
 
     [[nodiscard]] double approximateBytesPerRow(const NameSet & columns) const;
     [[nodiscard]] double approximateBytesPerRowAndColumn(const String & column) const;
@@ -228,6 +230,7 @@ private:
     StorageMetadataPtr storage_metadata;
     LoggerPtr log;
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes;
     const UInt64 column_sizes_rows;
     UInt64 total_size_of_queried_columns = 0;
     UInt64 total_rows = 0;

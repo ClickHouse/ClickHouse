@@ -211,6 +211,7 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes_,
     UInt64 column_sizes_rows_,
     const StorageSnapshotPtr & storage_snapshot,
     ConditionSelectivityEstimatorPtr estimator_,
@@ -228,6 +229,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , storage_metadata(storage_snapshot->metadata)
     , log{log_}
     , column_sizes{std::move(column_sizes_)}
+    , column_decoded_sizes{std::move(column_decoded_sizes_)}
     , column_sizes_rows{column_sizes_rows_}
 {
     for (const auto & name : queried_columns)
@@ -805,7 +807,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             /// Non-viable conditions cannot be moved to PREWHERE; just record them as-is.
             Condition cond({info.node});
             cond.table_columns = info.columns;
-            cond.columns_size = getColumnsSize(info.columns);
+            cond.columns_size = getColumnsSize(column_sizes, info.columns);
             cond.viable = false;
             cond.good = false;
             emitted[i] = true;
@@ -839,7 +841,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
 
             Condition cond(std::move(group_nodes));
             cond.table_columns = group_columns;
-            cond.columns_size = getColumnsSize(group_columns);
+            cond.columns_size = getColumnsSize(column_sizes, group_columns);
             cond.viable = true;
             cond.good = group_good;
             cond.expensive = info.expensive;
@@ -871,7 +873,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(cond.estimated_row_count);
             if (total_rows == 0)
                 /// No statistics: fall back to the decoded size of the columns.
-                cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
+                cond.bytes_per_rejected_row = static_cast<double>(getColumnsSize(column_decoded_sizes, cond.table_columns));
             else if (rejected_rows <= 0)
                 /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
                 cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
@@ -908,7 +910,7 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
 
             Condition cond({conjunct});
             cond.table_columns = columns;
-            cond.columns_size = getColumnsSize(columns);
+            cond.columns_size = getColumnsSize(column_sizes, columns);
             cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
             cond.is_runtime_filter = isJoinRuntimeFilter(conjunct);
             cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
@@ -1056,13 +1058,13 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
 }
 
 
-UInt64 MergeTreeWhereOptimizer::getColumnsSize(const NameSet & columns) const
+UInt64 MergeTreeWhereOptimizer::getColumnsSize(const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, const NameSet & columns)
 {
     UInt64 size = 0;
 
     for (const auto & column : columns)
-        if (column_sizes.contains(column))
-            size += column_sizes.at(column);
+        if (sizes.contains(column))
+            size += sizes.at(column);
 
     return size;
 }
@@ -1081,7 +1083,7 @@ double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(const String & c
 {
     chassert(total_rows > 0);
 
-    if (auto it = column_sizes.find(column); it != column_sizes.end() && it->second != 0)
+    if (auto it = column_decoded_sizes.find(column); it != column_decoded_sizes.end() && it->second != 0)
         return static_cast<double>(it->second) / static_cast<double>(column_sizes_rows ? column_sizes_rows : total_rows);
 
     const auto * virtual_column
