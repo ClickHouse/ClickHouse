@@ -7459,6 +7459,11 @@ UInt64 calculateCacheKey(const DB::ASTPtr & select_query)
     return hash.get64();
 }
 
+bool astReadsInputsOutsidePartialAggregateCacheKey(const DB::ASTPtr & ast)
+{
+    return astContainsSubquery(ast);
+}
+
 UInt64 partialAggregateCacheSemanticKey(
     const DB::ASTPtr & select_query,
     const String & current_database,

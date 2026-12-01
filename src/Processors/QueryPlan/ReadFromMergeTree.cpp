@@ -32,6 +32,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/indexHint.h>
 #include <IO/Operators.h>
+#include <Interpreters/Aggregator.h>
 #include <Interpreters/Cache/PartialAggregateCache.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -714,14 +715,17 @@ void ReadFromMergeTree::initPartialAggregateCacheReaderSettings()
     }
 
     /// The reader computes the values of columns missing in a part from their default expressions. If such an expression
-    /// is not deterministic, e.g. it reads a dictionary with `dictGet`, the values change without a change of the part
-    /// or of the metadata. The determinism check of the query does not see these expressions, so check them here. All
-    /// columns are checked, not only the ones read, because a default expression can refer to other columns.
+    /// is not deterministic, e.g. it reads a dictionary with `dictGet`, or it reads another table, e.g. `k IN set_table`
+    /// with a `Set` table or `joinGet`, the values change without a change of the part or of the metadata. The checks of
+    /// the query do not see these expressions, so check them here. All columns are checked, not only the ones read,
+    /// because a default expression can refer to other columns.
     if (can_use)
     {
         for (const auto & column : storage_snapshot->metadata->getColumns())
         {
-            if (column.default_desc.expression && astContainsNonDeterministicFunctions(column.default_desc.expression, context))
+            if (column.default_desc.expression
+                && (astContainsNonDeterministicFunctions(column.default_desc.expression, context)
+                    || astReadsInputsOutsidePartialAggregateCacheKey(column.default_desc.expression)))
             {
                 can_use = false;
                 break;

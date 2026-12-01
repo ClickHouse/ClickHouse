@@ -2159,6 +2159,10 @@ UInt64 calculateCacheKey(const DB::ASTPtr & select_query);
 /// also disable the key because external source freshness is not tracked. `has_non_merge_tree_inputs` disables
 /// the key when a table in `FROM` is not a `MergeTree` table: e.g. a `View` is read through its own inner query,
 /// which can hide a `JOIN` or a subquery that the outer query AST does not show.
+/// Whether the expression reads data that the per-part key of the partial aggregate cache does not represent:
+/// a subquery, `joinGet`, or `IN` with anything but a literal set on the right side (e.g. a `Set` table).
+bool astReadsInputsOutsidePartialAggregateCacheKey(const DB::ASTPtr & ast);
+
 UInt64 partialAggregateCacheSemanticKey(
     const DB::ASTPtr & select_query,
     const String & current_database,
