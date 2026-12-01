@@ -1615,6 +1615,10 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
     {
         const String replica_path = zkutil::joinZooKeeperPath(replicas_dir, replica);
         auto responses = zookeeper->tryGet({replica_path, zkutil::joinZooKeeperPath(replica_path, "active")});
+        /// Already removed, e.g. by the cleanup thread of another server
+        if (responses[0].error != Coordination::Error::ZOK)
+            continue;
+
         /// Replica not active
         if (responses[1].error == Coordination::Error::ZNONODE)
         {
