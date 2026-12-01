@@ -7,6 +7,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -53,6 +54,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageJoin.h>
 #include <Storages/StorageLog.h>
 #include <Storages/StorageSnapshot.h>
 
@@ -231,6 +233,15 @@ void hashResultType(const IDataType & type, SipHash & hash)
     }
 }
 
+bool isTextIndexColumnName(std::string_view name)
+{
+    if (!name.starts_with("__text_index_"))
+        return false;
+    const size_t separator = name.rfind('_');
+    const std::string_view suffix = name.substr(separator + 1);
+    return suffix.size() == 32 && std::ranges::all_of(suffix, [](char c) { return isNumericASCII(c) || (c >= 'a' && c <= 'f'); });
+}
+
 /// A column a step refers to by name. Within a plan the name is the result name of the expression
 /// that produced the column, which carries the literals of that expression, so the column is
 /// identified by its position in the header instead.
@@ -245,10 +256,9 @@ void hashColumn(const String & name, const Block * header, SipHash & hash)
         /// `__text_index_<index>_<function>_<hash of the searched terms>` (see
         /// `MergeTreeIndexConditionText`): the terms are literals, so only the index and the function
         /// are kept.
-        if (name.starts_with("__text_index_"))
-            hashString(std::string_view(name).substr(0, name.rfind('_')), hash);
-        else
-            hashString(name, hash);
+        /// The prefix is not reserved, so a column of the table may have it too: only a name that ends
+        /// in such a hash, 32 hexadecimal digits, is cut.
+        hashString(isTextIndexColumnName(name) ? std::string_view(name).substr(0, name.rfind('_')) : std::string_view(name), hash);
         return;
     }
 
@@ -814,6 +824,11 @@ void hashStep(const TotalsHavingStep & totals_having, SipHash & hash)
         hashFilter(*dag, totals_having.getFilterColumnName(), false, firstInputHeader(totals_having), hash);
     else
         hash.update(0);
+
+    /// Which groups the totals include, against the `HAVING` above; the threshold of the `auto` modes
+    /// is a setting's number.
+    hash.update(totals_having.getTotalsMode());
+    hash.update(totals_having.hasOverflowRow());
 }
 
 void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
@@ -974,6 +989,12 @@ void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
     /// The right side is a table that is already filled, such as a `Join` engine table, and
     /// its keys are names of its columns.
     hashJoin(*filled_join.getJoin(), firstInputHeader(filled_join), nullptr, hash);
+
+    /// The right side is no step of the plan, so its table is hashed here.
+    const auto storage_join = filled_join.getJoin()->getTableJoin().getStorageJoin();
+    hash.update(storage_join != nullptr);
+    if (storage_join)
+        hashStorageID(storage_join->getStorageID(), hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
@@ -985,7 +1006,7 @@ void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
 
 void hashStep(const ReadFromStorageLogStep & read_from_log, SipHash & hash)
 {
-    hashStorageID(read_from_log.getStorageSnapshot()->storage.getStorageID(), hash);
+    hashStorageID(read_from_log.getStorageSnapshot()->storage.getStorageID(), read_from_log.getContext(), hash);
     hashOutputNames(read_from_log, hash);
 }
 
@@ -1009,7 +1030,7 @@ void hashStep(const ReadFromPreparedSource & prepared_source, SipHash & hash)
     hashOutputNames(prepared_source, hash);
     hash.update(prepared_source.getSourceTable().has_value());
     if (const auto & source_table = prepared_source.getSourceTable())
-        hashStorageID(*source_table, hash);
+        hashStorageID(*source_table, prepared_source.getSourceContext(), hash);
 }
 
 /// Any other source: the columns it produces.

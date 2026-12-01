@@ -6,6 +6,7 @@ different_function	2	2	0
 different_inequality_join	2	2	0
 different_interpolate	2	2	0
 different_join_algorithm	2	2	0
+different_join_table	2	2	0
 different_lambda	2	2	0
 different_lambda_capture	2	2	0
 different_limit_by_in_sort	2	2	0
@@ -14,12 +15,16 @@ different_memory_table	2	2	0
 different_mixed_join	2	2	0
 different_nested_loop_join	2	2	0
 different_parallel_distinct	2	2	0
+different_prefixed_column	2	2	0
 different_projection_index	2	2	0
 different_read_in_order	2	2	0
 different_remote_table	2	2	0
 different_skip_index	2	2	0
+different_temporary_log_table	2	2	0
 different_temporary_table	2	2	0
 different_temporary_table_like_cte	2	2	0
+different_temporary_trivial_count	2	2	0
+different_totals_mode	2	2	0
 different_trivial_count	2	2	0
 different_window	2	2	0
 same_arithmetic	2	1	0

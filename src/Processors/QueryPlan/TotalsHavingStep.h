@@ -47,6 +47,8 @@ public:
 
     [[nodiscard]] const ActionsDAG * getActions() const { return actions_dag ? &*actions_dag : nullptr; }
     [[nodiscard]] const String & getFilterColumnName() const { return filter_column_name; }
+    [[nodiscard]] TotalsMode getTotalsMode() const { return totals_mode; }
+    [[nodiscard]] bool hasOverflowRow() const { return overflow_row; }
 
     [[nodiscard]] bool hasCorrelatedExpressions() const override
     {

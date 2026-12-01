@@ -21,6 +21,9 @@ DROP TABLE IF EXISTS t_plan_hash_buffer;
 DROP TABLE IF EXISTS t_plan_hash_buffer_other;
 DROP TABLE IF EXISTS t_plan_hash_buffer_destination;
 DROP TABLE IF EXISTS t_plan_hash_buffer_destination_other;
+DROP TABLE IF EXISTS t_plan_hash_prefixed_columns;
+DROP TABLE IF EXISTS t_plan_hash_join;
+DROP TABLE IF EXISTS t_plan_hash_join_other;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -69,6 +72,24 @@ CREATE TEMPORARY TABLE _materialized_cte_input_1 (a UInt64);
 INSERT INTO _materialized_cte_input_1 VALUES (10);
 CREATE TEMPORARY TABLE _materialized_cte_input_2 (a UInt64);
 INSERT INTO _materialized_cte_input_2 VALUES (20);
+
+-- Columns of the table named like the virtual columns of a text index.
+CREATE TABLE t_plan_hash_prefixed_columns (k UInt64, __text_index_metric_a UInt64, __text_index_metric_b UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_plan_hash_prefixed_columns VALUES (0, 10, 20);
+
+CREATE TABLE t_plan_hash_join (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO t_plan_hash_join VALUES (0, 10), (1, 15);
+CREATE TABLE t_plan_hash_join_other (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO t_plan_hash_join_other VALUES (0, 20), (1, 15);
+
+CREATE TEMPORARY TABLE t_plan_hash_temporary_log (n UInt64) ENGINE = Log;
+INSERT INTO t_plan_hash_temporary_log VALUES (1);
+CREATE TEMPORARY TABLE t_plan_hash_temporary_log_other (n UInt64) ENGINE = Log;
+INSERT INTO t_plan_hash_temporary_log_other VALUES (2);
+CREATE TEMPORARY TABLE t_plan_hash_temporary_count (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_plan_hash_temporary_count VALUES (1);
+CREATE TEMPORARY TABLE t_plan_hash_temporary_count_other (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_plan_hash_temporary_count_other VALUES (1), (2);
 
 CREATE TABLE t_plan_hash_count (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_count SELECT number FROM numbers(10);
@@ -258,6 +279,31 @@ SETTINGS optimize_use_projections = 1, min_table_rows_to_use_projection_index = 
 SELECT max(x) FROM t_plan_hash_buffer SETTINGS log_comment = 'different_buffer_table_1' FORMAT Null;
 SELECT max(x) FROM t_plan_hash_buffer_other SETTINGS log_comment = 'different_buffer_table_2' FORMAT Null;
 
+SELECT max(__text_index_metric_a) FROM t_plan_hash_prefixed_columns
+SETTINGS optimize_use_implicit_projections = 0, log_comment = 'different_prefixed_column_1' FORMAT Null;
+SELECT max(__text_index_metric_b) FROM t_plan_hash_prefixed_columns
+SETTINGS optimize_use_implicit_projections = 0, log_comment = 'different_prefixed_column_2' FORMAT Null;
+
+-- Which groups `WITH TOTALS` includes against the `HAVING`.
+SELECT number % 2 AS k, count() AS c FROM numbers(5) GROUP BY k WITH TOTALS HAVING c >= 3
+SETTINGS totals_mode = 'before_having', log_comment = 'different_totals_mode_1' FORMAT Null;
+SELECT number % 2 AS k, count() AS c FROM numbers(5) GROUP BY k WITH TOTALS HAVING c >= 3
+SETTINGS totals_mode = 'after_having_exclusive', log_comment = 'different_totals_mode_2' FORMAT Null;
+
+-- The `Join` table the right side of a join is read from.
+SELECT sum(v) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join AS r ON l.number = r.id
+SETTINGS log_comment = 'different_join_table_1' FORMAT Null;
+SELECT sum(v) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join_other AS r ON l.number = r.id
+SETTINGS log_comment = 'different_join_table_2' FORMAT Null;
+
+-- Temporary tables of the session read as `Log` tables, and counted from their metadata.
+SELECT max(n) FROM t_plan_hash_temporary_log SETTINGS log_comment = 'different_temporary_log_table_1' FORMAT Null;
+SELECT max(n) FROM t_plan_hash_temporary_log_other SETTINGS log_comment = 'different_temporary_log_table_2' FORMAT Null;
+SELECT count() FROM t_plan_hash_temporary_count
+SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_temporary_trivial_count_1' FORMAT Null;
+SELECT count() FROM t_plan_hash_temporary_count_other
+SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_temporary_trivial_count_2' FORMAT Null;
+
 -- The final `DISTINCT` run over hash partitions of the streams, or over the merged stream.
 SELECT DISTINCT number % 10000 AS k FROM numbers_mt(1000000)
 SETTINGS max_threads = 4, allow_parallel_distinct = 1, log_comment = 'different_parallel_distinct_1' FORMAT Null;
@@ -301,7 +347,7 @@ SELECT
     uniqExact(JSONExtractString(toJSONString(query_plan), 'ShapeHash')) AS hashes,
     countIf(NOT match(JSONExtractString(toJSONString(query_plan), 'ShapeHash'), '^[0-9a-f]{16}$')) AS missing
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
   AND match(log_comment, '^(same|different)')
 GROUP BY group_name
 ORDER BY group_name;
@@ -311,7 +357,8 @@ SELECT
     'plan_to_ascii',
     splitByChar('\n', planToASCII(query_plan))[1] = concat('Shape hash: ', query_plan.ShapeHash::String)
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = 'same_join_1';
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+  AND log_comment = 'same_join_1';
 
 DROP TABLE t_plan_hash;
 DROP TABLE t_plan_hash_right;
@@ -327,3 +374,6 @@ DROP TABLE t_plan_hash_buffer;
 DROP TABLE t_plan_hash_buffer_other;
 DROP TABLE t_plan_hash_buffer_destination;
 DROP TABLE t_plan_hash_buffer_destination_other;
+DROP TABLE t_plan_hash_prefixed_columns;
+DROP TABLE t_plan_hash_join;
+DROP TABLE t_plan_hash_join_other;
