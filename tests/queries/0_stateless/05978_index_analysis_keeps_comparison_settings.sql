@@ -3,6 +3,7 @@
 SET session_timezone = 'UTC';
 SET use_query_condition_cache = 0;
 SET use_statistics_for_part_pruning = 0;
+SET secondary_indices_enable_bulk_filtering = 1;
 
 DROP VIEW IF EXISTS v_basic;
 DROP TABLE IF EXISTS t_set;
