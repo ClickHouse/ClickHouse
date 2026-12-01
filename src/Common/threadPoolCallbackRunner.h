@@ -167,7 +167,7 @@ template <typename Result, typename T>
 std::future<Result> scheduleFromThreadPoolUnsafe(T && task, ThreadPool & pool, ThreadName thread_name, Priority priority = {})
 {
     auto schedule = threadPoolCallbackRunnerUnsafe<Result, T>(pool, thread_name);
-    return schedule(std::move(task), priority); /// NOLINT
+    return schedule(std::forward<T>(task), priority);
 }
 
 /// ============================================================================
