@@ -15,6 +15,8 @@ generate_system_build_options()
 include("${ClickHouse_SOURCE_DIR}/cmake/dbms_glob_sources.cmake")
 add_headers_and_sources(storages_system .)
 list (APPEND storages_system_sources StorageSystemBuildOptions.generated.cpp)
+# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/StorageSystemBuildOptions.generated.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
 
 if (NOT TARGET ch_contrib::icu)
     list(REMOVE_ITEM storages_system_sources StorageSystemUnicode.cpp)
@@ -92,4 +94,8 @@ target_link_libraries(clickhouse_storages_system PRIVATE
 if (TARGET ch_contrib::icu)
     target_link_libraries(clickhouse_storages_system PRIVATE ch_contrib::icu)
     target_compile_definitions(clickhouse_storages_system PRIVATE U_HIDE_DEPRECATED_API)
+endif()
+
+if (TARGET ch_rust::vortex)
+    target_include_directories(clickhouse_storages_system PRIVATE $<TARGET_PROPERTY:ch_rust::vortex,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()
