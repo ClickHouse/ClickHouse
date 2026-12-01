@@ -1005,8 +1005,7 @@ struct ComparisonParams
     void updateHash(SipHash & hash) const;
 };
 
-/// The comparison `name` (`equals`, `notEquals`, `less`, `greater`, `lessOrEquals`, `greaterOrEquals`) with `params`,
-/// or nullptr for any other name.
+/// One of the six comparisons by `name`, built with `params`; nullptr for any other name.
 FunctionOverloadResolverPtr createComparisonResolver(std::string_view name, const ComparisonParams & params);
 
 template <template <typename, typename> class Op, typename Name, bool is_null_safe_cmp_mode = false>

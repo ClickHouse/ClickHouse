@@ -750,11 +750,9 @@ static std::string_view reverseComparisonOperator(std::string_view op)
     return {};
 }
 
-/// The six comparisons and `isNotDistinctFrom`: they capture the settings of the query they are built in.
 static bool isComparison(std::string_view name) { return !reverseComparisonOperator(name).empty(); }
 
-/// The relation `name` that index analysis puts in place of `original`. A comparison keeps the settings of `original`,
-/// which belong to the query the filter was written in; nullptr if it cannot, and the caller then keeps `original`.
+/// Function `name` to replace `original`. A comparison captures its query's settings and keeps those of `original`, else nullptr.
 static FunctionOverloadResolverPtr getRelationLike(const IFunctionBase & original, const String & name, const ContextPtr & context)
 {
     if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&original); adaptor && original.getName() == name)
@@ -1622,7 +1620,6 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
                 FunctionOverloadResolverPtr inverse_builder;
                 if (need_inversion
                     && it != inverse_relations.end()
