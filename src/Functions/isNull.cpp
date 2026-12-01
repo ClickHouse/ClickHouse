@@ -8,27 +8,36 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
 #include <Interpreters/Context.h>
+#include <Common/assert_cast.h>
 
 #include <Functions/isNull.h>
 
 namespace DB
 {
-namespace Setting
+
+namespace
 {
-    extern const SettingsBool allow_experimental_analyzer;
+
+template <typename IndexType>
+void vectorIndexEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+{
+    const IndexType null_position = static_cast<IndexType>(null_index);
+    const IndexType * __restrict src = indexes.data();
+    UInt8 * __restrict dst = res.data();
+    const size_t size = indexes.size();
+    for (size_t i = 0; i < size; ++i)
+        dst[i] = src[i] == null_position;
 }
 
-FunctionPtr FunctionIsNull::create(ContextPtr context)
+}
+
+FunctionPtr FunctionIsNull::create(ContextPtr)
 {
-    return std::make_shared<FunctionIsNull>(context->getSettingsRef()[Setting::allow_experimental_analyzer]);
+    return std::make_shared<FunctionIsNull>();
 }
 
 ColumnPtr FunctionIsNull::getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
 {
-    /// (column IS NULL) triggers a bug in old analyzer when it is replaced to constant.
-    if (!use_analyzer)
-        return nullptr;
-
     /// SELECT arrayFilter(x -> (x IS NULL), []) can trigger `defaultImplementationForNothing()`
     /// which will give return type Nothing. We cannot create constant column of type Nothing so return nullptr.
     if (isNothing(result_type))
@@ -45,7 +54,7 @@ ColumnPtr FunctionIsNull::getConstantResultForNonConstArguments(const ColumnsWit
 }
 
 
-ColumnPtr FunctionIsNull::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const
+ColumnPtr FunctionIsNull::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
 {
     const ColumnWithTypeAndName & elem = arguments[0];
 
@@ -64,19 +73,30 @@ ColumnPtr FunctionIsNull::executeImpl(const ColumnsWithTypeAndName & arguments, 
     if (elem.type->isLowCardinalityNullable())
     {
         const auto & low_cardinality_column = checkAndGetColumn<ColumnLowCardinality>(*elem.column);
-        size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
-        auto res = DataTypeUInt8().createColumn();
-        auto & data = typeid_cast<ColumnUInt8 &>(*res).getData();
-        data.reserve(low_cardinality_column.size());
-        for (size_t i = 0; i != low_cardinality_column.size(); ++i)
-            data.push_back(low_cardinality_column.getIndexAt(i) == null_index);
-        return res;
+        const size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
+        const IColumn & indexes = low_cardinality_column.getIndexes();
+        auto res_column = ColumnUInt8::create(indexes.size());
+        auto & res_data = res_column->getData();
+        switch (low_cardinality_column.getSizeOfIndexType())
+        {
+            case sizeof(UInt8): vectorIndexEquals(assert_cast<const ColumnUInt8 &>(indexes).getData(), null_index, res_data); break;
+            case sizeof(UInt16): vectorIndexEquals(assert_cast<const ColumnUInt16 &>(indexes).getData(), null_index, res_data); break;
+            case sizeof(UInt32): vectorIndexEquals(assert_cast<const ColumnUInt32 &>(indexes).getData(), null_index, res_data); break;
+            case sizeof(UInt64): vectorIndexEquals(assert_cast<const ColumnUInt64 &>(indexes).getData(), null_index, res_data); break;
+            default: throwUnexpectedLowCardinalityIndexType(low_cardinality_column.getSizeOfIndexType());
+        }
+        return res_column;
     }
 
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
     {
-        /// Merely return the embedded null map.
-        return nullable->getNullMapColumnPtr();
+        /// A null map byte only has to be non-zero to mean NULL, so it cannot be returned as the result.
+        auto res_column = ColumnUInt8::create(input_rows_count);
+        const auto & null_map = nullable->getNullMapData();
+        auto & res_data = res_column->getData();
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data[i] = null_map[i] != 0;
+        return res_column;
     }
 
     /// Since no element is nullable, return a zero-constant column representing
@@ -104,7 +124,7 @@ REGISTER_FUNCTION(IsNull)
     FunctionDocumentation::Description description = R"(
 Checks if the argument is `NULL`.
 
-Also see: operator [`IS NULL`](/sql-reference/operators#is_null).
+Also see: operator [`IS NULL`](/reference/operators/index#is_null).
     )";
     FunctionDocumentation::Syntax syntax = "isNull(x)";
     FunctionDocumentation::Arguments arguments = {

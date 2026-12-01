@@ -87,7 +87,7 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
 
     auto is_update_finished = [&]
     {
-        return update_unit_ptr->is_done || update_unit_ptr->current_exception;
+        return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded;
     };
 
     /// Wait in slices rather than for the whole query_wait_timeout_milliseconds at once, so that
@@ -125,6 +125,9 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
             toString(configuration.query_wait_timeout_milliseconds));
     }
 
+    if (update_unit_ptr->is_discarded)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+
     if (update_unit_ptr->current_exception)
     {
         // Don't just rethrow it, because sharing the same exception object
@@ -148,10 +151,18 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
 template <DictionaryKeyType dictionary_key_type>
 void CacheDictionaryUpdateQueue<dictionary_key_type>::stopAndWait()
 {
-    if (update_queue.isFinished())
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+    update_queue.finish();
 
-    update_queue.clearAndFinish();
+    /// A lookup may still be waiting for a request that no thread will run. Must not throw before the join.
+    for (auto & unit : update_queue.drainAll())
+    {
+        {
+            std::lock_guard lock(unit->update_mutex);
+            unit->is_discarded = true;
+        }
+        unit->is_update_finished.notify_all();
+    }
+
     update_pool.wait();
 }
 
@@ -168,6 +179,10 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::updateThreadFunction()
 
         try
         {
+            /// Popped after `stopAndWait` finished the queue: fail it instead of starting it.
+            if (update_queue.isFinished())
+                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+
             /// Update
             update_func(unit_to_update);
 
