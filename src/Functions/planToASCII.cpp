@@ -322,6 +322,10 @@ public:
         if (!plan.has(PlanJSONKeys::root) || plan.isNull(PlanJSONKeys::root))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has no `Root`");
 
+        /// See `hashQueryPlanShape`: equal for two plans that differ only in their constants.
+        if (plan.has(PlanJSONKeys::shape_hash) && !plan.isNull(PlanJSONKeys::shape_hash))
+            out << "Shape hash: " << plan.get(PlanJSONKeys::shape_hash).toString() << "\n\n";
+
         if (JSONArrayPtr output = plan.getArray(PlanJSONKeys::output); output && output->size() != 0)
         {
             out << "Output: ";

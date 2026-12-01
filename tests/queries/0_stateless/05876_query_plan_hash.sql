@@ -255,6 +255,13 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initi
 GROUP BY group_name
 ORDER BY group_name;
 
+-- `planToASCII` prints the hash above the plan.
+SELECT
+    'plan_to_ascii',
+    splitByChar('\n', planToASCII(query_plan))[1] = concat('Shape hash: ', query_plan.ShapeHash::String)
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = 'same_join_1';
+
 DROP TABLE t_plan_hash;
 DROP TABLE t_plan_hash_right;
 DROP TABLE t_plan_hash_memory;
