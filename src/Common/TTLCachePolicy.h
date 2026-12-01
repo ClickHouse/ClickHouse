@@ -168,6 +168,12 @@ public:
         const size_t old_size_in_bytes = size_in_bytes;
         const size_t old_size = cache.size();
 
+        /// Update the metrics even if there was an exception, e.g. thrown by the predicate after some entries were removed.
+        SCOPE_EXIT({
+            CurrentMetrics::sub(size_in_bytes_metric, old_size_in_bytes - size_in_bytes);
+            CurrentMetrics::sub(count_metric, old_size - cache.size());
+        });
+
         for (auto it = cache.begin(); it != cache.end();)
         {
             if (predicate(it->first, it->second))
@@ -175,9 +181,6 @@ public:
             else
                 ++it;
         }
-
-        CurrentMetrics::sub(size_in_bytes_metric, old_size_in_bytes - size_in_bytes);
-        CurrentMetrics::sub(count_metric, old_size - cache.size());
     }
 
     MappedPtr get(const Key & key) override
@@ -248,20 +251,24 @@ public:
             if (auto it = cache.find(key); it != cache.end())
                 eraseEntry(it);
 
+            /// Either the cache, the expiry index and the user quota are all updated, or none of them.
             auto it = cache.emplace(key, mapped).first;
+            auto expiry_it = expiry_index.end();
             try
             {
-                expiry_index.emplace(it->first.expires_at, &it->first); /// the address of a key in `std::unordered_map` is stable
+                expiry_it = expiry_index.emplace(it->first.expires_at, &it->first); /// the address of a key in `std::unordered_map` is stable
+                if (key.user_id.has_value())
+                    Base::user_quotas->increaseActual(*key.user_id, entry_size_in_bytes);
             }
             catch (...)
             {
+                if (expiry_it != expiry_index.end())
+                    expiry_index.erase(expiry_it);
                 cache.erase(it);
                 throw;
             }
 
             size_in_bytes += entry_size_in_bytes;
-            if (key.user_id.has_value())
-                Base::user_quotas->increaseActual(*key.user_id, entry_size_in_bytes);
         }
     }
 
