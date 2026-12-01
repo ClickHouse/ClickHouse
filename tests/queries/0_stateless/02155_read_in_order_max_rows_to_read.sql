@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
-SET force_primary_key_reverse_order = 0;
-
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0.0;
 
 DROP TABLE IF EXISTS t_max_rows_to_read;
@@ -13,8 +10,6 @@ INSERT INTO t_max_rows_to_read SELECT number FROM numbers(100);
 
 SET max_threads = 1;
 SET optimize_read_in_order = 1;
-SET use_skip_indexes_for_top_k = 0;
-SET use_top_k_dynamic_filtering = 0;
 
 SELECT a FROM t_max_rows_to_read WHERE a = 10 SETTINGS max_rows_to_read = 4;
 

@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
 }
 
 namespace
@@ -56,12 +57,6 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     auto & query = updated_query_ptr->as<ASTCreateRowPolicyQuery &>();
     auto required_access = getRequiredAccess();
 
-    /// Reject invalid filters on user-facing CREATE/ALTER only. Deserialization of persisted
-    /// policies (ATTACH/replicated/restored) must not fail here; the query-time guard in
-    /// ContextAccess::getRowPolicyFilter rejects such policies when they are actually used.
-    for (const auto & [filter_type, filter] : query.filters)
-        checkRowPolicyFilterExpression(filter);
-
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
@@ -74,17 +69,13 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
         return executeDDLQueryOnCluster(updated_query_ptr, getContext(), params);
     }
 
-    chassert(query.names->cluster.empty());
+    assert(query.names->cluster.empty());
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(required_access);
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -124,16 +115,21 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
             new_policies.emplace_back(std::move(new_policy));
         }
 
-        /// With a named storage, the check for a name collision in the other storages and the insertion
-        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-            access_control.insertInto(query.storage_name, new_policies, query.or_replace, !query.if_not_exists);
-        else if (query.if_not_exists)
-            access_control.tryInsert(new_policies);
+        {
+            for (const auto & name : names)
+            {
+                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::ROW_POLICY, name, storage_ptr))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Row policy {} already exists in storage {}", name, another_storage_ptr->getStorageName());
+            }
+        }
+
+        if (query.if_not_exists)
+            storage->tryInsert(new_policies);
         else if (query.or_replace)
-            access_control.insertOrReplace(new_policies);
+            storage->insertOrReplace(new_policies);
         else
-            access_control.insert(new_policies);
+            storage->insert(new_policies);
     }
 
     return {};
@@ -164,7 +160,6 @@ AccessRightsElements InterpreterCreateRowPolicyQuery::getRequiredAccess() const
     return res;
 }
 
-void registerInterpreterCreateRowPolicyQuery(InterpreterFactory & factory);
 void registerInterpreterCreateRowPolicyQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)
