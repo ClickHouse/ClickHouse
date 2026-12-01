@@ -11,13 +11,20 @@
 #include <Poco/NumberParser.h>
 #include <Common/logger_useful.h>
 #include <base/find_symbols.h>
+#include <Common/DNSResolver.h>
 #include <Common/isLocalAddress.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <IO/ReadBufferFromPocoSocket.h>
+#include <IO/ReadHelpers.h>
 #include <Poco/Net/StreamSocket.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CANNOT_PARSE_NUMBER;
+}
 
 ColumnsDescription StorageSystemZooKeeperInfo::getColumnsDescription()
 {
@@ -209,20 +216,15 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[13]->insertDefault();
 
-                ///* 15 */ {"znode_count", std::make_shared<DataTypeUInt64>(), "The znode count."},
-                UInt64 followers = 0;
-                if (const auto it = mntr_responses_map.find("zk_followers"); it != mntr_responses_map.end())
-                {
-                    auto followers_in_string = mntr_responses_map["zk_followers"];
-                    if (!followers_in_string.empty())
-                        followers = parse<UInt64>(followers_in_string);
-
-                    ///* 14 */ {"is_leader", std::make_shared<DataTypeUInt8>(), "Is this zookeeper leader."},
-                    res_columns[14]->insert(followers > 0);
-                }
+                ///* 14 */ {"is_leader", std::make_shared<DataTypeUInt8>(), "Is this zookeeper leader."},
+                /// ClickHouse Keeper reports a leader with no responding voting followers, like an observer, as `standalone`.
+                /// Only the leader reports `zk_synced_followers`.
+                if (const auto it = mntr_responses_map.find("zk_server_state"); it != mntr_responses_map.end())
+                    res_columns[14]->insert(it->second == "leader" || mntr_responses_map.contains("zk_synced_followers"));
                 else
                     res_columns[14]->insertDefault();
 
+                ///* 15 */ {"znode_count", std::make_shared<DataTypeUInt64>(), "The znode count."},
                 if (const auto it = mntr_responses_map.find("zk_znode_count"); it != mntr_responses_map.end())
                     res_columns[15]->insert(parse<UInt64>(it->second));
                 else
@@ -253,18 +255,16 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                     res_columns[19]->insertDefault();
 
                 // /* 20 */ {"synced_followers", std::make_shared<DataTypeUInt64>(), "The synced followers of the leader. This field is only exposed by the leader."},
-                // /* 21 */ {"pending_syncs", std::make_shared<DataTypeUInt64>(), "The pending syncs of the leader. This field is only exposed by the leader."},
                 if (const auto it = mntr_responses_map.find("zk_synced_followers"); it != mntr_responses_map.end())
-                {
-                    UInt64 synced_followers = parse<UInt64>(it->second);
-                    res_columns[20]->insert(synced_followers);
-                    res_columns[21]->insert(followers - synced_followers);
-                }
+                    res_columns[20]->insert(parse<UInt64>(it->second));
                 else
-                {
                     res_columns[20]->insertDefault();
+
+                // /* 21 */ {"pending_syncs", std::make_shared<DataTypeUInt64>(), "The pending syncs of the leader. This field is only exposed by the leader."},
+                if (const auto it = mntr_responses_map.find("zk_pending_syncs"); it != mntr_responses_map.end())
+                    res_columns[21]->insert(parse<UInt64>(it->second));
+                else
                     res_columns[21]->insertDefault();
-                }
 
                 /// Keeper reports -1 for the file descriptor counts it could not determine.
                 /// Otherwise the values are unsigned: `max_file_descriptor_count` is printed as a `size_t`
@@ -311,7 +311,14 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
                 //* 26 */ {"zxid", std::make_shared<DataTypeInt64>(), "The ZooKeeper zxid."},
                 if (const auto it = srvr_responses_map.find("Zxid"); it != srvr_responses_map.end())
-                    res_columns[26]->insert(parseIntInBase<16, Int64>(it->second.substr(2))); /// we skip the 0x prefix
+                {
+                    std::string_view zxid = it->second;
+                    if (zxid.size() <= 2 || !zxid.starts_with("0x"))
+                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER,
+                            "Cannot parse Zxid '{}' from the srvr response of {}:{}: expected a hexadecimal number with the 0x prefix",
+                            zxid, host, port);
+                    res_columns[26]->insert(parseIntInBase<16, Int64>(zxid.substr(2)));
+                }
                 else
                     res_columns[26]->insertDefault();
 
@@ -405,12 +412,12 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
 std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(const String & host, UInt16 port, std::string_view command) const
 {
-    Poco::Net::SocketAddress address(host, port);
     Poco::Net::StreamSocket socket;
 
     String response;
     try
     {
+        auto address = DNSResolver::instance().resolveAddress(host, port);
         socket = Poco::Net::StreamSocket();
         socket.connect(address);
         socket.setNoDelay(true);
@@ -430,6 +437,10 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
     }
     catch (...)
     {
+        /// Remove this possibly stale entry from the DNS cache, so that the next read of this table
+        /// resolves the host again instead of retrying a dead address until the cache is refreshed.
+        DNSResolver::instance().removeHostFromCache(host);
+
         LOG_INFO(getLogger("StorageSystemZooKeeperInfo"), "Exception  {} ", getCurrentExceptionMessage(true));
         return getCurrentExceptionMessage(true);
     }
