@@ -954,6 +954,12 @@ def kill_process_group(pgid, fatal_log, diagnostics=True):
                 '\n'.join(f"{p[0]} {p[3]}" for p in pgrep(pgid=pgid)),
             )
 
+        if diagnostics:  # TEMP-DIAG
+            for p in pgrep(pgid=pgid, command="ython"):
+                print(f"TEMP-DIAG sample of {p[0]}:")
+                print(subprocess.run(["sample", str(p[0]), "1"], capture_output=True, text=True, timeout=30, check=False).stdout[:6000])
+            print("TEMP-DIAG resolver:", subprocess.run("scutil --dns | head -20; cat /etc/hosts; hostname; ps -axo pid,pcpu,comm -r | head -8", shell=True, capture_output=True, text=True, timeout=30, check=False).stdout)
+
         if CAPTURE_CLIENT_STACKTRACE and diagnostics:
             # Let's try to dump stacktrace in client (useful to catch issues there)
             os.killpg(pgid, signal.SIGTSTP)
