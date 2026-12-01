@@ -87,31 +87,49 @@ struct DecimalOpHelpers
         return result;
     }
 
+    /// The digits of the quotient of `number` and a positive `divisor`, without leading zeros.
+    /// It is long division, a digit of the number at a time. The remainder is below the divisor, but ten times
+    /// the remainder does not always fit into `Wide`: with a divisor of the maximum number of digits it overflowed
+    /// and gave a wrong quotient. So the multiplication is replaced with ten additions of the remainder, and
+    /// the divisor is subtracted whenever the sum reaches it. The sum stays below twice the divisor
+    /// (below the divisor plus ten when the digit is added), which fits into the unsigned type of the same width.
     template <typename Wide>
-    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Wide & divisor)
+    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Wide & signed_divisor)
     {
+        using Unsigned = make_unsigned_t<Wide>;
+        const Unsigned divisor = static_cast<Unsigned>(signed_divisor);
+
         VectorWithMemoryTracking<UInt8> result;
-        const auto max_index = number.size() - 1;
-
-        UInt16 idx = 0;
-        Wide temp = 0;
-
-        while (temp < divisor && max_index >= idx)
+        Unsigned remainder = 0;
+        for (const UInt8 digit : number)
         {
-            temp = temp * 10 + number[idx];
-            ++idx;
+            Unsigned sum = 0;
+            UInt8 quotient_digit = 0;
+            for (size_t i = 0; i < 10; ++i)
+            {
+                sum += remainder;
+                if (sum >= divisor)
+                {
+                    sum -= divisor;
+                    ++quotient_digit;
+                }
+            }
+
+            /// A divisor below ten can be subtracted several times after the digit is added, nine times at most.
+            sum += digit;
+            while (sum >= divisor)
+            {
+                sum -= divisor;
+                ++quotient_digit;
+            }
+
+            remainder = sum;
+            if (quotient_digit != 0 || !result.empty())
+                result.push_back(quotient_digit);
         }
 
-        if (unlikely(temp == 0))
+        if (result.empty())
             return {0};
-
-        while (max_index >= idx)
-        {
-            result.push_back(static_cast<UInt8>(temp / divisor));
-            temp = (temp % divisor) * 10 + number[idx];
-            ++idx;
-        }
-        result.push_back(static_cast<UInt8>(temp / divisor));
 
         return result;
     }

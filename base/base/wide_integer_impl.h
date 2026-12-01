@@ -1425,29 +1425,6 @@ public:
         }
     }
 
-    /// The integers wider than 256 bits are rarely used, and their multiplication, division and remainder are
-    /// large. These operations have many callers, a kernel of every function for every pair of types, so they are
-    /// not inlined into the callers: with a call instead of the code, the kernels are several times smaller.
-    static constexpr bool is_arithmetic_out_of_line = Bits > 256;
-
-    template <typename T>
-    NO_INLINE constexpr static auto operator_star_out_of_line(const integer<Bits, Signed> & lhs, const T & rhs)
-    {
-        return operator_star(lhs, rhs);
-    }
-
-    template <typename T>
-    NO_INLINE constexpr static auto operator_slash_out_of_line(const integer<Bits, Signed> & lhs, const T & rhs)
-    {
-        return operator_slash(lhs, rhs);
-    }
-
-    template <typename T>
-    NO_INLINE constexpr static auto operator_percent_out_of_line(const integer<Bits, Signed> & lhs, const T & rhs)
-    {
-        return operator_percent(lhs, rhs);
-    }
-
     // ^
     template <typename T>
     constexpr static auto operator_circumflex(const integer<Bits, Signed> & lhs, const T & rhs) noexcept
@@ -1802,11 +1779,7 @@ template <size_t Bits, typename Signed, size_t Bits2, typename Signed2>
 std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>> constexpr
 operator*(const integer<Bits, Signed> & lhs, const integer<Bits2, Signed2> & rhs)
 {
-    using Impl = typename std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl;
-    if constexpr (Impl::is_arithmetic_out_of_line)
-        return Impl::operator_star_out_of_line(lhs, rhs);
-    else
-        return Impl::operator_star(lhs, rhs);
+    return std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl::operator_star(lhs, rhs);
 }
 
 template <typename Arithmetic, typename Arithmetic2, class>
@@ -1819,11 +1792,7 @@ template <size_t Bits, typename Signed, size_t Bits2, typename Signed2>
 std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>> constexpr
 operator/(const integer<Bits, Signed> & lhs, const integer<Bits2, Signed2> & rhs)
 {
-    using Impl = typename std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl;
-    if constexpr (Impl::is_arithmetic_out_of_line)
-        return Impl::operator_slash_out_of_line(lhs, rhs);
-    else
-        return Impl::operator_slash(lhs, rhs);
+    return std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl::operator_slash(lhs, rhs);
 }
 template <typename Arithmetic, typename Arithmetic2, class>
 std::common_type_t<Arithmetic, Arithmetic2> constexpr operator/(const Arithmetic & lhs, const Arithmetic2 & rhs)
@@ -1859,11 +1828,7 @@ template <size_t Bits, typename Signed, size_t Bits2, typename Signed2>
 std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>> constexpr
 operator%(const integer<Bits, Signed> & lhs, const integer<Bits2, Signed2> & rhs)
 {
-    using Impl = typename std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl;
-    if constexpr (Impl::is_arithmetic_out_of_line)
-        return Impl::operator_percent_out_of_line(lhs, rhs);
-    else
-        return Impl::operator_percent(lhs, rhs);
+    return std::common_type_t<integer<Bits, Signed>, integer<Bits2, Signed2>>::_impl::operator_percent(lhs, rhs);
 }
 template <typename Integral, typename Integral2, class>
 std::common_type_t<Integral, Integral2> constexpr operator%(const Integral & lhs, const Integral2 & rhs)

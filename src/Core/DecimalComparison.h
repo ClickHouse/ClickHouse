@@ -52,6 +52,38 @@ struct DecCompareInt
     using TypeB = Type;
 };
 
+/** Compares a 512-bit integer with the decimal `decimal_value / scale_multiplier`: the result is negative if
+  * the integer is less, zero if they are equal, and positive if the integer is greater.
+  * The decimal is split into its integer part and the rest, which has the same sign and is less than one
+  * in absolute value. The integer is compared with the integer part, and if they are equal, with the rest.
+  * Nothing is multiplied, so there is no overflow, and it does not matter that half of the values of `UInt512`
+  * are above the maximum of `Int512`: the comparison is exact for every pair of values.
+  */
+template <typename Integer>
+requires (std::is_same_v<Integer, Int512> || std::is_same_v<Integer, UInt512>)
+int compare512BitIntegerWithDecimal(const Integer & integer, const Int512 & decimal_value, const Int512 & scale_multiplier)
+{
+    const Int512 integer_part = decimal_value / scale_multiplier;
+    const Int512 rest = decimal_value - integer_part * scale_multiplier;
+
+    if constexpr (std::is_same_v<Integer, UInt512>)
+    {
+        if (integer_part < 0)
+            return 1;
+
+        const UInt512 unsigned_integer_part = static_cast<UInt512>(integer_part);
+        if (integer != unsigned_integer_part)
+            return integer < unsigned_integer_part ? -1 : 1;
+    }
+    else
+    {
+        if (integer != integer_part)
+            return integer < integer_part ? -1 : 1;
+    }
+
+    return rest > 0 ? -1 : (rest < 0 ? 1 : 0);
+}
+
 /// Helpers for comparison of a mixed-type pair (e.g. `Decimal32` vs `Int64`).
 /// Instead of instantiating a fused convert-scale-compare kernel for every (A, B) combination
 /// (which is quadratic in the number of types and dominates the code size of comparison

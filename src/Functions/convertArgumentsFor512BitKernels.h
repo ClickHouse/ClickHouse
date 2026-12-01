@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/intExp.h>
 #include <Common/typeid_cast.h>
@@ -15,6 +16,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int DECIMAL_OVERFLOW;
+}
 
 /** The 512-bit types are rarely used, and a kernel of a binary function for every pair of a 512-bit type with
   * another numeric type takes a lot of code. So the arithmetic and comparison functions have kernels only for
@@ -49,13 +55,14 @@ inline ColumnWithTypeAndName widenArgumentForDecimal512(const ColumnWithTypeAndN
     return widenDecimalTo512(argument);
 }
 
-/// Converts a 512-bit integer that is compared with a decimal of the scale `scale` to `Int512`, limiting it to
-/// the range from -10^(153 - scale) to 10^(153 - scale). Every decimal of this scale is strictly inside the range,
-/// so an integer outside of it compares with a decimal as the bound does. The comparison brings the integer
-/// to the scale of the decimal, multiplying it by 10^scale, and the bound multiplied by it still fits into `Int512`.
-/// So the comparison is exact for every value: it cannot overflow, and it does not matter that half of the values
-/// of `UInt512` are above the maximum of `Int512`.
-inline ColumnWithTypeAndName limit512BitIntegerForComparisonWithDecimal(const ColumnWithTypeAndName & argument, UInt32 scale)
+/// Converts a 512-bit integer that is compared with a `DateTime64` or a `Time64` of the scale `scale` to `Int512`,
+/// limiting it to the range from -10^(153 - scale) to 10^(153 - scale). These types hold 64-bit values, so every
+/// value of them is strictly inside the range, and an integer outside of it compares with them as the bound does.
+/// The comparison brings the integer to the scale of the other argument, multiplying it by 10^scale, and the bound
+/// multiplied by it still fits into `Int512`. So the comparison cannot overflow, and it does not matter that half of
+/// the values of `UInt512` are above the maximum of `Int512`.
+/// It is not for the decimals: a `Decimal512` can hold a value that takes all the 512 bits.
+inline ColumnWithTypeAndName limit512BitIntegerForComparisonWithTime(const ColumnWithTypeAndName & argument, UInt32 scale)
 {
     const Int512 bound = common::exp10_i512(static_cast<int>(DecimalUtils::max_precision<Decimal512> - scale));
 
@@ -84,20 +91,43 @@ inline ColumnWithTypeAndName limit512BitIntegerForComparisonWithDecimal(const Co
     return {column, std::make_shared<DataTypeInt512>(), argument.name};
 }
 
-/// Converts a 512-bit integer to the 256-bit integer of the same signedness. Any other argument is returned as is.
-/// Unlike the conversions above, this one is possible only if every value fits into 256 bits: it throws otherwise.
-inline ColumnWithTypeAndName narrowIntegerFrom512(const ColumnWithTypeAndName & argument)
+/// Converts a 512-bit integer to the 256-bit integer of the same signedness, for an operation with a narrower
+/// decimal, whose result is of the type of the decimal. Any other argument is returned as is.
+/// A value that does not fit into the result of the operation is an overflow: with `check_overflow`, it is
+/// an exception, as it is in the kernel of the decimal with an integer of any other width, and without it
+/// the upper bits are dropped, as that kernel drops them. So a value that does not fit into 256 bits is treated
+/// here in the same way.
+inline ColumnWithTypeAndName narrowIntegerFrom512(const ColumnWithTypeAndName & argument, bool check_overflow)
 {
     const WhichDataType which(argument.type);
-    DataTypePtr narrowed_type;
-    if (which.isInt512())
-        narrowed_type = std::make_shared<DataTypeInt256>();
-    else if (which.isUInt512())
-        narrowed_type = std::make_shared<DataTypeUInt256>();
-    else
+    if (!which.isInt512() && !which.isUInt512())
         return argument;
 
-    return {castColumnAccurate(argument, narrowed_type), narrowed_type, argument.name};
+    if (check_overflow)
+    {
+        const bool is_const = isColumnConst(*argument.column);
+        const IColumn & source = is_const ? assert_cast<const ColumnConst &>(*argument.column).getDataColumn() : *argument.column;
+        const auto check = [](const auto & values)
+        {
+            for (const auto & value : values)
+            {
+                /// The upper half is the sign extension of the lower half for a signed value, and zero for an unsigned one.
+                using Wide = std::decay_t<decltype(value)>;
+                using Narrow = std::conditional_t<is_signed_v<Wide>, Int256, UInt256>;
+                if (static_cast<Wide>(static_cast<Narrow>(value)) != value)
+                    throw Exception(
+                        ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow: the operand does not fit into the 256 bits of an integer");
+            }
+        };
+
+        if (which.isInt512())
+            check(assert_cast<const ColumnVector<Int512> &>(source).getData());
+        else
+            check(assert_cast<const ColumnVector<UInt512> &>(source).getData());
+    }
+
+    const DataTypePtr narrowed_type = which.isInt512() ? DataTypePtr(std::make_shared<DataTypeInt256>()) : DataTypePtr(std::make_shared<DataTypeUInt256>());
+    return {castColumn(argument, narrowed_type), narrowed_type, argument.name};
 }
 
 /// Converts a column of numbers that is compared with a column of 512-bit integers: narrower integers to

@@ -4,6 +4,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/CompareHelper.h>
+#include <Core/DecimalComparison.h>
 #include <Common/intExp.h>
 #include <base/demangle.h>
 #include <Common/FieldVisitors.h>
@@ -25,29 +26,20 @@ static Float64 decimalFieldToFloat64(const DecimalField<T> & decimal)
     return DecimalUtils::convertTo<Float64>(decimal.getValue(), decimal.getScale());
 }
 
-/// The decimal that an integer is compared with the decimal `other` as.
-/// Only the 512-bit integers need the 512-bit decimal, which is slower to compare. Such an integer is limited
-/// to the range from -10^(153 - scale) to 10^(153 - scale), where the scale is that of `other`. Every decimal
-/// of this scale is strictly inside the range, so an integer outside of it compares as the bound does, and
-/// the bound brought to the scale of `other` still fits into 512 bits: the comparison is exact for every value,
-/// including the values of `UInt512` that are above the maximum of `Int512`.
+/// Whether an integer is compared with a decimal by `compareIntegerWithDecimalFieldIn512Bits`: if either of them
+/// is a 512-bit one. Otherwise the integer is converted to `Decimal256`, which is faster.
+template <typename Integer, typename DecimalFieldType>
+constexpr bool is_compared_in_512_bits = sizeof(Integer) > sizeof(Int256) || std::is_same_v<DecimalFieldType, DecimalField<Decimal512>>;
+
+/// Compares an integer with a decimal: the result is negative if the integer is less, zero if they are
+/// equal, and positive if the integer is greater. The comparison is exact for every pair of values: the integer
+/// is not brought to the scale of the decimal, which could overflow.
 template <typename Integer, typename Decimal>
-static auto integerAsDecimalField(const Integer & value, const DecimalField<Decimal> & other)
+static int compareIntegerWithDecimalFieldIn512Bits(const Integer & integer, const DecimalField<Decimal> & decimal)
 {
-    if constexpr (sizeof(Integer) > sizeof(Int256))
-    {
-        const Int512 bound = common::exp10_i512(static_cast<int>(DecimalUtils::max_precision<Decimal512> - other.getScale()));
-        Int512 limited;
-        if constexpr (is_unsigned_v<Integer>)
-            limited = value > static_cast<UInt512>(bound) ? bound : static_cast<Int512>(value);
-        else
-            limited = value > bound ? bound : (value < -bound ? -bound : value);
-        return DecimalField<Decimal512>(Decimal512(limited), 0);
-    }
-    else
-    {
-        return DecimalField<Decimal256>(Decimal256(value), 0);
-    }
+    using WideInteger = std::conditional_t<is_signed_v<Integer>, Int512, UInt512>;
+    return compare512BitIntegerWithDecimal(
+        static_cast<WideInteger>(integer), static_cast<Int512>(decimal.getValue().value), common::exp10_i512(static_cast<int>(decimal.getScale())));
 }
 
 /** Same-scale decimals compare as raw native integers, skipping the out-of-line
@@ -143,12 +135,22 @@ public:
                 return accurate::equalsOp(static_cast<Float64>(l), decimalFieldToFloat64(r));
             }
 
-            /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
+            /// Decimal vs Integer: convert integer to Decimal256 for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l == integerAsDecimalField(r, l);
+            {
+                if constexpr (is_compared_in_512_bits<U, T>)
+                    return compareIntegerWithDecimalFieldIn512Bits(r, l) == 0;
+                else
+                    return l == DecimalField<Decimal256>(Decimal256(r), 0);
+            }
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return integerAsDecimalField(l, r) == r;
+            {
+                if constexpr (is_compared_in_512_bits<T, U>)
+                    return compareIntegerWithDecimalFieldIn512Bits(l, r) == 0;
+                else
+                    return DecimalField<Decimal256>(Decimal256(l), 0) == r;
+            }
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {
@@ -240,12 +242,22 @@ public:
                 return accurate::lessOp(static_cast<Float64>(l), decimalFieldToFloat64(r));
             }
 
-            /// Decimal vs Integer: convert integer to Decimal256 (or Decimal512 for a 512-bit integer) for precise comparison.
+            /// Decimal vs Integer: convert integer to Decimal256 for precise comparison.
             if constexpr (is_decimal_field<T> && is_integer<U>)
-                return l < integerAsDecimalField(r, l);
+            {
+                if constexpr (is_compared_in_512_bits<U, T>)
+                    return compareIntegerWithDecimalFieldIn512Bits(r, l) > 0;
+                else
+                    return l < DecimalField<Decimal256>(Decimal256(r), 0);
+            }
 
             if constexpr (is_integer<T> && is_decimal_field<U>)
-                return integerAsDecimalField(l, r) < r;
+            {
+                if constexpr (is_compared_in_512_bits<T, U>)
+                    return compareIntegerWithDecimalFieldIn512Bits(l, r) < 0;
+                else
+                    return DecimalField<Decimal256>(Decimal256(l), 0) < r;
+            }
 
             if constexpr (std::is_same_v<T, String> && is_arithmetic_v<U>)
             {

@@ -594,11 +594,24 @@ GTEST_TEST(Field, WideValuesAreStoredOutOfLine)
     ASSERT_EQ(b.getType(), Field::Types::Int512);
     ASSERT_EQ(b.safeGet<Int512>(), negative);
 
+    /// A move takes over the allocation, so that it cannot throw, and leaves the source without a value.
+    const Int512 * address = &b.safeGet<Int512>();
     Field c = std::move(b);
     ASSERT_EQ(c.safeGet<Int512>(), negative);
+    ASSERT_EQ(&c.safeGet<Int512>(), address);
+    ASSERT_TRUE(b.isNull()); /// NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+
+    /// The same when the destination holds a value of another type.
+    Field moved_to = String("a string");
+    moved_to = std::move(c);
+    ASSERT_EQ(moved_to.getType(), Field::Types::Int512);
+    ASSERT_EQ(&moved_to.safeGet<Int512>(), address);
+    ASSERT_TRUE(c.isNull()); /// NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
 
     /// A type stored in place replaces the value, and the other way around.
-    c = String("a string longer than the small string optimization of the standard library holds");
+    moved_to = String("a string longer than the small string optimization of the standard library holds");
+    ASSERT_EQ(moved_to.getType(), Field::Types::String);
+    c = std::move(moved_to);
     ASSERT_EQ(c.getType(), Field::Types::String);
     c = decimal;
     ASSERT_EQ(c.getType(), Field::Types::Decimal512);

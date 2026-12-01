@@ -154,10 +154,10 @@ with wasi-sdk 33:
 
 | build | bytes | gzip -9 | brotli -q 11 | zstd --ultra -22 |
 | --- | ---: | ---: | ---: | ---: |
-| everything | 2007418 | 592765 | 431611 | 461534 |
-| `-DENABLE_DCL=OFF` | 1785955 | 519877 | 379619 | 405743 |
-| `-DENABLE_FORMATTING=OFF` | 1100643 | 365984 | 280447 | 299601 |
-| both off | 879548 | 286364 | 220013 | 235847 |
+| everything | 2007366 | 593083 | 431773 | 461523 |
+| `-DENABLE_DCL=OFF` | 1785903 | 519855 | 379037 | 405731 |
+| `-DENABLE_FORMATTING=OFF` | 1100589 | 365979 | 280494 | 299644 |
+| both off | 879494 | 286378 | 220072 | 235865 |
 
 Formatting builds carry the AST JSON machinery, which is most of their weight: `writeJSON` and
 `readJSON` for every node, `Poco::JSON` and `Poco::Dynamic::Var` cost about 715 KB raw and
@@ -187,10 +187,10 @@ Sorted by brotli, which is what a browser negotiates:
 | [`@clickhouse/parser`](https://github.com/ClickHouse/clickhouse-js-parser) 0.3.0 + `zod`, JS | 1128583 | 196944 | 153347 | 161974 |
 | [`libpg-query`](https://github.com/launchql/libpg-query-node) 17.7.4, wasm | 1150984 | 229158 | 168575 | 176785 |
 | — its emscripten glue, on top of that | 58903 | 16679 | 14888 | 15718 |
-| **this, both off** | 879548 | 286364 | 220013 | 235847 |
+| **this, both off** | 879494 | 286378 | 220072 | 235865 |
 | [`sql.js`](https://github.com/sql-js/sql.js) 1.14.1, wasm | 659730 | 322193 | 278641 | 289690 |
 | `node-sql-parser` 5.4.0, all 20+ dialects, JS | 2609025 | 504010 | 333174 | 360819 |
-| **this, everything** | 2007418 | 592765 | 431611 | 461534 |
+| **this, everything** | 2007366 | 593083 | 431773 | 461523 |
 | [`@polyglot-sql/sdk`](https://github.com/tobilg/polyglot) 0.6.2, wasm | 21656938 | 4805067 | 2020675 | 2150089 |
 
 The row to measure against is **`libpg-query`**: the same idea, a production database's own parser

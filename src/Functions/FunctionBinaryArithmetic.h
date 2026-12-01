@@ -182,8 +182,7 @@ constexpr bool IsPairWidenedForDecimal512
 /** A pair of a narrower decimal with a 512-bit integer has no kernel of its own either. The result of such a pair
   * is of the type of the decimal, as with any other integer, so the integer has to fit into it anyway:
   * it is converted to the 256-bit integer of the same signedness (`narrowIntegerFrom512`), and the kernel of
-  * the decimal with that integer does the calculation. A value that does not fit into 256 bits is an error
-  * of the conversion, whatever `decimal_check_overflow` is.
+  * the decimal with that integer does the calculation. A value that does not fit is an overflow in both.
   */
 template <typename DataType>
 using NarrowedFrom512 = std::conditional_t<std::is_same_v<DataType, DataTypeInt512>, DataTypeInt256,
@@ -3306,7 +3305,8 @@ template <typename LeftColumnType, typename A, typename B>
                 DecimalResultType>)
         {
             /// See `IsPairOfNarrowerDecimalAnd512BitInteger`.
-            const ColumnsWithTypeAndName narrowed_arguments{narrowIntegerFrom512(arguments[0]), narrowIntegerFrom512(arguments[1])};
+            const ColumnsWithTypeAndName narrowed_arguments{
+                narrowIntegerFrom512(arguments[0], check_decimal_overflow), narrowIntegerFrom512(arguments[1], check_decimal_overflow)};
             return executeNumeric(
                 narrowed_arguments,
                 assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),

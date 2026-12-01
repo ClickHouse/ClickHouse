@@ -975,13 +975,10 @@ const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMap
             TypeIndex::UInt128,
             TypeIndex::Int256,
             TypeIndex::UInt256,
-            TypeIndex::Int512,
-            TypeIndex::UInt512,
             TypeIndex::Decimal32,
             TypeIndex::Decimal64,
             TypeIndex::Decimal128,
             TypeIndex::Decimal256,
-            TypeIndex::Decimal512,
             TypeIndex::Float32,
             TypeIndex::Float64,
 
@@ -1007,6 +1004,11 @@ const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMap
             pm[priorities[i]] = (priorities.size() - i) * text_deserialize_priority_step;
 
         pm[TypeIndex::BFloat16] = pm.at(TypeIndex::Float32) + 1;
+        /// The 512-bit types go right after their 256-bit counterparts. They are ranked between the neighbours,
+        /// not added to the list, so that the scores of the other types, and with them the sums for tuples, stay as they were.
+        pm[TypeIndex::Int512] = pm.at(TypeIndex::Decimal32) + 3;
+        pm[TypeIndex::UInt512] = pm.at(TypeIndex::Decimal32) + 2;
+        pm[TypeIndex::Decimal512] = pm.at(TypeIndex::Float32) + 2;
         /// Times go before Dates: they reject any text with a date part,
         /// while DateTimes parsed with best_effort also accept a time alone.
         pm[TypeIndex::Time] = pm.at(TypeIndex::Date) + 2;

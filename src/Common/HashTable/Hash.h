@@ -250,13 +250,16 @@ inline size_t DefaultHash64(T key)
 /// The limbs are not folded with XOR, as the limbs of the narrower integers are: the number of limbs is even,
 /// so a number and its bitwise complement (`x` and `-x - 1`) fold to the same value, and then `uniq` and
 /// the other functions that count the hashes undercount a column that has both.
+/// The limbs are taken from the least significant one, whatever their order in memory is, so that the hash
+/// is the same on little-endian and big-endian machines: it goes into the states of aggregate functions
+/// and into the index files, which are read on another machine.
 template <typename T>
 requires (is_big_int_v<T> && sizeof(T) == 64)
 inline UInt64 hashLimbsOf512BitInteger(const T & key)
 {
     UInt64 res = 0;
-    for (const UInt64 limb : key.items)
-        res = CityHash_v1_0_2::Hash128to64({res, limb});
+    for (unsigned i = 0; i < T::_impl::item_count; ++i)
+        res = CityHash_v1_0_2::Hash128to64({res, key.items[T::_impl::little(i)]});
     return res;
 }
 

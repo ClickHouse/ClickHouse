@@ -67,6 +67,10 @@ SELECT
 FORMAT Vertical;
 SELECT least(toUInt256(1), toInt8(-1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
+SELECT '-- the alternative of a Variant that a text is read as';
+SELECT variantType(CAST('(1,2)' AS Variant(Tuple(Int8, Float32), Tuple(Int128, UInt128)))), variantType(CAST('5' AS Variant(UInt256, Decimal32(1), Float64))),
+    variantType(CAST('[1]' AS Variant(Array(Int256), Array(Decimal256(1))))), variantType(CAST('(1,2,3)' AS Variant(Tuple(UInt8, UInt256, Float64), Tuple(Int256, Decimal64(1), UInt8))));
+
 SELECT '-- types of declarations and literals';
 SELECT toTypeName(CAST('1' AS Decimal(76, 0))), toTypeName(CAST('1' AS Decimal(39, 0))), toTypeName(toDecimal256('0', 76)), toTypeName(CAST(1 AS Int256));
 SELECT toTypeName(115792089237316195423570985008687907853269984665640564039457584007913129639935), toTypeName(1157920892373161954235709850086879078532699846656405640394575840079131296399350);

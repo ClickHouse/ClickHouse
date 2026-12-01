@@ -717,6 +717,16 @@ private:
     /// the move paths only need the iterative teardown of the value being overwritten.
     void create(Field && x)
     {
+        /// A value that is stored out of line is taken over together with its allocation, and the source is left
+        /// without a value. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
+        if (x.which == Types::UInt512 || x.which == Types::Int512 || x.which == Types::Decimal512)
+        {
+            memcpy(&storage, &x.storage, sizeof(void *));
+            which = x.which;
+            x.which = Types::Null;
+            return;
+        }
+
         dispatch([this] (auto & value) { createConcrete(std::move(value)); }, x);
     }
 

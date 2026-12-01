@@ -61,6 +61,10 @@ SELECT x, dynamicType(x) FROM (SELECT arrayJoin([toInt512(-5)::Dynamic, toUInt51
 INSERT INTO FUNCTION file(currentDatabase() || '_wide_dynamic.native', Native, 'x Dynamic(max_types = 1)') SELECT arrayJoin([toInt512(-5)::Dynamic, toUInt512(5)::Dynamic, toDecimal512('1.5', 100)::Dynamic, [toUInt512(1)]::Dynamic]);
 SELECT x, dynamicType(x) FROM file(currentDatabase() || '_wide_dynamic.native', Native, 'x Dynamic(max_types = 1)');
 SELECT CAST('5' AS Variant(Int512, String)) AS v, variantType(v), CAST(toUInt512(7) AS Variant(UInt512, Array(String))) AS w, variantType(w);
+-- A text is tried as the 512-bit types right after their 256-bit counterparts.
+SELECT variantType(CAST('5' AS Variant(Int512, UInt256))), variantType(CAST('5' AS Variant(UInt512, Int512))), variantType(CAST('5' AS Variant(Decimal32(1), UInt512))),
+    variantType(CAST('1.5' AS Variant(Float64, Decimal512(3)))), variantType(CAST('1.5' AS Variant(Decimal512(3), Decimal256(3))))
+SETTINGS allow_suspicious_variant_types = 1;
 SELECT toTypeName(j.a), j.a, dynamicType(j.b), j.b FROM (SELECT CAST(map('a', toInt512(-1)) AS JSON(a Int512)) AS j) SETTINGS enable_analyzer = 1;
 
 SELECT '-- literals in type names and in formatted queries';

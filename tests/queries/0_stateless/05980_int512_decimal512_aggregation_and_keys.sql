@@ -32,6 +32,8 @@ SELECT sumMap([id % 2], [d]), sumIf(d, id < 3), sumOrNull(nd), avgOrNull(ni) IS 
 SELECT varPop(d) >= 0, stddevSamp(d) >= 0, toTypeName(varPop(d)), groupBitAnd(u) >= bitShiftLeft(toUInt512(1), 500), groupBitXor(toUInt512(id)), groupBitOr(toUInt512(id)) FROM t_wide;
 -- A number and its bitwise complement are different values for the functions that count the hashes of the values.
 SELECT uniq(x), uniqHLL12(x), uniqCombined(x), uniqCombined64(x), uniqExact(x) FROM (SELECT arrayJoin([toInt512(5), toInt512(-6), bitShiftLeft(toInt512(1), 400), -bitShiftLeft(toInt512(1), 400) - 1]) AS x);
+-- The hashes of the values are a part of the states: they must not depend on the machine or change.
+SELECT hex(uniqState(x)), hex(uniqCombined64State(x)) FROM (SELECT arrayJoin([toUInt512(1), bitShiftLeft(toUInt512(1), 300) + 2]) AS x);
 -- A function that has a kernel for every pair of types has none for the 512-bit integers.
 SELECT avgWeighted(toInt512(1), 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT avgWeighted(1, toUInt512(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

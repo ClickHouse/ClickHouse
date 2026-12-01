@@ -53,6 +53,8 @@ Row 1:
 mixed_256:           Array(Variant(Int256, UInt256))
 mixed_256_64:        Variant(Int64, UInt256)
 decimal_and_integer: Array(Variant(Decimal(76, 60), Int64))
+-- the alternative of a Variant that a text is read as
+Tuple(Int8, Float32)	UInt256	Array(Int256)	Tuple(UInt8, UInt256, Float64)
 -- types of declarations and literals
 Decimal(76, 0)	Decimal(39, 0)	Decimal(76, 76)	Int256
 Float64	Float64

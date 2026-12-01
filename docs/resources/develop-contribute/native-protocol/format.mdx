@@ -468,7 +468,7 @@ Each value occupies a constant number of bytes. A column of `M` rows occupies ex
 | `IPv6`              | 16              | IPv6 address                                      | Network byte order, no swap |
 | `Enum8`             | 1               | Signed 8-bit (variant index)                      | Raw byte      |
 | `Enum16`            | 2               | Signed 16-bit (variant index)                     | Little-endian |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S` as a signed integer; width depends on P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | Little-endian signed integer |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S` as a signed integer; width depends on P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | Little-endian signed integer |
 
 #### Integer types {#integer-types}
 
