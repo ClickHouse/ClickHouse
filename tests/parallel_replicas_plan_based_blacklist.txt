@@ -1,5 +1,3 @@
-    A read with direct read from a text index stays local (`__text_index_*` columns cannot be shipped), so the query does not use parallel replicas
-05410_time_series_tags_functions_parallel_replicas_expired_context
 
     `SHUFFLE` is not shipped with the plan fragment, so replicas return every row they read and lazy materialization does not apply
 05480_shuffle_clause
@@ -21,9 +19,6 @@
     A replica throws `NOT_IMPLEMENTED` (`createColumn` for a `Function` type) for a lambda in the shipped fragment
 05033_lazy_materialization_column_function_structure_equals
 05034_lazy_materialization_column_function_set_capture
-
-    A replica throws `UNKNOWN_IDENTIFIER` in `timeSeriesIdToGroup`
-05175_time_series_table_functions_parallel_replicas
 
     The test greps EXPLAIN, and ReadFromParallelReplicas prints the whole shipped fragment in its description
 05137_join_fixed_string_zero_bytes_runtime_filter
@@ -54,7 +49,6 @@
 01513_optimize_aggregation_in_order_memory_long
 01655_plan_optimizations_optimize_read_in_window_order_long
 02910_prefetch_unexpceted_exception
-03850_nested_cluster_table_function_task_iterator
 04908_group_by_top_k_max_k_cap
 05019_group_by_top_k_compatibility
 
