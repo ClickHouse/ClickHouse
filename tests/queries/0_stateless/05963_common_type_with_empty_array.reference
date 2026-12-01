@@ -1,0 +1,30 @@
+LineString	LINESTRING(0 0,1 1)
+LineString	LINESTRING()
+LineString	LINESTRING()
+LineString	LINESTRING(0 0,1 1)
+MultiPoint	MULTIPOINT((0 0),(1 1))
+MultiPoint	MULTIPOINT()
+MultiLineString	MULTILINESTRING((0 0,1 1))
+MultiLineString	MULTILINESTRING()
+MultiLineString	MULTILINESTRING((0 0,1 1))
+MultiLineString	MULTILINESTRING(())
+MultiPolygon	MULTIPOLYGON(((0 0,1 0,1 1,0 0)))
+MultiPolygon	MULTIPOLYGON()
+MultiPolygon	MULTIPOLYGON(((0 0,1 0,1 1,0 0)))
+MultiPolygon	MULTIPOLYGON(())
+Ring	Polygon	Array(Polygon)
+LineString	LINESTRING()
+LineString	LINESTRING(0 0,1 1)
+LineString	LINESTRING()
+LineString	LINESTRING(0 0,1 1)
+Array(LineString)
+LineString	0
+LineString	2
+Tuple(LineString, UInt8)	Map(UInt8, LineString)
+LineString
+LineString
+Nested(a UInt32)	SimpleAggregateFunction(groupArrayArray, Array(UInt64))	[1,2]
+Nested(a UInt32)	SimpleAggregateFunction(groupArrayArray, Array(UInt64))	[]
+Array(UInt8)	Array(Bool)	Array(Array(Nothing))
+Variant(Array(Array(Nothing)), Array(UInt8))
+Variant(Array(Nothing), LineString)

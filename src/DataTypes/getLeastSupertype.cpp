@@ -75,6 +75,36 @@ DataTypePtr throwOrReturn(const DataTypes & types, std::string_view message_suff
     throw Exception(error_code, "There is no supertype for types {} {}", getExceptionMessagePrefix(types), message_suffix);
 }
 
+/// `[]`, `[[]]`, ...: an array whose innermost type is `Nothing`.
+bool isEmptyArray(const DataTypeArray & array)
+{
+    const IDataType * nested = array.getNestedType().get();
+    while (const auto * nested_array = typeid_cast<const DataTypeArray *>(nested))
+        nested = nested_array->getNestedType().get();
+    return typeid_cast<const DataTypeNothing *>(nested) != nullptr;
+}
+
+/// `[]` converts to any array and `[[]]` to an array with as many dimensions, so they do not change the common type.
+/// Skipping them keeps the custom name of the other type: `LineString` and `[]` give `LineString`, not `Array(Point)`.
+DataTypes removeEmptyArrays(const DataTypes & arrays)
+{
+    size_t max_dimensions = 0;
+    for (const auto & type : arrays)
+        if (const auto & array = assert_cast<const DataTypeArray &>(*type); !isEmptyArray(array))
+            max_dimensions = std::max(max_dimensions, array.getNumberOfDimensions());
+
+    DataTypes result;
+    result.reserve(arrays.size());
+    for (const auto & type : arrays)
+    {
+        const auto & array = assert_cast<const DataTypeArray &>(*type);
+        const size_t dimensions = array.getNumberOfDimensions();
+        if (!max_dimensions || !isEmptyArray(array) || (dimensions != 1 && dimensions != max_dimensions))
+            result.push_back(type);
+    }
+    return result;
+}
+
 template <LeastSupertypeOnError on_error>
 DataTypePtr getNumericType(const TypeIndexSet & types)
 {
@@ -447,6 +477,9 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         {
             if (!all_arrays)
                 return throwOrReturn<on_error>(types, "because some of them are Array and some of them are not", ErrorCodes::NO_COMMON_TYPE);
+
+            if (auto non_empty_arrays = removeEmptyArrays(types); non_empty_arrays.size() < types.size())
+                return getLeastSupertype<on_error>(non_empty_arrays);
 
             auto nested_type = getLeastSupertype<on_error>(nested_types);
             /// When on_error == LeastSupertypeOnError::Null and we cannot get least supertype,
