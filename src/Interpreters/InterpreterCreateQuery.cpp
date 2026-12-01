@@ -2310,6 +2310,14 @@ void releaseQueryStorageSnapshots(const ContextPtr & context)
 
 }
 
+LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const
+{
+    const auto & txn = getContext()->getZooKeeperMetadataTransaction();
+    const bool is_secondary_query = txn && !txn->isInitialQuery();
+    return getLoadingStrictnessLevel(
+        create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_secondary_query || is_restore_from_backup);
+}
+
 BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 {
     auto component_guard = Coordination::setCurrentComponent("InterpreterCreateQuery::createTable");
@@ -2336,7 +2344,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     auto database_name = create.database ? create.getDatabase() : current_database;
 
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
-    auto mode = getLoadingStrictnessLevel(create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_secondary_query || is_restore_from_backup);
+    auto mode = getTableLoadingStrictnessLevel(create);
 
     /// A full-definition `ATTACH DICTIONARY` is user input as well, so it is gated like `CREATE DICTIONARY`.
     /// A short `ATTACH` carries no layout here (the stored definition is read below), and a restore or a
@@ -4496,7 +4504,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), /*is_replayed_definition=*/ false))
+                create.as_table_function->ptr(), getContext(),
+                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the
