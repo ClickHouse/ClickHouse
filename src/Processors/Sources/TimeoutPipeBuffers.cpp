@@ -1,5 +1,6 @@
 #include <Processors/Sources/TimeoutPipeBuffers.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/UDFProcessSubtreeSampler.h>
@@ -344,14 +345,21 @@ String TimeoutReadBufferFromFileDescriptor::consumeBufferedStderr()
 }
 
 TimeoutReadBufferFromFileDescriptor::ChannelState
-TimeoutReadBufferFromFileDescriptor::channelState(bool consider_buffered_output) const noexcept
+TimeoutReadBufferFromFileDescriptor::channelState() const noexcept
+{
+    return probeChannel(stdout_fd, stderr_fd, stderrThrows(), hasPendingData(), /*autonomous=*/ false);
+}
+
+TimeoutReadBufferFromFileDescriptor::ChannelState TimeoutReadBufferFromFileDescriptor::probeChannel(
+    int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout, bool autonomous) noexcept
 {
     const Int16 stdout_events = ShellCommand::pendingEvents(stdout_fd);
+    const bool has_output = buffered_stdout || (stdout_events & POLLIN) != 0;
 
     ChannelState state;
-    state.stdout_has_unread_output
-        = (consider_buffered_output && available() > 0) || (stdout_events & POLLIN) != 0;
-    state.stdout_hung_up = (stdout_events & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+    state.stdout_has_unread_output = has_output && !autonomous;
+    state.stdout_hung_up = (stdout_events & (POLLERR | POLLNVAL)) != 0
+        || ((stdout_events & POLLHUP) != 0 && !(autonomous && has_output));
 
     /// A hangup on stderr, unlike on stdout, is not asked about: a command may close its own
     /// stderr, and it stays hung up for the rest of its life, so reading that as leftover output
@@ -364,7 +372,7 @@ TimeoutReadBufferFromFileDescriptor::channelState(bool consider_buffered_output)
     /// without the reaction and logs it against the worker (`quarantineReusedWorker`,
     /// `canReuseAfterIdleStderr`), and a command that keeps logging is not worth
     /// a process per call.
-    if (stderr_reaction == ExternalCommandStderrReaction::THROW)
+    if (stderr_throws)
         state.stderr_has_unread_output = (ShellCommand::pendingEvents(stderr_fd) & (POLLIN | POLLERR | POLLNVAL)) != 0;
 
     return state;
@@ -380,13 +388,26 @@ String TimeoutReadBufferFromFileDescriptor::consumePendingStderr()
     return result;
 }
 
-void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception)
+void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception, bool wait_after_stdout_eof)
 {
     if (!stderrIsObserved())
         return;
 
     try
     {
+        if (wait_after_stdout_eof && stdout_is_done)
+        {
+            /// A format can fail at EOF before the command writes its explanation to stderr.
+            /// Bound the whole drain, including for a descendant that keeps the pipe open.
+            const UInt64 deadline_ns = monotonicDeadlineNs(100);
+            while (!stderr_is_done)
+            {
+                const UInt64 remaining_ms = remainingMs(deadline_ns);
+                if (!remaining_ms || !pollFd(stderr_fd, remaining_ms, POLLIN))
+                    break;
+                readStderrOnce();
+            }
+        }
         /// Stdout may reach EOF with bytes still queued on stderr. Take one snapshot so
         /// `log_last` includes its tail even if the command keeps writing.
         size_t remaining = bytesInPipe(stderr_fd);
@@ -405,7 +426,19 @@ void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception 
             }
             remaining -= bytes_read;
         }
+    }
+    catch (...)
+    {
+        /// Preserve the original exchange error if collecting its diagnostic fails.
+        tryLogCurrentException("TimeoutReadBufferFromFileDescriptor");
+    }
+    addBufferedStderrToException(exception);
+}
 
+void TimeoutReadBufferFromFileDescriptor::addBufferedStderrToException(Exception & exception) noexcept
+{
+    try
+    {
         if (hasStderr())
             exception.addMessage("Executable generates stderr: {}", getStderr());
         else if (!stderr_result_buf.empty())
@@ -416,12 +449,11 @@ void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception 
     }
     catch (...)
     {
-        /// Preserve the original exchange error if collecting its diagnostic fails.
         tryLogCurrentException("TimeoutReadBufferFromFileDescriptor");
     }
 }
 
-void TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_milliseconds, bool with_reaction, size_t bytes_already_read)
+bool TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_milliseconds, bool with_reaction, size_t bytes_already_read)
 {
     const UInt64 deadline_ns = monotonicDeadlineNs(budget_milliseconds);
 
@@ -447,17 +479,18 @@ void TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_millise
     {
         const size_t remaining_ms = remainingMs(deadline_ns);
         if (remaining_ms == 0)
-            return;
+            return false;
 
         pfds[1].revents = 0;
         const size_t wait_ms = writer_may_be_blocked ? std::min(remaining_ms, wait_for_writer_ms) : 0;
         if (pollWithTimeout(&pfds[1], 1, wait_ms) <= 0 || pfds[1].revents == 0)
-            return;
+            return !writer_may_be_blocked || remaining_ms >= wait_for_writer_ms;
 
         if (!writer_may_be_blocked)
             writer_may_be_blocked = stderrPipeIsNearlyFull(std::exchange(read_before, 0));
         readStderrOnce(with_reaction);
     }
+    return true;
 }
 
 bool TimeoutReadBufferFromFileDescriptor::stderrPipeIsNearlyFull(size_t bytes_already_read) const
@@ -474,7 +507,7 @@ bool TimeoutReadBufferFromFileDescriptor::stderrPipeIsNearlyFull(size_t bytes_al
 #endif
 }
 
-bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * log_name)
+bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * log_name, bool autonomous)
 {
     /// The usual case, a quiet pipe, answered with one `poll`.
     if (!stderrHasPendingOutput())
@@ -484,15 +517,25 @@ bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * l
 
     static constexpr size_t stderr_drain_budget_ms = 100;
     const String leftover = stderrIsObserved() ? consumePendingStderrWithoutReaction() : String{};
-    drainStderrFully(stderr_drain_budget_ms, /*with_reaction=*/ false, leftover.size());
+    const bool drained = drainStderrFully(stderr_drain_budget_ms, /*with_reaction=*/ false, leftover.size());
     if (!leftover.empty())
+    {
+        CurrentThread::BlockClientLogForwarding hide_logs;
         LOG_WARNING(
             getLogger(log_name),
             "The process of a pooled command had unread output on its stderr when it was borrowed, so it was "
             "written after the response of an earlier invocation. It is reported here rather than against "
             "this query, which did not cause it. Stderr: {}",
             leftover);
-    return true;
+    }
+    if (!stderrIsObserved() || (drained && !stderrHasPendingOutput()))
+        return true;
+
+    /// A producer without inputs may already have published the next result on stdout.
+    /// Keep it, and discard the tail of the unfinished diagnostic burst during this borrow.
+    if (autonomous)
+        stderr_reaction = ExternalCommandStderrReaction::NONE;
+    return autonomous;
 }
 
 void TimeoutReadBufferFromFileDescriptor::consumeStderrChunk(std::string_view str)

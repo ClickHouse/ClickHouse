@@ -87,6 +87,7 @@ namespace ErrorCodes
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int UDF_EXECUTION_FAILED;
     extern const int UNSUPPORTED_METHOD;
 }
@@ -890,12 +891,31 @@ namespace
                 if (status != SHARED_MEMORY_STATUS_OK)
                     throwReportedError(status);
 
-                readVarUInt(output_offset, *timeout_command_out);
-                readVarUInt(output_size, *timeout_command_out);
+                output_offset = readResponseVarUInt();
+                output_size = readResponseVarUInt();
                 break;
             }
 
             setUpOutputPipeline(output_offset, output_size);
+        }
+
+        UInt64 readResponseVarUInt()
+        {
+            UInt64 value = 0;
+            char byte;
+            for (unsigned shift = 0; shift < 63; shift += 7)
+            {
+                readChar(byte, *timeout_command_out);
+                value |= static_cast<UInt64>(byte & 0x7f) << shift;
+                if (!(byte & 0x80))
+                    return value;
+            }
+
+            /// Only bit 63 remains. Reject overflow and a continuation past the last byte.
+            readChar(byte, *timeout_command_out);
+            if (static_cast<UInt8>(byte) > 1)
+                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Invalid VarUInt in executable UDF shared-memory response");
+            return value | (static_cast<UInt64>(byte) << 63);
         }
 
         /// Reads the beginning of the response from the child - the id of the request it is
@@ -913,8 +933,7 @@ namespace
         /// around here exist to prevent, and only an echoed id rules them out.
         UInt64 readResponseStatus(UInt64 request_id)
         {
-            UInt64 answered_request_id = 0;
-            readVarUInt(answered_request_id, *timeout_command_out);
+            const UInt64 answered_request_id = readResponseVarUInt();
 
             if (answered_request_id != request_id)
             {
@@ -926,9 +945,7 @@ namespace
                     request_id, answered_request_id);
             }
 
-            UInt64 status = 0;
-            readVarUInt(status, *timeout_command_out);
-            return status;
+            return readResponseVarUInt();
         }
 
         /// Handles `SHARED_MEMORY_STATUS_NEED_MORE_SPACE`: reads the size the command needs and
@@ -939,8 +956,7 @@ namespace
         /// `shared_memory_max_size`.
         void growRegionAsRequested()
         {
-            UInt64 requested_size = 0;
-            readVarUInt(requested_size, *timeout_command_out);
+            const UInt64 requested_size = readResponseVarUInt();
 
             /// The frame was read in full, so the worker is at a clean protocol boundary, as
             /// after the other answers that fail the query without discarding it.
@@ -970,10 +986,11 @@ namespace
         /// Handles an error status: reads the message that follows it and fails the query with it.
         [[noreturn]] void throwReportedError(UInt64 status)
         {
+            const UInt64 size = readResponseVarUInt();
+            if (size > SHARED_MEMORY_MAX_ERROR_MESSAGE_SIZE)
+                throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Executable UDF shared-memory error message is too large ({} bytes)", size);
             String message;
-            /// Cap the error message so a buggy or malicious command cannot force a huge
-            /// allocation on the failure path.
-            readStringBinary(message, *timeout_command_out, SHARED_MEMORY_MAX_ERROR_MESSAGE_SIZE);
+            readStringGrowing(message, size, *timeout_command_out);
 
             /// The response was read in full, so the command is back to waiting for the next
             /// request: this is the command reporting that it cannot process this input, not
@@ -1035,7 +1052,30 @@ namespace
             }
             catch (Exception & e)
             {
-                timeout_command_out->addPendingStderrToException(e);
+                if (timeout_command_out->reachedStdoutEOF() && timeout_command_out->stderrIsObserved())
+                {
+                    /// The worker cannot answer another request. Deliver EOF on stdin so it can
+                    /// finish its cleanup, and collect its diagnostic within the termination timeout.
+                    borrow.command_is_invalid = true;
+                    recordPooledResourceUsageNoThrow();
+                    closeStdinNoThrow(/*keep_stdin_open=*/ false);
+                    try
+                    {
+                        command->waitDrainingOutput({
+                            .stderr_sink = [this](std::string_view bytes) { timeout_command_out->consumeStderrBytes(bytes); },
+                            .check_exit_status = false,
+                            .check_cancelled = queryKilledCheck(context),
+                        });
+                    }
+                    catch (...)
+                    {
+                        /// Preserve the original protocol exception.
+                        tryLogCurrentException("ShellCommandSharedMemorySource");
+                    }
+                    timeout_command_out->addBufferedStderrToException(e);
+                }
+                else
+                    timeout_command_out->addPendingStderrToException(e);
                 throw;
             }
             return true;
@@ -1474,6 +1514,25 @@ namespace
                 backing, shared_memory_max_size);
         }
 
+        std::optional<ShellCommandHolder::BorrowerIdentity> getBorrowerIdentity() const
+        {
+            ShellCommandHolder::BorrowerIdentity borrower{{context->getUserID(), context->getCurrentRoles()}, std::nullopt};
+            if (context->isSQLSecurityOverriddenBody())
+            {
+                /// The view runs under its effective user. The outer query retains the invoker's UUID and roles.
+                const auto query_status = context->getProcessListElement();
+                if (!query_status)
+                    return std::nullopt;
+                const auto invoker = query_status->getContext();
+                ShellCommandHolder::UserAndRoles invoker_identity{invoker->getUserID(), invoker->getCurrentRoles()};
+                if (!invoker_identity.user_id)
+                    return std::nullopt;
+                if (invoker_identity != borrower.effective_user)
+                    borrower.invoker = std::move(invoker_identity);
+            }
+            return borrower;
+        }
+
         /// Clears the region when this borrow belongs to a different user, or to the same user
         /// under different roles, than the previous one (`ShellCommandHolder::BorrowerIdentity`).
         /// What a query wrote into a pooled region stays there until overwritten. This does not hide
@@ -1499,12 +1558,11 @@ namespace
         /// commit adds the length to it.
         void scrubRegionForBorrower()
         {
-            ShellCommandHolder::BorrowerIdentity borrower{context->getUserID(), context->getCurrentRoles()};
+            auto borrower = getBorrowerIdentity();
             /// A region this borrow created is a fresh, zero-filled file with nobody's data in it:
             /// the discarded worker's region went with it (`discardWorkerAndRegion`), and
             /// clearing a new one would be wasted work of its size.
-            if (command_holder->lastBorrower() && *command_holder->lastBorrower() != borrower
-                && shared_memory_region && !borrow.region_created_by_this_borrow)
+            if (!borrow.region_created_by_this_borrow && (!borrower || borrower != command_holder->lastBorrower()))
             {
                 auto & region = *shared_memory_region;
 
@@ -1635,6 +1693,11 @@ namespace
             /// handed on - the same rule as a probe that fails below.
             if (!timeout_command_out)
                 return false;
+
+            /// This borrow never sent the reused worker a request. Leave its idle diagnostics
+            /// for the next borrow's check, which can report them to the server log.
+            if (worker_is_reused && !borrow.request_sent)
+                return true;
 
             /// Latched as well (see `BorrowState::channel_found_clean`): `prepare` asks, and
             /// `cleanup` asks again moments later with nothing sent to the worker in between, and

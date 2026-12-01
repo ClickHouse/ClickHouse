@@ -63,10 +63,19 @@ parser.add_argument("--stderr-on-the-way-out", action="store_true")
 # The code it finally exits with: an exit status that `check_exit_code` fails the query for, which must
 # not hide what it wrote on its way out.
 parser.add_argument("--exit-code", type=int, default=0)
+parser.add_argument("--exit-delay", type=float, default=0)
+parser.add_argument("--truncated-native", action="store_true")
 args = parser.parse_args()
 
 
 def main():
+    if args.truncated_native:
+        os.write(1, b"\x01")
+        os.close(1)
+        time.sleep(0.01)
+        os.write(2, b"format diagnostic\n")
+        return
+
     if args.pid_file:
         with open(args.pid_file, "w") as f:
             f.write(f"{os.getpid()}\n")
@@ -95,6 +104,8 @@ def main():
         os.write(1, b"stray line\n")
     if args.stderr_on_the_way_out:
         os.write(2, b"complaining on the way out\n")
+    if args.exit_delay:
+        time.sleep(args.exit_delay)
     sys.exit(args.exit_code)
 
 

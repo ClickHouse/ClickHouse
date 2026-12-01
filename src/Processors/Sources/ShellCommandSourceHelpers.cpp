@@ -1,10 +1,12 @@
 #include <Processors/Sources/ShellCommandSourceHelpers.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ShellCommand.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/logger_useful.h>
 #include <Core/Field.h>
+#include <Core/SettingsEnums.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <base/errnoToString.h>
@@ -146,6 +148,8 @@ void waitForCommandExit(
     CommandThatDidNotExit what_happened)
 {
     options.stderr_sink = [&output](std::string_view str) { output.consumeStderrBytes(str); };
+    if (output.stderrThrows())
+        options.has_stderr_error = [&output] { return output.hasStderr(); };
     try
     {
         /// Inside: closing flushes, and a failure there is a failure of this wait like any other,
@@ -154,7 +158,7 @@ void waitForCommandExit(
             command.closeInputs();
 
         const bool reaped = command.waitDrainingOutput(options);
-        if (!reaped && options.check_exit_status)
+        if (!reaped && options.check_exit_status && !output.hasStderr())
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
                 "{} did not exit within command_termination_timeout ({} seconds){}, so its exit code could not be "
                 "checked; it will be signalled. Give it a longer command_termination_timeout, or set check_exit_code "
@@ -188,16 +192,20 @@ std::function<void()> queryKilledCheck(const ContextPtr & context)
     };
 }
 
-UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws)
+TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(const ShellCommand & worker, bool stderr_throws, bool autonomous)
 {
-    /// One probe of stdout for both questions. A probe that fails (`POLLERR`, `POLLNVAL`) is a
-    /// worker not to build on, like one that exited.
-    const Int16 stdout_events = ShellCommand::pendingEvents(worker.out.getFD());
-    if ((stdout_events & POLLIN) != 0)
+    return TimeoutReadBufferFromFileDescriptor::probeChannel(
+        worker.out.getFD(), worker.err.getFD(), stderr_throws, autonomous && worker.out.hasPendingData(), autonomous);
+}
+
+UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws, bool autonomous)
+{
+    const auto state = pooledPipeState(worker, stderr_throws, autonomous);
+    if (state.stdout_has_unread_output)
         return UnfitReusedWorker::STRAY_STDOUT;
-    if ((stdout_events & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+    if (state.stdout_hung_up)
         return UnfitReusedWorker::EXITED;
-    if (stderr_throws && TimeoutReadBufferFromFileDescriptor::pipeHasPendingOutput(worker.err.getFD()))
+    if (state.stderr_has_unread_output)
         return UnfitReusedWorker::STRAY_STDERR;
     return UnfitReusedWorker::NONE;
 }
@@ -211,6 +219,8 @@ void reportUnfitReusedWorker(
     std::string_view with)
 {
     const String leftover_stderr = stderr_reaction == ExternalCommandStderrReaction::NONE ? String{} : readLeftoverStderrOfExitedProcess(worker);
+    /// An idle worker's diagnostics belong to the previous invocation.
+    CurrentThread::BlockClientLogForwarding hide_logs(!leftover_stderr.empty());
     const auto log = getLogger(log_name);
     switch (reason)
     {
@@ -233,9 +243,9 @@ void reportUnfitReusedWorker(
             return;
         case UnfitReusedWorker::STRAY_STDERR:
             LOG_WARNING(log, "{} (pid {}) had unread output on its stderr when it was borrowed under stderr_reaction "
-                "'throw', so it wrote after the response of an earlier invocation and may still be writing; it is "
+                "'{}', so it wrote after the response of an earlier invocation and may still be writing; it is "
                 "discarded{} and a replacement is started for this borrow. Stderr: {}",
-                subject, worker.getPid(), with, leftover_stderr);
+                subject, worker.getPid(), SettingFieldExternalCommandStderrReactionTraits::toString(stderr_reaction), with, leftover_stderr);
             return;
     }
 }

@@ -20,6 +20,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/scope_guard_safe.h>
 
+#include <IO/SwapHelper.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
@@ -70,12 +71,12 @@ namespace
         std::shared_ptr<QueryPipeline> pipeline;
         WriteBufferFromFile * input;
 
-        void execute(bool close_input)
+        void execute(bool close_input) const
         {
             CompletedPipelineExecutor executor(*pipeline);
             executor.execute();
             writer->finalize();
-            writer->reset();
+            (*writer).reset();
             if (close_input)
                 input->close();
         }
@@ -101,12 +102,14 @@ namespace
             VectorWithMemoryTracking<SendDataTask> && send_data_tasks,
             const ShellCommandSourceConfiguration & configuration_,
             BorrowedShellCommandHolder && command_holder_,
-            bool worker_is_reused_)
+            bool worker_is_reused_,
+            bool autonomous_)
             : ISource(std::make_shared<const Block>(sample_block_->cloneEmpty()))
             , context(context_)
             , format(coordinator_configuration.format)
             , sample_block(sample_block_)
             , configuration(configuration_)
+            , autonomous(autonomous_)
             /// Reads the descriptors out of the command without taking it yet - see the declaration
             /// of `command` for why this object takes ownership as late as it can.
             , timeout_command_out(std::in_place,
@@ -114,7 +117,7 @@ namespace
                   command_->err.getFD(),
                   coordinator_configuration.command_read_timeout_milliseconds,
                   coordinator_configuration.stderr_reaction,
-                  configuration_.sampler.get())
+                  configuration_.sampler.get(), autonomous ? 0 : DBMS_DEFAULT_BUFFER_SIZE)
             , is_pooled(static_cast<bool>(command_holder_))
             , check_exit_code(coordinator_configuration.check_exit_code)
             , is_user_defined_function(coordinator_configuration.is_user_defined_function)
@@ -150,7 +153,7 @@ namespace
                     recordPooledAcquisitionNoThrow(configuration.sampler.get(), *command);
                     timeout_command_out.emplace(command->out.getFD(), command->err.getFD(),
                         coordinator_configuration.command_read_timeout_milliseconds, coordinator_configuration.stderr_reaction,
-                        configuration.sampler.get());
+                        configuration.sampler.get(), autonomous ? 0 : DBMS_DEFAULT_BUFFER_SIZE);
                     for (size_t i = 0; i < send_data_tasks.size(); ++i)
                     {
                         auto & task = send_data_tasks[i];
@@ -188,6 +191,10 @@ namespace
                 {
                     if (configuration.read_number_of_rows_from_process_output)
                     {
+                        /// A producer without inputs may send several counted results together.
+                        /// Keep read-ahead in the worker's stdout buffer across table reads.
+                        if (autonomous)
+                            autonomous_output.emplace(*timeout_command_out, command->out);
                         /// Initialize executor in generate
                         return;
                     }
@@ -398,6 +405,14 @@ namespace
 
                 current_read_rows += chunk.getNumRows();
             }
+            catch (Exception & e)
+            {
+                command_is_invalid = true;
+                /// Join the format's readers before draining their stderr descriptor here.
+                stopReadingCommandOutput();
+                timeout_command_out->addPendingStderrToException(e, /*wait_after_stdout_eof=*/ true);
+                throw;
+            }
             catch (...)
             {
                 command_is_invalid = true;
@@ -434,7 +449,11 @@ namespace
                     /// meant to stay alive for the next borrow, so waiting for its exit is the one
                     /// thing that must not happen.
                     if (valid_command)
+                    {
+                        if (autonomous)
+                            stopReadingCommandOutput();
                         checkPooledWorkerAfterAnswering();
+                    }
 
                     // We can only wait for pooled commands when they are invalid.
                     wait_for_command = wait_for_command && !valid_command;
@@ -588,7 +607,7 @@ namespace
             if (!command || command->isWaitCalled() || command->isStdoutClosed())
                 return;
 
-            const auto state = timeout_command_out->channelState(/*consider_buffered_output=*/ false);
+            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
 
             if (!state.stdout_hung_up)
                 return;
@@ -637,7 +656,7 @@ namespace
         {
             try
             {
-                if (!timeout_command_out->canReuseAfterIdleStderr("ShellCommandSource"))
+                if (!timeout_command_out->canReuseAfterIdleStderr("ShellCommandSource", autonomous))
                     return false;
             }
             catch (...)
@@ -649,7 +668,7 @@ namespace
                 throw;
             }
 
-            const auto state = timeout_command_out->channelState();
+            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
             if (state.stderr_has_unread_output)
                 return false;
             if (!state.stdout_has_unread_output && !state.stdout_hung_up)
@@ -673,23 +692,13 @@ namespace
 
         /// Whether a pooled pipe-mode worker may be handed on to the next query.
         ///
-        /// The row count that got us here says this query received what it asked for. It says
-        /// nothing about the state the command is in afterwards, and two states disqualify it -
-        /// both of which are silent until they surface as somebody else's failure.
+        /// A request-driven worker must wait for another request after answering. Bytes left in
+        /// its stdout pipe would become part of the next query's result. The format's read-ahead
+        /// buffer belongs to this query and is discarded with it.
         ///
-        /// A command that has exited leaves a hung-up stdout, and the next borrow discovers that
-        /// only when its own write to a dead stdin fails. A command that wrote past its last row
-        /// leaves those bytes on the pipe, where the next borrow reads them as the beginning of
-        /// *its* result: the same hazard the shared-memory transport spells out for its response
-        /// frame, except that here it corrupts rows rather than a frame, which is worse.
-        ///
-        /// Only what is still in the kernel pipe counts, not what this buffer has read and not
-        /// parsed (`consider_buffered_output` is false). That is not caution, it is the actual
-        /// distinction: a format reader routinely holds bytes it did not parse - it reads ahead in
-        /// blocks and stops at the row it was asked for - and those bytes die with this source and
-        /// reach nobody. Bytes left in the *pipe* are the ones the next borrower would read as its
-        /// own. Counting the buffered ones instead makes every well-behaved pooled worker look
-        /// dirty, and quietly turns `executable_pool` into a process per call.
+        /// An `ExecutablePool` table without input queries reads a continuous stream of counted
+        /// results. Its worker keeps the read-ahead buffer, and both buffered and queued stdout
+        /// belong to subsequent reads, even when the producer has already exited.
         ///
         /// Pending stderr is a reason to discard only under `stderr_reaction` `throw`: there a
         /// line the command wrote after its rows is a verdict on the query that caused it, that
@@ -725,7 +734,7 @@ namespace
                 return false;
             }
 
-            const auto state = timeout_command_out->channelState(/*consider_buffered_output=*/ false);
+            const auto state = pooledPipeState(*command, timeout_command_out->stderrThrows(), autonomous);
             if (state.isClean())
                 return true;
 
@@ -752,6 +761,7 @@ namespace
             {
                 QueryPipeline discarded = std::move(pipeline);
             }
+            autonomous_output.reset();
         }
 
         void rethrowExceptionDuringSendDataIfNeeded()
@@ -782,6 +792,7 @@ namespace
         SharedHeader sample_block;
 
         ShellCommandSourceConfiguration configuration;
+        const bool autonomous;
 
         std::optional<TimeoutReadBufferFromFileDescriptor> timeout_command_out;
 
@@ -833,6 +844,7 @@ namespace
         /// `cleanup`).
         BorrowedShellCommandHolder command_holder;
         std::unique_ptr<ShellCommand> command;
+        std::optional<SwapHelper> autonomous_output;
     };
 
     class SendingChunkHeaderTransform final : public ISimpleTransform
@@ -981,7 +993,8 @@ BorrowedShellCommandHolder borrowHolderFromPool(
 std::unique_ptr<ShellCommand> takePooledWorker(
     ShellCommandHolder & holder,
     const ShellCommandSourceCoordinator::Configuration & configuration,
-    bool & worker_is_reused)
+    bool & worker_is_reused,
+    bool autonomous)
 {
     /// Asked before building, because building is what consumes the stored process.
     worker_is_reused = holder.hasReturnedCommand();
@@ -989,7 +1002,7 @@ std::unique_ptr<ShellCommand> takePooledWorker(
 
     if (worker_is_reused)
     {
-        const auto reason = inspectReusedWorker(*process, configuration.stderr_reaction == ExternalCommandStderrReaction::THROW);
+        const auto reason = inspectReusedWorker(*process, configuration.stderr_reaction == ExternalCommandStderrReaction::THROW, autonomous);
         if (reason != UnfitReusedWorker::NONE)
         {
             /// Killed and reaped at once, nobody being interested in how it exits
@@ -1126,9 +1139,10 @@ Pipe ShellCommandSourceCoordinator::createPipe(
             std::move(process_holder));
     }
 
+    const bool autonomous = is_executable_pool && input_pipes.empty() && source_configuration.read_number_of_rows_from_process_output;
     if (is_executable_pool)
     {
-        process = takePooledWorker(*process_holder, configuration, worker_is_reused);
+        process = takePooledWorker(*process_holder, configuration, worker_is_reused, autonomous);
     }
     else
     {
@@ -1150,7 +1164,8 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         std::move(tasks),
         source_configuration,
         std::move(process_holder),
-        worker_is_reused);
+        worker_is_reused,
+        autonomous);
 
     return Pipe(std::move(source));
 }

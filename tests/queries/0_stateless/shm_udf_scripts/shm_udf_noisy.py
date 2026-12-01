@@ -183,6 +183,14 @@ def stderr_flood_on_the_way_out():
     sys.exit(0)
 
 
+def complain_during_cleanup():
+    if sys.stdin.buffer.read(1):
+        sys.exit("expected EOF after one response")
+    write_stderr(b"complaining during cleanup\n")
+    time.sleep(5)
+    sys.exit(7)
+
+
 def measure_stdout_drain():
     # EOF on stdin means ClickHouse has consumed the complete response frame.
     if sys.stdin.buffer.read(1):
@@ -206,6 +214,7 @@ def measure_stdout_drain():
 
 
 AFTER_ANSWER = {
+    "complain-during-cleanup": complain_during_cleanup,
     "measure-stdout-drain": measure_stdout_drain,
     "stderr-flood": stderr_flood,
     "last-words": last_words,

@@ -113,7 +113,9 @@ enum class UnfitReusedWorker : uint8_t
     STRAY_STDERR,
 };
 
-UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws);
+TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(const ShellCommand & worker, bool stderr_throws, bool autonomous);
+
+UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws, bool autonomous = false);
 
 /// Logs why a worker `inspectReusedWorker` found unfit is discarded, with what it left on its stderr -
 /// read now, before the process goes with its pipes: nobody else will ever read it. `subject` names

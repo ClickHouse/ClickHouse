@@ -153,8 +153,9 @@ void ShellCommandsHolder::addSignalledChild(pid_t pid, std::optional<UInt64> udf
             /// Opened once, and kept if starting the thread fails, so that the next call can try again.
             if (reaper_wakeup.fds_rw[0] < 0)
             {
-                reaper_wakeup.open();
-                reaper_wakeup.setNonBlockingReadWrite();
+                PipeFDs pipe;
+                pipe.setNonBlockingReadWrite();
+                std::swap(pipe.fds_rw, reaper_wakeup.fds_rw);
             }
             reaper.emplace([this] { runReaper(); });
         }

@@ -65,9 +65,14 @@ public:
     /// Get accumulated stderr content (for THROW mode)
     [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
 
+    [[nodiscard]] bool reachedStdoutEOF() const { return stdout_is_done; }
+
+    /// Attach diagnostics already collected, including after the command closed its pipes.
+    void addBufferedStderrToException(Exception & exception) noexcept;
+
     /// Apply the stderr reaction to pending bytes and include diagnostics retained by `throw`,
     /// `log_first` or `log_last` in the exchange error.
-    void addPendingStderrToException(Exception & exception);
+    void addPendingStderrToException(Exception & exception, bool wait_after_stdout_eof = false);
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor
@@ -103,12 +108,11 @@ public:
     /// Whether the command's stderr holds bytes nobody has read, whatever the reaction.
     [[nodiscard]] bool stderrHasPendingOutput() const noexcept { return pipeHasPendingOutput(stderr_fd); }
 
-    /// `consider_buffered_output` says whether bytes this buffer has read but not handed on count
-    /// as unread output. They do for the shared-memory transport, where every byte of the response
-    /// frame is accounted for and a leftover is a protocol violation. They do not for the pipe
-    /// transport, where a format reader may legitimately hold buffered bytes it did not parse, and
-    /// only what is still in the kernel pipe is evidence that the command spoke out of turn.
-    [[nodiscard]] ChannelState channelState(bool consider_buffered_output = true) const noexcept;
+    /// Includes unread bytes of this reader when checking a shared-memory response frame.
+    [[nodiscard]] ChannelState channelState() const noexcept;
+
+    /// A pipe with an autonomous producer may hold the next result even after the writer exits.
+    static ChannelState probeChannel(int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout, bool autonomous) noexcept;
 
     /// The same read as `consumePendingStderr`, without putting what it finds through the reaction.
     /// For a caller that has to clear the pipe of somebody else's output - see
@@ -158,7 +162,8 @@ public:
     /// query, under `throw`, for a diagnostic it did not cause. The caller has already read and
     /// reported what it could of them (`consumePendingStderrWithoutReaction`, which is capped);
     /// this takes the rest, and whatever the command keeps writing during the drain, the same way.
-    void drainStderrFully(size_t budget_milliseconds, bool with_reaction = true, size_t bytes_already_read = 0);
+    /// Returns true on EOF or a quiet pipe, false when the drain exhausted its budget.
+    bool drainStderrFully(size_t budget_milliseconds, bool with_reaction = true, size_t bytes_already_read = 0);
 
     /// Whether the stderr pipe has - counting `bytes_already_read` that were just taken off it - less
     /// than `PIPE_BUF` bytes free: the only state in which the command can be blocked writing to it.
@@ -167,7 +172,7 @@ public:
 
     /// Under `throw`, leave idle diagnostics for the discard report and tell the caller to replace
     /// the worker. Other reactions drain the pipe before this query sends a request.
-    [[nodiscard]] bool canReuseAfterIdleStderr(const char * log_name);
+    [[nodiscard]] bool canReuseAfterIdleStderr(const char * log_name, bool autonomous = false);
 
     /// For a caller that reads the command's stderr itself and needs those bytes to go through the
     /// configured reaction all the same - the bounded wait that reaps a command drains both pipes,

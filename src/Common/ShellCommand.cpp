@@ -248,19 +248,7 @@ void ShellCommand::signalAndHandOverChild()
     if (retcode != 0)
         LOG_WARNING(getLogger(), "Cannot kill shell command pid {}, error: '{}'", pid, errnoToString());
 
-    /// A UDF command is reaped once it goes on the signal, as a command normally does - left alone,
-    /// it would stay a zombie, and an entry in `UDFProcessRegistry`, for as long as the server runs -
-    /// but not waited for here: a command can take its time over the signal, and whatever destroys
-    /// this (a query, a reload of a whole pool) is not to be held up by it. A command that ignores
-    /// the signal is left running, as it always was. So is one the signal could not be sent to (it
-    /// has dropped privileges the server lacks, say): still a child of the server, and still in the
-    /// registry, until it exits and is reaped. Other commands are left as they always were.
-    ///
-    /// One the reaper would not take is left as every signalled command was before the reaper
-    /// existed: signalled, and reaped by nobody. That is what the warning is for; nothing more is
-    /// done to it here, since this is the destructor and a signal it was not meant to get is not
-    /// the answer to a failed bookkeeping step.
-    if (config.register_in_udf_process_registry && !handOverChildToReaper())
+    if (reap_after_termination_signal && !handOverChildToReaper())
         LOG_WARNING(getLogger(), "Shell command pid {} was signalled but will not be reaped", pid);
 }
 
@@ -1461,6 +1449,9 @@ void ShellCommand::waitForExitLeavingUnreaped(int exit_fd, UInt64 timeout_ms) co
 
 bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
 {
+    /// If this wait times out or is cancelled, the destructor signals the child and the
+    /// reaper collects it. Executable tables and dictionaries have no UDF registry entry.
+    reap_after_termination_signal = true;
     const auto & stderr_sink = options.stderr_sink;
     const bool check_exit_status = options.check_exit_status;
     const bool unbounded_status_wait = options.unbounded_status_wait;
@@ -1497,6 +1488,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     });
     static constexpr UInt64 exit_fd_step_ms = 100;
     const UInt64 wait_step_ms = exit_fd >= 0 ? exit_fd_step_ms : poll_step_ms;
+    UInt64 stderr_deadline_ns = 0;
 
     while (true)
     {
@@ -1506,7 +1498,16 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             stdout_closed_here = true;
 
         const bool unbounded = check_exit_status && unbounded_status_wait;
-        const UInt64 remaining_ms = unbounded ? wait_step_ms : remainingTerminationTimeoutMs();
+        UInt64 remaining_ms = unbounded ? wait_step_ms : remainingTerminationTimeoutMs();
+        if (options.has_stderr_error && options.has_stderr_error())
+        {
+            /// A command often writes its diagnostic just before exiting nonzero. Keep both
+            /// errors if it does, but a command still running cleanup must not delay the
+            /// stderr exception indefinitely. Further writes do not extend the deadline.
+            if (!stderr_deadline_ns)
+                stderr_deadline_ns = monotonicDeadlineNs(100);
+            remaining_ms = std::min(remaining_ms, millisecondsUntil(stderr_deadline_ns));
+        }
         /// At the deadline, deliver any queued diagnostics and probe the exit status once more.
         /// A command can close both outputs while it is still running.
         if (remaining_ms == 0)
@@ -1548,7 +1549,11 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
         }
 
         if (remaining_ms == 0)
+        {
+            if (stderr_deadline_ns)
+                endTerminationGracePeriod();
             return false;
+        }
 
         /// Capped so that a child which simply stops writing is still reaped promptly: a pipe that
         /// goes quiet reports nothing until its write end is closed, so without a `pidfd` the loop
@@ -1562,7 +1567,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             /// least every `exit_wait_step_ms` to check for cancellation and the budget: there is
             /// nothing on the pipes to come back for sooner.
             static constexpr UInt64 exit_wait_step_ms = 100;
-            waitForExitLeavingUnreaped(exit_fd, unbounded ? exit_wait_step_ms : std::min(remaining_ms, exit_wait_step_ms));
+            waitForExitLeavingUnreaped(exit_fd, unbounded && !stderr_deadline_ns ? exit_wait_step_ms : std::min(remaining_ms, exit_wait_step_ms));
             continue;
         }
 

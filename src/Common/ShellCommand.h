@@ -257,6 +257,9 @@ public:
         bool unbounded_status_wait = false;
         bool limit_stdout_drain = false;
         std::function<void()> check_cancelled;
+        /// A diagnostic has already failed the query. Allow a short wait for the command's
+        /// exit status so it can be reported with the diagnostic.
+        std::function<bool()> has_stderr_error{};
     };
 
     bool waitDrainingOutput(const WaitDrainingOptions & options);
@@ -283,6 +286,9 @@ private:
 
     /// Set by `discardWithoutGrace`.
     bool reap_on_destruction = false;
+
+    /// The reaper owns a signalled UDF or a command whose output-draining wait ended before it exited.
+    bool reap_after_termination_signal = config.register_in_udf_process_registry;
 
     /// Set by `killAndReapNoThrow`, which runs once.
     bool kill_and_reap_done = false;
