@@ -47,14 +47,11 @@ check "Staged keys" "SELECT count() FROM (SELECT number AS k FROM numbers(100000
 # only the counter, which takes the keys that a table inserts, throws before the merge. The repeated keys
 # are many, so that two misses of one key rarely meet in the tail of their partition: the producer would
 # combine them into one staged record and never thaw. The cells cover a table without aggregates, with a
-# lone `count`, with a lone `count` over a `LowCardinality` key, which inserts the key of each dictionary
-# position of a block once, and with another aggregate: their inserts take separate paths. The outer
-# queries read the aggregates, because the inner query drops the ones that nothing reads.
+# lone `count` and with another aggregate, whose inserts take separate paths. The outer queries read the
+# aggregates, because the inner query drops the ones that nothing reads.
 keys="multiIf(number < 6000, 1000000 + number, number < 106000, 2000000 + number % 2000, 3000000 + number % 3000)"
 check "Keys of a thawed table, no aggregates" "SELECT count() FROM (SELECT $keys AS k FROM numbers(126000) GROUP BY k)" keys
 check "Keys of a thawed table, count" "SELECT count(), sum(c) FROM (SELECT $keys AS k, count() AS c FROM numbers(126000) GROUP BY k)" count
-check "Keys of a thawed table, count by a LowCardinality key" \
-    "SELECT count(), sum(c) FROM (SELECT toLowCardinality(toString($keys)) AS k, count() AS c FROM numbers(126000) GROUP BY k)" lowcardinality
 check "Keys of a thawed table, sum" "SELECT count(), sum(s) FROM (SELECT $keys AS k, sum(number) AS s FROM numbers(126000) GROUP BY k)" sum
 
 # The counter takes the key of an inserted row from the hashing state again. An array key takes a method

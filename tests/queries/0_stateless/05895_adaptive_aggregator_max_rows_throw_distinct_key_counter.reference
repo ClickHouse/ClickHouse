@@ -4,8 +4,6 @@ Keys of a thawed table, no aggregates: estimated
 thaws	1
 Keys of a thawed table, count: estimated
 thaws	1
-Keys of a thawed table, count by a LowCardinality key: estimated
-thaws	1
 Keys of a thawed table, sum: estimated
 thaws	1
 Keys of a thawed table, an array key: estimated

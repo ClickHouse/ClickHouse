@@ -1841,8 +1841,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     {
         if (!all_keys_are_const && state.canCountPositions(row_begin, row_end))
         {
-            executeImplBatchCountPositions<prefetch>(
-                method, state, aggregates_pool, row_begin, row_end, no_more_keys, overflow_row, prefetch_look_ahead, distinct_key_counter);
+            executeImplBatchCountPositions<prefetch>(method, state, aggregates_pool, row_begin, row_end, no_more_keys, overflow_row, prefetch_look_ahead);
             return;
         }
     }
@@ -1942,8 +1941,7 @@ void Aggregator::executeImplBatchCountPositions(
     size_t row_end,
     bool no_more_keys,
     AggregateDataPtr overflow_row,
-    size_t prefetch_look_ahead,
-    AdaptiveDistinctKeyCounter * distinct_key_counter) const
+    size_t prefetch_look_ahead) const
 {
     if (no_more_keys)
     {
@@ -1958,17 +1956,11 @@ void Aggregator::executeImplBatchCountPositions(
         return;
     }
 
-    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
-        distinct_key_counter, method.data, state, *aggregates_pool};
     const auto add_count = [&](size_t first_row, UInt64 count) ALWAYS_INLINE
     {
         auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
         if (emplace_result.isInserted())
-        {
             getInlineCountState(emplace_result.getMapped()) = count;
-            if (distinct_key_feed.counter) [[unlikely]]
-                distinct_key_feed.addRow(first_row);
-        }
         else
             getInlineCountState(emplace_result.getMapped()) += count;
     };
