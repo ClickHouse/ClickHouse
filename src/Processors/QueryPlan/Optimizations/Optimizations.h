@@ -392,7 +392,7 @@ void markSealGatedReading(QueryPlan::Node & root);
 void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_shards);
 void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 /// Mark a FINAL read whose output an aggregation reads till the end: only filters and expressions in between, and the
-/// aggregation cannot stop early (`group_by_overflow_mode = 'break'`). Vertical FINAL then keeps each chunk in one piece.
+/// aggregation cannot stop early, as it can with `group_by_overflow_mode = 'break'`. Vertical FINAL then keeps each chunk in one piece.
 void markFinalReadingConsumedByAggregation(const Stack & stack);
 void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 /// Execute `ORDER BY rand()` by `ShuffleStep` instead of `SortingStep`.
