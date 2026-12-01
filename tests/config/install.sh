@@ -365,7 +365,6 @@ ln -sf $SRC_PATH/config.d/filesystem_read_prefetches_log.yaml $DEST_SERVER_PATH/
 ln -sf $SRC_PATH/config.d/session_log.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/background_schedule_pool_log.yaml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/system_unfreeze.xml $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/config.d/nlp.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/forbidden_headers.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/enable_keeper_map.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/custom_disks_base_path.xml $DEST_SERVER_PATH/config.d/
@@ -377,7 +376,6 @@ cp $SRC_PATH/config.d/storage_conf_backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/filesystem_caches_path.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/query_result_cache_on_disk.xml $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/config.d/validate_tcp_client_information.xml $DEST_SERVER_PATH/config.d/
 # distributed_query.xml sets distributed_query.streaming_exchange_port, which the server rejects on
 # platforms without the streaming exchange (only Linux and macOS support it); install it there only.
 case "$(uname -s)" in
@@ -511,10 +509,6 @@ ln -sf $SRC_PATH/top_level_domains $DEST_SERVER_PATH/
 ln -sf $SRC_PATH/regions_hierarchy.txt $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/regions_names_en.txt $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/regions_names_es.txt $DEST_SERVER_PATH/config.d/
-
-ln -sf $SRC_PATH/ext-en.txt $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/ext-ru.txt $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/lem-en.bin $DEST_SERVER_PATH/config.d/
 
 
 ln -sf $SRC_PATH/server.key $DEST_SERVER_PATH/
