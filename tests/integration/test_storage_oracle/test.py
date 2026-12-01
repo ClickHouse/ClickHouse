@@ -154,6 +154,14 @@ def test_types(started_cluster):
     assert node.query("SELECT count() FROM oracle_not_nullable WHERE N_INT < 0 OR N_INT IS NOT NULL") == "4\n"
     node.query("DROP TABLE oracle_not_nullable")
 
+    # An empty value of bytes is NULL, like an empty string: Oracle has no RAW of zero length,
+    # and an empty large object is neither written nor read as a value.
+    node.query(f"INSERT INTO FUNCTION {types_table} (ID, V, R, CL, BL) SELECT 5, '', '', '', ''")
+    assert node.query(f"SELECT V, R, CL, BL FROM {types_table} WHERE ID = 5 FORMAT TSVRaw") == "\\N\t\\N\t\\N\t\\N\n"
+    cluster.run_oracle_sql("DELETE FROM types_table WHERE id = 5;\nCOMMIT;\n")
+    empty_objects = oracle("query('SELECT EMPTY_BLOB() AS b, EMPTY_CLOB() AS c FROM dual')")
+    assert node.query(f"SELECT B, C FROM {empty_objects} FORMAT TSVRaw") == "\\N\t\\N\n"
+
     # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
     expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")
     assert (

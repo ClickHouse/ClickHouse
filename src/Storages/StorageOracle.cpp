@@ -642,18 +642,27 @@ public:
 
         if (!connection)
         {
+            /// The login is limited by the timeout of the connection, and every call after it can be interrupted.
             auto new_connection = pool->get();
-
-            /// The types of the remote columns tell how to send the values: for example, a `String` is sent
-            /// as bytes to a `RAW` column and as a text to a `VARCHAR2` column.
-            remote_columns = (*new_connection)->describe(describe_query);
-            if (remote_columns.size() != columns.size())
-                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
-                    "The Oracle server described {} columns instead of {} for the query: {}",
-                    remote_columns.size(), columns.size(), describe_query);
 
             std::lock_guard lock(cancel_mutex);
             connection = std::move(new_connection);
+
+            /// The query was cancelled while the connection was being established: the first call is interrupted.
+            if (cancelled)
+                (*connection)->cancel();
+        }
+
+        if (remote_columns.empty())
+        {
+            /// The types of the remote columns tell how to send the values: for example, a `String` is sent
+            /// as bytes to a `RAW` column and as a text to a `VARCHAR2` column.
+            auto described_columns = (*connection)->describe(describe_query);
+            if (described_columns.size() != columns.size())
+                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "The Oracle server described {} columns instead of {} for the query: {}",
+                    described_columns.size(), columns.size(), describe_query);
+            remote_columns = std::move(described_columns);
         }
 
         for (size_t offset = 0; offset < num_rows; offset += batch_size)
@@ -680,6 +689,7 @@ public:
     void onCancel() noexcept override
     {
         std::lock_guard lock(cancel_mutex);
+        cancelled = true;
         if (connection)
             (*connection)->cancel();
     }
@@ -695,6 +705,7 @@ private:
     /// The connection is taken and returned by the thread of the sink, and a query is cancelled from another thread.
     std::mutex cancel_mutex;
     Oracle::ConnectionPool::EntryPtr connection;
+    bool cancelled = false;
 };
 
 }
@@ -1084,13 +1095,13 @@ SETTINGS secure = 1, read_write_timeout = 3600;
 
 Other types (`JSON`, `XMLTYPE`, object types and collections, `BFILE`, `REF CURSOR`) are not supported. Convert them to a supported type in a [query passed to Oracle](#passing-a-query), for example, with `JSON_SERIALIZE` or `XMLSERIALIZE`. A table with a column of such a type can be used if the structure of the table in ClickHouse is specified explicitly and does not contain this column.
 
-Values are converted exactly. A value that cannot be represented in the type of the column in ClickHouse raises an exception instead of being rounded or clamped: a number with a fractional part or out of the range for an integer column, a number with too many digits for a `Decimal` column, a date before the year 1. Declare the column with another type in a table with the `Oracle` engine to read such values (`Float64` or `String` for numbers, `String` for dates), or convert them in a [query passed to Oracle](#passing-a-query). The exceptions are the conversions which are lossy by their nature: of any number to `Float`, of a number with more fractional digits than the scale of a `Decimal` (it is rounded), of a timestamp to a type with a lower precision or to a date (it is truncated).
+Values are converted exactly. A value that cannot be represented in the type of the column in ClickHouse raises an exception instead of being rounded or clamped: a number with a fractional part or out of the range for an integer column, a number with too many digits for a `Decimal` column, a date before the year 1. Declare the column with another type in a table with the `Oracle` engine to read such values (`Float64` or `String` for numbers, `String` for dates), or convert them in a [query passed to Oracle](#passing-a-query). The exceptions are the conversions which are lossy by their nature: of any number to `Float`, of a number with more fractional digits than the scale of a `Decimal` (it is rounded), of a timestamp to a type with a lower precision or to a date (it is truncated). Only the rows that are read are checked: a condition that is executed by Oracle removes the other rows before they are transferred, like a condition on a key does in a table of ClickHouse.
 
 A `NUMBER` column without a precision can hold any number, including one with 38 fractional digits, so the default type `Decimal(38, 10)` rounds the fractional part to 10 digits and cannot hold a number with more than 28 digits in the integer part. If such a column contains integers, such as identifiers, declare it as an integer in the structure of the table: it is exact, and conditions on it are executed by Oracle.
 
 `DATE` and `TIMESTAMP` values have no time zone in Oracle. They are read as local times in the time zone of the column in ClickHouse, which is the time zone of the server unless it is specified in the type. Oracle uses the Julian calendar before October 15, 1582; the dates are read by their year, month and day as they are.
 
-An empty string is `NULL` in Oracle. An empty `String` is inserted as `NULL`, and is read back as `NULL`, or as an empty string if the column is not `Nullable`.
+An empty string is `NULL` in Oracle. An empty `String` is inserted as `NULL`, and is read back as `NULL`, or as an empty string if the column is not `Nullable`. The same holds for bytes: Oracle has no `RAW` value of zero length, and an empty value for a `BLOB` or a `CLOB` column is inserted as `NULL`, not as an empty large object (`EMPTY_BLOB()`, `EMPTY_CLOB()`), which is read as `NULL` as well.
 
 On `INSERT`, numbers are sent as `NUMBER` (floating point numbers as `BINARY_DOUBLE`), `Date` and `DateTime` as `DATE`, `DateTime64` as `TIMESTAMP`, strings, `UUID`, `Enum` and IP addresses as `VARCHAR2`, and Oracle converts them to the types of the columns of the table. The values for the columns that are read in another way than Oracle converts them are sent in the types of these columns: a `String` for a `RAW`, `LONG RAW` or `BLOB` column is sent as bytes, and an integer for an `INTERVAL` column is sent as an interval of this number of months or nanoseconds. Other types of ClickHouse cannot be inserted.
 

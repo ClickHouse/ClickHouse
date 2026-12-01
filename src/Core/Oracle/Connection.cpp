@@ -83,6 +83,11 @@ constexpr size_t MAX_SHOWN_MESSAGE_SIZE = 4096;
 /// The limit of the DNS.
 constexpr size_t MAX_HOST_NAME_SIZE = 255;
 constexpr size_t MAX_VALUE_SIZE = MAX_LONG_LENGTH;
+
+/// A value of a type other than `LONG` and `LONG RAW` has at most 32767 bytes in the character set of the database,
+/// and its conversion to UTF-8 by the server makes it at most a few times longer. The sizes in the description
+/// of a column are not used as a limit: they are in the units of the database, before the conversion.
+constexpr size_t MAX_SHORT_VALUE_SIZE = 4 * 32767;
 constexpr size_t MAX_COLUMNS = 16384;
 constexpr size_t MAX_SESSION_PARAMETERS = 1024;
 constexpr size_t MAX_REDIRECTS = 5;
@@ -1081,7 +1086,7 @@ private:
     }
 
     /// Reads a value as a whole. Returns false if it is `NULL`.
-    bool readValue(std::string_view & value)
+    bool readValue(std::string_view & value, size_t max_size)
     {
         /// The common case: the value is short and the packet contains it completely.
         if (in.available() >= 1)
@@ -1096,7 +1101,7 @@ private:
         }
 
         value_buffer.clear();
-        if (!readBytes(in, value_buffer, MAX_VALUE_SIZE))
+        if (!readBytes(in, value_buffer, max_size))
             return false;
         value = value_buffer;
         return true;
@@ -1150,14 +1155,14 @@ private:
             else if (type == TypeNum::UROWID)
             {
                 value_buffer.clear();
-                if (!readBytes(in, value_buffer, MAX_VALUE_SIZE))
+                if (!readBytes(in, value_buffer, MAX_SHORT_VALUE_SIZE))
                 {
                     receiver->onNull(i);
                 }
                 else
                 {
                     value_buffer.clear();
-                    if (!readBytes(in, value_buffer, MAX_VALUE_SIZE))
+                    if (!readBytes(in, value_buffer, MAX_SHORT_VALUE_SIZE))
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Empty UROWID in a response of the Oracle server");
                     const String text = formatUniversalRowID(value_buffer);
                     receiver->onValue(i, text);
@@ -1165,7 +1170,8 @@ private:
             }
             else
             {
-                if (readValue(value))
+                /// Only a long value may be as large as the server likes.
+                if (readValue(value, is_long ? MAX_VALUE_SIZE : MAX_SHORT_VALUE_SIZE))
                     receiver->onValue(i, value);
                 else
                     receiver->onNull(i);
