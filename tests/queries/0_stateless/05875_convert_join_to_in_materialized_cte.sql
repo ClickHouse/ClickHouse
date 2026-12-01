@@ -152,6 +152,11 @@ SELECT count() = 0 FROM (
     SETTINGS optimize_move_to_prewhere = 0
 ) WHERE explain ILIKE '%Calculate join left keys%';
 
+-- A filter pushed into a Merge read is applied in its child plans.
+SELECT count() FROM t_join_to_in_cte AS a INNER JOIN merge(currentDatabase(), '^t_join_to_in_cte_2$') AS r ON a.k = r.k
+WHERE r.v IN (SELECT number FROM numbers(50))
+SETTINGS optimize_move_to_prewhere = 0;
+
 DROP TABLE t_join_to_in_cte;
 DROP TABLE t_join_to_in_cte_bf;
 DROP TABLE t_join_to_in_cte_2;

@@ -303,6 +303,10 @@ static std::optional<VectorWithMemoryTracking<FutureSetFromSubqueryPtr>> collect
                 add_sets_of(prewhere->prewhere_actions);
             if (auto row_level = source->getRowLevelFilter())
                 add_sets_of(row_level->actions);
+            /// A filter pushed into a `Merge` read is applied in the child plans it creates later.
+            if (const auto * merge = typeid_cast<const ReadFromMerge *>(step))
+                for (const auto & pushed : merge->getPushedDownFilters())
+                    add_sets_of(pushed.actions);
         }
 
         stack.insert(stack.end(), node->children.begin(), node->children.end());
