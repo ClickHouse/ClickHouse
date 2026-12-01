@@ -1,0 +1,11 @@
+<test>
+    <!-- First runs (no hash-table statistics) of aggregations in which some threads of the adaptive aggregator thaw
+         early and the others late. -->
+    <settings>
+        <max_threads>4</max_threads>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+    </settings>
+    <query>SELECT UserID, any(SearchPhrase) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, any(URL) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, argMax(SearchPhrase, EventTime) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+</test>
