@@ -72,22 +72,24 @@ constexpr TimeSeriesHistogramsColumnDefinition getDefinition(TimeSeriesHistogram
         case TimeSeriesHistogramsColumn::PositiveInt:
             return {"positive_int", "Array(Tuple(index Int32, count Int64))", "",
                 "The positive buckets of an integer histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for a float histogram"};
+                "empty for a float histogram. For custom buckets (`schema = -53`), it holds every bucket, including those with negative bounds"};
         case TimeSeriesHistogramsColumn::NegativeInt:
             return {"negative_int", "Array(Tuple(index Int32, count Int64))", "",
                 "The negative buckets of an integer histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for a float histogram"};
+                "empty for a float histogram. It must be empty for custom buckets (`schema = -53`)"};
         case TimeSeriesHistogramsColumn::PositiveFloat:
             return {"positive_float", "Array(Tuple(index Int32, count Float64))", "",
                 "The positive buckets of a float histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for an integer histogram"};
+                "empty for an integer histogram. For custom buckets (`schema = -53`), it holds every bucket, including those with negative bounds"};
         case TimeSeriesHistogramsColumn::NegativeFloat:
             return {"negative_float", "Array(Tuple(index Int32, count Float64))", "",
                 "The negative buckets of a float histogram as pairs of the bucket index and the count, sorted by index; "
-                "empty for an integer histogram"};
+                "empty for an integer histogram. It must be empty for custom buckets (`schema = -53`)"};
         case TimeSeriesHistogramsColumn::CustomValues:
             return {"custom_values", "Array(Float64)", "CODEC(ZSTD(3))",
-                "The upper bounds of the custom buckets (`schema = -53`), empty otherwise"};
+                "The finite, strictly increasing upper bounds of the custom buckets (`schema = -53`). With `n` bounds, bucket indexes "
+                "`0..n` are in the positive array and bucket `n` ends at `+Inf`; the negative array must be empty and the zero count and "
+                "threshold must be zero. Empty otherwise"};
     }
 }
 
