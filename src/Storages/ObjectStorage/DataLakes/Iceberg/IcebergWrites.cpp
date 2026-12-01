@@ -1676,7 +1676,7 @@ void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
     column_sketches.push_back(std::move(finished));
 }
 
-MultipleFileWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads)
+IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads)
 {
     MultipleFileWriter writer(
         context->getSettingsRef()[Setting::iceberg_insert_max_rows_in_data_file],
@@ -1692,7 +1692,7 @@ MultipleFileWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::Part
         sample_block);
 
     std::lock_guard lock(writers_mutex);
-    return partition_writers.emplace_back(partition_key, std::move(writer)).writer;
+    return partition_writers.emplace_back(partition_key, std::move(writer));
 }
 
 IcebergStorageSink::IcebergStorageSink(
@@ -1823,18 +1823,18 @@ void IcebergStorageSink::commitEarlyIfDue()
             writePendingFile(partition_key, pending_file);
     sorted_pending_file_per_partition_key.clear();
 
-    std::vector<MultipleFileWriter *> writers;
-    for (auto & [_, writer] : writer_per_partition_key)
+    std::vector<IcebergWriteSession::PartitionWriter *> writers;
+    for (auto & [_, partition_writer] : writer_per_partition_key)
     {
-        writer->finalize();
-        writers.push_back(writer);
+        partition_writer->writer.finalize();
+        writers.push_back(partition_writer);
     }
     data_file_uploads.finalize();
     releaseBuffers();
     writer_per_partition_key.clear();
 
     auto sketches = std::exchange(column_sketches, session->createColumnSketches());
-    session->commitEarly(writers, sketches.get());
+    session->commitEarly(std::move(writers), sketches.get());
     ++early_snapshots;
 }
 
@@ -1843,7 +1843,7 @@ MultipleFileWriter & IcebergStorageSink::getWriter(const ChunkPartitioner::Parti
     auto it = writer_per_partition_key.find(partition_key);
     if (it == writer_per_partition_key.end())
         it = writer_per_partition_key.emplace(partition_key, &session->addWriter(partition_key, data_file_uploads)).first;
-    return *it->second;
+    return it->second->writer;
 }
 
 void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file)
@@ -1891,8 +1891,8 @@ void IcebergStorageSink::onException(std::exception_ptr /* exception */)
 
 void IcebergStorageSink::finalizeBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->finalize();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.finalize();
     /// The session commits only uploaded files.
     data_file_uploads.finalize();
     /// A sink which got an error does not get here: neither its files nor its sketches are committed.
@@ -1921,30 +1921,14 @@ void IcebergWriteSession::commit()
     commitWriters(std::move(writers), column_sketches);
 }
 
-void IcebergWriteSession::commitEarly(const std::vector<MultipleFileWriter *> & writers, IcebergColumnSketches * sketches)
+void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
 {
-    std::vector<PartitionWriter *> partition_writers_to_commit;
-    {
-        std::lock_guard lock(writers_mutex);
-        for (auto & partition_writer : partition_writers)
-        {
-            if (std::find(writers.begin(), writers.end(), &partition_writer.writer) != writers.end())
-                partition_writers_to_commit.push_back(&partition_writer);
-        }
-    }
-    if (partition_writers_to_commit.size() != writers.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Iceberg insert commits {} writers of a sink, but the session knows {} of them",
-            writers.size(),
-            partition_writers_to_commit.size());
-
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> finished_sketches;
     if (sketches)
         finished_sketches.push_back(finishColumnSketches(*sketches));
 
     std::lock_guard lock(commit_mutex);
-    commitWriters(std::move(partition_writers_to_commit), finished_sketches);
+    commitWriters(std::move(writers), finished_sketches);
 }
 
 void IcebergWriteSession::commitWriters(
@@ -2042,14 +2026,14 @@ void IcebergWriteSession::waitBeforeCommitRetry(UInt64 delay_ms)
 
 void IcebergStorageSink::releaseBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->release();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.release();
 }
 
 void IcebergStorageSink::cancelBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->cancel();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.cancel();
     data_file_uploads.cancel();
 }
 

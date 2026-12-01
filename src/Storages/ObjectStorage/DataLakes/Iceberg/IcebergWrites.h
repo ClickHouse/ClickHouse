@@ -220,9 +220,20 @@ public:
     SinkToStoragePtr createSink() override;
     void commit() override;
 
+    struct PartitionWriter
+    {
+        ChunkPartitioner::PartitionKey partition_key;
+        MultipleFileWriter writer;
+        bool data_files_removed = false;
+        /// Its files are in the snapshot being committed.
+        bool in_commit = false;
+        /// Its files are in a committed snapshot, so they must never be removed.
+        bool committed = false;
+    };
+
     /// Creates a writer of the data files of a partition for a sink. Its files are committed unless the sink cancels it.
     /// The reference is valid while the session is alive. Thread-safe.
-    MultipleFileWriter & addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads);
+    PartitionWriter & addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads);
 
     /// The sketches of the values a sink writes, for the NDV statistics of the snapshot. Null if they are not written.
     std::unique_ptr<IcebergColumnSketches> createColumnSketches() const;
@@ -230,7 +241,7 @@ public:
     void addColumnSketches(IcebergColumnSketches & sketches);
 
     /// Commits the finished files of `writers` of a sink in a snapshot of their own, before the insert ends. Thread-safe.
-    void commitEarly(const std::vector<MultipleFileWriter *> & writers, IcebergColumnSketches * sketches);
+    void commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches);
 
     const String & getWriteFormat() const { return write_format; }
 
@@ -257,17 +268,6 @@ private:
     /// Of the sinks which have finished without an error.
     std::mutex column_sketches_mutex;
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> column_sketches;
-
-    struct PartitionWriter
-    {
-        ChunkPartitioner::PartitionKey partition_key;
-        MultipleFileWriter writer;
-        bool data_files_removed = false;
-        /// Its files are in the snapshot being committed.
-        bool in_commit = false;
-        /// Its files are in a committed snapshot, so they must never be removed.
-        bool committed = false;
-    };
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
     void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
@@ -375,7 +375,7 @@ private:
     const UInt64 snapshots_count;
     UInt64 consumed_rows = 0;
     UInt64 early_snapshots = 0;
-    std::unordered_map<ChunkPartitioner::PartitionKey, MultipleFileWriter *, ChunkPartitioner::PartitionKeyHasher> writer_per_partition_key;
+    std::unordered_map<ChunkPartitioner::PartitionKey, IcebergWriteSession::PartitionWriter *, ChunkPartitioner::PartitionKeyHasher> writer_per_partition_key;
     /// The sorted chunks of a partition's next data file, merged when it is written.
     struct SortedPendingFile
     {
