@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -90,18 +91,25 @@ DataTypes removeEmptyArrays(const DataTypes & arrays)
 {
     size_t max_dimensions = 0;
     for (const auto & type : arrays)
-        if (const auto & array = assert_cast<const DataTypeArray &>(*type); !isEmptyArray(array))
-            max_dimensions = std::max(max_dimensions, array.getNumberOfDimensions());
+        if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()); array && !isEmptyArray(*array))
+            max_dimensions = std::max(max_dimensions, array->getNumberOfDimensions());
 
     DataTypes result;
     result.reserve(arrays.size());
     for (const auto & type : arrays)
     {
-        const auto & array = assert_cast<const DataTypeArray &>(*type);
-        const size_t dimensions = array.getNumberOfDimensions();
-        if (!max_dimensions || !isEmptyArray(array) || (dimensions != 1 && dimensions != max_dimensions))
+        const auto * array = typeid_cast<const DataTypeArray *>(type.get());
+        const size_t dimensions = array ? array->getNumberOfDimensions() : 0;
+        if (!array || !max_dimensions || !isEmptyArray(*array) || (dimensions != 1 && dimensions != max_dimensions))
             result.push_back(type);
     }
+
+    /// A custom serialization may reject the empty values: the `Quantized` codec requires its declared dimensions.
+    if (result.size() < arrays.size()
+        && std::ranges::any_of(result, [](const DataTypePtr & type)
+            { return anyInTypeTree(*type, [](const IDataType & node) { return node.getCustomSerialization() != nullptr; }); }))
+        return arrays;
+
     return result;
 }
 

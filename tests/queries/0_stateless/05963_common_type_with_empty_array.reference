@@ -28,3 +28,5 @@ Nested(a UInt32)	SimpleAggregateFunction(groupArrayArray, Array(UInt64))	[]
 Array(UInt8)	Array(Bool)	Array(Array(Nothing))
 Variant(Array(Array(Nothing)), Array(UInt8))
 Variant(Array(Nothing), LineString)
+56
+72

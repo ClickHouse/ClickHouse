@@ -29,3 +29,11 @@ SELECT toTypeName(if(number = 0, [1], [])) AS t1, toTypeName(if(number = 0, [tru
 SELECT toTypeName(if(number = 0, [[]], [1])) FROM numbers(1) SETTINGS use_variant_as_common_type = 1;
 SELECT if(number = 0, [[]], [1]) FROM numbers(1) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 SELECT toTypeName(multiIf(number = 0, [], number = 1, NULL, [(0., 0.)]::LineString)) FROM numbers(1) SETTINGS use_variant_as_common_type = 1;
+
+SET enable_quantized_codec = 1;
+DROP TABLE IF EXISTS t_common_type_empty_array_quantized;
+CREATE TABLE t_common_type_empty_array_quantized (v Array(Float32) CODEC(Quantized('rabitq', 8))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_common_type_empty_array_quantized VALUES ([1., 2., 3., 4., 5., 6., 7., 8.]);
+SELECT blockSerializedSize(groupArray(if(number = 0, v, []))) FROM t_common_type_empty_array_quantized, numbers(2);
+SELECT blockSerializedSize(groupArray(if(number = 0, [v], [[]]))) FROM t_common_type_empty_array_quantized, numbers(2);
+DROP TABLE t_common_type_empty_array_quantized;
