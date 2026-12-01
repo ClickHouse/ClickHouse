@@ -507,8 +507,8 @@ public:
     mutable bool default_codec_is_approximate = false;
 
     /// Whether the data of the column is stored by general purpose codecs only (`NONE`, `LZ4`, `ZSTD` and the like,
-    /// rather than `Delta`, `T64`, an encryption codec, ...), by the first compressed frame of each of its nonempty
-    /// data files. The codec declared for the column does not tell it: a codec-only `ALTER` leaves the parts as they
+    /// rather than `Delta`, `T64`, an encryption codec, ...), by every compressed frame of each of its nonempty data
+    /// files: adaptive codec selection picks the codec per frame. The codec declared for the column does not tell it: a codec-only `ALTER` leaves the parts as they
     /// were written. `false` when it is unknown: for a part that is not Wide, or without data of the column. The
     /// frames are read once, on the first call for the column.
     [[nodiscard]] bool isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const;

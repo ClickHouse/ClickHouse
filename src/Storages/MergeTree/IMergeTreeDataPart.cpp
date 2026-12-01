@@ -2501,15 +2501,34 @@ bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & c
 
             /// A file can exist and be empty, e.g. `column_name.dict.null.bin` of `LowCardinality(Nullable(...))`.
             const auto file_name = *stream_name + ".bin";
-            if (getDataPartStorage().getFileSize(file_name) == 0)
+            const size_t file_size = getDataPartStorage().getFileSize(file_name);
+            if (file_size == 0)
                 return;
 
             has_data = true;
-            const auto codec = getCompressionCodecForFile(getDataPartStorage(), file_name);
-            if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
-                only_general_purpose = std::ranges::all_of(multiple->getCodecs(), [&](const auto & stage) { return is_general_purpose(*stage); });
-            else
-                only_general_purpose = is_general_purpose(*codec);
+
+            /// Each frame tells its own codec: adaptive codec selection (`enable_adaptive_codec_selection`) picks it per
+            /// frame, so a part written with it can have a general purpose first frame and specialized ones after it.
+            /// The part does not record whether it was written so, hence every frame header is read, seeking over the
+            /// compressed data in between. A frame is the checksum followed by the compressed block, whose size
+            /// includes its header.
+            ReadSettings read_settings;
+            /// Only the headers are read, so a buffer of a page avoids reading the data after each of them.
+            read_settings.local_fs_settings.buffer_size = 4096;
+            auto read_buffer = getDataPartStorage().readFile(file_name, read_settings, file_size);
+            size_t frame_offset = 0;
+            while (only_general_purpose && frame_offset < file_size)
+            {
+                read_buffer->seek(frame_offset, SEEK_SET);
+                UInt32 size_compressed = 0;
+                UInt32 size_decompressed = 0;
+                const auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, false);
+                if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+                    only_general_purpose = std::ranges::all_of(multiple->getCodecs(), [&](const auto & stage) { return is_general_purpose(*stage); });
+                else
+                    only_general_purpose = is_general_purpose(*codec);
+                frame_offset += sizeof(CompressedReadBufferBase::Checksum) + size_compressed;
+            }
         });
     }
 

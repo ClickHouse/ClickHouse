@@ -18,10 +18,12 @@ namespace DB
 ///   one in every wide part and the table does not select codecs adaptively (`enable_adaptive_codec_selection`).
 ///
 /// The declared codec of a column is the current one, and a codec-only `ALTER` does not rewrite the parts. So every
-/// wide part with the column also has to store it by general purpose codecs: on a local disk by the first compressed
-/// frame of its data files, read once for a part (`IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`); on a
-/// remote disk, where that would be a request per file, a part of a replicated table has to be written with the
-/// current metadata version instead, and a part of another table is taken as declared. No other data is read.
+/// wide part with the column also has to store it by general purpose codecs: on a local disk by every compressed
+/// frame of its data files, as adaptive codec selection picks the codec per frame and a part does not record whether
+/// it was written with it; the frame headers are read once for a part
+/// (`IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`). On a remote disk, where that would be requests per
+/// file, a part of a replicated table has to be written with the current metadata version instead, and a part of
+/// another table is taken as declared. No other data is read.
 UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadata(
     const RangesInDataParts & parts, const StorageMetadataPtr & metadata, const Names & column_names);
 
