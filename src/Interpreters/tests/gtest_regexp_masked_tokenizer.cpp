@@ -712,14 +712,10 @@ TEST(RegexpMaskedTokenizer, JITTokenMatcherMatchesRE2)
         "id=\\d+(?:\\.\\d+)?", "[0-9a-f]{8}-[0-9a-f]{4}", "\\d{1,3}\\.\\d{1,3}", "[0-9]+[a-z]*", "_+", "[.]+x", "a,?,?",
         /// The first match is not the longest one.
         "(?:a)?(?:ab)?b", "(?:ab)?(?:a)?b?", "x(?:yz)?(?:y)?",
-        /// Alternation.
-        "(?:ab|a)(?:b|bc)?", "x(?:yz|y)?(?:z|zz)?", "(?:jan|feb) \\d", "a(?:z|[+-]\\d{2}(?::?\\d{2})?)?", "(?:a|ab|abc)(?:,|c)",
-        /// Bounded repetition of a group.
-        "(?:ab){2}", "(?:a|b){0,3}c", "(?:x[.,]){1,3}x", "(?:[0-9a-f]{1,4}:){1,3}[0-9a-f]{1,4}", "(?:a,){0,2}(?:,a){1,2}",
         /// Case folding of `k` and `s` reaches non-ASCII code points in UTF-8 mode.
         "sess_[0-9a-f]{4}", "k+",
         /// Not in the subset.
-        "[a-z]+[0-9]+[a-z]+", ".+", "[^ ]+x", "(?:ab)+", "(ab){2}",
+        "[a-z]+[0-9]+[a-z]+", ".+", "[^ ]+x", "(?:ab)+", "(?:ab){2}", "(?:ab|a)b", "[0-9.]*[0-9]+",
     };
     for (const auto & spec : TokenMasks::getBuiltinPatternSpecs())
         patterns.emplace_back(spec.pattern);
@@ -773,18 +769,25 @@ TEST(RegexpMaskedTokenizer, JITTokenMatcherMatchesRE2)
     }
 
     /// Without this the test would also pass if the JIT accepted nothing.
-    EXPECT_GT(compiled, 200u);
+    EXPECT_GT(compiled, 150u);
 
     const RegexpJIT::CharSet non_alpha = toCharSet(SplitByNonAlphaTokenizer::separator_chars);
-    EXPECT_TRUE(getRegexpJITTokenMatcher("(?:a|ab|abc)(?:,|c)", true, false, non_alpha));
-    EXPECT_TRUE(getRegexpJITTokenMatcher("(?:[0-9a-f]{1,4}:){1,3}[0-9a-f]{1,4}", true, false, non_alpha));
+    EXPECT_TRUE(getRegexpJITTokenMatcher("x(?:yz)?(?:y)?", true, false, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher("(?:ab|a)b", true, false, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher("(?:ab){2}", true, false, non_alpha));
+    /// An unbounded run after a quantifier that gives back would be scanned for every length it tries.
+    EXPECT_TRUE(getRegexpJITTokenMatcher("[0-9.]*[0-9]", true, false, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher("[0-9.]*[0-9]+", true, false, non_alpha));
+    EXPECT_FALSE(getRegexpJITTokenMatcher("[0-9.]*(?:[0-9]+)?", true, false, non_alpha));
     EXPECT_TRUE(getRegexpJITTokenMatcher("sess_[0-9a-f]{4}", true, true, non_alpha));
     EXPECT_FALSE(getRegexpJITTokenMatcher("sess_[0-9a-f]{4}", true, false, non_alpha));
     EXPECT_FALSE(getRegexpJITTokenMatcher(".+", true, false, non_alpha));
 
-    /// All built-in patterns but the Unix path, which repeats a group without a bound.
+    /// The built-in patterns without an alternation or a repeated group.
     for (const auto & spec : TokenMasks::getBuiltinPatternSpecs())
-        EXPECT_EQ(static_cast<bool>(getRegexpJITTokenMatcher(String(spec.pattern), true, true, non_alpha)), !spec.pattern.contains("{2,}"))
+        EXPECT_EQ(
+            static_cast<bool>(getRegexpJITTokenMatcher(String(spec.pattern), true, true, non_alpha)),
+            !spec.pattern.contains('|') && !spec.pattern.contains("){"))
             << spec.pattern;
 }
 #endif
@@ -855,6 +858,21 @@ TEST(RegexpMaskedTokenizer, LinearTime)
             return false;
         });
         EXPECT_EQ(custom_count, n + 1);
+    }
+
+    /// A quantifier that gives back, followed by an unbounded run, on one long base token.
+    {
+        auto custom_tokenizer = makeTokenizer("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['[0-9.]*[0-9]+'])");
+        const String input(n, '1');
+        size_t custom_count = 0;
+        asMasked(*custom_tokenizer).forEachSpan(input.data(), input.size(), [&](const TokenSpan & span)
+        {
+            EXPECT_TRUE(span.masked);
+            EXPECT_EQ(span.length, n);
+            ++custom_count;
+            return false;
+        });
+        EXPECT_EQ(custom_count, 1u);
     }
 
     /// A URL whose scheme contains the separators, not followed by a separator: every base token in the scheme starts

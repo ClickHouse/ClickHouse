@@ -23,11 +23,6 @@ constexpr int MAX_OPTIONALS = 4;
 constexpr int MAX_NONDET_QUANTIFIERS = 0;
 /// Guard against pathological nesting depth.
 constexpr int MAX_DEPTH = 16;
-/// Maximum total number of alternation branches. Like an `Optional`, every branch duplicates the continuation
-/// in the generated code, see `emittedSize`.
-constexpr int MAX_ALTERNATION_BRANCHES = 16;
-/// The maximum count of a bounded repetition of a group, which is expanded into copies of the group.
-constexpr uint32_t MAX_GROUP_REPETITIONS = 16;
 
 bool isAscii(uint8_t c) { return c < 0x80; }
 
@@ -35,9 +30,8 @@ bool isAscii(uint8_t c) { return c < 0x80; }
 class Parser
 {
 public:
-    Parser(std::string_view pattern_, const ParseFlags & flags_, int max_optionals_)
+    Parser(std::string_view pattern_, const ParseFlags & flags_)
         : pattern(pattern_)
-        , max_optionals(max_optionals_)
         , case_insensitive(flags_.case_insensitive)
         , dot_all(flags_.dot_all)
     {
@@ -55,7 +49,7 @@ public:
             ++pos;
         }
 
-        program.ops = parseAlternation(/* depth */ 0, /* in_group */ false);
+        program.ops = parseSequence(/* depth */ 0, /* in_group */ false);
 
         /// A trailing `$` (only valid at the very end of the top-level sequence) is recorded as
         /// `anchored_end`; `parseSequence` leaves it for us to consume here.
@@ -67,12 +61,7 @@ public:
 
         if (failed || pos != pattern.size())
             return std::nullopt;
-        if (optionals_count > max_optionals || alternation_branches_count > MAX_ALTERNATION_BRANCHES)
-            return std::nullopt;
-
-        /// `^a|b` is `(?:^a)|b` and `a|b$` is `a|(?:b$)`, but the anchors are recorded for the whole program.
-        const bool top_level_alternation = program.ops.size() == 1 && program.ops[0].kind == OpKind::Alternate;
-        if (top_level_alternation && (program.anchored_start || program.anchored_end))
+        if (optionals_count > MAX_OPTIONALS)
             return std::nullopt;
 
         program.num_captures = next_capture_index;
@@ -84,10 +73,8 @@ public:
 private:
     std::string_view pattern;
     size_t pos = 0;
-    int max_optionals = 0;
     int next_capture_index = 1; /// group 0 is the whole match, reserved.
     int optionals_count = 0;
-    int alternation_branches_count = 0;
     bool case_insensitive = false;
     bool dot_all = false;
     bool failed = false;
@@ -126,30 +113,7 @@ private:
         }
     }
 
-    /// Parse sequences separated by `|` until end of input, or until a `)` when inside a group.
-    std::vector<Op> parseAlternation(int depth, bool in_group)
-    {
-        std::vector<std::vector<Op>> branches;
-        branches.push_back(parseSequence(depth, in_group));
-        while (!failed && peek() == '|')
-        {
-            ++pos; /// consume '|'.
-            branches.push_back(parseSequence(depth, in_group));
-        }
-
-        if (branches.size() == 1)
-            return std::move(branches[0]);
-
-        alternation_branches_count += static_cast<int>(branches.size());
-        Op op;
-        op.kind = OpKind::Alternate;
-        op.branches = std::move(branches);
-        std::vector<Op> ops;
-        ops.push_back(std::move(op));
-        return ops;
-    }
-
-    /// Parse a sequence of atoms until end of input, or until a `|`, or until a `)` when inside a group.
+    /// Parse a sequence of atoms until end of input, or until a `)` when inside a group.
     std::vector<Op> parseSequence(int depth, bool in_group)
     {
         std::vector<Op> ops;
@@ -176,13 +140,17 @@ private:
         {
             char c = pattern[pos];
 
-            if ((in_group && c == ')') || c == '|')
+            if (in_group && c == ')')
                 break;
 
             switch (c)
             {
                 case ')':
                     bail(); /// Unbalanced close paren at top level.
+                    break;
+
+                case '|':
+                    bail(); /// Alternation is not supported yet.
                     break;
 
                 case '^':
@@ -447,44 +415,26 @@ private:
             capture_index = next_capture_index++;
 
         pos = body_start;
-        std::vector<Op> body = parseAlternation(depth + 1, /* in_group */ true);
+        std::vector<Op> body = parseSequence(depth + 1, /* in_group */ true);
         if (failed)
             return false;
         if (peek() != ')')
             return false;
         ++pos; /// consume ')'.
 
-        /// A quantifier on the group: `?`, or a bounded repetition `{n}` / `{n,m}`. An unbounded repetition is not
-        /// supported yet.
+        /// Optional quantifier on the group: only `?` is supported (turns into `Optional`).
         char q = peek();
-        uint32_t min_count = 1;
-        uint32_t max_count = 1;
+        bool is_optional = false;
         if (q == '?')
         {
             ++pos;
-            min_count = 0;
-        }
-        else if (q == '{')
-        {
-            Op counts;
-            if (!parseBraceQuantifier(counts) || counts.max == UNBOUNDED || counts.max > MAX_GROUP_REPETITIONS)
-                return false;
-            min_count = counts.min;
-            max_count = counts.max;
-            /// A repeated group keeps the capture of its last iteration in RE2, while a skipped optional copy would
-            /// reset it.
-            if (capturing && max_count > 1)
-                return false;
-        }
-        else if (q == '*' || q == '+')
-        {
-            return false;
-        }
-
-        if (q == '?' || q == '{')
-        {
             if (peek() == '?' || peek() == '+')
                 return false; /// non-greedy / possessive.
+            is_optional = true;
+        }
+        else if (q == '*' || q == '+' || q == '{')
+        {
+            return false; /// Repetition of a group is not supported yet.
         }
 
         std::vector<Op> group_ops;
@@ -505,23 +455,19 @@ private:
             group_ops.push_back(std::move(end_op));
         }
 
-        /// `G{n,m}` is `n` copies of `G`, then `m - n` optional copies. They are nested, `(?:G(?:G)?)?`, so that each of
-        /// them emits the rest of the program once, and the greedy order prefers more copies, as RE2 does.
-        for (uint32_t i = 0; i < min_count; ++i)
-            ops.insert(ops.end(), group_ops.begin(), group_ops.end());
-
-        std::vector<Op> optional_copies;
-        for (uint32_t i = min_count; i < max_count; ++i)
+        if (is_optional)
         {
             ++optionals_count;
             Op op;
             op.kind = OpKind::Optional;
-            op.body = group_ops;
-            op.body.insert(op.body.end(), optional_copies.begin(), optional_copies.end());
-            optional_copies.clear();
-            optional_copies.push_back(std::move(op));
+            op.body = std::move(group_ops);
+            ops.push_back(std::move(op));
         }
-        ops.insert(ops.end(), optional_copies.begin(), optional_copies.end());
+        else
+        {
+            for (auto & op : group_ops)
+                ops.push_back(std::move(op));
+        }
         return true;
     }
 
@@ -734,14 +680,6 @@ static CharSet analyzeFirst(std::vector<Op> & ops, const CharSet & follow, int &
                 rest_first[i].unite(after); /// the body may be skipped
                 break;
             }
-            case OpKind::Alternate:
-            {
-                /// A nullable branch includes `after` in its first-byte set by itself.
-                rest_first[i] = CharSet{};
-                for (auto & branch : op.branches)
-                    rest_first[i].unite(analyzeFirst(branch, after, nondet_quant, fork_count));
-                break;
-            }
         }
     }
 
@@ -786,11 +724,6 @@ static bool caseInsensitiveTouchesNonAsciiFold(const std::vector<Op> & ops)
                 if (caseInsensitiveTouchesNonAsciiFold(op.body))
                     return true;
                 break;
-            case OpKind::Alternate:
-                for (const auto & branch : op.branches)
-                    if (caseInsensitiveTouchesNonAsciiFold(branch))
-                        return true;
-                break;
             default:
                 break;
         }
@@ -810,38 +743,6 @@ static size_t programSize(const std::vector<Op> & ops)
             size += op.literal.size();
         else if (op.kind == OpKind::Optional)
             size += 1 + programSize(op.body);
-        else if (op.kind == OpKind::Alternate)
-        {
-            size += 1;
-            for (const auto & branch : op.branches)
-                size += programSize(branch);
-        }
-        else
-            size += 1;
-    }
-    return size;
-}
-
-/// The size of the generated code: unlike `programSize`, it accounts for the emitter duplicating the
-/// continuation `follow_size` for every branch of an `Alternate` and for both paths of an `Optional`.
-static size_t emittedSize(const std::vector<Op> & ops, size_t follow_size)
-{
-    size_t size = follow_size;
-    for (size_t i = ops.size(); i > 0;)
-    {
-        --i;
-        const Op & op = ops[i];
-        if (op.kind == OpKind::Literal)
-            size += op.literal.size();
-        else if (op.kind == OpKind::Optional)
-            size += emittedSize(op.body, size) + 1;
-        else if (op.kind == OpKind::Alternate)
-        {
-            size_t total = 1;
-            for (const auto & branch : op.branches)
-                total += emittedSize(branch, size);
-            size = total;
-        }
         else
             size += 1;
     }
@@ -868,11 +769,6 @@ static bool matchesAsciiOnly(const std::vector<Op> & ops)
                 if (!matchesAsciiOnly(op.body))
                     return false;
                 break;
-            case OpKind::Alternate:
-                for (const auto & branch : op.branches)
-                    if (!matchesAsciiOnly(branch))
-                        return false;
-                break;
             default:
                 break;
         }
@@ -880,8 +776,29 @@ static bool matchesAsciiOnly(const std::vector<Op> & ops)
     return true;
 }
 
+/// True if an unbounded quantifier comes after a quantifier that gives back, in the order of matching. The token matcher
+/// tries every length of the latter, and the former would scan the rest of the input again for each of them.
+static bool hasUnboundedAfterGiveBack(const std::vector<Op> & ops, bool & seen_give_back)
+{
+    for (const Op & op : ops)
+    {
+        if (op.kind == OpKind::CharQuant)
+        {
+            if (seen_give_back && op.max == UNBOUNDED)
+                return true;
+            if (!op.deterministic && op.min < op.max)
+                seen_give_back = true;
+        }
+        else if (op.kind == OpKind::Optional && hasUnboundedAfterGiveBack(op.body, seen_give_back))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// The checks shared by `tryCompileToProgram` and `tryCompileToTokenProgram`, before the analysis of backtracking.
-static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const ParseFlags & flags, int max_optionals)
+static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const ParseFlags & flags)
 {
     if (pattern.empty())
         return std::nullopt;
@@ -892,7 +809,7 @@ static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const
             if (!isAscii(c))
                 return std::nullopt;
 
-    Parser parser(pattern, flags, max_optionals);
+    Parser parser(pattern, flags);
     auto program = parser.parse();
     if (!program)
         return std::nullopt;
@@ -914,8 +831,7 @@ static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const
     /// once the compile-count threshold is reached. Such patterns gain nothing from the JIT (RE2 already
     /// searches long literals optimally), so fall back to the general engine.
     constexpr size_t MAX_PROGRAM_SIZE = 256;
-    constexpr size_t MAX_EMITTED_SIZE = 1024;
-    if (programSize(program->ops) > MAX_PROGRAM_SIZE || emittedSize(program->ops, 0) > MAX_EMITTED_SIZE)
+    if (programSize(program->ops) > MAX_PROGRAM_SIZE)
         return std::nullopt;
 
     return program;
@@ -923,7 +839,7 @@ static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const
 
 std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
 {
-    auto program = parseProgram(pattern, flags, MAX_OPTIONALS);
+    auto program = parseProgram(pattern, flags);
     if (!program)
         return std::nullopt;
 
@@ -948,10 +864,7 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
 
 std::optional<RegexpProgram> tryCompileToTokenProgram(std::string_view pattern, const ParseFlags & flags, const CharSet & separators)
 {
-    /// The search tries every path of an anchored match, and `MAX_EMITTED_SIZE` bounds their number, so more optional
-    /// groups are allowed, as in a repeated group.
-    constexpr int MAX_TOKEN_OPTIONALS = 16;
-    auto program = parseProgram(pattern, flags, MAX_TOKEN_OPTIONALS);
+    auto program = parseProgram(pattern, flags);
     if (!program || program->anchored_start || program->anchored_end)
         return std::nullopt;
 
@@ -961,13 +874,18 @@ std::optional<RegexpProgram> tryCompileToTokenProgram(std::string_view pattern, 
     program->token_end = true;
     program->token_separators = separators;
 
-    /// The match is anchored at the start of the input, so one quantifier that gives back is linear. What can follow the
-    /// match is a separator or the end of the input.
+    /// The match is anchored at the start of the input, so one quantifier that gives back is linear, if what follows it
+    /// does not scan an unbounded run for each length it tries. What can follow the match is a separator or the end of
+    /// the input.
     constexpr int MAX_TOKEN_NONDET_QUANTIFIERS = 1;
     int nondet_quant = 0;
     int fork_count = 0;
     analyzeFirst(program->ops, separators, nondet_quant, fork_count);
-    if (nondet_quant > MAX_TOKEN_NONDET_QUANTIFIERS || fork_count > MAX_TOKEN_OPTIONALS)
+    if (nondet_quant > MAX_TOKEN_NONDET_QUANTIFIERS || fork_count > MAX_OPTIONALS)
+        return std::nullopt;
+
+    bool seen_give_back = false;
+    if (hasUnboundedAfterGiveBack(program->ops, seen_give_back))
         return std::nullopt;
 
     return program;
