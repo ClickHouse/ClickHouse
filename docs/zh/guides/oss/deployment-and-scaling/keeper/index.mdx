@@ -1474,6 +1474,9 @@ reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 `joining` 中的服务端不算作当前服务端，因为它们未必能成功加入。
 若要替换最后一个优先级非零的 participant，请先在一个请求中添加新服务端，再在下一个请求中移除旧服务端。
 
+将当前 leader 的优先级设为 0 的请求同样会被拒绝，因为 NuRaft 不允许 leader 将自身优先级降为 0。
+请先让另一台服务端成为 leader，例如使用 [`ydld`](#four-letter-word-commands)。
+
 Keeper 重新配置的实现有一些注意事项：
 
 * 仅支持增量重新配置。带有非空 `new_members` 的请求会被拒绝。

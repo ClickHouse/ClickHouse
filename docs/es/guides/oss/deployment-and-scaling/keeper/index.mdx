@@ -1531,6 +1531,9 @@ Se rechaza una solicitud si incluye el mismo servidor tanto en `joining` como en
 Los servidores en `joining` no cuentan como actuales, ya que es posible que nunca lleguen a unirse.
 Para reemplazar al último participante con una prioridad distinta de cero, añada el nuevo servidor en una solicitud y elimine el antiguo en la siguiente.
 
+También se rechaza una solicitud que establezca en 0 la prioridad del líder actual, ya que NuRaft no permite que el líder reduzca su propia prioridad a 0.
+Antes, haga que otro servidor pase a ser el líder, por ejemplo, con [`ydld`](#four-letter-word-commands).
+
 Hay algunas consideraciones que tener en cuenta en la implementación de la reconfiguración de Keeper:
 
 * Solo se admite la reconfiguración incremental. Se rechazan las solicitudes con `new_members` no vacío.

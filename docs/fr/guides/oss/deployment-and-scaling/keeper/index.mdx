@@ -1529,6 +1529,9 @@ Une requête est refusée si elle mentionne le même serveur à la fois dans `jo
 Les serveurs dans `joining` ne sont pas considérés comme actuels, car ils pourraient ne jamais rejoindre le cluster.
 Pour remplacer le dernier participant ayant une priorité non nulle, ajoutez le nouveau serveur dans une requête, puis supprimez l&#39;ancien dans la suivante.
 
+Une requête qui définit à 0 la priorité du leader actuel est également refusée, car NuRaft ne permet pas au leader d&#39;abaisser sa propre priorité à 0.
+Transférez d&#39;abord le rôle de leader à un autre serveur, par exemple avec [`ydld`](#four-letter-word-commands).
+
 Il existe quelques points à connaître concernant l&#39;implémentation de la reconfiguration de Keeper :
 
 * Seule la reconfiguration incrémentielle est prise en charge. Les requêtes avec un `new_members` non vide sont refusées.

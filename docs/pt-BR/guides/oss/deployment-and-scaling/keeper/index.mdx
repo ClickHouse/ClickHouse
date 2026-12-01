@@ -1515,7 +1515,7 @@ reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
 Os servidores em `joining` devem estar no formato de servidor descrito acima. As entradas de servidor devem ser separadas por vírgulas.
-Ao adicionar novos servidores, você pode omitir `server_priority` (o valor padrão é 1) e `server_type` (o valor padrão
+Ao adicionar novos servidores, você pode omitir `server_priority` (o valor default é 1) e `server_type` (o valor default
 é `participant`).
 
 Se quiser alterar a prioridade de um servidor existente, adicione-o a `joining` com a prioridade desejada.
@@ -1532,6 +1532,9 @@ Uma requisição é recusada se listar o mesmo servidor tanto em `joining` quant
 
 Os servidores em `joining` não contam como atuais, pois podem nunca chegar a ingressar.
 Para substituir o último participante com prioridade diferente de zero, adicione o novo servidor em uma requisição e remova o antigo na requisição seguinte.
+
+Uma requisição que define a prioridade do líder atual como 0 também é recusada, pois o NuRaft não permite que o líder reduza a própria prioridade para 0.
+Antes, torne outro servidor o líder, por exemplo, com [`ydld`](#four-letter-word-commands).
 
 Há algumas ressalvas na implementação da reconfiguração do Keeper:
 
