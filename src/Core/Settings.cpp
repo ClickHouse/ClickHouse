@@ -12021,13 +12021,6 @@ A comparison without `bool` keeps the metric name, so matchers always go through
 A copied matcher turns a selector of a whole metric into a filtered one, which can be slower on a [TimeSeries](/reference/engines/table-engines/integrations/time-series) table with an `id` clustered by metric (the default) if the matcher keeps most series of the metric. Disable the setting for such queries.
 )", PRIVATE_PREVIEW, \
         {"26.10", false, true, "New setting to copy PromQL label matchers across binary operators."}) \
-    DECLARE_WITH_ALIAS(Bool, enable_prometheus_remote_write_v2, false, R"(
-Enables Prometheus Remote Write 2.0 (`io.prometheus.write.v2.Request`) on Prometheus write handlers.
-Possible values:
-- 0: Remote Write 2.0 requests are rejected. Remote Write 1.0 still works.
-- 1: Remote Write 2.0 requests are accepted. Requests that contain exemplars or a nonzero `start_timestamp` are rejected.
-)", PRIVATE_PREVIEW, allow_experimental_prometheus_remote_write_v2, \
-        {"26.12", false, false, "New setting to accept Prometheus Remote Write 2.0 (`io.prometheus.write.v2.Request`) on Prometheus write handlers. Added an alias `allow_experimental_prometheus_remote_write_v2`."}) \
     DECLARE_WITH_ALIAS(Bool, enable_paimon_storage_engine, false, R"(
 Allow to create tables with `Paimon*` table engines.
 )", EXPERIMENTAL, allow_experimental_paimon_storage_engine, \

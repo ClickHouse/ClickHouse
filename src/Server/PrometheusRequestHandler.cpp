@@ -63,7 +63,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_http_compression;
-    extern const SettingsBool enable_prometheus_remote_write_v2;
     extern const SettingsUInt64 http_response_buffer_size;
     extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsString log_comment;
@@ -410,12 +409,7 @@ public:
         };
 
         if (is_v2)
-        {
             set_v2_written_headers({});
-            if (!context->getSettingsRef()[Setting::enable_prometheus_remote_write_v2])
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS, "Setting `enable_prometheus_remote_write_v2` is not enabled");
-        }
 
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};

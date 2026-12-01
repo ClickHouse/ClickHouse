@@ -695,42 +695,6 @@ def test_remote_write_v2_unsupported_proto_parameter(proto):
     assert "X-Prometheus-Remote-Write-Exemplars-Written" not in response.headers
 
 
-def test_remote_write_v2_disabled_setting():
-    start_time = 1724118600
-    v2_request = convert_time_series_to_write_v2_protobuf(
-        [({"__name__": "rw2_disabled_setting"}, {start_time: 1.0})]
-    )
-    v2_response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write?enable_prometheus_remote_write_v2=0",
-        v2_request,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
-    assert v2_response.status_code == requests.codes.bad_request
-    assert "enable_prometheus_remote_write_v2" in v2_response.text
-    assert_remote_write_v2_written_headers(v2_response, 0)
-    assert node.query(
-        "SELECT count() FROM timeSeriesData(prometheus) "
-        "WHERE id IN (SELECT id FROM timeSeriesTags(prometheus) "
-        "WHERE metric_name = 'rw2_disabled_setting')"
-    ) == "0\n"
-
-    v1_request = convert_time_series_to_protobuf(
-        [({"__name__": "rw1_with_v2_disabled"}, {start_time: 7.0})]
-    )
-    send_protobuf_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write?enable_prometheus_remote_write_v2=0",
-        v1_request,
-    )
-    series = _read_samples("rw1_with_v2_disabled", start_time, start_time + 1)
-    assert len(series) == 1
-    assert series[0].samples[0].value == 7.0
-
-
 def test_remote_write_explicit_v1_content_type():
     start_time = 1724118700
     protobuf = convert_time_series_to_protobuf(
