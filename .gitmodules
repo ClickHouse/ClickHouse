@@ -104,12 +104,6 @@
 [submodule "contrib/openldap"]
 	path = contrib/openldap
 	url = https://github.com/openldap/openldap
-[submodule "contrib/AMQP-CPP"]
-	path = contrib/AMQP-CPP
-	url = https://github.com/ClickHouse/AMQP-CPP
-[submodule "contrib/libuv"]
-	path = contrib/libuv
-	url = https://github.com/ClickHouse/libuv
 [submodule "contrib/fmtlib"]
 	path = contrib/fmtlib
 	url = https://github.com/ClickHouse/fmt
@@ -155,9 +149,6 @@
 [submodule "contrib/wordnet-blast"]
 	path = contrib/wordnet-blast
 	url = https://github.com/ClickHouse/wordnet-blast
-[submodule "contrib/lemmagen-c"]
-	path = contrib/lemmagen-c
-	url = https://github.com/ClickHouse/lemmagen-c
 [submodule "contrib/libpqxx"]
 	path = contrib/libpqxx
 	url = https://github.com/ClickHouse/libpqxx
@@ -191,9 +182,6 @@
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
-[submodule "contrib/nats-io"]
-	path = contrib/nats-io
-	url = https://github.com/ClickHouse/nats.c
 [submodule "contrib/vectorscan"]
 	path = contrib/vectorscan
 	url = https://github.com/ClickHouse/vectorscan
