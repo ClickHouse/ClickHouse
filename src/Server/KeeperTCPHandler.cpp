@@ -149,6 +149,9 @@ struct SocketInterruptablePollWrapper
 
     void stopPollingSocket()
     {
+        /// The half-closed socket stays readable, so this is called again on every later wake.
+        if (!poll_socket)
+            return;
 #if defined(POCO_HAVE_FD_EPOLL)
         if (epoll_ctl(epollfd, EPOLL_CTL_DEL, sockfd, nullptr) < 0)
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot remove socket from epoll queue");
