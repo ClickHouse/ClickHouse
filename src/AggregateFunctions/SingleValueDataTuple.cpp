@@ -8,6 +8,7 @@
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
 #include <Common/typeid_cast.h>
+#include <base/scope_guard.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
@@ -30,6 +31,7 @@ namespace ErrorCodes
 }
 
 SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
+    : tuple_type(type.getPtr())
 {
     for (const auto & element_type : type.getElements())
         has_strings |= isString(removeNullable(element_type));
@@ -321,20 +323,10 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
     switch (element.kind)
     {
         case Kind::Fixed:
-        {
-            /// The binary serialization of a fixed-size value is its bytes in little-endian order.
-            if constexpr (std::endian::native == std::endian::little)
-            {
-                buf.write(slot(element), element.size);
-            }
-            else
-            {
-                auto column = element.type->createColumn();
-                column->insertData(slot(element), element.size);
-                element.serialization->serializeBinary(*column, 0, buf, {});
-            }
+            /// The binary serialization of a fixed-size value is its bytes in little-endian order, and only a
+            /// little-endian host comes here (see `write`).
+            buf.write(slot(element), element.size);
             break;
-        }
         case Kind::String:
             writeStringBinary(stringValue(element), buf);
             break;
@@ -351,8 +343,29 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
     }
 }
 
-void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & /*serialization*/) const
+void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & serialization) const
 {
+    /// The bytes are those of the replaced storage: the one of `SingleValueDataGeneric` and
+    /// `SingleValueDataGenericWithColumn` that `generateSingleValueFromType` picks for the tuple type. The
+    /// elements below give these bytes only on a little-endian host. On a big-endian host the `Field` and the
+    /// column overloads of a serialization can differ (`IPv4` is little-endian as a `Field` and native as a
+    /// column), so the state goes through the replaced storage itself.
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        const DataTypePtr & type = layout->getTupleType();
+        SingleValueDataBaseMemoryBlock replaced;
+        generateSingleValueFromType(type, replaced);
+        SCOPE_EXIT(replaced.get().~SingleValueDataBase());
+        if (block)
+        {
+            auto column = type->createColumn();
+            insertResultInto(*column, type);
+            replaced.get().set(*column, 0, /*arena=*/ nullptr);
+        }
+        replaced.get().write(buf, serialization);
+        return;
+    }
+
     writeBinary(has(), buf);
     if (!block)
         return;
@@ -374,19 +387,9 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
     switch (element.kind)
     {
         case Kind::Fixed:
-        {
-            if constexpr (std::endian::native == std::endian::little)
-            {
-                buf.readStrict(slot(element), element.size);
-            }
-            else
-            {
-                auto column = element.type->createColumn();
-                element.serialization->deserializeBinary(*column, buf, {});
-                memcpy(slot(element), column->getDataAt(0).data(), element.size);
-            }
+            /// Only a little-endian host comes here (see `read`).
+            buf.readStrict(slot(element), element.size);
             break;
-        }
         case Kind::String:
         {
             UInt64 size = 0;
@@ -410,8 +413,24 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
     }
 }
 
-void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & /*serialization*/, const DataTypePtr & /*type*/, Arena * arena)
+void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & serialization, const DataTypePtr & type, Arena * arena)
 {
+    /// A big-endian host reads the bytes of the replaced storage through that storage (see `write`).
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        SingleValueDataBaseMemoryBlock replaced;
+        generateSingleValueFromType(type, replaced);
+        SCOPE_EXIT(replaced.get().~SingleValueDataBase());
+        replaced.get().read(buf, serialization, type, arena);
+        if (replaced.get().has())
+        {
+            auto column = type->createColumn();
+            replaced.get().insertResultInto(*column, type);
+            set(*column, 0, arena);
+        }
+        return;
+    }
+
     bool has_value = false;
     readBinary(has_value, buf);
     if (!has_value)

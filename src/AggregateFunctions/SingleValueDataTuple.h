@@ -73,6 +73,7 @@ public:
     /// elements to lay out.
     static std::unique_ptr<const SingleValueTupleLayout> create(const DataTypePtr & type);
 
+    [[nodiscard]] const DataTypePtr & getTupleType() const { return tuple_type; }
     [[nodiscard]] const VectorWithMemoryTracking<Element> & getElements() const { return elements; }
     [[nodiscard]] size_t getBlockSize() const { return block_size; }
     [[nodiscard]] size_t getBlockAlignment() const { return block_alignment; }
@@ -82,6 +83,7 @@ public:
     [[nodiscard]] bool hasDestructor() const { return has_destructor; }
 
 private:
+    DataTypePtr tuple_type;
     VectorWithMemoryTracking<Element> elements;
     size_t block_size = 0;
     size_t block_alignment = 1;
@@ -93,9 +95,10 @@ private:
 /// elements of the selected row, in one block that the state allocates in the arena when it takes its
 /// first row. A `SingleValueDataGeneric` keeps a `Field` instead, which allocates a vector and the long
 /// strings of the tuple each time the selected row changes.
-/// It writes and reads the bytes of a `SingleValueDataGeneric` that holds the tuple, so the states stay
-/// compatible. `argMin` and `argMax` copy the selected value and never compare it, so a call of a comparison
-/// is a bug and throws `LOGICAL_ERROR`.
+/// It writes and reads the bytes of the storage that it replaces, so the states stay compatible: a
+/// `SingleValueDataGeneric` that holds the tuple, or a `SingleValueDataGenericWithColumn` for a tuple with
+/// `Variant`, `Dynamic` or `Object` inside. `argMin` and `argMax` copy the selected value and never compare
+/// it, so a call of a comparison is a bug and throws `LOGICAL_ERROR`.
 struct SingleValueDataTuple final : public SingleValueDataBase
 {
     /// The caller guarantees that `layout_` outlives the state.
