@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: strings in the code page 1251 are converted with ICU, which the fast test build does not have.
 
 # Reading with the `mssql` table function and the `MSSQL` table engine from a fake SQL Server:
 # the data types, the conditions that are sent to the server, and the answers that a real server never gives.

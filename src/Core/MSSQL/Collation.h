@@ -47,6 +47,9 @@ private:
     struct Impl;
 
     UInt32 code_page;
+    /// The code points of the bytes from 0x80 for a single-byte code page.
+    const UInt16 * single_byte_table = nullptr;
+    /// The converter for a double-byte code page.
     std::unique_ptr<Impl> impl;
 };
 

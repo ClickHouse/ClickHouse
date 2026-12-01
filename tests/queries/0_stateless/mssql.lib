@@ -9,8 +9,10 @@ MSSQL_SERVER_PIDS=()
 MSSQL_PORT=0
 
 mkdir -p "$MSSQL_TEST_DIR"
-openssl req -newkey rsa:2048 -nodes -keyout "$MSSQL_TEST_DIR/key.pem" -x509 -days 1 -out "$MSSQL_TEST_DIR/cert.pem" \
-    -subj "/CN=localhost" >/dev/null 2>&1
+
+# The self-signed certificate of the test configuration: the tests either do not verify it or expect the verification to fail.
+MSSQL_CERTIFICATE="$CUR_DIR/../../config/server.crt"
+MSSQL_KEY="$CUR_DIR/../../config/server.key"
 
 function mssql_cleanup()
 {
@@ -32,7 +34,7 @@ function start_fake_mssql_server()
     local dir="$MSSQL_TEST_DIR/$name"
     mkdir -p "$dir"
 
-    python3 "$CUR_DIR/helpers/fake_mssql_server.py" --dir "$dir" --cert "$MSSQL_TEST_DIR/cert.pem" --key "$MSSQL_TEST_DIR/key.pem" "$@" \
+    python3 "$CUR_DIR/helpers/fake_mssql_server.py" --dir "$dir" --cert "$MSSQL_CERTIFICATE" --key "$MSSQL_KEY" "$@" \
         > "$dir/output" 2>&1 &
     MSSQL_SERVER_PIDS+=($!)
 

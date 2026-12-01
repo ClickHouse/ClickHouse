@@ -1081,7 +1081,12 @@ void Connection::readColumnMetadata()
 
     columns.resize(count);
     for (auto & column : columns)
+    {
         column.read(*in);
+        LOG_TEST(log, "Column {}: {}, flags 0x{:04X}, user type {}, collation 0x{:08X} with the sort order {}",
+            column.name, column.type.getName(), column.flags, column.user_type,
+            column.type.collation.info, static_cast<UInt32>(column.type.collation.sort_id));
+    }
 
     null_bitmap.resize((static_cast<size_t>(count) + 7) / 8);
 }
