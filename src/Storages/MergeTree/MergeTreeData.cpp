@@ -6986,19 +6986,21 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             };
 
             /// Whether the prefix column can resolve names under the name of the column with the dotted name: `a.x.y`
-            /// through a `JSON` column `a`, a `Tuple` column `a` with an element `x.y`, or a `Map(String, ...)` column
-            /// `a` for a column `a.key_x` (`a.key_x.y` is the key `x.y`), but not through an `Array` column `a` for a
-            /// column `a.size0`. The names generated dynamically by the prefix type (paths of `JSON`, keys of `Map`) are
-            /// not listed, so a name under `subcolumn` that no type defines statically is probed.
+            /// through a `JSON` column `a`, a `Tuple` column `a` with an element `x.y`, or a `Map` column `a` for a
+            /// column `a.key_x` (`a.key_x.y` is the key `x.y`), but not through an `Array` column `a` for a column
+            /// `a.size0`. The names generated dynamically by the prefix type (paths of `JSON` and `Dynamic`, keys of
+            /// `Map`) cannot be listed, and no single probe name is valid for every key type (`a.key_1.5` is the key
+            /// `1.5` of a `Map(Float64, ...)`, but `a.key_1.y` is no key of it), so a prefix type that has dynamic
+            /// subcolumns anywhere is assumed to resolve such names.
             auto resolves_deeper_names = [](const DataTypePtr & type, const String & subcolumn)
             {
+                if (type->hasDynamicSubcolumns())
+                    return true;
                 if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
                 {
                     if (subcolumn_type->hasDynamicSubcolumns() || !subcolumn_type->getSubcolumnNames().empty())
                         return true;
                 }
-                if (type->tryGetSubcolumnType(subcolumn + ".__shadowing_probe__"))
-                    return true;
                 String subcolumn_prefix = subcolumn + ".";
                 return std::ranges::any_of(type->getSubcolumnNames(), [&](const String & name) { return name.starts_with(subcolumn_prefix); });
             };
