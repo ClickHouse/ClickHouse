@@ -235,6 +235,10 @@ private:
     /// the table reaches its start lsn, unless a newer `Relation` message arrives by then.
     std::unordered_map<String, String> pending_relation_messages;
 
+    /// The table whose message of `pending_relation_messages` is being processed at its start lsn. The message may name
+    /// the source relation of the table by a name it had before the snapshot of the table.
+    String replayed_relation_table_name;
+
     /// `postgres_table_name` -> the identifier (`pg_class.oid`) of the PostgreSQL relation the table replicates, and the
     /// reverse mapping. An entry outlives the storage of the table (a skipped or detached table), and is replaced when the
     /// table is added again.

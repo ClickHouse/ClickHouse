@@ -23,6 +23,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/Pipe.h>
 #include <Common/SettingsChanges.h>
+#include <base/scope_guard.h>
 
 #include <map>
 #include <set>
@@ -961,19 +962,30 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                 }
                 foreign_relation_ids.erase(relation_id);
             }
+            else if (owner_it->second != table_name && owner_it->second == replayed_relation_table_name)
+            {
+                /// The layout saved below for a historical name, replayed at the start position of the table.
+                table_name = owner_it->second;
+            }
             else if (owner_it->second != table_name)
             {
                 const String replicated_table_name = owner_it->second;
                 relation_id_to_name[relation_id] = replicated_table_name;
-                /// A layout stored under the name of the table is older than this message.
-                pending_relation_messages.erase(replicated_table_name);
 
                 /// A name the relation had before the snapshot of the table. The snapshot contains the changes made under
-                /// it, and they are skipped by `waiting_list`.
+                /// it, and they are skipped by `waiting_list`. But the column layout of this message stays current: for
+                /// example, a rename of the schema of the relation does not make `pgoutput` send another `Relation`
+                /// message before the changes after the start position. So it is saved as the layout of the table,
+                /// replacing an older one, see `pending_relation_messages`.
                 if (auto waiting_it = waiting_list.find(replicated_table_name);
                     waiting_it != waiting_list.end() && transaction_commit_lsn < getLSNValue(waiting_it->second))
+                {
+                    pending_relation_messages[replicated_table_name] = String(replication_message, size);
                     return;
+                }
 
+                /// A layout stored under the name of the table is older than this message.
+                pending_relation_messages.erase(replicated_table_name);
                 waiting_list.erase(replicated_table_name);
                 /// Not for each `Relation` message of the renamed relation.
                 if (!skip_list.contains(relation_id))
@@ -1307,6 +1319,10 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
             {
                 const String relation_message = std::move(pending_it->second);
                 pending_relation_messages.erase(pending_it);
+                /// The message may name the relation by a historical name, see the processing of `Relation` messages.
+                chassert(replayed_relation_table_name.empty());
+                replayed_relation_table_name = relation_name;
+                SCOPE_EXIT({ replayed_relation_table_name.clear(); });
                 processReplicationMessage(relation_message.data(), relation_message.size());
             }
             return storages.contains(relation_name);
