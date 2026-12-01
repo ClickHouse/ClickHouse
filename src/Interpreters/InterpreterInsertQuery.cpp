@@ -595,7 +595,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
             return std::make_shared<AsyncInsertQueueTransform>(
                 in_header, context, query_ptr, insert_column_names, settings[Setting::async_insert_max_data_size],
-                std::move(*destination_lock), diverted_block, insert_dependencies, table, max_threads, no_squash, async_insert);
+                diverted_block, insert_dependencies, table, max_threads, no_squash, async_insert);
         });
 
         pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType) -> ProcessorPtr
@@ -604,6 +604,10 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         });
 
         auto select_pipeline = QueryPipelineBuilder::getPipeline(std::move(pipeline));
+        /// `AsyncInsertSelectSource` destroys this pipeline, and the lock with it, before it waits for the flush.
+        QueryPlanResourceHolder destination_resources;
+        destination_resources.table_locks.emplace_back(std::move(*destination_lock));
+        select_pipeline.addResources(std::move(destination_resources));
         /// Never executed, so it is printed as is, without the source that would run it.
         if (explain_only)
             return select_pipeline;

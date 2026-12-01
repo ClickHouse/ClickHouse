@@ -208,7 +208,6 @@ AsyncInsertQueueTransform::AsyncInsertQueueTransform(
     ASTPtr query_ast_,
     Names insert_column_names_,
     UInt64 max_data_size_,
-    TableLockHolder destination_lock_,
     std::shared_ptr<AsyncInsertDivertedBlock> diverted_,
     InsertDependenciesBuilder::ConstPtr insert_dependencies_,
     StoragePtr table_,
@@ -220,7 +219,6 @@ AsyncInsertQueueTransform::AsyncInsertQueueTransform(
     , query_ast(std::move(query_ast_))
     , insert_column_names(std::move(insert_column_names_))
     , max_data_size(max_data_size_)
-    , destination_lock(std::move(destination_lock_))
     , diverted(std::move(diverted_))
     , logger(getLogger("AsyncInsertQueueTransform"))
     , insert_dependencies(std::move(insert_dependencies_))

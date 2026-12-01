@@ -72,7 +72,6 @@ public:
         ASTPtr query_ast_,
         Names insert_column_names_,
         UInt64 max_data_size_,
-        TableLockHolder destination_lock_,
         std::shared_ptr<AsyncInsertDivertedBlock> diverted_,
         InsertDependenciesBuilder::ConstPtr insert_dependencies_,
         StoragePtr table_,
@@ -105,9 +104,6 @@ private:
     /// Frozen onto the AST clone pushed to the queue instead of re-resolved against a possibly newer schema.
     Names insert_column_names;
     UInt64 max_data_size;
-    /// The destination's share lock. Owned by this pipeline rather than the outer one, so it goes with this
-    /// pipeline before `AsyncInsertSelectSource` pushes the diverted block.
-    TableLockHolder destination_lock;
     std::shared_ptr<AsyncInsertDivertedBlock> diverted;
     LoggerPtr logger;
 
