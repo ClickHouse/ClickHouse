@@ -7,9 +7,9 @@
 # globbed S3 path requests only the fixed prefix of the glob, without a delimiter, `s3_list_object_keys_size`
 # keys per page, so it works with such a policy. The parallel listing (`s3_list_object_parallelism` > 1) lists
 # every "directory" with a request of its own, with a delimiter, and probes a keyspace split with a request for
-# one key, which such a policy refuses. It starts with the first request of the serial listing, though: a
-# listing that fits in one page is done with that request alone, and then the policy does not matter.
-# A listing of several pages fails, and the error says which setting helps.
+# one key, which such a policy refuses. It starts as the serial listing does, though, with its first two pages:
+# a listing that fits in them is done with these requests alone, and then the policy does not matter.
+# A listing of more pages fails, and the error says which setting helps.
 #
 # The server below mimics three S3 buckets with such policies: `exactprefix` lists the prefix `projects/year=`
 # only, `nodelimiter` lists any prefix, but only without a delimiter, and `maxkeys` lists only two keys per page.
@@ -34,14 +34,18 @@ from xml.sax.saxutils import escape
 
 BUCKETS = {
     'exactprefix': {
-        'projects/year=2024/data.csv': b'1\n',
-        'projects/year=2025/data.csv': b'10\n',
-        'projects/year=2026/data.csv': b'100\n',
+        'projects/year=2022/data.csv': b'1\n',
+        'projects/year=2023/data.csv': b'10\n',
+        'projects/year=2024/data.csv': b'100\n',
+        'projects/year=2025/data.csv': b'1000\n',
+        'projects/year=2026/data.csv': b'10000\n',
     },
     'nodelimiter': {
         'flat/a0.csv': b'1\n',
         'flat/a1.csv': b'10\n',
         'flat/a2.csv': b'100\n',
+        'flat/a3.csv': b'1000\n',
+        'flat/a4.csv': b'10000\n',
     },
     'maxkeys': {
         'flat/a0.csv': b'1\n',
@@ -49,6 +53,8 @@ BUCKETS = {
         'flat/a2.csv': b'100\n',
         'flat/a3.csv': b'1000\n',
         'flat/a4.csv': b'10000\n',
+        'flat/a5.csv': b'100000\n',
+        'flat/a6.csv': b'1000000\n',
     },
 }
 
@@ -196,21 +202,27 @@ function list()
     done
 }
 
+# Five files in each of these buckets: one page, two pages of three keys, three pages of two keys.
 for bucket_and_glob in 'exactprefix/projects/year=*/data.csv' 'nodelimiter/flat/*.csv'; do
     echo "${bucket_and_glob}"
     echo "one page, serial"
     list "${bucket_and_glob}" "s3_list_object_parallelism = 1"
     echo "one page, parallel"
     list "${bucket_and_glob}" "s3_list_object_parallelism = 16"
-    echo "several pages, serial"
+    echo "two pages, serial"
+    list "${bucket_and_glob}" "s3_list_object_keys_size = 3, s3_list_object_parallelism = 1"
+    echo "two pages, parallel"
+    list "${bucket_and_glob}" "s3_list_object_keys_size = 3, s3_list_object_parallelism = 16"
+    echo "three pages, serial"
     list "${bucket_and_glob}" "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
-    echo "several pages, parallel"
+    echo "three pages, parallel"
     list "${bucket_and_glob}" "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"
 done
 
-# This bucket lists only two keys per page, so every listing is one of several pages.
+# This bucket lists only two keys per page. Seven files: the page after the two serial ones is truncated, and
+# the keyspace split is probed with a request for one key.
 echo "maxkeys/flat/*.csv"
-echo "several pages, serial"
+echo "four pages, serial"
 list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 1"
-echo "several pages, parallel"
+echo "four pages, parallel"
 list 'maxkeys/flat/*.csv' "s3_list_object_keys_size = 2, s3_list_object_parallelism = 16"

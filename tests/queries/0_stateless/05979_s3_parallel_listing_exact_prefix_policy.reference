@@ -1,11 +1,15 @@
 exactprefix/projects/year=*/data.csv
 one page, serial
-3	111
+5	11111
 one page, parallel
-3	111
-several pages, serial
-3	111
-several pages, parallel
+5	11111
+two pages, serial
+5	11111
+two pages, parallel
+5	11111
+three pages, serial
+5	11111
+three pages, parallel
 S3_ERROR
 Could not list objects in bucket
 Access Denied
@@ -14,12 +18,16 @@ the serial listing requests only the prefix 'projects/year=' without a delimiter
 to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
 nodelimiter/flat/*.csv
 one page, serial
-3	111
+5	11111
 one page, parallel
-3	111
-several pages, serial
-3	111
-several pages, parallel
+5	11111
+two pages, serial
+5	11111
+two pages, parallel
+5	11111
+three pages, serial
+5	11111
+three pages, parallel
 S3_ERROR
 Could not list objects in bucket
 Access Denied
@@ -28,9 +36,9 @@ the parallel listing requests the prefix 'flat/' with the delimiter '/', 2 keys 
 the serial listing requests only the prefix 'flat/' without a delimiter, 2 keys per page
 to use the serial listing, set s3_list_object_parallelism = 1 instead of 16
 maxkeys/flat/*.csv
-several pages, serial
-5	11111
-several pages, parallel
+four pages, serial
+7	1111111
+four pages, parallel
 S3_ERROR
 Could not list objects in bucket
 Access Denied

@@ -3432,14 +3432,14 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// request per sub-"directory". Not for a `_tags` scan: it fetches the tags of every listed
                 /// object, including those under sub-"directories" the glob does not match.
                 /* allow_recursive_listing */ !with_tags,
-                /// Start with the request the serial listing starts with, one recursive page of the glob's
-                /// fixed prefix. A listing that fits in that page is then the same as the serial one: one
-                /// request, no request with a delimiter or for a sub-"directory" (which a bucket policy can
-                /// refuse while allowing the serial listing), and the keys in the order the storage returns
-                /// them. A truncated page is the beginning of the listing, and the walk lists only the keys
-                /// after it. Not for a walk that starts from a prefix wider than the fixed one: the serial
+                /// Start as the serial listing does, with the first pages of the glob's fixed prefix. A
+                /// listing that ends within them is then the same as the serial one: the same requests, no
+                /// request with a delimiter or for a sub-"directory" (which a bucket policy can refuse while
+                /// allowing the serial listing), and the keys in the order the storage returns them.
+                /// Otherwise these pages are the beginning of the listing, and the walk lists only the keys
+                /// after them. Not for a walk that starts from a prefix wider than the fixed one: the serial
                 /// listing does not list that prefix.
-                /* try_single_recursive_page */ walk_starts_from_fixed_prefix);
+                /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
         else
         {

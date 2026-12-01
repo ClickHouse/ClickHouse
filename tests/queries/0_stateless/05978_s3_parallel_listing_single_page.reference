@@ -10,9 +10,19 @@ two flat pages
 two sparse pages
 12	186
 12	186
+two deep pages
+3	3
+3	3
+three flat pages
+5	10
+5	10
 list requests
 05978_one_page_parallel	1
 05978_one_page_serial	1
+05978_three_flat_pages_parallel	3
+05978_three_flat_pages_serial	3
+05978_two_deep_pages_parallel	2
+05978_two_deep_pages_serial	2
 05978_two_flat_pages_parallel	2
 05978_two_flat_pages_serial	2
 05978_two_sparse_pages_parallel	2
