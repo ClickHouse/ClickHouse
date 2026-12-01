@@ -142,7 +142,9 @@ inline void readStringBinaryCancellable(String & s, ReadBuffer & buf, PrefixRead
 }
 
 /// Chunked `readStringBinaryGrowing`: the string grows as the bytes arrive, never to the declared length
-/// first. Same accepted inputs, same error codes.
+/// first. The capacity growth is done here rather than by `append`, so that relocating the bytes already
+/// read is chunked too and a cancellation never waits for a copy of the whole name. Same accepted inputs,
+/// same error codes.
 inline void readStringBinaryGrowingCancellable(String & s, ReadBuffer & buf, PrefixReadCancellationChecker & cancellation_checker)
 {
     static constexpr size_t read_chunk_size = 64 * 1024;
@@ -160,6 +162,19 @@ inline void readStringBinaryGrowingCancellable(String & s, ReadBuffer & buf, Pre
             throwReadAfterEOF();
 
         const size_t bytes_to_copy = std::min({size - s.size(), buf.available(), read_chunk_size});
+        if (s.size() + bytes_to_copy > s.capacity())
+        {
+            /// Geometric growth as in `append`, but never past the declared length.
+            String grown;
+            grown.reserve(std::min(size, std::max(2 * s.capacity(), s.size() + bytes_to_copy)));
+            for (size_t offset = 0; offset < s.size(); offset += read_chunk_size)
+            {
+                const size_t bytes_to_move = std::min(read_chunk_size, s.size() - offset);
+                grown.append(s.data() + offset, bytes_to_move);
+                cancellation_checker.check(bytes_to_move);
+            }
+            s.swap(grown);
+        }
         s.append(buf.position(), bytes_to_copy);
         buf.position() += bytes_to_copy;
         if (s.size() < size)
