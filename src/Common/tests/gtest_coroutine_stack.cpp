@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <unordered_set>
 #include <vector>
 #include <unistd.h>
 
@@ -98,21 +99,35 @@ TEST(CoroutineStack, GuardPageIsRemoved)
         contexts.push_back(stack.allocate());
 
     const size_t size = contexts.front().size;
+    std::unordered_set<const void *> freed;
     for (auto & context : contexts)
+    {
+        freed.insert(static_cast<const char *>(context.sp) - context.size);
         stack.deallocate(context);
+    }
 
-    /// The allocator gives the freed blocks to the next allocations of the same size.
+    /// Only a block that the allocator gives again can tell if its guard page was removed.
+    size_t reused = 0;
     std::vector<void *> blocks;
     for (size_t i = 0; i < num_stacks; ++i)
     {
         void * block = ::aligned_alloc(page_size, size);
         ASSERT_NE(block, nullptr);
         blocks.push_back(block);
-        EXPECT_TRUE(isAccessible(static_cast<const char *>(block)));
+
+        if (freed.contains(block))
+        {
+            ++reused;
+            EXPECT_TRUE(isAccessible(static_cast<const char *>(block)));
+        }
     }
 
     for (void * block : blocks)
         ::free(block);
+
+    /// For example, the allocators of sanitizers keep the freed blocks in a quarantine.
+    if (reused == 0)
+        GTEST_SKIP() << "The allocator did not reuse the freed stacks";
 }
 
 /// A stack of a single page cannot give a page away, so the guard page is added to it.
