@@ -7,6 +7,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/CompressTable.h>
 #include <Columns/ColumnsNumber.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Arena.h>
@@ -17,6 +18,7 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/SipHashStrings.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
@@ -336,6 +338,77 @@ constexpr size_t DUPLICATES_BLOCK_BYTES = 16; /// SSE2, NEON
 /// The size of the cache of the recent keys (see `routeValues`): a few frequent keys fit, and it stays in L1.
 constexpr size_t RECENT_KEYS_BITS = 6;
 
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+/// Appends to `keys` the values (zero-extended to `Key`) of the rows from `row` (> 0) that differ from their previous rows,
+/// four vectors at a time, and advances `row` past them. Stores whole vectors, so `keys` needs room for all the rows.
+template <typename T, typename Key>
+ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row, size_t end, Key * keys, size_t num_keys)
+{
+    static_assert(sizeof(Key) == 4 || sizeof(Key) == 8);
+    static_assert(sizeof(T) <= sizeof(Key));
+    /// The rows of one permute: 32 bytes of dwords with AVX2, else 16 bytes.
+    constexpr size_t lanes = COMPRESS_ROWS<sizeof(Key)>;
+    constexpr size_t vector_bytes = lanes * sizeof(Key);
+    using Unit = std::conditional_t<COMPRESS_DWORDS<sizeof(Key)>, UInt32, UInt8>;
+    using Units = Unit __attribute__((vector_size(vector_bytes)));
+    using Control = UInt8 __attribute__((vector_size(vector_bytes / sizeof(Unit))));
+    constexpr size_t vectors = 4;
+    constexpr size_t rows_per_step = vectors * lanes;
+    using Values = T __attribute__((ext_vector_type(lanes)));
+    using Keys = Key __attribute__((ext_vector_type(lanes)));
+    using Lanes = bool __attribute__((ext_vector_type(lanes)));
+
+    for (; row + rows_per_step <= end; row += rows_per_step)
+    {
+        const char * position = bytes + row * sizeof(T);
+        std::array<UInt32, vectors> masks; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - set before its read
+        UInt32 any = 0;
+        if constexpr (sizeof(T) < 4)
+        {
+            using StepValues = T __attribute__((ext_vector_type(rows_per_step)));
+            using StepRows = bool __attribute__((ext_vector_type(rows_per_step)));
+            using StepMask = std::conditional_t<rows_per_step <= 16, UInt16, UInt32>;
+            static_assert(sizeof(StepRows) == sizeof(StepMask));
+            StepValues current;
+            StepValues previous;
+            memcpy(&current, position, sizeof(current));
+            memcpy(&previous, position - sizeof(T), sizeof(previous));
+            any = __builtin_bit_cast(StepMask, __builtin_convertvector(current != previous, StepRows));
+            for (size_t i = 0; i < vectors; ++i)
+                masks[i] = (any >> (i * lanes)) & ((1U << lanes) - 1);
+        }
+        else
+        {
+            for (size_t i = 0; i < vectors; ++i)
+            {
+                Values current;
+                Values previous;
+                memcpy(&current, position + i * sizeof(Values), sizeof(current));
+                memcpy(&previous, position + i * sizeof(Values) - sizeof(T), sizeof(previous));
+                masks[i] = __builtin_bit_cast(UInt8, __builtin_convertvector(current != previous, Lanes)) & ((1U << lanes) - 1);
+                any |= masks[i];
+            }
+        }
+
+        if (!any)
+            continue;
+
+        for (size_t i = 0; i < vectors; ++i)
+        {
+            Values values;
+            memcpy(&values, position + i * sizeof(Values), sizeof(values));
+            Control control;
+            memcpy(&control, compress_table<sizeof(Key)>[masks[i]].data(), sizeof(control));
+            const Units compacted
+                = permute(__builtin_bit_cast(Units, __builtin_convertvector(values, Keys)), __builtin_convertvector(control, Units));
+            memcpy(keys + num_keys, &compacted, sizeof(compacted));
+            num_keys += std::popcount(masks[i]);
+        }
+    }
+    return num_keys;
+}
+#endif
+
 /// The columns that `packFixedBatch` packs for the elements of a tuple (see `packedTupleSize`). A `Nullable` element is its
 /// null flag, normalized to 0 or 1, and its values, with zero bytes for NULL, so that equal tuples have equal bytes whatever
 /// the nested column holds under a NULL.
@@ -431,13 +504,28 @@ public:
     /// the row number to the key, `same(last_row, row)` tells whether the key of `row` is known to be routed already,
     /// such as when the row equals the last routed row. The rows are compared before the keys are computed, because
     /// computing a key (hashing a string) is more expensive.
-    template <typename Extract, typename Same>
-    ALWAYS_INLINE void routeRows(size_t stream_index, size_t num_rows, const UInt8 * null_map, Extract && extract, Same && same)
+    /// With `defer`, the keys of the rows where `defer(row)` holds are computed after the other rows of a batch by
+    /// `extract_deferred(begin, positions, count, row_keys)`, which sets `row_keys[positions[i]]` to the key of row
+    /// `begin + positions[i]`.
+    template <typename Extract, typename Same, typename Defer = std::nullptr_t, typename ExtractDeferred = std::nullptr_t>
+    ALWAYS_INLINE void routeRows(
+        size_t stream_index,
+        size_t num_rows,
+        const UInt8 * null_map,
+        Extract && extract,
+        Same && same,
+        [[maybe_unused]] Defer && defer = nullptr,
+        [[maybe_unused]] ExtractDeferred && extract_deferred = nullptr)
     {
+        constexpr bool has_deferred = !std::is_same_v<std::decay_t<Defer>, std::nullptr_t>;
         auto & stream = streams[stream_index];
         std::array<Key, KEYS_BATCH_SIZE> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first num_keys entries are read
         size_t last_row = 0;
         bool has_last_row = false;
+        bool has_routed = false;
+
+        [[maybe_unused]] std::array<Key, has_deferred ? KEYS_BATCH_SIZE : 0> row_keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - set before its read
+        [[maybe_unused]] std::array<UInt32, has_deferred ? KEYS_BATCH_SIZE : 0> deferred_positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first num_deferred entries are read
 
         /// The keys repeated within a few rows are skipped by a cache of the recent keys, as in `routeValues`, while they are
         /// frequent. The keys are hashes, so the cache compares them as fixed-size values.
@@ -451,20 +539,15 @@ public:
             const size_t end = std::min(begin + keys.size(), num_rows);
             size_t num_keys = 0;
             size_t num_computed = 0;
-            for (size_t row = begin; row < end; ++row)
+            [[maybe_unused]] size_t num_deferred = 0;
+
+            auto add = [&](const Key & key) ALWAYS_INLINE
             {
-                if (null_map && null_map[row])
-                    continue;
-
-                if (has_last_row && same(last_row, row))
-                    continue;
-                last_row = row;
-
-                const Key key = extract(row);
                 ++num_computed;
-                if (!has_last_row)
+                if (!has_routed)
                 {
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
+                    has_routed = true;
                     recent.fill(key);
                     keys[num_keys++] = key;
                 }
@@ -479,7 +562,38 @@ public:
                 {
                     keys[num_keys++] = key;
                 }
+            };
+
+            for (size_t row = begin; row < end; ++row)
+            {
+                if (null_map && null_map[row])
+                    continue;
+
+                if (has_last_row && same(last_row, row))
+                    continue;
+                last_row = row;
                 has_last_row = true;
+
+                if constexpr (has_deferred)
+                {
+                    if (defer(row))
+                    {
+                        deferred_positions[num_deferred++] = static_cast<UInt32>(row - begin);
+                        continue;
+                    }
+                }
+
+                add(extract(row));
+            }
+
+            if constexpr (has_deferred)
+            {
+                if (num_deferred)
+                {
+                    extract_deferred(begin, deferred_positions.data(), num_deferred, row_keys.data());
+                    for (size_t i = 0; i < num_deferred; ++i)
+                        add(row_keys[deferred_positions[i]]);
+                }
             }
 
             if (skip_recent)
@@ -549,28 +663,48 @@ public:
             }
             else if (skip_duplicates)
             {
-                /// The rows of a column are contiguous, so a row is compared with the previous one in memory, and
-                /// the only dependency between the iterations is the number of keys.
-                /// A block that repeats the previous row (long runs, e.g. a sorted `CounterID`) is skipped with
-                /// vector compares, as the per-row stores would cost 1.85x the ordinary `uniqExact` there.
-                /// At least one row, as a 32-byte value does not fit into the 16-byte registers of SSE2 and NEON.
-                constexpr size_t block_size = std::max<size_t>(DUPLICATES_BLOCK_BYTES / sizeof(T), 1);
-                for (size_t block = begin; block < end; block += block_size)
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+                if constexpr ((std::is_same_v<Key, UInt32> && sizeof(T) <= 4) || (std::is_same_v<Key, UInt64> && sizeof(T) == 8))
                 {
-                    const size_t block_end = std::min(block + block_size, end);
-                    if (block != 0 && block_end - block == block_size)
+                    size_t row = begin;
+                    if (row == 0)
                     {
-                        bool all_same = true;
-                        for (size_t i = 0; i < block_size; ++i)
-                            all_same &= data(block + i) == data(block + i - 1);
-                        if (all_same)
-                            continue;
+                        keys[num_keys++] = valueKey(data(row));
+                        ++row;
                     }
-
-                    for (size_t row = block; row < block_end; ++row)
+                    num_keys = appendDistinctFromPrevious<T, Key>(bytes, row, end, keys.data(), num_keys);
+                    for (; row < end; ++row)
                     {
                         keys[num_keys] = valueKey(data(row));
-                        num_keys += row == 0 || data(row) != data(row - 1);
+                        num_keys += data(row) != data(row - 1);
+                    }
+                }
+                else
+#endif
+                {
+                    /// The rows of a column are contiguous, so a row is compared with the previous one in memory, and
+                    /// the only dependency between the iterations is the number of keys.
+                    /// A block that repeats the previous row (long runs, e.g. a sorted `CounterID`) is skipped with
+                    /// vector compares, as the per-row stores would cost 1.85x the ordinary `uniqExact` there.
+                    /// At least one row, as a 32-byte value does not fit into the 16-byte registers of SSE2 and NEON.
+                    constexpr size_t block_size = std::max<size_t>(DUPLICATES_BLOCK_BYTES / sizeof(T), 1);
+                    for (size_t block = begin; block < end; block += block_size)
+                    {
+                        const size_t block_end = std::min(block + block_size, end);
+                        if (block != 0 && block_end - block == block_size)
+                        {
+                            bool all_same = true;
+                            for (size_t i = 0; i < block_size; ++i)
+                                all_same &= data(block + i) == data(block + i - 1);
+                            if (all_same)
+                                continue;
+                        }
+
+                        for (size_t row = block; row < block_end; ++row)
+                        {
+                            keys[num_keys] = valueKey(data(row));
+                            num_keys += row == 0 || data(row) != data(row - 1);
+                        }
                     }
                 }
             }
@@ -1640,9 +1774,8 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
             [&](size_t row)
             {
                 const size_t size = size_of(row);
+                chassert(size < sizeof(UInt128));
                 routed_empty_string |= size == 0;
-                if (size >= sizeof(UInt128)) [[unlikely]]
-                    return sipHash128Padded(chars + start_of(row), size) | LONG_STRING_KEY_BIT;
                 return mixKey(packShortString(chars + start_of(row), size));
             },
             [&](size_t lhs, size_t rhs)
@@ -1655,6 +1788,14 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
                 if (size < sizeof(UInt128))
                     return packShortString(chars + start_of(lhs), size) == packShortString(chars + start_of(rhs), size);
                 return memcmp(chars + start_of(lhs), chars + start_of(rhs), size) == 0;
+            },
+            [size_of](size_t row) { return size_of(row) >= sizeof(UInt128); },
+            /// Out of line, so that its code does not take registers from the routing loop.
+            [chars, offsets](size_t begin, const UInt32 * positions, size_t count, UInt128 * row_keys) NO_INLINE
+            {
+                sipHash128PaddedStringRows(chars, offsets + begin, positions, count, row_keys);
+                for (size_t i = 0; i < count; ++i)
+                    row_keys[positions[i]] |= LONG_STRING_KEY_BIT;
             });
     }
     else if (const auto * column_fixed_string = typeid_cast<const ColumnFixedString *>(&column))
@@ -1663,8 +1804,15 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
         const size_t n = column_fixed_string->getN();
         routeRows(
             stream, column.size(), null_map,
-            [&](size_t row) { return sipHash128Padded(chars + row * n, n); },
-            [&](size_t lhs, size_t rhs) { return memcmp(chars + lhs * n, chars + rhs * n, n) == 0; });
+            [](size_t) -> UInt128
+            {
+                chassert(false);
+                return {};
+            },
+            [&](size_t lhs, size_t rhs) { return memcmp(chars + lhs * n, chars + rhs * n, n) == 0; },
+            [](size_t) { return true; },
+            [chars, n](size_t begin, const UInt32 * positions, size_t count, UInt128 * row_keys) NO_INLINE
+            { sipHash128PaddedFixedStringRows(chars + begin * n, n, positions, count, row_keys); });
     }
     else if (HashedJoinKey key({&column}); key.hashesRowsInBatches())
     {
