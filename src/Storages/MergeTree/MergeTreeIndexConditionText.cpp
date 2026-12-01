@@ -1175,21 +1175,32 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
+/// A conversion the index can serve compares the value's text; a cast to another type compares the value itself.
 static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & node)
 {
     if (!node.isFunction())
         return false;
     const auto function = node.toFunctionNode();
     const auto name = function.getFunctionName();
-    return name == "CAST" || name == "_CAST" || name == "toString";
+    if (name != "CAST" && name != "_CAST" && name != "toString")
+        return false;
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && WhichDataType(removeLowCardinalityAndNullable(dag_node->result_type)).isString();
 }
 
-static bool textRenderingSettingsAreDefault(const ContextPtr & context)
+/// A `JSONAllValues` index stores the value as rendered at the declared default format settings, and keeps the
+/// trailing zero bytes of a typed `FixedString` path that the rendering drops.
+static bool conversionOfJSONPathIsSafeToPrune(
+    const RPNBuilderTreeNode & node,
+    const JSONSubcolumnIndexInfo & json_info,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const ContextPtr & context)
 {
-    const auto format_settings = getFormatSettings(context);
-    return !format_settings.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands
-        && format_settings.bool_true_representation == "true"
-        && format_settings.bool_false_representation == "false";
+    if (!node.isFunction())
+        return true;
+    if (!isStringConversionOfJSONPath(node))
+        return false;
+    return !hasNonDefaultFormatSettings(context->getSettingsRef()) && !isTypedFixedStringPath(json_info, json_argument_types);
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1364,9 +1375,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
     }
-    else if (tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
+    else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
     {
-        if (isStringConversionOfJSONPath(index_column_node) && !textRenderingSettingsAreDefault(getContext()))
+        if (!conversionOfJSONPathIsSafeToPrune(index_column_node, *json_info, json_argument_types, getContext()))
             return false;
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
@@ -2652,8 +2663,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             has_index_for_argument = true;
             return true;
         }
-        if (tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types))
-            return !isStringConversionOfJSONPath(node) || textRenderingSettingsAreDefault(getContext());
+        if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types))
+            return conversionOfJSONPathIsSafeToPrune(node, *json_info, json_argument_types, getContext());
         return false;
     };
 

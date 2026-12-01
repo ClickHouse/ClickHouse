@@ -33,6 +33,26 @@ index condition: toString-wrapped, cut_trailing_zeros (no pruning)
 ['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
 index condition: CAST-wrapped, cut_trailing_zeros (no pruning)
 ['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+results: Bool path, cast to a non-String type (the index stores the text, not the value)
+[1]
+[1]
 results: Bool path, custom representation
 [1]
 [1]
+typed FixedString path: the index keeps the trailing zero bytes that toString() and CAST drop
+results: FixedString path, padded value
+[1]
+[1]
+[1]
+[1]
+[1,2]
+[1,2]
+index condition: FixedString path (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+a format setting that changes the rendering: the index keeps the default rendering
+results: Array(Float64) path, output_format_float_precision = 1
+[1]
+[1]
+index condition: Array(Float64) path, output_format_float_precision = 1 (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']

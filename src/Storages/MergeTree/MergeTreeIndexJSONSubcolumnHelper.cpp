@@ -203,6 +203,19 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
+bool isTypedFixedStringPath(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types)
+{
+    auto it = json_argument_types.find(json_info.header_position);
+    if (it == json_argument_types.end())
+        return false;
+    const auto * object_type = typeid_cast<const DataTypeObject *>(it->second.get());
+    if (!object_type)
+        return false;
+    const auto & typed_paths = object_type->getTypedPaths();
+    auto path_it = typed_paths.find(json_info.path);
+    return path_it != typed_paths.end() && WhichDataType(*removeLowCardinalityAndNullable(path_it->second)).isFixedString();
+}
+
 bool isJSONPathFilterSafe(
     const DataTypePtr & key_expression_type,
     const Field & value_field,

@@ -78,6 +78,11 @@ FormatSettings getNativeWireFormatSettings(const ContextPtr & context);
   */
 UInt64 getFormatSettingsHash(const Settings & settings);
 
+/// Whether a format setting of `settings` differs from its declared default. `toString()` and
+/// `CAST(... AS String)` render a value by these settings, while an index stores the value as it is
+/// rendered at the declared defaults.
+bool hasNonDefaultFormatSettings(const Settings & settings);
+
 /// `output_format_arrow_unsupported_types` supersedes the older boolean
 /// `output_format_arrow_unsupported_types_as_binary` (`0` means `throw`, `1` means `binary`). The boolean is
 /// only consulted while the new setting is left at its default, so an explicit `throw`/`text`/`binary` wins

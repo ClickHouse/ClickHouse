@@ -2,6 +2,8 @@
 -- A text index over JSONAllValues(json) must also serve filters that wrap the JSON subcolumn
 -- into toString(): toString() renders the value's text representation, which is exactly what
 -- JSONAllValues stores (string values as-is, other types as text), same as an explicit CAST.
+-- The pruning is declined where the predicate does not compare the indexed text: non-default format
+-- settings, typed FixedString paths, and casts to a type other than String.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -125,6 +127,10 @@ SETTINGS index_granularity = 1;
 
 INSERT INTO test_tostring_json_text_index_bool (id, data) VALUES (1, '{"b": true}');
 
+SELECT 'results: Bool path, cast to a non-String type (the index stores the text, not the value)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE CAST(data.b, 'Int8') = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE CAST(data.b, 'Int8') = 1 SETTINGS use_skip_indexes = 0;
+
 SET bool_true_representation = 'YES';
 
 SELECT 'results: Bool path, custom representation';
@@ -134,3 +140,64 @@ SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE toString(dat
 SET bool_true_representation = 'true';
 
 DROP TABLE test_tostring_json_text_index_bool;
+
+SELECT 'typed FixedString path: the index keeps the trailing zero bytes that toString() and CAST drop';
+DROP TABLE IF EXISTS test_tostring_json_text_index_fs;
+CREATE TABLE test_tostring_json_text_index_fs
+(
+    id UInt32,
+    data JSON(fs FixedString(3)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_fs (id, data) VALUES (1, '{"fs": "a"}'), (2, '{"fs": "abc"}'), (3, '{}');
+
+SELECT 'results: FixedString path, padded value';
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE toString(data.fs) = 'a';
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE toString(data.fs) = 'a' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE CAST(data.fs, 'String') = 'a';
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE CAST(data.fs, 'String') = 'a' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE toString(data.fs) IN ('a', 'abc');
+SELECT groupArray(id) FROM test_tostring_json_text_index_fs WHERE toString(data.fs) IN ('a', 'abc') SETTINGS use_skip_indexes = 0;
+
+SELECT 'index condition: FixedString path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_fs WHERE toString(data.fs) = 'a')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_fs WHERE CAST(data.fs, 'String') = 'a')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_fs;
+
+SELECT 'a format setting that changes the rendering: the index keeps the default rendering';
+DROP TABLE IF EXISTS test_tostring_json_text_index_float;
+CREATE TABLE test_tostring_json_text_index_float
+(
+    id UInt32,
+    data JSON(f Array(Float64)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_float (id, data) VALUES (1, '{"f": [1.5, 0.25]}'), (2, '{}');
+
+SET output_format_float_precision = 1;
+
+SELECT 'results: Array(Float64) path, output_format_float_precision = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_float WHERE toString(data.f) = '[1.5,0.3]';
+SELECT groupArray(id) FROM test_tostring_json_text_index_float WHERE toString(data.f) = '[1.5,0.3]' SETTINGS use_skip_indexes = 0;
+
+SELECT 'index condition: Array(Float64) path, output_format_float_precision = 1 (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_float WHERE toString(data.f) = '[1.5,0.3]')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET output_format_float_precision = 0;
+
+DROP TABLE test_tostring_json_text_index_float;

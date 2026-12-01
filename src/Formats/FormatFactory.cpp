@@ -551,6 +551,19 @@ UInt64 getFormatSettingsHash(const Settings & settings)
     return hash.get64();
 }
 
+bool hasNonDefaultFormatSettings(const Settings & settings)
+{
+#define FORMAT_SETTING_IS_NOT_DEFAULT(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
+    if (const auto & field = settings[Setting::NAME]; field.changed) \
+    { \
+        if (field.toString() != SettingField##TYPE{DEFAULT}.toString()) \
+            return true; \
+    }
+    FORMAT_FACTORY_SETTINGS(FORMAT_SETTING_IS_NOT_DEFAULT, FORMAT_SETTING_IS_NOT_DEFAULT)
+#undef FORMAT_SETTING_IS_NOT_DEFAULT
+    return false;
+}
+
 FileBucketInfoPtr FormatFactory::getFileBucketInfo(const String & format)
 {
     auto creator = getCreators(format);
