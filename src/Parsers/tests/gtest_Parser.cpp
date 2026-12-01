@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <gtest/gtest.h>
 #include <Parsers/tests/gtest_common.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <boost/algorithm/string/replace.hpp>
 
 
@@ -337,6 +338,30 @@ TEST(ParserShowFunctionsQuery, PreserveEmptyLike)
 
 /// A query built without a roles set (the parser never makes one for `CREATE` and `ATTACH`) applies to
 /// nobody, and a missing `TO` is read back as `ALL`, so it has to be formatted as `TO NONE`.
+/// A role or user named like a keyword of a roles list must stay quoted when its name comes from a query parameter
+/// too: `executeDDLQueryOnCluster` sends the formatted query to the other hosts, which would read a bare `NONE` as
+/// the keyword and grant to nobody.
+TEST(ParserRolesOrUsersSet, SubstitutedKeywordNameStaysQuoted)
+{
+    const std::string query = "GRANT USAGE ON *.* TO {target:Identifier}";
+
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast);
+    EXPECT_EQ("GRANT USAGE ON *.* TO {target:Identifier}", ast->formatWithSecretsOneLine());
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE`"},
+             {"all", "GRANT USAGE ON *.* TO `all`"},
+             {"Except", "GRANT USAGE ON *.* TO `Except`"},
+             {"r1", "GRANT USAGE ON *.* TO r1"}})
+    {
+        ASTPtr substituted = ast->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
+}
+
 TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
 {
     struct Case

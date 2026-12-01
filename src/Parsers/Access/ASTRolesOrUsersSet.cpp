@@ -24,12 +24,15 @@ namespace
     {
         if (is_id)
             ostr << "ID(" << quoteString(name.toString()) << ")";
-        else if (name.usernameWasQueryParameter())
-            name.format(ostr, settings);
+        /// Before the query parameter case: a parameter that was substituted (`{target:Identifier}` bound to `NONE`)
+        /// would otherwise be formatted bare, and the query sent to the other hosts would read it as the keyword.
+        /// A parameter that is not substituted yet keeps its placeholder, which is not a keyword.
         else if (const String str = name.toString(); isRolesOrUsersSetKeyword(str))
             ostr << backQuote(str);
+        else if (name.usernameWasQueryParameter())
+            name.format(ostr, settings);
         else
-            ostr << backQuoteIfNeed(str);
+            ostr << backQuoteIfNeed(name.toString());
     }
 }
 
