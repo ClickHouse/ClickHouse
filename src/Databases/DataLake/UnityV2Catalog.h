@@ -90,6 +90,8 @@ public:
     /// Without this, a write would leave metadata files in the table location before failing.
     bool isTransactional() const override { return true; }
 
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
+
     /// Iceberg commits are forwarded to the Iceberg REST endpoint. Delta writes commit through `_delta_log` and never get here.
     bool updateMetadata(
         const String & namespace_name,
@@ -177,6 +179,9 @@ private:
 
     void checkNamespaceExists(const std::string & schema_name) const;
 
+    /// Whether the catalog `warehouse` has the schema `schema_name`; any error other than 404 propagates.
+    [[nodiscard]] bool schemaExists(const std::string & schema_name) const;
+
     /// Fetches a token from the OAuth server.
     AccessToken retrieveAccessToken() const;
 
@@ -188,6 +193,10 @@ private:
 
     ICatalog::Namespaces getSchemas(const std::string & base_prefix, size_t limit = 0) const;
     CatalogTables getTablesForSchema(const std::string & schema, size_t limit = 0) const;
+
+    /// Like `getTablesForSchema`, but a schema that does not exist (for example, dropped after it was
+    /// listed) has no tables instead of being an error.
+    [[nodiscard]] CatalogTables getTablesForSchemaIfExists(const std::string & schema, size_t limit = 0) const;
 
     DataLakeTableFormat detectTableFormat(const Poco::JSON::Object::Ptr & table_json) const;
 
