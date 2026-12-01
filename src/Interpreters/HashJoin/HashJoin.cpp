@@ -1723,6 +1723,8 @@ size_t visitFingerprintSample(const ScatteredBlock & block, const FingerprintPro
 FingerprintSample summarizeFingerprintKeys(const HashJoinTable & table, std::span<UInt64> values, size_t source)
 {
     const size_t eligible = values.size();
+    if (!eligible)
+        return {source, 0, 0, 0};
     const size_t hits = table.countFingerprintSampleHits(values);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleRows, eligible);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleHits, hits);
@@ -1740,7 +1742,7 @@ FingerprintSample sampleFingerprintKeys(
 
 /// Count-sort a single bounded source sample. Each eligible key belongs to exactly one physical bucket.
 template <size_t SampleSize, typename Callback>
-void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, Callback && visit)
+size_t visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, Callback && visit)
 {
     std::array<UInt64, SampleSize> values; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
     std::array<UInt8, SampleSize> buckets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
@@ -1753,6 +1755,8 @@ void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeK
         buckets[eligible++] = bucket;
         ++offsets[bucket + 1];
     });
+    if (!eligible)
+        return 0;
     std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
     auto next = offsets;
     for (size_t bucket = 0; bucket < NUM_HASH_TABLE_BUCKETS; ++bucket)
@@ -1771,6 +1775,7 @@ void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeK
         if (offsets[bucket + 1] != offsets[bucket])
             visit(bucket, std::span(values).subspan(offsets[bucket], offsets[bucket + 1] - offsets[bucket]), source);
     }
+    return eligible;
 }
 
 UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
@@ -1985,7 +1990,7 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
     }
     bool use_ordinary_lookup = false;
     constexpr auto rows = AutoFingerprintPolicy::monitor_sample_rows;
-    visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
+    const size_t eligible = visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
     {
         if (table.fingerprintsEnabled(i))
         {
@@ -2000,9 +2005,9 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
         if (values.size() == source)
             use_ordinary_lookup = true;
     });
-    /// The sample covered one inactive bucket without skipped rows. Look up this block in the original cells.
-    /// Unsampled rows in other buckets still find their cells, and the next block can use their indexes.
-    return use_ordinary_lookup;
+    /// If the sample found no eligible keys or saw only one inactive bucket, probe this block in the cells.
+    /// Unsampled keys still go through their normal equality check. Later blocks can use the indexes.
+    return !eligible || use_ordinary_lookup;
 }
 
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
@@ -2021,6 +2026,10 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
+    /// A block of `NULL` or masked keys has no tag comparisons to make. Keep the index for the next block.
+    /// The ordinary probe also finds any eligible keys outside this sample.
+    if (!sample.eligible)
+        return true;
     const bool frequent_hits = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, /*repeats=*/0);
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
