@@ -3297,16 +3297,17 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
     loopback branch shares the initial query's locks: its commit waits for
     the local branch to commit and release the queue, then proceeds with what
     is left, so no row is read twice and the queue is consumed.
-    Files a and b are uploaded before the table is created, so the
-    background's first (and, with polling parked for an hour, only) S3
-    listing sees them and commits them (without views their rows are simply
-    not persisted anywhere, the files end Processed and the processed pointer
-    moves to b); the test waits for that first wave to settle. Files c and d
-    are uploaded afterwards, so the query is the only reader that can claim
-    them: the local branch reads them and the loopback branch, after waiting
-    for the release, finds nothing left to read. File contents are
-    sequential (exactly 5 even rows per file of 10), so the expected count
-    is exactly the 10 even rows of c and d.
+    A materialized view is attached so a background reader exists (a viewless
+    ordered queue is never consumed in the background). Files a and b are
+    uploaded before the table is created, so the background's first (and, with
+    polling parked for an hour, only) S3 listing sees them and commits them
+    (their rows are persisted to the view, the files end Processed and the
+    processed pointer moves to b); the test waits for that first wave to
+    settle. Files c and d are uploaded afterwards, so the query is the only
+    reader that can claim them: the local branch reads them and the loopback
+    branch, after waiting for the release, finds nothing left to read. File
+    contents are sequential (exactly 5 even rows per file of 10), so the
+    expected count is exactly the 10 even rows of c and d.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_loopback_remote_wait_{generate_random_string()}"
@@ -3336,9 +3337,12 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
             "s3queue_polling_max_timeout_ms": 3600000,
         },
     )
+    # Attach a view so a background reader exists; a viewless ordered queue is never consumed in
+    # the background, which is what lets the first wave below happen.
+    create_mv(node, table_name, f"{table_name}_dst")
 
-    # Wait for the background's first pass to settle: without views its rows are not persisted,
-    # but the files still end Processed and the processed pointer moves to test_1.
+    # Wait for the background's first pass to settle: the files end Processed (their rows are in
+    # the view) and the processed pointer moves to test_1.
     entries, processing = 0, 0
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -3374,5 +3378,9 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
         f"SELECT countIf(status = 'Processed') FROM system.s3queue_metadata_cache "
         f"WHERE zookeeper_path ilike '%{table_name}%'"
     ))
+    # The first wave's rows (a and b, 10 in total) were persisted to the view.
+    assert 10 == int(node.query(f"SELECT count() FROM {table_name}_dst"))
 
+    node.query(f"DROP TABLE {table_name}_mv")
+    node.query(f"DROP TABLE {table_name}_dst")
     node.query(f"DROP TABLE {table_name} SYNC")
