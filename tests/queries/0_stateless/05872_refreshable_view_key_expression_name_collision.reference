@@ -3,3 +3,9 @@ BAD_ARGUMENTS
 HeLLo	hello
 WoRLD	world
 
+1	10
+2	20
+2024-01-01	1	10
+2024-01-02	2	20
+rmv_old	
+rmv_saf	

@@ -34,8 +34,35 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "SELECT * FROM tgt ORDER BY s"
 $CLICKHOUSE_CLIENT -q "SELECT exception FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rmv'"
 
+# The same for other checks of a fresh definition that depend on a setting of the query, not of the table:
+# a `SimpleAggregateFunction` in the sorting key (`allow_suspicious_primary_key`) and the old `MergeTree`
+# syntax (`allow_deprecated_syntax_for_merge_tree`).
+uuid_saf=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+uuid_old=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE IF EXISTS src_kv;
+    CREATE TABLE src_kv (d Date, key Int32, value UInt64) ENGINE = MergeTree ORDER BY key;
+    INSERT INTO src_kv VALUES ('2024-01-01', 1, 10), ('2024-01-02', 2, 20);
+"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_saf UUID '$uuid_saf' (key Int32, value SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY (value, key)"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE tgt_old UUID '$uuid_old' (d Date, key Int32, value UInt64) ENGINE = MergeTree(d, key, 8192)"
+$CLICKHOUSE_CLIENT -q "
+    CREATE MATERIALIZED VIEW rmv_saf REFRESH EVERY 1 YEAR TO tgt_saf EMPTY AS SELECT key, value FROM src_kv;
+    CREATE MATERIALIZED VIEW rmv_old REFRESH EVERY 1 YEAR TO tgt_old EMPTY AS SELECT d, key, value FROM src_kv;
+"
+$CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_saf; SYSTEM WAIT VIEW rmv_saf;"
+$CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_old; SYSTEM WAIT VIEW rmv_old;"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM tgt_saf ORDER BY key"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM tgt_old ORDER BY key"
+$CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_saf', 'rmv_old') ORDER BY view"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
+    DROP TABLE rmv_saf;
+    DROP TABLE tgt_saf;
+    DROP TABLE rmv_old;
+    DROP TABLE tgt_old;
     DROP TABLE src;
+    DROP TABLE src_kv;
 "
