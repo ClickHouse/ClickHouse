@@ -250,6 +250,8 @@ endif()
 # (e.g. `memfd_create` for wasmtime memory images) would not be usable through `std`, and vice versa.
 if (SANITIZE OR USE_MUSL)
     list(APPEND RUSTFLAGS "--cfg" "rustix_use_libc")
+endif()
+if (SANITIZE)
     # Check the preconditions of unsafe std functions (alignment, overlap, ...). A violation aborts, so not in production.
     list(APPEND RUSTFLAGS "-Zub-checks=yes")
 endif()
