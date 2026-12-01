@@ -134,6 +134,19 @@ public:
             nested->flushAndPrepareForShutdown();
     }
 
+    void prepareForDrop(ContextPtr query_context) override
+    {
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            nested->prepareForDrop(query_context);
+    }
+
+    bool deletesDataOnDrop() const override
+    {
+        std::lock_guard lock{nested_mutex};
+        return nested && nested->deletesDataOnDrop();
+    }
+
     void drop() override
     {
         std::lock_guard lock{nested_mutex};

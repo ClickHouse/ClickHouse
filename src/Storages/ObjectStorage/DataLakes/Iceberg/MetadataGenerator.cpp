@@ -215,7 +215,7 @@ Int64 MetadataGenerator::generateSnapshotId()
 
 MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     FileNamesGenerator & generator,
-    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+    const Iceberg::IcebergPathFromMetadata & previous_metadata_file_path,
     Int64 parent_snapshot_id,
     Int64 added_files,
     Int64 added_records,
@@ -261,12 +261,15 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
 
     auto manifest_list_path = generator.generateManifestListName(snapshot_id, format_version);
     new_snapshot->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-    new_snapshot->set(Iceberg::f_parent_snapshot_id, parent_snapshot_id);
+    if (parent_snapshot_id != -1)
+        new_snapshot->set(Iceberg::f_parent_snapshot_id, parent_snapshot_id);
 
     auto now = std::chrono::system_clock::now();
     auto ms = duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
     Int64 timestamp = user_defined_timestamp.value_or(ms.count());
     new_snapshot->set(Iceberg::f_timestamp_ms, timestamp);
+    /// The `metadata-log` entry of the previous file records when that file was written.
+    const Int64 previous_last_updated_ms = metadata_object->getValue<Int64>(Iceberg::f_last_updated_ms);
     metadata_object->set(Iceberg::f_last_updated_ms, timestamp);
 
     auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
@@ -345,7 +348,22 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     else
         metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
 
-    appendToMetadataLog(metadata_object, metadata_file_path.serialize(), timestamp, metadata_previous_versions_max);
+    if (!previous_metadata_file_path.empty())
+    {
+        /// Some writers, including the commits here that add no snapshot, log the metadata file they write,
+        /// so the previous file may already be the last entry.
+        const String & previous_metadata_file = previous_metadata_file_path.serialize();
+        bool already_logged = false;
+        if (metadata_object->has(Iceberg::f_metadata_log))
+        {
+            const auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
+            if (metadata_log && metadata_log->size() > 0)
+                already_logged = metadata_log->getObject(static_cast<UInt32>(metadata_log->size() - 1))->getValue<String>(Iceberg::f_metadata_file)
+                    == previous_metadata_file;
+        }
+        if (!already_logged)
+            appendToMetadataLog(metadata_object, previous_metadata_file, previous_last_updated_ms, metadata_previous_versions_max);
+    }
     {
         Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
         new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);

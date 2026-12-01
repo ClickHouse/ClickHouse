@@ -198,7 +198,7 @@ StoragePtr DatabaseAtomic::detachTable(ContextPtr /* context */, const String & 
     return detached_table;
 }
 
-void DatabaseAtomic::dropTable(ContextPtr local_context, const String & table_name, bool sync)
+void DatabaseAtomic::dropTable(ContextPtr local_context, const String & table_name, bool sync, bool /*if_exists*/)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::dropTable");
     waitDatabaseStarted();
@@ -225,6 +225,14 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
         table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table->getStorageID());
 
         db_disk->createDirectories(fs::path(table_metadata_path_drop).parent_path());
+
+        /// If the server restarts before the data is removed, `DatabaseCatalog::enqueueDroppedTableCleanup` restores
+        /// the decision of `prepareForDrop` from this marker. Removal clears a marker left by an incomplete drop.
+        const String delete_data_marker_path = DatabaseCatalog::getPathForDroppedTableDeleteDataMarker(table_metadata_path_drop);
+        if (table->deletesDataOnDrop())
+            writeMetadataFile(db_disk, delete_data_marker_path, "", local_context->getSettingsRef()[Setting::fsync_metadata]);
+        else
+            db_disk->removeFileIfExists(delete_data_marker_path);
 
         auto txn = local_context->getZooKeeperMetadataTransaction();
         if (txn && !local_context->isInternalSubquery())
