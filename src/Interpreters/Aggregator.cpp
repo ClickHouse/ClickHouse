@@ -3261,11 +3261,11 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
-    /// simple count, the count state's UInt64, or the result of `uniqExact` finalized from its state, see
-    /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
-    /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
-    /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
-    /// and the sorter above orders it.
+    /// simple count, the count state's UInt64, or the result of `uniqExact`, `max` or `min` finalized from its state,
+    /// see `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are
+    /// chased exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The
+    /// heap keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is
+    /// valid, and the sorter above orders it.
     const size_t rank_offset = offsets_of_aggregate_states[params.bucket_top_k_rank_index];
     /// A lone `count` keeps the count in the cell itself, so its groups have no states to read or destroy.
     const bool inline_count = !finalized_rank && bucket_top_k_rank == BucketTopKRank::InlineCount;
@@ -3319,9 +3319,10 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             key_bytes_meter->add(method, key);
     };
 
-    /// A finalized rank is the result of a `uniqExact` state, which owns its set, so every loser has a state to destroy:
-    /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
-    /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
+    /// A finalized rank is the result of a `uniqExact`, `max` or `min` state, and a `uniqExact` state owns its set, so
+    /// every loser has a state to destroy: the scan destroys it and nulls the cell as soon as it rejects the cell, or
+    /// evicts it from the heap, while the state is in the cache, instead of a second pass over the bucket that chases
+    /// every state pointer again.
     std::vector<Candidate> top;
     top.reserve(std::min(params.bucket_top_k, data.size()));
     const auto offer = [&](UInt64 value, const TableKey & key, AggregateDataPtr * mapped)
