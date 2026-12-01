@@ -511,6 +511,15 @@ public:
         if (!current_file_description || current_file_description->from_log_index > up_to_log_index)
             return false;
 
+        /// `compact` queued the removal of the published segment that `writeAt` reopened, because its published
+        /// range is covered by the compaction. The removal reads the path of that descriptor only when it runs,
+        /// so if the segment were published through the same descriptor, the removal could delete the new object,
+        /// while the retained records in it stay referenced as durable. Move the open segment to a fresh
+        /// descriptor: the removal then deletes only the old object, and the records are published under the new
+        /// descriptor.
+        if (current_file_description->marked_as_deleted)
+            detachFromRemovedDescription();
+
         /// The open segment holds records past the compacted index. They cannot be cut out of the upload, so the
         /// segment is published as a whole, like a local changelog file that is only partially compacted.
         if (last_index_written && *last_index_written > up_to_log_index)
@@ -531,6 +540,38 @@ public:
     }
 
 private:
+    void detachFromRemovedDescription()
+    {
+        auto old_description = current_file_description;
+        auto new_description = std::make_shared<ChangelogFileDescription>();
+        old_description->withReadLock(
+            [&]
+            {
+                new_description->prefix = old_description->prefix;
+                new_description->from_log_index = old_description->from_log_index;
+                new_description->to_log_index = old_description->to_log_index;
+                new_description->extension = old_description->extension;
+                new_description->is_compressed = old_description->is_compressed;
+                new_description->disk = old_description->disk;
+                /// Only a placeholder: the old object belongs to the queued removal, and `flushImpl` removes the
+                /// object behind the previous path only for a segment that is still listed.
+                new_description->path = old_description->path;
+            });
+
+        for (auto & [index, location] : unflushed_indices_with_log_location)
+            if (location.file_description == old_description)
+                location.file_description = new_description;
+
+        current_file_description = std::move(new_description);
+
+        LOG_INFO(
+            log,
+            "The open S3 changelog segment starting at {} was reopened from {}, which is removed by compaction, "
+            "it will be published as a new object",
+            current_file_description->from_log_index,
+            current_file_description->path);
+    }
+
     void discardAndRotate(uint64_t new_start_log_index)
     {
         if (write_buffer)
@@ -1176,7 +1217,9 @@ private:
                     current_file_description->path = new_path;
                     current_file_description->to_log_index = *last_index_written;
 
-                    if (old_path != new_path && disk->existsFile(old_path))
+                    /// For a segment that is not listed, the old path is a placeholder, or an object whose removal
+                    /// `compact` already queued (see `detachFromRemovedDescription`), which must not race with it.
+                    if (is_published && old_path != new_path && disk->existsFile(old_path))
                         disk->removeFile(old_path);
                 });
 
