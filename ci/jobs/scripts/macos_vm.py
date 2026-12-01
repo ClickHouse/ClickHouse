@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -100,6 +101,12 @@ def ensure_tart():
     log(f"tart {tart('--version', capture=True)}")
 
 
+def ssh_open(ip):
+    with socket.socket() as sock:
+        sock.settimeout(5)
+        return sock.connect_ex((ip, 22)) == 0
+
+
 def vm_names():
     return [vm["Name"] for vm in json.loads(tart("list", "--source", "local", "--format", "json", capture=True))]
 
@@ -130,7 +137,7 @@ class VM:
             assert self.proc.poll() is None, f"`tart run {self.name}` exited with {self.proc.returncode}:\n{self.run_log()}"
             for resolver in ("dhcp", "arp", "agent"):
                 ip = subprocess.run([tart_bin(), "ip", "--resolver", resolver, self.name], capture_output=True, text=True)
-                if ip.returncode == 0 and ip.stdout.strip():
+                if ip.returncode == 0 and ip.stdout.strip() and ssh_open(ip.stdout.strip()):
                     self.ip = ip.stdout.strip()
                     log(f"{self.name} is up at {self.ip} (resolver {resolver})")
                     return self
