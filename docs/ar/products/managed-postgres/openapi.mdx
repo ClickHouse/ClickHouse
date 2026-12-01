@@ -127,10 +127,10 @@ echo "$pg_created" | jq
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -211,7 +211,7 @@ curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' 
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }
@@ -227,7 +227,7 @@ curl -s --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
     -d '{"pgConfig": {"max_connections": "42"}, "pgBouncerConfig": {}}' | jq
 ```
 
-سيُظهر الناتج التهيئة المحدَّثة، بالإضافة إلى رسالة توضّح
+سيُظهر الناتج التهيئة المحدَّثة، بالإضافة إلى رسالة توضّح
 تبعات هذا التغيير:
 
 ```json
@@ -246,15 +246,15 @@ curl -s --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
 
 {/*
 
-    TODO: أزل التعليق وأدرج ناتج المثال الصحيح عند إتاحة واجهة برمجة التطبيقات.
+  TODO: أزل التعليق وأدرج ناتج المثال الصحيح عند إتاحة واجهة برمجة التطبيقات.
 
-    تشمل واجهات برمجة التطبيقات الإضافية للتحديث ما يلي:
+  تشمل واجهات برمجة التطبيقات الإضافية للتحديث ما يلي:
 
-    * إعادة تعيين كلمة مرور المستخدم الخارق
-    * إعادة تسمية خدمة Postgres (يؤدي ذلك إلى تغيير اسم المضيف)
-    * الترقية إلى الإصدار الرئيسي التالي من Postgres
+  * إعادة تعيين كلمة مرور المستخدم ذي الصلاحيات المطلقة
+  * إعادة تسمية خدمة Postgres (يؤدي ذلك إلى تغيير اسم المضيف)
+  * الترقية إلى الإصدار الرئيسي التالي من Postgres
 
-    */}
+  */}
 
 ### حذف {#delete}
 

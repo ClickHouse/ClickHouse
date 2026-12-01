@@ -502,6 +502,6 @@ map_key:
   ## 구현 세부 사항 {#implementation-details}
 </div>
 
-서버는 시작할 때 각 구성 파일에 대해 `file-preprocessed.xml` 파일도 생성합니다. 이 파일에는 적용이 완료된 모든 치환과 재정의가 포함되며, 참고용으로 제공됩니다. 구성 파일에서 ZooKeeper 치환을 사용했지만 서버 시작 시 ZooKeeper를 사용할 수 없는 경우, 서버는 전처리된 파일에서 구성을 로드합니다.
+서버는 시작할 때 각 구성 파일에 대해 전처리된 파일도 생성합니다. 이 파일은 서버의 [`path`](/ko/reference/settings/server-settings/settings/other#path)에 있는 `preprocessed_configs` 하위 디렉터리에 구성 파일 이름과 `.xml` 확장자로 기록됩니다(예: `/var/lib/clickhouse/preprocessed_configs/config.xml`). 전처리된 파일은 YAML 구성 파일이더라도 항상 XML 형식입니다. 즉, `config.yaml`에서는 `config.xml`이 생성됩니다. 이 파일에는 적용이 완료된 모든 치환과 재정의가 포함되며, 참고용으로 제공됩니다. 구성 파일에서 ZooKeeper 치환을 사용했지만 서버 시작 시 ZooKeeper를 사용할 수 없는 경우, 서버는 전처리된 파일에서 구성을 로드합니다.
 
 서버는 구성 파일의 변경 사항뿐 아니라 치환과 재정의를 수행할 때 사용된 파일 및 ZooKeeper 노드의 변경 사항도 추적하고, 사용자와 클러스터의 설정을 즉시 다시 로드합니다. 즉, 서버를 재시작하지 않고도 클러스터, 사용자 및 해당 설정을 수정할 수 있습니다.

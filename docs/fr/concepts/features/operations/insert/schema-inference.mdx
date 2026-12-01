@@ -155,7 +155,7 @@ Créons la table `hobbies1` avec la structure suivante :
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,7 +179,7 @@ Créons la table `hobbies2` avec la structure suivante :
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -203,7 +203,7 @@ Créons la table `hobbies3` avec la structure suivante :
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -216,8 +216,8 @@ Puis insérez les données du fichier `hobbies.jsonl` :
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-Dans ce cas, la colonne `id` est utilisée dans la requête `SELECT`, mais la table ne contient pas cette colonne (elle possède une colonne nommée `identifier`) ;
-ClickHouse ne peut donc pas utiliser la structure de la table d&#39;insertion, et c&#39;est l&#39;inférence de schéma qui sera utilisée.
+Dans ce cas, la colonne `id` est utilisée dans la requête `SELECT`, mais la table ne contient pas cette colonne (elle possède une colonne nommée `identifier`).
+Les colonnes de la requête `SELECT` sont mises en correspondance avec celles de la table selon leur position : ClickHouse utilisera donc tout de même la structure de la table d&#39;insertion, et la colonne `id` du fichier sera lue avec le type de la colonne `identifier`.
 
 **Exemple 4 :**
 

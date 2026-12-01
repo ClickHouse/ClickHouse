@@ -170,13 +170,13 @@ Le collecteur OpenTelemetry peut être configuré pour utiliser une instance Cli
 
 #### Docker Compose {#docker-compose-otel}
 
-Avec Docker Compose, modifiez la configuration du collector en utilisant les mêmes variables d&#39;environnement qu&#39;indiqué ci-dessus :
+Avec Docker Compose, modifiez la configuration du collecteur en utilisant les mêmes variables d&#39;environnement qu&#39;indiqué ci-dessus :
 
 ```yaml
   otel-collector:
     image: clickhouse/clickstack-otel-collector
     environment:
-      CLICKHOUSE_ENDPOINT: 'https://mxl4k3ul6a.us-east-2.aws.clickhouse-staging.com:8443'
+      CLICKHOUSE_ENDPOINT: 'https://HOSTNAME.us-east-2.aws.clickhouse.cloud:8443'
       HYPERDX_LOG_LEVEL: ${HYPERDX_LOG_LEVEL}
       CLICKHOUSE_USER: 'default'
       CLICKHOUSE_PASSWORD: 'password'

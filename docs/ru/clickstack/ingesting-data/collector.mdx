@@ -170,13 +170,13 @@ OpenTelemetry Collector можно настроить для работы с э�
 
 #### Docker Compose {#docker-compose-otel}
 
-При использовании Docker Compose измените конфигурацию коллектора, используя те же переменные среды, что указаны выше:
+При использовании Docker Compose измените конфигурацию коллектора, используя те же переменные окружения, что указаны выше:
 
 ```yaml
   otel-collector:
     image: clickhouse/clickstack-otel-collector
     environment:
-      CLICKHOUSE_ENDPOINT: 'https://mxl4k3ul6a.us-east-2.aws.clickhouse-staging.com:8443'
+      CLICKHOUSE_ENDPOINT: 'https://HOSTNAME.us-east-2.aws.clickhouse.cloud:8443'
       HYPERDX_LOG_LEVEL: ${HYPERDX_LOG_LEVEL}
       CLICKHOUSE_USER: 'default'
       CLICKHOUSE_PASSWORD: 'password'

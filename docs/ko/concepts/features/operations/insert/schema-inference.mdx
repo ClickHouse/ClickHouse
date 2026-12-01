@@ -155,7 +155,7 @@ clickhouse-local --file='hobbies.jsonl' --table='hobbies' --query='SELECT * FROM
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,14 +179,14 @@ INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY id;
 ```
 
-그런 다음 `hobbies.jsonl` 파일의 데이터를 삽입합니다:
+이어서 `hobbies.jsonl` 파일의 데이터를 삽입합니다:
 
 ```sql
 INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
@@ -203,7 +203,7 @@ INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -216,8 +216,8 @@ ORDER BY identifier;
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-이 경우 `SELECT` 쿼리(`SELECT` query)에서 `id` 컬럼을 사용하지만 테이블에는 이 컬럼이 없으므로(대신 이름이 `identifier`인 컬럼이 있음),
-ClickHouse는 삽입 테이블의 structure를 사용할 수 없으며 스키마 추론이 사용됩니다.
+이 경우 `SELECT` 쿼리(`SELECT` query)에서 `id` 컬럼을 사용하지만 테이블에는 이 컬럼이 없습니다(대신 이름이 `identifier`인 컬럼이 있음).
+`SELECT` 쿼리의 컬럼은 위치를 기준으로 테이블의 컬럼과 매칭되므로, ClickHouse는 여전히 삽입 테이블의 structure를 사용합니다. 즉, 파일의 `id` 컬럼은 `identifier` 컬럼의 타입으로 읽힙니다.
 
 **예시 4:**
 
@@ -233,7 +233,7 @@ CREATE TABLE hobbies4
 ORDER BY id;
 ```
 
-그런 다음 `hobbies.jsonl` 파일의 데이터를 삽입합니다:
+이어서 `hobbies.jsonl` 파일의 데이터를 삽입합니다:
 
 ```sql
 INSERT INTO hobbies4 SELECT id, empty(hobbies) ? NULL : hobbies[1] FROM file(hobbies.jsonl)

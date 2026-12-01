@@ -155,7 +155,7 @@ clickhouse-local --file='hobbies.jsonl' --table='hobbies' --query='SELECT * FROM
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,7 +179,7 @@ INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -203,21 +203,21 @@ INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY identifier;
 ```
 
-وأدرج البيانات من الملف `hobbies.jsonl`:
+ثم أدرِج البيانات من الملف `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-في هذه الحالة، يُستخدم العمود `id` في استعلام `SELECT`، لكن الجدول لا يحتوي على هذا العمود (بل يحتوي على عمود باسم `identifier`)،
-لذا لا يمكن لـ ClickHouse استخدام بنية جدول الإدراج، وسيُلجأ بدلًا من ذلك إلى استنتاج المخطط.
+في هذه الحالة، يُستخدم العمود `id` في استعلام `SELECT`، لكن الجدول لا يحتوي على هذا العمود (بل يحتوي على عمود باسم `identifier`).
+تُطابَق أعمدة استعلام `SELECT` مع أعمدة الجدول حسب الموضع، لذا سيظل ClickHouse يستخدم بنية جدول الإدراج: إذ يُقرأ العمود `id` من الملف بنوع العمود `identifier`.
 
 **مثال 4:**
 
@@ -233,7 +233,7 @@ CREATE TABLE hobbies4
 ORDER BY id;
 ```
 
-ثم أدرج البيانات من الملف `hobbies.jsonl`:
+ثم أدرِج البيانات من الملف `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies4 SELECT id, empty(hobbies) ? NULL : hobbies[1] FROM file(hobbies.jsonl)

@@ -81,7 +81,7 @@ Postgres サービス のライフサイクルを見ていきましょう。
 
 * `name`: 新しいPostgres サービスの名前
 * `provider`: クラウドプロバイダーの名前: `aws` (または [プライベートプレビュー](https://clickhouse.com/cloud/postgres#gcp-waitlist) の `gcp`)
-* `region`: serviceをデプロイするproviderのネットワーク内のRegion
+* `region`: サービスをデプロイするproviderのネットワーク内のRegion
 * `size`: VMのサイズ
 
 これらのプロパティの設定可能な値については、[create API] のドキュメントを参照してください。さらに、デフォルトの17ではなく、Postgres 18を指定します。
@@ -96,7 +96,7 @@ create_data='{
 }'
 ```
 
-次に、このデータを使用して新しいインスタンスを作成します。なお、そのためにはContent-Typeヘッダーの内容が必要です。レスポンスを保存してください。serviceの
+次に、このデータを使用して新しいインスタンスを作成します。なお、そのためにはContent-Typeヘッダーの内容が必要です。レスポンスを保存してください。サービスの
 認証情報が含まれるのはこのレスポンスだけです (リクエストでpasswordを指定しない場合、[password reset] のレスポンスでも返されます) ：
 
 ```bash
@@ -121,10 +121,10 @@ echo "$pg_created" | jq
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -203,7 +203,7 @@ curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' 
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }

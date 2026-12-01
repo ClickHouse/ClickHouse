@@ -100,7 +100,7 @@ create_data='{
 }'
 ```
 
-Utilisez maintenant ces données pour créer une nouvelle instance ; notez que cela nécessite l’en-tête Content-Type. Enregistrez la réponse : c’est la seule qui inclut l’identifiant d’authentification du service
+Utilisez maintenant ces données pour créer une nouvelle instance ; notez que cela nécessite l’en-tête Content-Type. Enregistrez la réponse : c’est la seule qui inclut l’identifiant du service
 (la réponse de [réinitialisation du mot de passe] le renvoie également lorsque la requête
 ne fournit pas de mot de passe) :
 
@@ -126,10 +126,10 @@ y compris les données de connexion :
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -182,7 +182,7 @@ Tapez `\q` pour quitter [psql].
 
 L’[API patch] permet de mettre à jour un sous-ensemble des propriétés d’un
 service Postgres géré via JSON Merge Patch [RFC 7396]. Les tags peuvent être particulièrement
-utiles dans les déploiements complexes ; envoyez-les simplement seuls dans la requête :
+utiles dans les déploiements complexes ; envoyez-les simplement seuls dans la requête :
 
 ```bash
 curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
@@ -191,7 +191,7 @@ curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' 
     | jq .result
 ```
 
-Les données renvoyées doivent inclure les nouveaux tags :
+Les données renvoyées doivent inclure les nouveaux tags :
 
 ```json
 {
@@ -210,15 +210,15 @@ Les données renvoyées doivent inclure les nouveaux tags :
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }
 ```
 
-L’OpenAPI fournit des points de terminaison supplémentaires pour mettre à jour des propriétés non prises en charge
+L’OpenAPI fournit des endpoints supplémentaires pour mettre à jour des propriétés non prises en charge
 par l’[API patch]. Par exemple, pour mettre à jour la [configuration de Postgres],
-utilisez l’[API de configuration] :
+utilisez l’[API de configuration] :
 
 ```bash
 curl -s --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
@@ -227,7 +227,7 @@ curl -s --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
 ```
 
 La sortie affichera la configuration mise à jour ainsi qu’un message décrivant
-les conséquences de cette modification :
+les conséquences de cette modification :
 
 ```json
 {
@@ -245,15 +245,15 @@ les conséquences de cette modification :
 
 {/*
 
-  TODO : Décommenter et insérer l’exemple de sortie approprié lorsque l’API sera disponible.
+    TODO : Décommenter et insérer l’exemple de sortie approprié lorsque l’API sera disponible.
 
-  Autres API de mise à jour :
+    Autres API de mise à jour :
 
-  * Réinitialiser le mot de passe du superutilisateur
-  * Renommer un service Postgres (modifie le nom d’hôte)
-  * Mettre à niveau vers la prochaine version majeure de Postgres
+    * Réinitialiser le mot de passe du superutilisateur
+    * Renommer un service Postgres (modifie le nom d’hôte)
+    * Mettre à niveau vers la prochaine version majeure de Postgres
 
-  */}
+    */}
 
 ### Supprimer {#delete}
 

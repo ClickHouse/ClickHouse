@@ -79,7 +79,7 @@ Vamos analisar o ciclo de vida de um serviço Postgres.
 
 Primeiro, crie um novo serviço
 usando a [create API]. Ela exige as seguintes propriedades no corpo JSON
-da solicitação:
+da requisição:
 
 * `name`: Nome do novo serviço Postgres
 * `provider`: Nome do provedor de Cloud: `aws` (ou `gcp` em [Private Preview](https://clickhouse.com/cloud/postgres#gcp-waitlist))
@@ -102,7 +102,7 @@ create_data='{
 
 Agora use esses dados para criar uma nova instância; observe que isso requer o cabeçalho
 Content-Type. Salve a resposta: ela é a única que inclui as credenciais do serviço
-(a resposta de [redefinição de senha] também as retorna quando a solicitação
+(a resposta de [redefinição de senha] também as retorna quando a requisição
 não fornece uma senha):
 
 ```bash
@@ -127,10 +127,10 @@ incluindo os dados de conexão:
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -183,7 +183,7 @@ Digite `\q` para sair do [psql].
 
 A [API de patch] oferece suporte à atualização de um subconjunto das propriedades de um serviço Postgres
 usando [RFC 7396] JSON Merge Patch. As tags podem ser especialmente úteis em implantações complexas;
-basta enviá-las sozinhas na solicitação:
+basta enviá-las sozinhas na requisição:
 
 ```bash
 curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
@@ -211,7 +211,7 @@ Os dados retornados devem incluir as novas tags:
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }

@@ -155,7 +155,7 @@ Creemos la tabla `hobbies1` con la siguiente estructura:
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,14 +179,14 @@ Creemos la tabla `hobbies2` con la siguiente estructura:
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY id;
 ```
 
-E inserta los datos del archivo `hobbies.jsonl`:
+A continuación, inserte los datos del archivo `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
@@ -203,21 +203,21 @@ Creemos la tabla `hobbies3` con la siguiente estructura:
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY identifier;
 ```
 
-A continuación, inserta los datos del archivo `hobbies.jsonl`:
+A continuación, inserte los datos del archivo `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-En este caso, la columna `id` se usa en la consulta `SELECT`, pero la tabla no tiene esta columna (tiene una columna llamada `identifier`),
-por lo que ClickHouse no puede usar la estructura de la tabla de inserción y se recurrirá a la inferencia del esquema.
+En este caso, la columna `id` se usa en la consulta `SELECT`, pero la tabla no tiene esta columna (tiene una columna llamada `identifier`).
+Las columnas de la consulta `SELECT` se asocian con las columnas de la tabla por posición, por lo que ClickHouse seguirá usando la estructura de la tabla de inserción: la columna `id` del archivo se lee con el tipo de la columna `identifier`.
 
 **Ejemplo 4:**
 
@@ -233,7 +233,7 @@ CREATE TABLE hobbies4
 ORDER BY id;
 ```
 
-E inserte los datos del archivo `hobbies.jsonl`:
+A continuación, inserte los datos del archivo `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies4 SELECT id, empty(hobbies) ? NULL : hobbies[1] FROM file(hobbies.jsonl)

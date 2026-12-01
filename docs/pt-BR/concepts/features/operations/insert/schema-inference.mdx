@@ -155,7 +155,7 @@ Vamos criar a tabela `hobbies1` com a seguinte estrutura:
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,7 +179,7 @@ Vamos criar a tabela `hobbies2` com a seguinte estrutura:
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -203,7 +203,7 @@ Vamos criar a tabela `hobbies3` com a seguinte estrutura:
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -216,8 +216,8 @@ Em seguida, insira os dados do arquivo `hobbies.jsonl`:
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-Nesse caso, a coluna `id` é usada na consulta `SELECT`, mas a tabela não tem essa coluna (ela tem uma coluna chamada `identifier`),
-então o ClickHouse não consegue usar a estrutura da tabela de inserção e recorre à inferência de esquema.
+Nesse caso, a coluna `id` é usada na consulta `SELECT`, mas a tabela não tem essa coluna (ela tem uma coluna chamada `identifier`).
+As colunas da consulta `SELECT` são associadas às colunas da tabela por posição, portanto o ClickHouse ainda usará a estrutura da tabela de inserção: a coluna `id` do arquivo é lida com o tipo da coluna `identifier`.
 
 **Exemplo 4:**
 

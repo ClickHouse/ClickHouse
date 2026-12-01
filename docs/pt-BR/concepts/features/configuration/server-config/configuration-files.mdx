@@ -499,10 +499,8 @@ XML correspondente:
 <map_key attr1="value1">value2</map_key>
 ```
 
-<div id="implementation-details">
-  ## Detalhes de implementação {#implementation-details}
-</div>
+## Detalhes de implementação {#implementation-details}
 
-Para cada arquivo de configuração, o servidor também gera arquivos `file-preprocessed.xml` ao iniciar. Esses arquivos contêm todas as substituições e sobrescritas já resolvidas e se destinam apenas à consulta. Se substituições do ZooKeeper tiverem sido usadas nos arquivos de configuração, mas o ZooKeeper não estiver disponível na inicialização do servidor, o servidor carregará a configuração a partir do arquivo pré-processado.
+Para cada arquivo de configuração, o servidor também gera um arquivo pré-processado ao iniciar. Ele é gravado no subdiretório `preprocessed_configs` do [`path`](/pt-BR/reference/settings/server-settings/settings/other#path) do servidor, com o nome do arquivo de configuração e a extensão `.xml`, por exemplo, `/var/lib/clickhouse/preprocessed_configs/config.xml`. O arquivo pré-processado está sempre em formato XML, inclusive no caso de um arquivo de configuração YAML: `config.yaml` gera `config.xml`. Esses arquivos contêm todas as substituições e sobrescritas já resolvidas e se destinam apenas à consulta. Se substituições do ZooKeeper tiverem sido usadas nos arquivos de configuração, mas o ZooKeeper não estiver disponível na inicialização do servidor, o servidor carregará a configuração a partir do arquivo pré-processado.
 
 O servidor monitora alterações nos arquivos de configuração, bem como nos arquivos e nós do ZooKeeper usados para realizar substituições e sobrescritas, e recarrega dinamicamente as configurações de usuários e clusters. Isso significa que você pode modificar o cluster, os usuários e suas configurações sem reiniciar o servidor.

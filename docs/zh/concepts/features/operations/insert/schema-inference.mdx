@@ -154,7 +154,7 @@ clickhouse-local --file='hobbies.jsonl' --table='hobbies' --query='SELECT * FROM
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -162,7 +162,7 @@ ENGINE = MergeTree
 ORDER BY id;
 ```
 
-然后从文件 `hobbies.jsonl` 插入数据：
+然后从文件 `hobbies.jsonl` 中插入数据：
 
 ```sql
 INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
@@ -178,7 +178,7 @@ INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -202,7 +202,7 @@ INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -215,8 +215,8 @@ ORDER BY identifier;
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-在这种情况下，`SELECT` 查询中使用了列 `id`，但该表中没有此列 (表中对应的列名为 `identifier`) ，
-因此 ClickHouse 无法使用插入目标表的结构，而是会使用 schema 推断。
+在这种情况下，`SELECT` 查询中使用了列 `id`，但该表中没有此列 (表中对应的列名为 `identifier`) 。
+`SELECT` 查询中的列会按位置与表中的列进行匹配，因此 ClickHouse 仍会使用插入目标表的结构：文件中的列 `id` 将按列 `identifier` 的类型读取。
 
 **示例 4：**
 

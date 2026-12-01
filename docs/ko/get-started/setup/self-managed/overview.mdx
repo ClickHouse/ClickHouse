@@ -3,7 +3,7 @@ title: '자가 관리형 설치'
 sidebarTitle: '개요'
 description: '직접 운영하는 인프라에 ClickHouse를 설치합니다.'
 doc_type: 'landing-page'
-keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker']
+keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker', 'kubernetes']
 ---
 
 운영하는 플랫폼에 ClickHouse를 설치합니다.
@@ -53,5 +53,27 @@ keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker']
 
   <Card title="기타 Linux" href="/ko/get-started/setup/self-managed/other-linux" icon="linux">
     tarball을 사용해 일반적인 Linux 배포판에 설치합니다.
+  </Card>
+</CardGroup>
+
+## Kubernetes {#kubernetes}
+
+공식 ClickHouse Operator를 사용하여 Kubernetes에서 ClickHouse 및 ClickHouse Keeper 클러스터를 실행합니다.
+
+<CardGroup cols={2}>
+  <Card title="ClickHouse Operator" href="/ko/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
+    오퍼레이터의 역할과 `ClickHouseCluster` 및 `KeeperCluster` 리소스를 관리하는 방식을 설명합니다.
+  </Card>
+
+  <Card title="Helm" href="/ko/products/kubernetes-operator/install/helm" icon="box-archive">
+    공식 Helm 차트로 오퍼레이터를 설치합니다.
+  </Card>
+
+  <Card title="kubectl" href="/ko/products/kubernetes-operator/install/kubectl" icon="terminal">
+    릴리스 매니페스트로 오퍼레이터를 설치합니다.
+  </Card>
+
+  <Card title="OLM" href="/ko/products/kubernetes-operator/install/olm" icon="layer-group">
+    Operator Lifecycle Manager로 오퍼레이터를 설치합니다.
   </Card>
 </CardGroup>

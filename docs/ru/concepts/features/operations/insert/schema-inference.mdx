@@ -155,7 +155,7 @@ clickhouse-local --file='hobbies.jsonl' --table='hobbies' --query='SELECT * FROM
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,14 +179,14 @@ INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY id;
 ```
 
-Затем вставьте данные из файла `hobbies.jsonl`:
+Затем вставим данные из файла `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
@@ -203,21 +203,21 @@ INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY identifier;
 ```
 
-Затем вставьте данные из файла `hobbies.jsonl`:
+Затем вставим данные из файла `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-В этом случае в `SELECT`-запросе используется столбец `id`, но в таблице такого столбца нет (в ней есть столбец с именем `identifier`),
-поэтому ClickHouse не может использовать structure из таблицы для вставки, и будет применено автоматическое определение схемы.
+В этом случае в `SELECT`-запросе используется столбец `id`, но в таблице такого столбца нет (в ней есть столбец с именем `identifier`).
+Столбцы `SELECT`-запроса сопоставляются со столбцами таблицы по позиции, поэтому ClickHouse всё равно будет использовать структуру из таблицы для вставки: столбец `id` из файла считывается с типом столбца `identifier`.
 
 **Пример 4:**
 
@@ -233,7 +233,7 @@ CREATE TABLE hobbies4
 ORDER BY id;
 ```
 
-Затем вставьте данные из файла `hobbies.jsonl`:
+Затем вставим данные из файла `hobbies.jsonl`:
 
 ```sql
 INSERT INTO hobbies4 SELECT id, empty(hobbies) ? NULL : hobbies[1] FROM file(hobbies.jsonl)

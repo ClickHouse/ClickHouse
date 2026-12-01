@@ -155,7 +155,7 @@ clickhouse-local --file='hobbies.jsonl' --table='hobbies' --query='SELECT * FROM
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -179,14 +179,14 @@ INSERT INTO hobbies1 SELECT * FROM file(hobbies.jsonl)
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY id;
 ```
 
-続いて、ファイル `hobbies.jsonl` からデータを挿入します。
+次に、ファイル `hobbies.jsonl` からデータを挿入します。
 
 ```sql
 INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
@@ -203,21 +203,21 @@ INSERT INTO hobbies2 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
 ORDER BY identifier;
 ```
 
-続いて、ファイル `hobbies.jsonl` からデータを挿入します。
+次に、ファイル `hobbies.jsonl` からデータを挿入します。
 
 ```sql
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
 この場合、`SELECT`クエリではカラム `id` が使用されていますが、テーブルにはこのカラムが存在しません (存在するのは `identifier` という名前のカラムです) 。
-そのため、ClickHouse は挿入先テーブルの構造を使用できず、スキーマ推論が行われます。
+`SELECT`クエリのカラムはテーブルのカラムと位置によって対応付けられるため、ClickHouse は引き続き挿入先テーブルの構造を使用します。ファイルのカラム `id` は、カラム `identifier` の型で読み取られます。
 
 **例 4:**
 
