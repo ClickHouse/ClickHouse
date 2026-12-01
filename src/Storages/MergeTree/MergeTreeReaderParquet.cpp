@@ -533,6 +533,10 @@ void MergeTreeReaderParquet::finishRowGroup(size_t row_group)
     /// Its columns are not written in full then, and the chunks written so far are of no use.
     state->reader.withdrawColumnsCacheWrites(*row_group_state);
 
+    /// Nothing forms columns from the cached chunks of the row group anymore, so they are not kept alive
+    /// after the cache evicts them. The same as in `Parquet::ReadManager::finishRowGroupStage`.
+    row_group_state->cached_columns.clear();
+
     /// Release the memory of the column chunks, they are not needed anymore.
     Parquet::MemoryUsageDiff diff(Parquet::ReadStage::ColumnData);
     for (auto & column : row_group_state->columns)
@@ -832,9 +836,13 @@ try
         state->row += rows_to_read;
         read_rows += rows_to_read;
 
-        /// The whole row group is read, so its columns can be written to the columns cache.
+        /// The whole row group is read, so its columns can be written to the columns cache, and its memory is released:
+        /// the reader can stay at the end of the last row group of a task for a long time.
         if (state->row == rows_in_row_group && !columns_in_file.empty())
+        {
             state->reader.flushColumnsCacheWrites(state->getRowGroup(state->row_group));
+            finishRowGroup(state->row_group);
+        }
     }
 
     return read_rows;
