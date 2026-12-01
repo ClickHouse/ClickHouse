@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from .native.dedicated_runner_pool import DedicatedRunnerPool
     from .native.orchestrator_pool import OrchestratorPool
     from .native.github_token_minter import GitHubTokenMinter
+    from .native.imds_disabler import ImdsDisabler
     from .native.pool_autoscaler import PoolAutoscaler
     from .native.runner_pool import RunnerPool
     from .native.s3_proxy import S3Proxy
@@ -68,6 +69,7 @@ class CloudInfrastructure:
             default_factory=list
         )
         github_token_minters: List["GitHubTokenMinter"] = field(default_factory=list)
+        imds_disablers: List["ImdsDisabler"] = field(default_factory=list)
         pool_autoscalers: List["PoolAutoscaler"] = field(default_factory=list)
         pool_autoscaler_interval_seconds: int = 60
         orchestrator_pool: Optional["OrchestratorPool"] = None
@@ -103,6 +105,7 @@ class CloudInfrastructure:
                     "runner_pools": self.runner_pools,
                     "dedicated_runner_pools": self.dedicated_runner_pools,
                     "github_token_minters": self.github_token_minters,
+                    "imds_disablers": self.imds_disablers,
                     "pool_autoscalers": self.pool_autoscalers,
                     "orchestrator_pool": self.orchestrator_pool,
                     "orchestrator_pools": self.orchestrator_pools,
@@ -202,6 +205,7 @@ class CloudInfrastructure:
                 "dedicated_runner_pools",
                 "orchestrator_pools",
                 "github_token_minters",
+                "imds_disablers",
                 "pool_autoscalers",
             ):
                 names = [
@@ -753,6 +757,17 @@ class CloudInfrastructure:
                 autoscaler.lambda_role.name = self._prefixed(autoscaler.lambda_role.name)
                 self._record_rename(replacements, old_embedded_role, autoscaler.lambda_role.name)
 
+            for disabler in self.imds_disablers:
+                old_name = disabler.name
+                disabler.name = self._prefixed(disabler.name)
+                self._record_rename(replacements, old_name, disabler.name)
+                old_role = disabler.role_name
+                disabler.role_name = self._prefixed(disabler.role_name)
+                self._record_rename(replacements, old_role, disabler.role_name)
+                disabler.lambda_config.name = disabler.name
+                disabler.lambda_config.role_name = disabler.role_name
+                disabler.lambda_role.name = disabler.role_name
+
             for token_minter in self.github_token_minters:
                 old_name = token_minter.name
                 token_minter.name = self._prefixed(token_minter.name)
@@ -1085,6 +1100,9 @@ class CloudInfrastructure:
                 for autoscaler in self.pool_autoscalers
             ):
                 self.pool_autoscalers.append(implicit_runner_autoscaler)
+            for disabler in self.imds_disablers:
+                _add_role(disabler.lambda_role)
+                self.lambda_functions.append(disabler.lambda_config)
             for token_minter in self.github_token_minters:
                 _add_role(token_minter.lambda_role)
                 self.lambda_functions.append(token_minter.lambda_config)

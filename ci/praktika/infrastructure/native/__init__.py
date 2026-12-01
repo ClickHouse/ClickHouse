@@ -1,6 +1,7 @@
 from .cidb_cluster import CIDBCluster
 from .configs import lambda_gh_trigger_config, report_page_config
 from .github_token_minter import GitHubTokenMinter
+from .imds_disabler import ImdsDisabler
 from .image_builder import (
     create_awslinux_image_builder_config,
     create_image_test_component,
@@ -18,6 +19,7 @@ class Components:
     CIDBCluster = CIDBCluster
     DedicatedRunnerPool = DedicatedRunnerPool
     GitHubTokenMinter = GitHubTokenMinter
+    ImdsDisabler = ImdsDisabler
     OrchestratorPool = OrchestratorPool
     PoolAutoscaler = PoolAutoscaler
     RunnerPool = RunnerPool

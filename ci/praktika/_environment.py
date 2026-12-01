@@ -1,7 +1,6 @@
 import dataclasses
 import json
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Type
@@ -12,7 +11,7 @@ from .utils import MetaClasses, Shell, T, Utils
 
 
 def _instance_data():
-    """Return (id, type, life cycle) of the EC2 host and disable its metadata endpoint."""
+    """Return (id, type, life cycle) of the EC2 host; the ImdsDisabler Lambda disables its metadata endpoint."""
     dmi = "/sys/devices/virtual/dmi/id/"
     try:
         instance_id = open(dmi + "board_asset_tag").read().strip()
@@ -24,31 +23,12 @@ def _instance_data():
     cache = Path(Settings.TEMP_DIR) / "instance_life_cycle"
     if cache.exists():
         return instance_id, instance_type, cache.read_text()
-    region = Settings.AWS_REGION or os.environ.get("AWS_DEFAULT_REGION", "")
-    assert region, "AWS_REGION is not set"
-    os.environ["AWS_DEFAULT_REGION"] = region
-    if "AWS_ACCESS_KEY_ID" not in os.environ:
-        for line in Shell.get_output(
-            "aws configure export-credentials --format env", strict=True
-        ).splitlines():
-            key, _, value = line.removeprefix("export ").partition("=")
-            os.environ[key] = value
     life_cycle = Shell.get_output(
         f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].InstanceLifecycle' --output text"
     ).replace("None", "on-demand")
-    Shell.check(
-        f"aws ec2 modify-instance-metadata-options --instance-id {instance_id} --http-endpoint disabled",
-        strict=True,
-    )
-    state = f"aws ec2 describe-instances --instance-ids {instance_id} --query 'Reservations[0].Instances[0].MetadataOptions.State' --output text"
-    for _ in range(30):
-        if Shell.get_output(state) == "applied":
-            break
-        time.sleep(2)
-    else:
-        assert False, "metadata options are not applied after 60 s"
-    Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
-    cache.write_text(life_cycle)
+    if life_cycle:
+        Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
+        cache.write_text(life_cycle)
     return instance_id, instance_type, life_cycle
 
 
