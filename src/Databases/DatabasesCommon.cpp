@@ -258,6 +258,14 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
             if (metadata.primary_key.definition_ast)
                 storage_ast.set(storage_ast.primary_key, metadata.primary_key.definition_ast);
 
+            if (auto previous_keys = metadata.getPreviousSortingKeysAST())
+            {
+                storage_ast.set(storage_ast.previous_keys, previous_keys);
+                storage_ast.normalizeChildrenOrder();
+            }
+            else if (storage_ast.previous_keys != nullptr)
+                storage_ast.reset(storage_ast.previous_keys);
+
             /// A partition key cannot change in `MergeTree`, but in a data lake (`Iceberg`) its source column can be renamed.
             if (metadata.partition_key.definition_ast)
                 storage_ast.set(storage_ast.partition_by, metadata.partition_key.definition_ast);

@@ -7441,6 +7441,17 @@ void StorageReplicatedMergeTree::alter(
             future_metadata_in_zk.sorting_key = ast_to_str(extractKeyExpressionList(future_metadata.sorting_key.definition_ast));
         }
 
+        /// If the existing data parts do not satisfy the new keys, the primary key changes as well,
+        /// and the old keys become previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
+        /// The previous sorting keys also change when a column that they depend on is altered.
+        {
+            ReplicatedMergeTreeTableMetadata future_keys = future_metadata_in_zk;
+            future_keys.setKeys(future_metadata);
+            if (future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion()
+                || future_keys.previous_sorting_keys != future_metadata_in_zk.previous_sorting_keys)
+                future_metadata_in_zk = future_keys;
+        }
+
         if (ast_to_str(future_metadata.sampling_key.definition_ast) != ast_to_str(current_metadata->sampling_key.definition_ast))
             future_metadata_in_zk.sampling_expression = ast_to_str(extractKeyExpressionList(future_metadata.sampling_key.definition_ast));
 

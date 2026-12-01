@@ -51,6 +51,8 @@ ASTPtr ASTStorage::clone() const
         res->set(res->primary_key, primary_key->clone());
     if (order_by)
         res->set(res->order_by, order_by->clone());
+    if (previous_keys)
+        res->set(res->previous_keys, previous_keys->clone());
     if (unique_key)
         res->set(res->unique_key, unique_key->clone());
     if (sample_by)
@@ -137,6 +139,7 @@ void ASTStorage::writeJSON(WriteBuffer & out) const
     w.writeChild("partition_by", partition_by);
     w.writeChild("primary_key", primary_key);
     w.writeChild("order_by", order_by);
+    w.writeChild("previous_keys", previous_keys);
     w.writeChild("unique_key", unique_key);
     w.writeChild("sample_by", sample_by);
     w.writeChild("ttl_table", ttl_table);
@@ -165,6 +168,22 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
     child = r.readExpressionChild("order_by");
     if (child)
         set(order_by, child);
+
+    /// A list of previous keys, each of them is a list of the `ORDER BY` expression optionally followed
+    /// by the `PRIMARY KEY` expression. Any other shape would be formatted and executed differently.
+    child = r.readChildOfType<ASTExpressionList>("previous_keys");
+    if (child)
+    {
+        if (child->children.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`previous_keys` must not be an empty list during AST JSON deserialization");
+        for (const auto & previous_key : child->children)
+            if (!previous_key || !previous_key->as<ASTExpressionList>()
+                || previous_key->children.empty() || previous_key->children.size() > 2)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`previous_keys` must be a list of lists of one or two expressions during AST JSON deserialization");
+        set(previous_keys, child);
+    }
 
     child = r.readChild("unique_key");
     if (child)
@@ -231,6 +250,29 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
             nested_frame.need_parens = true;
         order_by->format(ostr, s, state, nested_frame);
     }
+    if (previous_keys)
+    {
+        auto format_key = [&](const ASTPtr & key)
+        {
+            auto nested_frame = modified_frame;
+            if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(key.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+                nested_frame.need_parens = true;
+            key->format(ostr, s, state, nested_frame);
+        };
+
+        for (const auto & previous_key : previous_keys->children)
+        {
+            ostr << s.nl_or_ws << "PREVIOUS ";
+            if (previous_key->children.size() > 1)
+            {
+                ostr << "PRIMARY KEY ";
+                format_key(previous_key->children[1]);
+                ostr << " ";
+            }
+            ostr << "ORDER BY ";
+            format_key(previous_key->children[0]);
+        }
+    }
     if (unique_key)
     {
         ostr << s.nl_or_ws << "UNIQUE KEY ";
@@ -272,6 +314,7 @@ void ASTStorage::normalizeChildrenOrder()
     if (partition_by) children.emplace_back(partition_by);
     if (primary_key) children.emplace_back(primary_key);
     if (order_by) children.emplace_back(order_by);
+    if (previous_keys) children.emplace_back(previous_keys);
     if (unique_key) children.emplace_back(unique_key);
     if (sample_by) children.emplace_back(sample_by);
     if (ttl_table) children.emplace_back(ttl_table);
@@ -281,12 +324,12 @@ void ASTStorage::normalizeChildrenOrder()
 
 bool ASTStorage::isEmpty() const
 {
-    return !engine && !partition_by && !primary_key && !order_by && !sample_by && !ttl_table && !unique_key && !settings;
+    return !engine && !partition_by && !primary_key && !order_by && !previous_keys && !sample_by && !ttl_table && !unique_key && !settings;
 }
 
 bool ASTStorage::isExtendedStorageDefinition() const
 {
-    return partition_by || primary_key || order_by || unique_key || sample_by || settings;
+    return partition_by || primary_key || order_by || previous_keys || unique_key || sample_by || settings;
 }
 
 

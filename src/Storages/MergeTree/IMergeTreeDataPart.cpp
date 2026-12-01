@@ -984,9 +984,29 @@ StorageMetadataPtr IMergeTreeDataPart::getMetadataSnapshot() const
 
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
     if (!parent_part)
-        return StorageMetadataPtr(metadata_snapshot);
+    {
+        /// The part keeps the sorting key and the primary key that it was written with.
+        return getMetadataSnapshotWithKeysOfPart(StorageMetadataPtr(metadata_snapshot));
+    }
 
     return metadata_snapshot->projections.get(getProjectionName()).metadata;
+}
+
+StorageMetadataPtr IMergeTreeDataPart::getMetadataSnapshotWithKeysOfPart(const StorageMetadataPtr & table_metadata) const
+{
+    /// The keys of projection parts and of patch parts are not the keys of the table, and they do not change.
+    if (parent_part || info.isPatch())
+        return table_metadata;
+
+    return StorageInMemoryMetadata::getForSortingKeyVersion(table_metadata, sorting_key_version);
+}
+
+bool IMergeTreeDataPart::isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const
+{
+    if (parent_part || info.isPatch() || sorting_key_version == table_metadata->getSortingKeyVersion())
+        return true;
+
+    return KeyDescription::isSortedBy(getMetadataSnapshotWithKeysOfPart(table_metadata)->getSortingKey(), table_metadata->getSortingKey());
 }
 
 NameAndTypePair IMergeTreeDataPart::getColumn(const String & column_name) const
@@ -1826,6 +1846,9 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
             /// Load `source_parts.dat` before the primary index: a v2 patch's rebuilt metadata takes
             /// the sort-key columns from it, and the index cannot be deserialized without them.
             loadPatchPartIndex();
+
+            /// The same about the version of the sorting key: it tells which primary key the index is built for.
+            loadSortingKeyVersion();
 
             /// It's important to load index after index granularity.
             if (!(*storage.getSettings())[MergeTreeSetting::primary_key_lazy_load])
@@ -2972,6 +2995,25 @@ void IMergeTreeDataPart::loadTTLInfos()
     }
 }
 
+
+void IMergeTreeDataPart::loadSortingKeyVersion()
+{
+    sorting_key_version = 0;
+
+    if (parent_part || info.isPatch())
+        return;
+
+    /// The file is listed in checksums, so for all the parts without it (which is nearly all the parts)
+    /// its absence is known without a request to the disk.
+    if (!checksums.empty() && !checksums.has(SORTING_KEY_VERSION_FILE_NAME))
+        return;
+
+    if (auto in = readFileIfExists(SORTING_KEY_VERSION_FILE_NAME))
+    {
+        readIntText(sorting_key_version, *in);
+        assertEOF(*in);
+    }
+}
 
 void IMergeTreeDataPart::loadUUID()
 {

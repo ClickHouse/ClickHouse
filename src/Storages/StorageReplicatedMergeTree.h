@@ -151,6 +151,7 @@ public:
     std::string getName() const override { return "Replicated" + merging_params.getModeName() + "MergeTree"; }
 
     bool supportsReplication() const override { return true; }
+    bool supportsSortingKeyVersions() const override { return true; }
     bool supportsDeduplication() const override { return true; }
     bool supportsStreaming() const override { return true; }
 

@@ -35,6 +35,7 @@ public:
         MATERIALIZE_COLUMN,
 
         MODIFY_ORDER_BY,
+        MODIFY_PRIMARY_KEY,
         MODIFY_PROJECTION,
         MODIFY_SAMPLE_BY,
         MODIFY_TTL,
@@ -112,6 +113,10 @@ public:
     /** For MODIFY ORDER BY
      */
     IAST * order_by = nullptr;
+
+    /** For MODIFY PRIMARY KEY
+     */
+    IAST * primary_key = nullptr;
 
     /** For MODIFY SAMPLE BY
      */

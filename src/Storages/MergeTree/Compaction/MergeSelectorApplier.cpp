@@ -22,6 +22,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_parts_to_merge_at_once;
     extern const MergeTreeSettingsUInt64 merge_selector_blurry_base_scale_factor;
     extern const MergeTreeSettingsUInt64 merge_selector_window_size;
+    extern const MergeTreeSettingsBool merge_parts_with_previous_sorting_key;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 min_partition_age_to_force_merge_seconds;
@@ -199,6 +200,49 @@ MergeSelectorChoices tryChooseRegularMerge(const ChooseContext & ctx)
     return pack(ctx, std::move(merge_ranges), MergeType::Regular);
 }
 
+/// A data part that was written before the sorting key of the table was changed by ALTER keeps the previous sorting key
+/// (see `StorageInMemoryMetadata::previous_sorting_keys`) until a merge writes its rows with the current one.
+/// Such parts are merged with others as usual. When there is nothing else to merge, one of them is merged alone,
+/// the smallest first, so the data of the table gets the current sorting key over time.
+MergeSelectorChoices tryChooseMergeOfPartWithPreviousSortingKey(const ChooseContext & ctx)
+{
+    if (!ctx.metadata_snapshot.hasPreviousSortingKeys() || !ctx.merge_tree_settings[MergeTreeSetting::merge_parts_with_previous_sorting_key])
+        return {};
+
+    /// The largest merge that is allowed now. It gets smaller as the pool of background merges gets busy.
+    const auto & constraint = ctx.merge_constraints.front();
+    const UInt32 sorting_key_version = ctx.metadata_snapshot.getSortingKeyVersion();
+
+    const PartProperties * chosen_part = nullptr;
+    for (const auto & range : ctx.ranges)
+    {
+        for (size_t i = 0; i < range.size(); ++i)
+        {
+            const auto & part = range[i];
+
+            /// A greater version is of a part from a replica that has already applied an ALTER which this replica has not.
+            if (part.info.isPatch() || part.sorting_key_version >= sorting_key_version)
+                continue;
+
+            if (part.size > constraint.max_size_bytes || part.rows > constraint.max_size_rows)
+                continue;
+
+            if (ctx.range_filter && !ctx.range_filter(PartsRangeView(range).subspan(i, 1)))
+                continue;
+
+            if (!chosen_part || part.size < chosen_part->size)
+                chosen_part = &part;
+        }
+    }
+
+    if (!chosen_part)
+        return {};
+
+    PartsRanges merge_ranges;
+    merge_ranges.push_back(PartsRange{*chosen_part});
+    return pack(ctx, std::move(merge_ranges), MergeType::Regular);
+}
+
 }
 
 MergeSelectorApplier::MergeSelectorApplier(
@@ -251,7 +295,10 @@ MergeSelectorChoices MergeSelectorApplier::chooseMergesFrom(
         if (auto choices = tryChooseTTLMerge(ctx); !choices.empty())
             return choices;
 
-    return tryChooseRegularMerge(ctx);
+    if (auto choices = tryChooseRegularMerge(ctx); !choices.empty())
+        return choices;
+
+    return tryChooseMergeOfPartWithPreviousSortingKey(ctx);
 }
 
 }

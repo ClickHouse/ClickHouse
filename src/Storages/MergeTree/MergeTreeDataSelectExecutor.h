@@ -378,6 +378,8 @@ public:
         /// Count the granules excluded by the primary key in `ProfileEvents`, see `IndexAnalysisContext`.
         bool report_index_usage = true;
         const ConditionTemplate<KeyCondition> & key_condition;
+        /// For the parts written with a previous version of the sorting key, see `ReadFromMergeTree::Indexes`.
+        const std::unordered_map<UInt32, ReadFromMergeTree::Indexes::KeyConditionForSortingKeyVersion> * key_conditions_for_previous_sorting_keys = nullptr;
         const ConditionTemplate<KeyCondition> * part_offset_condition = nullptr;
         /// Only with the real `part_starting_offset_in_query` of every part.
         const ConditionTemplate<KeyCondition> * total_offset_condition = nullptr;

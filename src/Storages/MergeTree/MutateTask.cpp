@@ -3018,6 +3018,9 @@ static void finalizeMutatedPart(
     written_files.clear();
 
     new_data_part->rows_count = source_part->rows_count;
+    /// The rows keep their order and the primary index is the one of the source part,
+    /// so the part keeps the version of the sorting key (its file is hardlinked like the other unchanged files).
+    new_data_part->setSortingKeyVersion(source_part->getSortingKeyVersion());
     new_data_part->index_granularity = source_part->index_granularity;
     new_data_part->setMinMaxIndex(std::move(new_minmax_index));
     new_data_part->modification_time = time(nullptr);
@@ -4893,12 +4896,15 @@ MutateTask::MutateTask(
     ctx->context = context_;
     ctx->time_of_mutation = time_of_mutation_;
     ctx->future_part = future_part_;
-    ctx->metadata_snapshot = metadata_snapshot_;
+    ctx->source_part = ctx->future_part->parts[0];
+    /// A mutation does not change the order of rows, and it either keeps the primary index of the part
+    /// or writes it again for the same rows. So the part is mutated with the sorting key and the primary key
+    /// that it has, even if the keys of the table have been changed by ALTER since the part was written.
+    ctx->metadata_snapshot = ctx->source_part->getMetadataSnapshotWithKeysOfPart(metadata_snapshot_);
     ctx->storage_snapshot = ctx->data->getStorageSnapshotWithoutData(ctx->metadata_snapshot, context_);
     ctx->space_reservation = space_reservation_;
     ctx->storage_columns = metadata_snapshot_->getColumns().getAllPhysical();
     ctx->txn = txn;
-    ctx->source_part = ctx->future_part->parts[0];
 
     /// Lets the worker threads of long single-block steps (e.g. vector similarity index build) stop on cancellation.
     /// Same condition as `checkOperationIsNotCanceled`.

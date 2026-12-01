@@ -85,6 +85,8 @@ ASTPtr ASTAlterCommand::clone() const
         res->column = res->children.emplace_back(column->clone()).get();
     if (order_by)
         res->order_by = res->children.emplace_back(order_by->clone()).get();
+    if (primary_key)
+        res->primary_key = res->children.emplace_back(primary_key->clone()).get();
     if (sample_by)
         res->sample_by = res->children.emplace_back(sample_by->clone()).get();
     if (index_decl)
@@ -178,6 +180,7 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
     w.writeChild("col_decl", col_decl);
     w.writeChild("column", column);
     w.writeChild("order_by", order_by);
+    w.writeChild("primary_key", primary_key);
     w.writeChild("sample_by", sample_by);
     w.writeChild("index_decl", index_decl);
     w.writeChild("index", index);
@@ -294,6 +297,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readTypedChild.operator()<ASTColumnDeclaration>("col_decl", col_decl);
     readTypedChild.operator()<ASTIdentifier>("column", column);
     readExprChild("order_by", order_by);
+    readExprChild("primary_key", primary_key);
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
     readTypedChild.operator()<ASTIdentifier>("index", index);
@@ -478,6 +482,9 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
             break;
         case ASTAlterCommand::MODIFY_ORDER_BY:
             require(order_by, "order_by");
+            break;
+        case ASTAlterCommand::MODIFY_PRIMARY_KEY:
+            require(primary_key, "primary_key");
             break;
         case ASTAlterCommand::MODIFY_SAMPLE_BY:
             require(sample_by, "sample_by");
@@ -792,6 +799,11 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     {
         ostr << "MODIFY ORDER BY ";
         order_by->format(ostr, settings, state, frame);
+    }
+    else if (type == ASTAlterCommand::MODIFY_PRIMARY_KEY)
+    {
+        ostr << "MODIFY PRIMARY KEY ";
+        primary_key->format(ostr, settings, state, frame);
     }
     else if (type == ASTAlterCommand::MODIFY_SAMPLE_BY)
     {
@@ -1245,6 +1257,7 @@ void ASTAlterCommand::forEachPointerToChild(std::function<void(IAST **, boost::i
     f(&col_decl, nullptr);
     f(&column, nullptr);
     f(&order_by, nullptr);
+    f(&primary_key, nullptr);
     f(&sample_by, nullptr);
     f(&index_decl, nullptr);
     f(&index, nullptr);

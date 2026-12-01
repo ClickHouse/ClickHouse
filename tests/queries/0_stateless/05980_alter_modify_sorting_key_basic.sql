@@ -1,0 +1,106 @@
+-- ALTER TABLE ... MODIFY ORDER BY to an arbitrary sorting key: the existing data parts keep their order
+-- and their primary index until merges rewrite them, and queries are correct all the time.
+
+DROP TABLE IF EXISTS t_modify_key;
+
+-- Every INSERT of the test goes to a partition of its own, and the parts with a previous sorting key are not merged
+-- in the background, so the parts are merged only by OPTIMIZE.
+CREATE TABLE t_modify_key (a UInt64, b UInt64, c String)
+ENGINE = MergeTree PARTITION BY intDiv(b, 10000) ORDER BY (a, b)
+SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0;
+
+INSERT INTO t_modify_key SELECT number % 100, number, toString(number) FROM numbers(10000);
+
+SELECT '-- the existing data parts do not satisfy the new sorting key';
+ALTER TABLE t_modify_key MODIFY ORDER BY (b, a); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_modify_key MODIFY PRIMARY KEY a; -- { serverError BAD_ARGUMENTS }
+
+SET allow_experimental_modify_sorting_key = 1;
+
+ALTER TABLE t_modify_key MODIFY ORDER BY (b, a);
+SHOW CREATE TABLE t_modify_key;
+
+INSERT INTO t_modify_key SELECT number % 100, number + 10000, toString(number + 10000) FROM numbers(10000);
+
+SELECT '-- the version of the sorting key of the parts';
+SELECT name, rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+
+SELECT '-- the primary index of every part is used with the key of the part';
+-- The part with the previous key (a, b) has 100 rows with a = 5 in one or two granules. The part with the key (b, a) is read as a whole.
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5 SETTINGS max_rows_to_read = 10200;
+-- The part with the key (b, a) has the row in one granule. The part with the previous key (a, b) is read as a whole at most.
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 12345 SETTINGS max_rows_to_read = 10100;
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 2345 SETTINGS max_rows_to_read = 10100;
+-- The same without the primary index.
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5 SETTINGS use_primary_key = 0;
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 12345 SETTINGS use_primary_key = 0;
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 2345 SETTINGS use_primary_key = 0;
+
+SELECT '-- the order of rows in the parts with a previous sorting key is not the order of the table';
+SELECT countIf(explain LIKE '%ReadType: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1);
+SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT b, a FROM t_modify_key ORDER BY b DESC, a DESC LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT b, a FROM t_modify_key WHERE b >= 9998 ORDER BY b, a LIMIT 4 SETTINGS optimize_read_in_order = 1;
+SELECT a, count(), sum(b) FROM t_modify_key GROUP BY a ORDER BY a LIMIT 3 SETTINGS optimize_aggregation_in_order = 1;
+SELECT b, count() FROM t_modify_key GROUP BY b ORDER BY b DESC LIMIT 3 SETTINGS optimize_aggregation_in_order = 1;
+SELECT DISTINCT b FROM t_modify_key ORDER BY b LIMIT 3 SETTINGS optimize_distinct_in_order = 1;
+SELECT count() FROM (SELECT b FROM t_modify_key ORDER BY b SETTINGS optimize_read_in_order = 1) WHERE b >= 0;
+SELECT min(b), max(b), min(a), max(a), count() FROM t_modify_key;
+
+SELECT '-- a mutation keeps the order and the primary index of a part';
+ALTER TABLE t_modify_key DELETE WHERE b % 1000 = 7 SETTINGS mutations_sync = 2;
+ALTER TABLE t_modify_key UPDATE c = 'x' WHERE b % 1000 = 8 SETTINGS mutations_sync = 2;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5 SETTINGS max_rows_to_read = 10200;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 7;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 8 AND c = 'x';
+SELECT count() FROM t_modify_key WHERE b = 2345 SETTINGS max_rows_to_read = 10100;
+
+SELECT '-- the table is loaded with its previous keys';
+DETACH TABLE t_modify_key;
+ATTACH TABLE t_modify_key;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5 SETTINGS max_rows_to_read = 10200;
+SELECT count() FROM t_modify_key WHERE b = 12345 SETTINGS max_rows_to_read = 10100;
+
+SELECT '-- a merge writes the rows with the current sorting key';
+OPTIMIZE TABLE t_modify_key FINAL;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT arraySort(groupArray((b, a))) = groupArray((b, a)) FROM (SELECT b, a FROM t_modify_key WHERE _partition_id = '0' ORDER BY _part_offset);
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 12345 SETTINGS max_rows_to_read = 100;
+SELECT count(), sum(a) FROM t_modify_key WHERE b = 2345 SETTINGS max_rows_to_read = 100;
+SELECT countIf(explain LIKE '%ReadType: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1);
+SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT min(b), max(b), min(a), max(a), count() FROM t_modify_key;
+
+SELECT '-- the direction of a column of the sorting key';
+ALTER TABLE t_modify_key MODIFY ORDER BY (a DESC, b);
+INSERT INTO t_modify_key SELECT number % 100, number + 20000, toString(number + 20000) FROM numbers(1000);
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT a, b FROM t_modify_key ORDER BY a DESC, b LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT count() FROM t_modify_key WHERE b = 12345 SETTINGS max_rows_to_read = 1100;
+OPTIMIZE TABLE t_modify_key FINAL;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT a, b FROM t_modify_key ORDER BY a DESC, b LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT count() FROM t_modify_key WHERE a = 5 SETTINGS max_rows_to_read = 600;
+
+SELECT '-- the primary key';
+ALTER TABLE t_modify_key MODIFY PRIMARY KEY a;
+SHOW CREATE TABLE t_modify_key;
+INSERT INTO t_modify_key SELECT number % 100, number + 30000, toString(number + 30000) FROM numbers(1000);
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
+SELECT a, b FROM t_modify_key ORDER BY a DESC, b LIMIT 3 SETTINGS optimize_read_in_order = 1;
+OPTIMIZE TABLE t_modify_key FINAL;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
+
+SELECT '-- the primary key must be a prefix of the sorting key';
+ALTER TABLE t_modify_key MODIFY ORDER BY (b, a); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_modify_key MODIFY PRIMARY KEY b, MODIFY ORDER BY (b, a);
+SHOW CREATE TABLE t_modify_key;
+SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
+SELECT count(), sum(a) FROM t_modify_key WHERE b IN (2345, 12345, 20345, 30345);
+
+DROP TABLE t_modify_key;

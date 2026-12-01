@@ -41,6 +41,7 @@ struct AlterCommand
         MODIFY_COLUMN,
         COMMENT_COLUMN,
         MODIFY_ORDER_BY,
+        MODIFY_PRIMARY_KEY,
         MODIFY_SAMPLE_BY,
         ADD_INDEX,
         DROP_INDEX,
@@ -118,6 +119,9 @@ struct AlterCommand
 
     /// For MODIFY_ORDER_BY
     ASTPtr order_by = nullptr;
+
+    /// For MODIFY_PRIMARY_KEY
+    ASTPtr primary_key = nullptr;
 
     /// For MODIFY_SAMPLE_BY
     ASTPtr sample_by = nullptr;

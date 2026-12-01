@@ -36,6 +36,7 @@
 #include <Processors/QueryPlan/ExtractColumnsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
@@ -146,6 +147,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 enable_vertical_merge_algorithm;
     extern const MergeTreeSettingsBool materialize_projections_on_merge;
     extern const MergeTreeSettingsUInt64 merge_max_block_size_bytes;
+    extern const MergeTreeSettingsUInt64 merge_max_bytes_before_external_sort;
     extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
     extern const MergeTreeSettingsBool merge_use_batch_sorting_queue;
     extern const MergeTreeSettingsUInt64 min_merge_bytes_to_use_direct_io;
@@ -906,8 +908,23 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         hasLightweightDelete(global_ctx->future_part) ||
         global_ctx->merging_params.mode != MergeTreeData::MergingParams::Ordinary;
 
+    /// The source parts that were written before the sorting key of the table was changed by ALTER are sorted
+    /// by a previous sorting key. The merge writes the part with the current one, so it sorts their rows first.
+    global_ctx->source_parts_need_sorting.assign(global_ctx->future_part->parts.size(), false);
+    for (size_t i = 0; i < global_ctx->future_part->parts.size(); ++i)
+    {
+        if (!global_ctx->future_part->parts[i]->isSortedBySortingKeyOf(global_ctx->metadata_snapshot))
+        {
+            global_ctx->source_parts_need_sorting[i] = true;
+            global_ctx->some_source_parts_need_sorting = true;
+        }
+    }
+
     /// Merging text indexes maps rows to source parts by the `_part_index` virtual column, which a table column of that name shadows.
-    global_ctx->rebuild_text_indexes = global_ctx->merge_may_reduce_rows || global_ctx->metadata_snapshot->getColumns().has("_part_index");
+    /// It also relies on the rows of a source part being merged in the order they are stored.
+    global_ctx->rebuild_text_indexes = global_ctx->merge_may_reduce_rows
+        || global_ctx->some_source_parts_need_sorting
+        || global_ctx->metadata_snapshot->getColumns().has("_part_index");
 
     /// If every source part of a TTLDrop merge has a calculated rows TTL that has expired, all rows are dropped.
     /// Skip creating the read pipeline to avoid opening source parts
@@ -1662,6 +1679,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// since offset correctness cannot be ignored even in IGNORE mode.
         const bool is_special_projection = projection.with_parent_part_offset || projection.with_block_number || projection.with_block_offset;
         if (global_ctx->merge_may_reduce_rows && (mode != DeduplicateMergeProjectionMode::IGNORE || is_special_projection))
+        {
+            global_ctx->projections_to_rebuild.push_back(&projection);
+            continue;
+        }
+        /// The offsets in a source part that is sorted before merging cannot be mapped to the offsets in the new part.
+        else if (global_ctx->some_source_parts_need_sorting && projection.with_parent_part_offset)
         {
             global_ctx->projections_to_rebuild.push_back(&projection);
             continue;
@@ -3702,6 +3725,72 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, merging_column_names, global_ctx->context);
 
+    /// Calculate sorting key expressions so that they are available for merge sorting.
+    auto add_sorting_key_expression_step = [&](QueryPlan & plan)
+    {
+        if (!global_ctx->metadata_snapshot->hasSortingKey())
+            return;
+
+        const auto & sorting_key_expression = global_ctx->metadata_snapshot->getSortingKey().expression;
+        auto sorting_key_expression_dag = sorting_key_expression->getActionsDAG().clone();
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(*plan.getCurrentHeader(), sorting_key_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext());
+        auto calculate_sorting_key_expression_step = std::make_unique<ExpressionStep>(
+            plan.getCurrentHeader(),
+            ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_expression_dag)));
+        plan.addStep(std::move(calculate_sorting_key_expression_step));
+    };
+
+    auto get_sort_description = [&]
+    {
+        SortDescription res;
+        Names sort_columns = global_ctx->metadata_snapshot->getSortingKeyColumns();
+        std::vector<bool> reverse_flags = global_ctx->metadata_snapshot->getSortingKeyReverseFlags();
+        res.compile_sort_description = global_ctx->data->getContext()->getSettingsRef()[Setting::compile_sort_description];
+        res.min_count_to_compile_sort_description = global_ctx->data->getContext()->getSettingsRef()[Setting::min_count_to_compile_sort_description];
+
+        res.reserve(sort_columns.size());
+        for (size_t i = 0; i < sort_columns.size(); ++i)
+        {
+            if (!reverse_flags.empty() && reverse_flags[i])
+                res.emplace_back(sort_columns[i], -1, 1);
+            else
+                res.emplace_back(sort_columns[i], 1, 1);
+        }
+        return res;
+    };
+
+    /// The offset of a row in its part is the last column to sort by for the source parts that have to be sorted.
+    /// It makes the order of rows with equal values of the sorting key the same as in the part, whatever blocks
+    /// the rows are read and sorted in, which is what the replicas need to get the same part out of the same merge.
+    static constexpr auto part_offset_column_name = "_part_offset";
+    const size_t num_source_parts_to_sort = std::ranges::count(global_ctx->source_parts_need_sorting, true);
+    const bool read_part_offset_to_sort = global_ctx->some_source_parts_need_sorting
+        && std::ranges::find(merging_column_names, part_offset_column_name) == merging_column_names.end();
+
+    /// Sorts the rows of a source part by the sorting key of the table, see `source_parts_need_sorting`.
+    auto add_sorting_step = [&](QueryPlan & plan)
+    {
+        auto sort_description_for_part = get_sort_description();
+        sort_description_for_part.emplace_back(part_offset_column_name, 1, 1);
+
+        SortingStep::Settings sort_settings((*merge_tree_settings)[MergeTreeSetting::merge_max_block_size]);
+        sort_settings.max_block_bytes = (*merge_tree_settings)[MergeTreeSetting::merge_max_block_size_bytes];
+        /// The rows are sorted in memory up to the limit that all the sorted parts of the merge share, then on disk.
+        if (size_t max_bytes_to_sort_in_memory = (*merge_tree_settings)[MergeTreeSetting::merge_max_bytes_before_external_sort])
+            sort_settings.max_bytes_in_block_before_external_sort = std::max<size_t>(max_bytes_to_sort_in_memory / num_source_parts_to_sort, 1);
+
+        auto sorting_step = std::make_unique<SortingStep>(plan.getCurrentHeader(), std::move(sort_description_for_part), /*limit_=*/ 0, sort_settings);
+        sorting_step->setStepDescription("Sort a part written with a previous sorting key");
+        plan.addStep(std::move(sorting_step));
+
+        if (read_part_offset_to_sort)
+        {
+            ActionsDAG remove_part_offset_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
+            std::erase_if(remove_part_offset_dag.getOutputs(), [](const auto * node) { return node->result_name == part_offset_column_name; });
+            plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(remove_part_offset_dag)));
+        }
+    };
+
     /// Read from all parts
     QueryPlanPtrs plans;
     size_t part_starting_offset = 0;
@@ -3709,9 +3798,18 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     {
         auto plan_for_part = std::make_unique<QueryPlan>();
         const auto & part = global_ctx->future_part->parts[i];
+        const bool need_sorting = global_ctx->source_parts_need_sorting[i];
 
         if (part->getMarksCount() == 0)
             LOG_TRACE(ctx->log, "Part {} is empty", part->name);
+
+        if (need_sorting)
+            LOG_DEBUG(ctx->log, "Part {} has the sorting key of version {}, its rows will be sorted by the current sorting key of the table",
+                part->name, part->getSortingKeyVersion());
+
+        Names column_names_for_part = merging_column_names;
+        if (need_sorting && read_part_offset_to_sort)
+            column_names_for_part.push_back(part_offset_column_name);
 
         createReadFromPartStep(
             MergeTreeSequentialSourceType::Merge,
@@ -3721,7 +3819,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             RangesInDataPart(part, nullptr, i, part_starting_offset),
             global_ctx->alter_conversions[i],
             global_ctx->merged_part_offsets,
-            merging_column_names,
+            column_names_for_part,
             global_ctx->input_rows_filtered,
             /*apply_deleted_mask=*/ true,
             /*filter=*/ std::nullopt,
@@ -3742,6 +3840,15 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
                 ctx->build_statistics_transforms.emplace(part->name, std::move(transform));
         }
 
+        /// If some of the parts are sorted here, the sorting key is calculated for every part before the streams are united,
+        /// so that all of them have the same structure.
+        if (global_ctx->some_source_parts_need_sorting)
+        {
+            add_sorting_key_expression_step(*plan_for_part);
+            if (need_sorting)
+                add_sorting_step(*plan_for_part);
+        }
+
         plans.emplace_back(std::move(plan_for_part));
         part_starting_offset += global_ctx->future_part->parts[i]->rows_count;
     }
@@ -3759,39 +3866,14 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         merge_parts_query_plan.unitePlans(std::move(union_step), std::move(plans));
     }
 
-    if (global_ctx->metadata_snapshot->hasSortingKey())
-    {
-        /// Calculate sorting key expressions so that they are available for merge sorting.
-        const auto & sorting_key_expression = global_ctx->metadata_snapshot->getSortingKey().expression;
-        auto sorting_key_expression_dag = sorting_key_expression->getActionsDAG().clone();
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(*merge_parts_query_plan.getCurrentHeader(), sorting_key_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext());
-        auto calculate_sorting_key_expression_step = std::make_unique<ExpressionStep>(
-            merge_parts_query_plan.getCurrentHeader(),
-            ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_expression_dag)));
-        merge_parts_query_plan.addStep(std::move(calculate_sorting_key_expression_step));
-    }
+    if (!global_ctx->some_source_parts_need_sorting)
+        add_sorting_key_expression_step(merge_parts_query_plan);
 
-    SortDescription sort_description;
+    SortDescription sort_description = get_sort_description();
     /// Merge
     {
-        Names sort_columns = global_ctx->metadata_snapshot->getSortingKeyColumns();
-        std::vector<bool> reverse_flags = global_ctx->metadata_snapshot->getSortingKeyReverseFlags();
-        sort_description.compile_sort_description = global_ctx->data->getContext()->getSettingsRef()[Setting::compile_sort_description];
-        sort_description.min_count_to_compile_sort_description = global_ctx->data->getContext()->getSettingsRef()[Setting::min_count_to_compile_sort_description];
-
-        size_t sort_columns_size = sort_columns.size();
-        sort_description.reserve(sort_columns_size);
-
         auto partition_and_sorting_required_columns = global_ctx->metadata_snapshot->getPartitionKey().expression->getRequiredColumns();
         partition_and_sorting_required_columns.append_range(global_ctx->metadata_snapshot->getSortingKey().expression->getRequiredColumns());
-
-        for (size_t i = 0; i < sort_columns_size; ++i)
-        {
-            if (!reverse_flags.empty() && reverse_flags[i])
-                sort_description.emplace_back(sort_columns[i], -1, 1);
-            else
-                sort_description.emplace_back(sort_columns[i], 1, 1);
-        }
 
         const bool is_vertical_merge = (global_ctx->chosen_merge_algorithm == MergeAlgorithm::Vertical);
 
@@ -4017,6 +4099,10 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
     if (global_ctx->deduplicate)
         return MergeAlgorithm::Horizontal;
     if ((*merge_tree_settings)[MergeTreeSetting::enable_vertical_merge_algorithm] == 0)
+        return MergeAlgorithm::Horizontal;
+    /// A vertical merge reads the columns of every source part once more in the order they are stored,
+    /// which is not the order the rows of a sorted source part are merged in.
+    if (global_ctx->some_source_parts_need_sorting)
         return MergeAlgorithm::Horizontal;
     if (ctx->need_remove_expired_values)
     {

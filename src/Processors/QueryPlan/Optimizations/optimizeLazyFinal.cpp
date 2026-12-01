@@ -413,6 +413,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (!reading_step)
         return;
 
+    /// The optimization splits the parts by the ranges of the primary key and looks rows up by it,
+    /// which is not possible for the parts that were written with a previous sorting key of the table.
+    if (reading_step->hasPartsWithPreviousSortingKey())
+        return;
+
     if (!reading_step->isQueryWithFinal())
         return;
 

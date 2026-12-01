@@ -1520,7 +1520,29 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
     bool skip_index_used = false;
 
-    if (params.use_primary_key && (metadata_snapshot->hasPrimaryKey() || params.part_offset_condition || params.total_offset_condition))
+    /// A part written with a previous version of the sorting key has the primary index for the primary key
+    /// of that version, so it is analyzed with the key condition and with the metadata of that version.
+    /// If there is no key condition for it, `markRangesFromPKRange` sees that the key condition is for another key
+    /// and does not use the primary index of the part.
+    const ConditionTemplate<KeyCondition> * key_condition_template = &params.key_condition;
+    StorageMetadataPtr metadata_for_primary_key = metadata_snapshot;
+    const auto * pk_to_minmax_slot = params.pk_to_minmax_slot;
+    if (part.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+    {
+        /// The positions of the columns of the partition key in the primary key are those of the key of the table.
+        pk_to_minmax_slot = nullptr;
+        if (params.key_conditions_for_previous_sorting_keys)
+        {
+            auto it = params.key_conditions_for_previous_sorting_keys->find(part.getSortingKeyVersion());
+            if (it != params.key_conditions_for_previous_sorting_keys->end())
+            {
+                key_condition_template = it->second.key_condition.get();
+                metadata_for_primary_key = it->second.metadata;
+            }
+        }
+    }
+
+    if (params.use_primary_key && (metadata_for_primary_key->hasPrimaryKey() || params.part_offset_condition || params.total_offset_condition))
     {
         CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithPrimaryKey);
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilteringMarksWithPrimaryKeyMicroseconds);
@@ -1530,17 +1552,17 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
         stats.primary_key.total_parts.fetch_add(1, std::memory_order_relaxed);
         stats.primary_key.total_granules.fetch_add(total_marks_count, std::memory_order_relaxed);
 
-        const auto & part_key_condition = params.key_condition.generateForPart(part);
+        const auto & part_key_condition = key_condition_template->generateForPart(part);
         ranges.ranges = markRangesFromPKRange(
             part,
             ranges.ranges,
             ranges.part_starting_offset_in_query,
-            metadata_snapshot,
+            metadata_for_primary_key,
             part_key_condition,
             params.part_offset_condition ? &params.part_offset_condition->generateForPart(part) : nullptr,
             params.total_offset_condition ? &params.total_offset_condition->generateForPart(part) : nullptr,
             params.find_exact_ranges ? &ranges.exact_ranges : nullptr,
-            params.pk_to_minmax_slot,
+            pk_to_minmax_slot,
             params.settings,
             log,
             params.stop_at_first_match);
@@ -1854,6 +1876,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .use_primary_key = use_primary_key,
             .report_index_usage = filter_context.report_index_usage,
             .key_condition = *key_condition,
+            .key_conditions_for_previous_sorting_keys = &filter_context.indexes.key_conditions_for_previous_sorting_keys,
             .part_offset_condition = part_offset_condition.get(),
             .total_offset_condition = total_offset_condition.get(),
             .pk_to_minmax_slot = pk_to_minmax_slot_ptr,
@@ -2863,6 +2886,28 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     bool key_condition_useful = !key_condition.alwaysUnknownOrTrue();
     bool part_offset_condition_useful = part_offset_condition && !part_offset_condition->alwaysUnknownOrTrue();
     bool total_offset_condition_useful = total_offset_condition && !total_offset_condition->alwaysUnknownOrTrue();
+
+    /// The key condition is built for the primary key of `metadata_snapshot`. A part that was written with another
+    /// version of the sorting key (see `StorageInMemoryMetadata::previous_sorting_keys`) has the primary index for
+    /// another primary key, and the condition tells nothing about its marks. Whoever wants to use the primary index
+    /// of such a part has to pass the metadata and the key condition of the version of the part, as `analyzeSinglePart` does.
+    if (part.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+    {
+        if (!part_offset_condition_useful && !total_offset_condition_useful)
+            return part_ranges;
+
+        /// Only the conditions on the offsets of rows are left. They are analyzed with the key of the part
+        /// and with a key condition that says nothing.
+        auto metadata_of_part = StorageInMemoryMetadata::getForSortingKeyVersion(metadata_snapshot, part.getSortingKeyVersion());
+        auto context = Context::getGlobalContextInstance();
+        ActionsDAGWithInversionPushDown no_filter(nullptr, context, /* boolean_context */ false);
+        KeyCondition no_key_condition(no_filter, context, metadata_of_part->getPrimaryKey());
+
+        return markRangesFromPKRange(
+            part, part_ranges, part_starting_offset_in_query, metadata_of_part, no_key_condition,
+            part_offset_condition, total_offset_condition, /*exact_ranges=*/ nullptr, /*pk_to_minmax_slot=*/ nullptr,
+            settings, log, stop_at_first_match);
+    }
 
     /// If index is not used.
     if (!key_condition_useful && !part_offset_condition_useful && !total_offset_condition_useful)

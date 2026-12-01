@@ -327,6 +327,19 @@ public:
 
         ConditionTemplate<KeyCondition>::Ptr key_condition;
         ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template; /// skeleton of the key condition without resolved columns
+
+        /// The key condition for the data parts that were written with a previous version of the sorting key
+        /// (see `StorageInMemoryMetadata::previous_sorting_keys`), with the metadata that has the keys of that version.
+        /// The primary index of such a part is built for another primary key, so `key_condition` cannot be applied to it.
+        struct KeyConditionForSortingKeyVersion
+        {
+            StorageMetadataPtr metadata;
+            ConditionTemplate<KeyCondition>::Ptr key_condition;
+        };
+
+        /// By the version of the sorting key, for the versions of the parts to read except the version of the table.
+        /// A version without an entry here means that the primary index of its parts is not used.
+        std::unordered_map<UInt32, KeyConditionForSortingKeyVersion> key_conditions_for_previous_sorting_keys; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- a few entries built once per query
         ConditionTemplate<KeyCondition>::Ptr minmax_idx_condition;
         ConditionTemplate<KeyCondition>::Ptr part_offset_condition;
         ConditionTemplate<KeyCondition>::Ptr total_offset_condition;
@@ -403,6 +416,13 @@ public:
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
+
+    /// True if some of the data parts of the step were written with another version of the sorting key than
+    /// the metadata of the step has, see `StorageInMemoryMetadata::previous_sorting_keys`. The rows of such a part
+    /// are not sorted by the sorting key of the table, and its primary index is built for another primary key.
+    /// So nothing can rely on the order of rows in the parts then, and nothing can compare the parts by their primary index:
+    /// the table is read as if it had no order, and the primary index of every part is analyzed with the key of the part.
+    bool hasPartsWithPreviousSortingKey() const;
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
@@ -1041,6 +1061,8 @@ private:
 
     mutable AnalysisResultPtr analyzed_result_ptr;
     mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
+    /// See `hasPartsWithPreviousSortingKey`.
+    mutable std::optional<bool> has_parts_with_previous_sorting_key;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 

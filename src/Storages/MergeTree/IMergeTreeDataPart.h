@@ -236,6 +236,22 @@ public:
     /// `setMinMaxIndex` / the population sites.
     void moveMetadataToDedicatedArena();
 
+    /// Version of the sorting key and of the primary key of the table that the part was written with,
+    /// see `StorageInMemoryMetadata::previous_sorting_keys`. The rows of the part are sorted by the sorting key
+    /// of this version and its primary index is built for the primary key of this version, whatever the keys
+    /// of the table are now. `getMetadataSnapshot` returns the metadata with these keys.
+    UInt32 getSortingKeyVersion() const { return sorting_key_version; }
+    void setSortingKeyVersion(UInt32 sorting_key_version_) noexcept { sorting_key_version = sorting_key_version_; }
+
+    /// Returns the given metadata of the table with the sorting key and the primary key replaced by the keys
+    /// that this part was written with. For a part with the current keys of the table it is `table_metadata` itself.
+    /// Whatever reads the primary index of the part, relies on the order of its rows, or writes
+    /// a part that keeps this order (a mutation), has to use this metadata instead of the metadata of the table.
+    StorageMetadataPtr getMetadataSnapshotWithKeysOfPart(const StorageMetadataPtr & table_metadata) const;
+
+    /// True if the rows of the part are sorted by the sorting key of `table_metadata`.
+    bool isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const;
+
     /// Version of metadata for part (columns, pk and so on)
     int32_t getMetadataVersion() const { return metadata_version; }
     void setMetadataVersion(int32_t metadata_version_) noexcept { metadata_version = metadata_version_; }
@@ -537,6 +553,9 @@ public:
     /// Version of part metadata (columns, pk and so on). Managed properly only for replicated merge tree.
     int32_t metadata_version{};
 
+    /// See `getSortingKeyVersion`. Always zero for projection parts and patch parts: their keys do not change.
+    UInt32 sorting_key_version = 0;
+
     /// The number of temporary projection block.
     /// It is set while rebuilding projections in merges or mutations.
     std::optional<UInt64> temp_projection_block_number;
@@ -726,6 +745,10 @@ public:
 
     static constexpr auto METADATA_VERSION_FILE_NAME = "metadata_version.txt";
 
+    /// File with the version of the sorting key that the part is sorted by, see `sorting_key_version`.
+    /// It is written only for a non-zero version, and it is listed in checksums.
+    static constexpr auto SORTING_KEY_VERSION_FILE_NAME = "sorting_key_version.txt";
+
     /// File that lists persisted system columns whose stored values became stale.
     static constexpr auto INVALIDATED_SYSTEM_COLUMNS_FILE_NAME = "invalidated_system_columns.txt";
 
@@ -850,7 +873,7 @@ public:
 
 protected:
     /// `constexpr` so that including this header costs no static initializer; `getCommonMetadataFiles` materializes it.
-    static constexpr std::array<std::string_view, 10> COMMON_METADATA_FILES =
+    static constexpr std::array<std::string_view, 11> COMMON_METADATA_FILES =
     {
         "uuid.txt",
         "checksums.txt",
@@ -858,6 +881,7 @@ protected:
         "columns_substreams.txt",
         "count.txt",
         "metadata_version.txt",
+        "sorting_key_version.txt",
         "default_compression_codec.txt",
         "serialization.json",
         "partition.dat",
@@ -1032,6 +1056,9 @@ private:
     /// any specifial compression.
     void loadDefaultCompressionCodec();
     void loadPatchPartIndex();
+
+    /// Loads the version of the sorting key from sorting_key_version.txt. Must be called after loadChecksums.
+    void loadSortingKeyVersion();
 
     /// The statistics files that `loadStatistics(required_columns)` reads, with the columns they belong to.
     std::vector<std::pair<String, const ColumnDescription *>> getStatisticsFilesToLoad(

@@ -1294,6 +1294,26 @@ public:
     /// True iff the resolved sorting key (column list or data types) differs between two metadata snapshots.
     static bool sortingKeyChanged(const KeyDescription & old_sorting_key, const KeyDescription & new_sorting_key);
 
+    /// Whether ALTER can change the sorting key or the primary key of the table so that the existing data parts
+    /// do not satisfy the new keys and keep the previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    /// An engine supports it if its ALTER publishes the primary key and the previous keys along with the sorting key
+    /// to wherever the other replicas take the metadata from.
+    virtual bool supportsSortingKeyVersions() const { return false; }
+
+    /// Versions of the sorting key (see `StorageInMemoryMetadata::previous_sorting_keys`) that the regular data parts
+    /// of the table in the states PreActive and Active have.
+    std::set<UInt32> getSortingKeyVersionsOfParts() const;
+
+    /// Columns that the sorting keys of the existing data parts are calculated from, for the parts that were written
+    /// with a sorting key other than the one of `metadata_snapshot`. The values of these columns cannot be changed
+    /// in such parts, and the columns cannot be dropped, renamed or change their type while such parts exist.
+    NameSet getColumnsRequiredForPreviousSortingKeysOfParts(const StorageMetadataPtr & metadata_snapshot) const;
+
+    /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
+    /// then the existing data parts are sorted by the new sorting key as well.
+    void checkAddedSortingKeyExpressionsUseOnlyNewColumns(
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
+
     /// Should be called if part data is suspected to be corrupted.
     /// Has the ability to check all other parts
     /// which reside on the same disk of the suspicious part.

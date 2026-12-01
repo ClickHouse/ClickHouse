@@ -1066,6 +1066,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
             break;
         }
         case ASTAlterCommand::MODIFY_ORDER_BY:
+        case ASTAlterCommand::MODIFY_PRIMARY_KEY:
         {
             required_access.emplace_back(AccessType::ALTER_ORDER_BY, database, table);
             break;

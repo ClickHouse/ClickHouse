@@ -103,6 +103,11 @@ void tryReadWindowByLayers(QueryPlan::Node & node)
     std::optional<ActionsDAG> dag;
     auto * reading = findReading(*node.children.front(), dag);
     /// Every layer reads its parts in the stored order of the key (see `ReadFromMergeTree::readByLayers`).
+    /// The layers are ranges of the primary key, and the parts written with a previous sorting key of the table
+    /// cannot be compared with the others by their primary index.
+    if (reading && reading->hasPartsWithPreviousSortingKey())
+        return;
+
     if (!reading || !reading->getInputOrder() || reading->getInputOrder()->direction != 1)
         return;
 

@@ -319,6 +319,13 @@ private:
         /// Text indexes are rebuilt for the resulting part instead of being merged.
         bool rebuild_text_indexes{false};
 
+        /// For every source part, whether its rows have to be sorted before merging. The rows of a part are not sorted
+        /// by the sorting key of the table if the part was written before the sorting key was changed by ALTER,
+        /// see `StorageInMemoryMetadata::previous_sorting_keys`. The rows of such a part do not get into the merge
+        /// in the order they are stored, so nothing in the merge can rely on their offsets in the part.
+        std::vector<bool> source_parts_need_sorting;
+        bool some_source_parts_need_sorting{false};
+
         // will throw an exception if merge was cancelled in any way.
         void checkOperationIsNotCanceled() const;
         bool isCancelled() const;

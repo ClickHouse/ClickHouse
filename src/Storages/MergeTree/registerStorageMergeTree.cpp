@@ -801,6 +801,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             metadata.primary_key.definition_ast = nullptr;
         }
 
+        /// The keys that the table had before they were changed by ALTER. The data parts written with them still exist.
+        if (args.storage_def->previous_keys)
+            metadata.setPreviousSortingKeysFromAST(args.storage_def->previous_keys->ptr(), context);
+
         auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());

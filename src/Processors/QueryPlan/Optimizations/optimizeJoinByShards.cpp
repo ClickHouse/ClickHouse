@@ -309,6 +309,12 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
     if (data.common_prefix == 0 || (data.joins.empty() && data.multiway_joins.empty()))
         return;
 
+    /// The shards are ranges of the primary key, and the parts written with a previous sorting key of a table
+    /// cannot be compared with the others by their primary index.
+    for (const auto & source : data.sources)
+        if (source->hasPartsWithPreviousSortingKey())
+            return;
+
     /// Here we take all the parts from all the sources.
     /// Update part index to restore back the set of parts.
     RangesInDataParts all_parts;
