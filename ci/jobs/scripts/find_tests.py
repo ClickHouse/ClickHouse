@@ -197,12 +197,17 @@ class Targeting:
         siblings into mappings the literal filename already resolves precisely.
         Fall back to all prefix siblings when neither matches — the reference is
         then constructed dynamically and cannot be found textually. Return an
-        empty list when the file has no numeric prefix or no test with that
+        empty list when the file has no five-digit prefix or no test with that
         prefix exists — there is then genuinely nothing to rerun, and emitting a
         pattern that matches no test would make `clickhouse-test` exit 1 (the
         failure mode `PR #104097` fixed).
         """
-        match = re.match(r"(\d{5})", os.path.basename(fpath))
+        # The prefix is exactly five digits, followed by `_` (`NNNNN_name.ext`) or by the extension (`NNNNN.ext`).
+        # The start of a longer run of digits is not a test number: the data files of a Lance dataset are named
+        # with 24 binary digits (`data_lance/multi_frag.lance/data/001110011000...lance`), its manifests and the
+        # log files of a Delta Lake table with a 20-digit number, and the files of an Iceberg table with
+        # `NNNNN-<uuid>`. Mapping them by their first five digits reran unrelated tests, such as every `00111_*`.
+        match = re.match(r"(\d{5})[_.]", os.path.basename(fpath))
         if match is None:
             return []
         prefix = match.group(1)
