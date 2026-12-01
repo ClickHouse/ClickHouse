@@ -12,13 +12,14 @@ namespace DB
 {
 
 /// The rows on the device for which a predicate the device evaluates is true, as `FilterStep` on the CPU: of the columns of
-/// its input, which the predicate reads by their names. The rows it leaves out stay in the columns, out of the mask of the
-/// rows they keep, see `GPUChunk::kept`: `GPUAggregatingStep` takes the mask itself, and `GPUCompactStep` leaves them out
-/// for the others.
+/// its input, which the predicate reads by their names.
+///
+/// Under a `GPUAggregatingStep`, which leaves the rows out as it groups them, it only masks them: the rows it leaves out
+/// stay in the columns, out of the mask of the rows they keep, see `GPUChunk::kept`.
 class GPUFilterStep : public ITransformingStep
 {
 public:
-    GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_);
+    GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_, bool only_mask_);
 
     String getName() const override { return "GPUFilter"; }
 
@@ -33,6 +34,7 @@ private:
     const GPU::CompiledGPUExpression filter;
     /// The predicate as the plan names it.
     const String description;
+    const bool only_mask;
 };
 
 }

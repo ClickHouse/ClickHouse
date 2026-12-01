@@ -9,7 +9,6 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <GPU/QueryPlan/GPUAggregatingStep.h>
-#include <GPU/QueryPlan/GPUCompactStep.h>
 #include <GPU/QueryPlan/GPUExpressionStep.h>
 #include <GPU/QueryPlan/GPUFilterStep.h>
 #include <GPU/QueryPlan/GPUToHostStep.h>
@@ -780,14 +779,10 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
     }
 
     auto & having = nodes.emplace_back();
-    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName());
+    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName(), /*only_mask_=*/false);
     having.step->setStepDescription("HAVING on the device", settings.max_step_description_length);
     having.children = {&groups};
-
-    auto & compact = nodes.emplace_back();
-    compact.step = std::make_unique<GPUCompactStep>(having.step->getOutputHeader());
-    compact.children = {&having};
-    to_host.children = {&compact};
+    to_host.children = {&having};
 }
 
 }
@@ -953,7 +948,8 @@ bool optimizeAggregationFromGPUCompressedColumns(
 
     if (filter->filter)
         top = add_node(
-            std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(filter->filter->compiled), filter->filter->description),
+            std::make_unique<GPUFilterStep>(
+                top->step->getOutputHeader(), std::move(filter->filter->compiled), filter->filter->description, /*only_mask_=*/true),
             top,
             "PREWHERE on the device");
 
@@ -1249,19 +1245,16 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
     read_node.step->setStepDescription("Compressed columns decompressed on the device", settings.max_step_description_length);
 
     auto & filter_node = nodes.emplace_back();
-    filter_node.step = std::make_unique<GPUFilterStep>(read_node.step->getOutputHeader(), std::move(split->device.compiled), split->device.description);
+    filter_node.step = std::make_unique<GPUFilterStep>(
+        read_node.step->getOutputHeader(), std::move(split->device.compiled), split->device.description, /*only_mask_=*/false);
     filter_node.step->setStepDescription("PREWHERE on the device", settings.max_step_description_length);
     filter_node.children = {&read_node};
 
-    auto & compact_node = nodes.emplace_back();
-    compact_node.step = std::make_unique<GPUCompactStep>(filter_node.step->getOutputHeader());
-    compact_node.children = {&filter_node};
-
     const auto source_header = std::make_shared<const Block>(Block(collected));
     auto & source_node = nodes.emplace_back();
-    source_node.step = std::make_unique<GPUToHostStep>(compact_node.step->getOutputHeader(), source_header);
+    source_node.step = std::make_unique<GPUToHostStep>(filter_node.step->getOutputHeader(), source_header);
     source_node.step->setStepDescription("The rows the PREWHERE keeps sent back to the host", settings.max_step_description_length);
-    source_node.children = {&compact_node};
+    source_node.children = {&filter_node};
 
     /// The rest of the `PREWHERE`, over the rows the device kept, and the columns the `PREWHERE` does not take, through it.
     for (const auto & column : *source_header)

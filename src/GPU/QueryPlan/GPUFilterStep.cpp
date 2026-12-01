@@ -2,6 +2,7 @@
 
 #if USE_GPU
 
+#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUExpression.cuh>
 #include <GPU/GPUMemory.h>
 #include <GPU/QueryPlan/GPUChunk.h>
@@ -42,14 +43,38 @@ size_t maskBytesOf(size_t rows)
     return (rows + rows_per_padding - 1) / rows_per_padding * padding_bytes;
 }
 
-/// Evaluates the predicate over the rows of each chunk, on the stream of the chunk, into the mask of the rows it keeps.
+/// Leaves out of the columns of `device` the rows out of its mask, on its stream, which waits for it to count them. None if
+/// it keeps none.
+GPUChunkPtr keptRowsOf(const GPUChunkPtr & device)
+{
+    std::vector<GPU::GPUElementType> types;
+    for (const auto & column : device->columns())
+        types.push_back(column.type());
+
+    /// Holds the rows it keeps, or views the columns of the chunk where it keeps them all.
+    auto kept = std::make_shared<GPU::CudfRowFilter>(types, device->stream());
+    const size_t rows = kept->filter(device->columns(), device->kept());
+    if (rows == 0)
+        return nullptr;
+
+    auto compacted = std::make_shared<GPUChunk>(device->sharedStream(), rows);
+    for (size_t i = 0; i < types.size(); ++i)
+        compacted->addColumn(kept->value(i));
+    compacted->hold(device);
+    compacted->hold(std::move(kept));
+    return compacted;
+}
+
+/// Evaluates the predicate over the rows of each chunk, on the stream of the chunk, into the mask of the rows it keeps, and
+/// leaves the others out unless `only_mask`.
 class GPUFilterTransform : public ISimpleTransform
 {
 public:
-    GPUFilterTransform(GPU::CompiledGPUExpression filter, std::vector<size_t> positions_)
+    GPUFilterTransform(GPU::CompiledGPUExpression filter, std::vector<size_t> positions_, bool only_mask_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
         , launches(std::move(filter))
         , positions(std::move(positions_))
+        , only_mask(only_mask_)
     {
     }
 
@@ -68,20 +93,31 @@ protected:
             launches.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device->stream());
         device->hold(std::move(mask));
         device->keep({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
-        chunk = toChunk(device);
+
+        if (only_mask)
+        {
+            chunk = toChunk(device);
+            return;
+        }
+        if (const GPUChunkPtr kept = keptRowsOf(device))
+            chunk = toChunk(kept);
+        else
+            chunk.clear();
     }
 
 private:
     GPUExpressionLaunches launches;
     const std::vector<size_t> positions;
+    const bool only_mask;
 };
 
 }
 
-GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_)
+GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_, bool only_mask_)
     : ITransformingStep(input_header_, input_header_, gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/false))
     , filter(std::move(filter_))
     , description(std::move(description_))
+    , only_mask(only_mask_)
 {
     if (filter.expression.result != GPU::GPUExpressionResult::Bitmask)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter on the GPU by an expression that is not a predicate: {}", description);
@@ -96,7 +132,7 @@ GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpress
 void GPUFilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const std::vector<size_t> positions = positionsIn(*input_headers.front(), namesOf(filter.columns), getName());
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUFilterTransform>(filter, positions); });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUFilterTransform>(filter, positions, only_mask); });
 }
 
 void GPUFilterStep::describeActions(FormatSettings & format_settings) const
@@ -106,6 +142,8 @@ void GPUFilterStep::describeActions(FormatSettings & format_settings) const
     for (size_t i = 0; i < filter.columns.size(); ++i)
         format_settings.out << (i == 0 ? "" : ", ") << filter.columns[i].name;
     format_settings.out << "\n";
+    if (only_mask)
+        format_settings.out << format_settings.detail_prefix << "Rows left out by the GROUP BY above\n";
 }
 
 void GPUFilterStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -115,6 +153,7 @@ void GPUFilterStep::describeActions(JSONBuilder::JSONMap & map) const
     for (const auto & column : filter.columns)
         columns_array->add(column.name);
     map.add("Filter columns", std::move(columns_array));
+    map.add("Only Mask", only_mask);
 }
 
 }
