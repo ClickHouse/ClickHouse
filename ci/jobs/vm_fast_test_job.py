@@ -34,6 +34,15 @@ def main():
     vm.start()
     vm.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {macos_vm.GUEST_USER} {shlex.quote(str(REPO))}")
     vm.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
+    probe = (
+        "sysctl hw.ncpu hw.physicalcpu hw.memsize; scutil --proxy | head -5; "
+        "time python3 -c 'import http.server'; "
+        "python3 -u -c \"import http.server,threading,time,urllib.request;"
+        "s=http.server.ThreadingHTTPServer(('127.0.0.1',0),http.server.SimpleHTTPRequestHandler);"
+        "threading.Thread(target=s.serve_forever,daemon=True).start();t=time.time();"
+        "print('loopback http', urllib.request.urlopen('http://127.0.0.1:%d/'%s.server_address[1],timeout=10).status, round(time.time()-t,3))\""
+    )
+    vm.ssh(f"{guest_env()}\n{probe}", check=False)
     macos_vm.log("copying the checkout and job inputs into the VM")
     vm.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*", "ci/tmp/job.log"])
     rc = vm.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\nset +e\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
