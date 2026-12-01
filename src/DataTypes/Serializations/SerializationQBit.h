@@ -263,23 +263,40 @@ ALWAYS_INLINE inline void untransposeChunk(
     /// Byte `b` of a plane holds group `bytes - 1 - b`.
     const size_t first_byte = bytes - begin - count;
     Words words[8] = {};
-    for (size_t batch = 0; batch < batches; ++batch)
+    /// Zero planes (most of a sparse vector) set no bits: a full chunk is tested before its batches, a partial one after its loads.
+    bool nonzero = true;
+    if constexpr (full)
+    {
+        Bytes any{};
+        for (size_t plane = 0; plane < precision; ++plane)
+        {
+            Bytes loaded;
+            memcpy(&loaded, planes[plane] + offset + first_byte, sizeof(loaded));
+            any |= loaded;
+        }
+        nonzero = __builtin_reduce_or(any) != 0;
+    }
+    for (size_t batch = 0; nonzero && batch < batches; ++batch)
     {
         Bytes x[8];
         for (size_t r = 0; r < 8; ++r)
         {
             const size_t plane = batch * 8 + 7 - r;
-            Bytes loaded{};
+            x[r] = Bytes{};
             if (plane < precision)
             {
                 if constexpr (full)
-                    memcpy(&loaded, planes[plane] + offset + first_byte, sizeof(loaded));
+                    memcpy(&x[r], planes[plane] + offset + first_byte, sizeof(x[r]));
                 else
-                    memcpy(reinterpret_cast<uint8_t *>(&loaded) + 16 - count, planes[plane] + offset + first_byte, count);
+                    memcpy(reinterpret_cast<uint8_t *>(&x[r]) + 16 - count, planes[plane] + offset + first_byte, count);
             }
-            /// Lane `m` holds group `begin + m`.
-            x[r] = __builtin_shufflevector(loaded, loaded, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
         }
+        if constexpr (!full)
+            if (__builtin_reduce_or(x[0] | x[1] | x[2] | x[3] | x[4] | x[5] | x[6] | x[7]) == 0)
+                continue;
+        /// Lane `m` holds group `begin + m`.
+        for (auto & v : x)
+            v = __builtin_shufflevector(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
         transposeBitMatrices(x);
         Bytes interleaved[8];
         interleaveBytes(x, interleaved);

@@ -117,6 +117,7 @@ INSERT INTO qbit_kernels_f32_200 SELECT number, v, v FROM
 (
     SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(200)) AS v FROM numbers(40)
     UNION ALL SELECT 40, arrayWithConstant(200, toFloat32(0))
+    UNION ALL SELECT 41 + number, arrayMap(i -> toFloat32(if((i + 61 * number) % 200 < 1 + number, 1 + 2 * (number % 2), 0)), range(200)) FROM numbers(8)
 );
 WITH arrayMap(i -> toFloat32(sin(i)), range(200)) AS ref
 SELECT 'Float32 200', 2 AS p, count(), countIf(
@@ -160,6 +161,7 @@ INSERT INTO qbit_kernels_f32_768 SELECT number, v, v FROM
 (
     SELECT number, arrayMap(i -> toFloat32((toInt64(sipHash64(number, i) % 2001) - 1000) / 37.), range(768)) AS v FROM numbers(40)
     UNION ALL SELECT 40, arrayWithConstant(768, toFloat32(0))
+    UNION ALL SELECT 41 + number, arrayMap(i -> toFloat32(if((i + 61 * number) % 768 < 1 + number, 1 + 2 * (number % 2), 0)), range(768)) FROM numbers(8)
 );
 WITH arrayMap(i -> toFloat32(sin(i)), range(768)) AS ref
 SELECT 'Float32 768', 2 AS p, count(), countIf(
@@ -249,6 +251,7 @@ INSERT INTO qbit_kernels_i8_768 SELECT number, v, v FROM
 (
     SELECT number, arrayMap(i -> toInt8(toInt64(sipHash64(number, i) % 256) - 128), range(768)) AS v FROM numbers(40)
     UNION ALL SELECT 40, arrayWithConstant(768, toInt8(0))
+    UNION ALL SELECT 41 + number, arrayMap(i -> toInt8(if((i + 61 * number) % 768 < 1 + number, 64 + 2 * (number % 2), 0)), range(768)) FROM numbers(8)
 );
 WITH arrayMap(i -> toInt8(i % 23 - 11), range(768)) AS ref
 SELECT 'Int8 768', 2 AS p, count(), countIf(
