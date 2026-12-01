@@ -362,7 +362,7 @@ TimeoutReadBufferFromFileDescriptor::channelState(bool consider_buffered_output)
     /// stderr that reaches the wrong query is a wrong verdict rather than a log line in the
     /// wrong place. Under every other one the next borrow takes what is left off the pipe
     /// without the reaction and logs it against the worker (`quarantineReusedWorker`,
-    /// `discardStderrLeftByAPreviousBorrow`), and a command that keeps logging is not worth
+    /// `canReuseAfterIdleStderr`), and a command that keeps logging is not worth
     /// a process per call.
     if (stderr_reaction == ExternalCommandStderrReaction::THROW)
         state.stderr_has_unread_output = (ShellCommand::pendingEvents(stderr_fd) & (POLLIN | POLLERR | POLLNVAL)) != 0;
@@ -474,11 +474,13 @@ bool TimeoutReadBufferFromFileDescriptor::stderrPipeIsNearlyFull(size_t bytes_al
 #endif
 }
 
-void TimeoutReadBufferFromFileDescriptor::clearStderrOfAnEarlierBorrow(const char * log_name)
+bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * log_name)
 {
     /// The usual case, a quiet pipe, answered with one `poll`.
     if (!stderrHasPendingOutput())
-        return;
+        return true;
+    if (stderrThrows())
+        return false;
 
     static constexpr size_t stderr_drain_budget_ms = 100;
     const String leftover = stderrIsObserved() ? consumePendingStderrWithoutReaction() : String{};
@@ -490,6 +492,7 @@ void TimeoutReadBufferFromFileDescriptor::clearStderrOfAnEarlierBorrow(const cha
             "written after the response of an earlier invocation. It is reported here rather than against "
             "this query, which did not cause it. Stderr: {}",
             leftover);
+    return true;
 }
 
 void TimeoutReadBufferFromFileDescriptor::consumeStderrChunk(std::string_view str)
@@ -605,6 +608,12 @@ void TimeoutWriteBufferFromFileDescriptor::nextImpl()
             }
         }
     }
+}
+
+void TimeoutWriteBufferFromFileDescriptor::setFD(int new_fd)
+{
+    makeFdNonBlocking(new_fd);
+    fd = new_fd;
 }
 
 void TimeoutWriteBufferFromFileDescriptor::reset() const

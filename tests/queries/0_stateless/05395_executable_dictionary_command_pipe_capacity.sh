@@ -15,10 +15,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Twice the default capacity of a new pipe, so that a pipe left alone is below it whatever the page
 # size. A host that does not let a pipe grow that far - over `pipe-max-size`, or a user past
-# `pipe-user-pages-soft` - cannot tell the two apart, so the test prints its reference and stops.
+# `pipe-user-pages-soft` - cannot tell the two apart.
 CAPACITY=$("$SHM_UDF_SCRIPTS/pipe_capacity.py" --probe)
 if [ "$CAPACITY" = 0 ]; then
-    cat "$CUR_DIR/$(basename "${BASH_SOURCE[0]}" .sh).reference"
+    echo "@@SKIP@@: the kernel does not allow doubling the default pipe capacity"
     exit 0
 fi
 

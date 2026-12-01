@@ -83,7 +83,7 @@ If the command does not escape its output, use one of these formats instead:
 
 If a shared-memory exchange fails, the query exception includes up to 1 MiB of available `stderr` for `throw`, the first 4 KiB for `log_first`, or the last 4 KiB for `log_last`. The two buffered logging modes also write their diagnostic to the server log.
 
-With `check_exit_code` disabled and `stderr_reaction` other than `none`, the server still waits up to `command_termination_timeout` for what the command writes to `stderr` while exiting. Meanwhile it reads and discards up to 64 KiB of further `stdout`. If the command writes more, its `stdout` is closed so that it exits on its next write, and a diagnostic written after that is lost.
+With `check_exit_code` disabled and `stderr_reaction` other than `none`, the server still waits up to `command_termination_timeout` for what the command writes to `stderr` while exiting. During this wait the server reads and discards up to 64 KiB from `stdout`, then closes the pipe. The command can also have bytes queued in the pipe. A subsequent write to a closed pipe can terminate the command with `SIGPIPE` before it produces its diagnostic. The server still processes diagnostics already written to `stderr`.
 
 For `type` `executable_pool`, `stderr` is read only while a query is reading from the process and once more when the query returns the process to the pool:
 

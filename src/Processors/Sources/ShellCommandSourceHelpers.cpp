@@ -67,6 +67,21 @@ ContextMutablePtr makeContextForReadingCommandOutput(const ContextPtr & context,
     return context_for_reading;
 }
 
+void recordPooledAcquisitionNoThrow(UDFProcessSubtreeSampler * sampler, const ShellCommand & worker) noexcept
+{
+    if (!sampler)
+        return;
+
+    try
+    {
+        sampler->recordPidAcquired(worker.getPid());
+    }
+    catch (...)
+    {
+        tryLogCurrentException("ShellCommandSource");
+    }
+}
+
 void recordPooledReleaseNoThrow(UDFProcessSubtreeSampler * sampler, bool is_pooled, const char * log_name) noexcept
 {
     if (!sampler || !is_pooled)

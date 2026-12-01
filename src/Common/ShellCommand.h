@@ -383,26 +383,16 @@ private:
     /// The same without throwing, each stream on its own: for the destructor's path.
     void closeStreamsNoThrow() noexcept;
 
-    /// Reads both output pipes until they end or `budget_ms` runs out, handing what comes off
-    /// stderr to `stderr_sink`. Does not reap and does not touch the termination deadline.
-    /// Reads exactly the bytes the pipes hold at this moment (`FIONREAD`), with no deadline: they
-    /// are there, so the reads cannot block, and nothing may cost them - see `waitDrainingOutput`.
-    /// `stdout_bytes_drained`, if given, is increased by what is taken off `stdout`, as by `drainOutputPipes`.
-    void readBufferedOutput(int (&drain_fds)[2], const StderrSink & stderr_sink, size_t * stdout_bytes_drained = nullptr) const;
+    /// At exit or at the deadline, deliver the stderr already queued without waiting for another writer.
+    void readBufferedStderr(int & fd, const StderrSink & stderr_sink) const;
 
-    /// Reads what the pipes hold, for at most `budget_ms`, handing what comes off stderr to
-    /// `stderr_sink`. `stdout_bytes_drained`, if given, is increased by what is taken off `stdout`.
-    /// `exit_fd`, if given, is the child's `pidfd`: the drain returns as soon as the child exits, and
-    /// waits for that instead of coming back in short steps.
+    /// Reads until the time or stdout budget runs out, or the child's `exit_fd` becomes ready.
+    /// Each stdout read consumes part of the budget shared across all calls for this wait.
     void drainOutputPipes(
-        int (&drain_fds)[2], const StderrSink & stderr_sink, UInt64 budget_ms, size_t * stdout_bytes_drained, int exit_fd) const;
+        int (&drain_fds)[2], const StderrSink & stderr_sink, UInt64 budget_ms, size_t & stdout_remaining, int exit_fd) const;
 
-    /// One `read` of `drain_fds[i]` (0 is stdout, 1 is stderr) into `buffer`, retried on `EINTR`:
-    /// what it takes goes to `stderr_sink` or is counted into `stdout_bytes_drained`. Returns the
-    /// bytes read; on EOF or an error that will not go away the descriptor is dropped from
-    /// `drain_fds`, on `EAGAIN` it is kept.
-    size_t readPipeOnce(
-        int (&drain_fds)[2], size_t i, char * buffer, size_t size, const StderrSink & stderr_sink, size_t * stdout_bytes_drained) const;
+    /// Returns the number of bytes read and clears `fd` on EOF or a non-retryable error.
+    size_t readPipeOnce(int & fd, char * buffer, size_t size, const StderrSink * stderr_sink) const;
 
     /// Calls `check_cancelled` of `waitDrainingOutput`, if there is one. If it throws, the
     /// termination grace period is ended first, so that the destructor can stop the command promptly.
@@ -411,7 +401,7 @@ private:
     /// Closes `stdout` for good once `waitDrainingOutput` no longer wants what comes off it (see
     /// the definition), and drops it from `drain_fds`. Returns whether it was closed here - a
     /// `stdout` that the command has closed itself is only dropped.
-    bool closeAbandonedStdout(int (&drain_fds)[2], const WaitDrainingOptions & options, size_t stdout_bytes_drained);
+    bool closeAbandonedStdout(int (&drain_fds)[2], bool limit_stdout_drain, size_t stdout_remaining);
 
     /// Waits up to `timeout_ms` for the child to exit, leaving it unreaped - on `exit_fd`, the
     /// child's `pidfd`, when there is one.

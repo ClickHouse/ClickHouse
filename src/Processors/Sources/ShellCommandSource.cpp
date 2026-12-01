@@ -51,6 +51,36 @@ namespace ErrorCodes
 
 namespace
 {
+    WriteBufferFromFile & commandInput(ShellCommand & process, size_t index)
+    {
+        if (index == 0)
+            return process.in;
+
+        const int descriptor = static_cast<int>(index) + 2;
+        auto it = process.write_fds.find(descriptor);
+        if (it == process.write_fds.end())
+            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Process does not contain descriptor to write {}", descriptor);
+        return it->second;
+    }
+
+    struct SendDataTask
+    {
+        /// The format in `pipeline` holds a reference to `writer`.
+        std::shared_ptr<TimeoutWriteBufferFromFileDescriptor> writer;
+        std::shared_ptr<QueryPipeline> pipeline;
+        WriteBufferFromFile * input;
+
+        void execute(bool close_input)
+        {
+            CompletedPipelineExecutor executor(*pipeline);
+            executor.execute();
+            writer->finalize();
+            writer->reset();
+            if (close_input)
+                input->close();
+        }
+    };
+
     /** A stream, that get child process and sends data using tasks in background threads.
     * For each send data task background thread is created. Send data task must send data to process input pipes.
     * ShellCommandPoolSource receives data from process stdout.
@@ -60,8 +90,6 @@ namespace
     class ShellCommandSource final : public ISource
     {
     public:
-
-        using SendDataTask = std::function<void()>;
 
         /// `command_holder_` and `worker_is_reused_` are those of a pooled worker; empty and false
         /// for a command of its own.
@@ -81,7 +109,7 @@ namespace
             , configuration(configuration_)
             /// Reads the descriptors out of the command without taking it yet - see the declaration
             /// of `command` for why this object takes ownership as late as it can.
-            , timeout_command_out(
+            , timeout_command_out(std::in_place,
                   command_->out.getFD(),
                   command_->err.getFD(),
                   coordinator_configuration.command_read_timeout_milliseconds,
@@ -90,7 +118,6 @@ namespace
             , is_pooled(static_cast<bool>(command_holder_))
             , check_exit_code(coordinator_configuration.check_exit_code)
             , is_user_defined_function(coordinator_configuration.is_user_defined_function)
-            , worker_is_reused(worker_is_reused_)
             , command_holder(std::move(command_holder_))
             , command(std::move(command_))
         {
@@ -105,8 +132,32 @@ namespace
             {
                 context = makeContextForReadingCommandOutput(context, configuration.read_fixed_number_of_rows);
 
-                /// Before anything is sent to a worker that has served somebody else.
-                quarantineReusedWorker();
+                if (is_pooled)
+                    recordPooledAcquisitionNoThrow(configuration.sampler.get(), *command);
+                if (worker_is_reused_ && !quarantineReusedWorker())
+                {
+                    {
+                        SCOPE_EXIT({
+                            if (configuration.sampler)
+                                configuration.sampler->discardPooledBaseline();
+                            command->discardWithoutGrace();
+                            command.reset();
+                        });
+                        reportUnfitReusedWorker(*command, UnfitReusedWorker::STRAY_STDERR,
+                            coordinator_configuration.stderr_reaction, "ShellCommandSource", "The process of a pooled command", "");
+                    }
+                    command = command_holder->buildCommand();
+                    recordPooledAcquisitionNoThrow(configuration.sampler.get(), *command);
+                    timeout_command_out.emplace(command->out.getFD(), command->err.getFD(),
+                        coordinator_configuration.command_read_timeout_milliseconds, coordinator_configuration.stderr_reaction,
+                        configuration.sampler.get());
+                    for (size_t i = 0; i < send_data_tasks.size(); ++i)
+                    {
+                        auto & task = send_data_tasks[i];
+                        task.input = &commandInput(*command, i);
+                        task.writer->setFD(task.input->getFD());
+                    }
+                }
 
                 auto thread_group = CurrentThread::getGroup();
 
@@ -114,27 +165,21 @@ namespace
                 sending_started = true;
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back([thread_group, task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back([thread_group, pending_task = std::move(send_data_task), this]() mutable
                     {
                         ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
 
+                        /// Destroy the pipeline and its writer on the sending thread.
+                        auto task = std::move(pending_task);
                         try
                         {
-                            task();
+                            task.execute(/*close_input=*/ !is_pooled);
                         }
                         catch (...)
                         {
                             std::lock_guard lock(send_data_lock);
                             exception_during_send_data = std::current_exception();
                         }
-
-                        // In case of exception, the task should be reset in thread
-                        // worker function or else it breaks d'tor invariants such
-                        // as in ~WriteBuffer.
-                        //
-                        // For completed execution, the task reset allows to account
-                        // memory deallocation in sending data thread group.
-                        task = {};
                     });
                 }
                 size_t max_block_size = configuration.max_block_size;
@@ -150,7 +195,7 @@ namespace
                     max_block_size = configuration.number_of_rows_to_read;
                 }
 
-                pipeline = QueryPipeline(Pipe(context->getInputFormat(format, timeout_command_out, *sample_block, max_block_size)));
+                pipeline = QueryPipeline(Pipe(context->getInputFormat(format, *timeout_command_out, *sample_block, max_block_size)));
                 pipeline.disableProfileEventUpdate();
                 executor = std::make_unique<PullingPipelineExecutor>(pipeline);
             }
@@ -319,13 +364,13 @@ namespace
                 {
                     if (!executor && configuration.read_number_of_rows_from_process_output)
                     {
-                        readText(configuration.number_of_rows_to_read, timeout_command_out);
+                        readText(configuration.number_of_rows_to_read, *timeout_command_out);
                         char dummy = 0;
-                        readChar(dummy, timeout_command_out);
+                        readChar(dummy, *timeout_command_out);
                         row_count_read = true;
 
                         size_t max_block_size = configuration.number_of_rows_to_read;
-                        pipeline = QueryPipeline(Pipe(context->getInputFormat(format, timeout_command_out, *sample_block, max_block_size)));
+                        pipeline = QueryPipeline(Pipe(context->getInputFormat(format, *timeout_command_out, *sample_block, max_block_size)));
                         pipeline.disableProfileEventUpdate();
                         executor = std::make_unique<PullingPipelineExecutor>(pipeline);
                     }
@@ -374,10 +419,10 @@ namespace
 
                 /// Check if stderr was accumulated before checking exit code
                 /// This ensures stderr exceptions take priority over exit code exceptions
-                if (timeout_command_out.hasStderr())
+                if (timeout_command_out->hasStderr())
                 {
                     throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                                  "Executable generates stderr: {}", timeout_command_out.getStderr());
+                                  "Executable generates stderr: {}", timeout_command_out->getStderr());
                 }
 
                 bool wait_for_command = command != nullptr;
@@ -427,17 +472,17 @@ namespace
                 /// that wait read its stderr to the end and closed the descriptors, and a poll on a
                 /// closed number would be a poll on whatever another thread has opened under it
                 /// since.
-                if (!wait_for_command && !command_is_invalid && command && !command->isWaitCalled() && timeout_command_out.stderrIsObserved())
+                if (!wait_for_command && !command_is_invalid && command && !command->isWaitCalled() && timeout_command_out->stderrIsObserved())
                 {
                     static constexpr size_t late_stderr_drain_ms = 10;
-                    timeout_command_out.drainStderrFully(late_stderr_drain_ms);
+                    timeout_command_out->drainStderrFully(late_stderr_drain_ms);
 
-                    if (timeout_command_out.hasStderr())
+                    if (timeout_command_out->hasStderr())
                         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                            "Executable generates stderr: {}", timeout_command_out.getStderr());
+                            "Executable generates stderr: {}", timeout_command_out->getStderr());
                 }
 
-                if (wait_for_command && (check_exit_code || timeout_command_out.stderrIsObserved()))
+                if (wait_for_command && (check_exit_code || timeout_command_out->stderrIsObserved()))
                 {
                     /// The worker is about to exit - on the EOF the inputs are closed for below, or
                     /// at the latest when the wait after that reaps it - and `/proc/<pid>` goes
@@ -506,7 +551,7 @@ namespace
                     /// A fixed-size response already read in full still needs its status checked.
                     const bool output_abandoned = !finished
                         && (!configuration.read_fixed_number_of_rows || current_read_rows < configuration.number_of_rows_to_read);
-                    waitForCommandExit(*command, timeout_command_out, /*close_inputs_first=*/ true,
+                    waitForCommandExit(*command, *timeout_command_out, /*close_inputs_first=*/ true,
                         {
                             .stderr_sink = {},
                             .check_exit_status = check_exit_code && !output_abandoned,
@@ -543,7 +588,7 @@ namespace
             if (!command || command->isWaitCalled() || command->isStdoutClosed())
                 return;
 
-            const auto state = timeout_command_out.channelState(/*consider_buffered_output=*/ false);
+            const auto state = timeout_command_out->channelState(/*consider_buffered_output=*/ false);
 
             if (!state.stdout_hung_up)
                 return;
@@ -552,7 +597,7 @@ namespace
             command_is_invalid = true;
 
             /// A worker may write its final diagnostic only after stdin closes.
-            if (!check_exit_code && !timeout_command_out.stderrIsObserved())
+            if (!check_exit_code && !timeout_command_out->stderrIsObserved())
                 return;
 
             stopReadingCommandOutput();
@@ -574,7 +619,7 @@ namespace
             /// not be read within `command_termination_timeout` is not a passing status. A worker
             /// that closed its stdout and then lingers has not been checked, and `check_exit_code`
             /// promises that it is.
-            waitForCommandExit(*command, timeout_command_out, /*close_inputs_first=*/ true,
+            waitForCommandExit(*command, *timeout_command_out, /*close_inputs_first=*/ true,
                 {
                     .stderr_sink = {},
                     .check_exit_status = check_exit_code,
@@ -585,34 +630,15 @@ namespace
                 {.subject = "The command closed its stdout but", .after = ""});
         }
 
-        /// Looks over a reused pooled worker's pipes before this borrow sends it anything.
-        ///
-        /// The probe when the worker was handed back proved only that it was quiet at that instant.
-        /// A command that goes quiet, is pooled, and then writes leaves those bytes waiting for
-        /// whoever borrows it next - and this transport has no framing that would let this query
-        /// tell them apart from its own answer. So the two pipes are treated very differently.
-        ///
-        /// Late stdout is fatal. A worker found with it at the borrow, before the source was built,
-        /// has already been replaced (`createPipe`); what this catches is a byte that landed after
-        /// that look, and there is no replacing the worker from inside the source. The
-        /// shared-memory transport can afford to read such a byte and then reject the frame,
-        /// because every response carries the id of the request it answers; here the first thing
-        /// this query parses would simply be somebody else's rows, silently and plausibly. A query
-        /// failed loudly is worth a great deal more than a query answered wrongly, so that is what
-        /// happens, and the worker does not go back to the pool.
-        ///
-        /// Late stderr is not fatal - nothing can mistake it for output - but it must not go
-        /// through `stderr_reaction` either, or this query fails for a diagnostic it did not cause.
-        /// It is reported against the worker when stderr is observed, and the pipe is emptied: a worker that filled
-        /// it is blocked in `write` and would not read this borrow's input at all.
-        void quarantineReusedWorker()
+        /// A diagnostic from a completed borrow under `throw` requires a replacement before the
+        /// senders start. Other stderr policies can drain it. Late stdout invalidates this borrow
+        /// because the format could interpret those bytes as part of this query's result.
+        bool quarantineReusedWorker()
         {
-            if (!worker_is_reused || !command)
-                return;
-
             try
             {
-                timeout_command_out.clearStderrOfAnEarlierBorrow("ShellCommandSource");
+                if (!timeout_command_out->canReuseAfterIdleStderr("ShellCommandSource"))
+                    return false;
             }
             catch (...)
             {
@@ -623,20 +649,15 @@ namespace
                 throw;
             }
 
-            const auto state = timeout_command_out.channelState();
+            const auto state = timeout_command_out->channelState();
+            if (state.stderr_has_unread_output)
+                return false;
             if (!state.stdout_has_unread_output && !state.stdout_hung_up)
-                return;
+                return true;
 
             command_is_invalid = true;
 
-            /// So is a stdout that has hung up. `createPipe` replaces a worker it finds exited, but
-            /// one that exits between that look and this one is past replacing - the pipes this
-            /// source reads are already its - and the request below would go to a process that
-            /// cannot answer, failing this query obscurely, on a write to a closed stdin, for an
-            /// exit that happened while the worker sat idle. It fails here instead, saying so, and
-            /// the worker does not go back to the pool: the next query starts a replacement. Not
-            /// `UNSUPPORTED_METHOD`: nothing is wrong with the command's configuration or protocol,
-            /// the process went away - most likely it exited.
+            /// Report an idle exit before the sender gets an opaque write error on the closed pipe.
             if (!state.stdout_has_unread_output)
                 throw Exception(ErrorCodes::UDF_EXECUTION_FAILED,
                     "The stdout of the process of a pooled command hung up (most likely the process exited) after "
@@ -687,7 +708,7 @@ namespace
             /// answer the next query anyway. `waitDrainingOutput` closes stdout on its own where a
             /// command floods it past its rows, which is how this can be reached without a reaped
             /// child.
-            if (!command || command->isWaitCalled() || command->isStdoutClosed())
+            if (!command || !timeout_command_out || command->isWaitCalled() || command->isStdoutClosed())
                 return false;
 
             /// The drain polls and reads; either can fail, and this function may not throw. A
@@ -695,8 +716,8 @@ namespace
             try
             {
                 static constexpr size_t stderr_drain_budget_ms = 100;
-                if (!timeout_command_out.stderrThrows())
-                    timeout_command_out.drainStderrFully(stderr_drain_budget_ms);
+                if (!timeout_command_out->stderrThrows())
+                    timeout_command_out->drainStderrFully(stderr_drain_budget_ms);
             }
             catch (...)
             {
@@ -704,13 +725,13 @@ namespace
                 return false;
             }
 
-            const auto state = timeout_command_out.channelState(/*consider_buffered_output=*/ false);
+            const auto state = timeout_command_out->channelState(/*consider_buffered_output=*/ false);
             if (state.isClean())
                 return true;
 
             try
             {
-                logDirtyChannelDiscard("ShellCommandSource", timeout_command_out, state,
+                logDirtyChannelDiscard("ShellCommandSource", *timeout_command_out, state,
                     "The command must write nothing past the rows it was asked for, and must write diagnostics "
                     "before them rather than after.");
             }
@@ -762,7 +783,7 @@ namespace
 
         ShellCommandSourceConfiguration configuration;
 
-        TimeoutReadBufferFromFileDescriptor timeout_command_out;
+        std::optional<TimeoutReadBufferFromFileDescriptor> timeout_command_out;
 
         size_t current_read_rows = 0;
 
@@ -786,10 +807,6 @@ namespace
         std::exception_ptr exception_during_send_data;
 
         std::atomic<bool> command_is_invalid {false};
-
-        /// Whether `command` is a process that has already served a borrow, and may therefore have
-        /// left something on its pipes. A freshly started one cannot have.
-        bool worker_is_reused = false;
 
         /// Whether the send threads have been started, so that requests may have reached the worker.
         bool sending_started = false;
@@ -964,7 +981,6 @@ BorrowedShellCommandHolder borrowHolderFromPool(
 std::unique_ptr<ShellCommand> takePooledWorker(
     ShellCommandHolder & holder,
     const ShellCommandSourceCoordinator::Configuration & configuration,
-    UDFProcessSubtreeSampler * sampler,
     bool & worker_is_reused)
 {
     /// Asked before building, because building is what consumes the stored process.
@@ -993,68 +1009,31 @@ std::unique_ptr<ShellCommand> takePooledWorker(
         }
     }
 
-    /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
-    /// runs here so `clear_refs` and the utime/stime baseline cover only
-    /// the work attributable to this borrow.
-    ///
-    /// `recordPidAcquired` allocates (vector return from `walkSubtree`,
-    /// `unordered_set` and `unordered_map` inserts) and is not noexcept.
-    /// Sampling is best-effort, so a failure here must not fail the query
-    /// that is otherwise ready to run: swallow it and drop one pre baseline.
-    if (sampler)
-    {
-        try
-        {
-            sampler->recordPidAcquired(process->getPid());
-        }
-        catch (...)
-        {
-            tryLogCurrentException("ShellCommandSource");
-        }
-    }
-
     return process;
 }
 
 /// One task per input pipe, each of which writes its pipe to the command in the input format: the
 /// first to its stdin, the rest to descriptors 3, 4, ... The inputs of a pooled worker are left open
 /// for the next borrow.
-VectorWithMemoryTracking<ShellCommandSource::SendDataTask> makeSendDataTasks(
+VectorWithMemoryTracking<SendDataTask> makeSendDataTasks(
     ShellCommand & process,
     Pipes & input_pipes,
     const ShellCommandSourceCoordinator::Configuration & configuration,
     const ContextPtr & context,
-    UDFProcessSubtreeSampler * sampler,
-    bool is_executable_pool)
+    UDFProcessSubtreeSampler * sampler)
 {
-    VectorWithMemoryTracking<ShellCommandSource::SendDataTask> tasks;
+    VectorWithMemoryTracking<SendDataTask> tasks;
     tasks.reserve(input_pipes.size());
 
     for (size_t i = 0; i < input_pipes.size(); ++i)
     {
-        WriteBufferFromFile * write_buffer = nullptr;
-
-        if (i == 0)
-        {
-            write_buffer = &process.in;
-        }
-        else
-        {
-            int descriptor = static_cast<int>(i) + 2;
-            auto it = process.write_fds.find(descriptor);
-            if (it == process.write_fds.end())
-                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Process does not contain descriptor to write {}", descriptor);
-
-            write_buffer = &it->second;
-        }
-
-        int write_buffer_fd = write_buffer->getFD();
+        auto & input = commandInput(process, i);
         /// Only the primary stdin pipe (i == 0) contributes to InputBytes.
         /// Additional write descriptors carry side-channel data that isn't
         /// part of the UDF's observable input.
         UDFProcessSubtreeSampler * write_sampler = (i == 0) ? sampler : nullptr;
         auto timeout_write_buffer
-            = std::make_shared<TimeoutWriteBufferFromFileDescriptor>(write_buffer_fd, configuration.command_write_timeout_milliseconds, write_sampler);
+            = std::make_shared<TimeoutWriteBufferFromFileDescriptor>(input.getFD(), configuration.command_write_timeout_milliseconds, write_sampler);
 
         input_pipes[i].resize(1);
 
@@ -1073,21 +1052,7 @@ VectorWithMemoryTracking<ShellCommandSource::SendDataTask> makeSendDataTasks(
         pipeline->setNumThreads(num_streams);
         pipeline->complete(std::move(out));
 
-        ShellCommandSource::SendDataTask task = [pipeline, timeout_write_buffer, write_buffer, is_executable_pool]()
-        {
-            CompletedPipelineExecutor executor(*pipeline);
-            executor.execute();
-
-            timeout_write_buffer->finalize();
-            (*timeout_write_buffer).reset();
-
-            if (!is_executable_pool)
-            {
-                write_buffer->close();
-            }
-        };
-
-        tasks.emplace_back(std::move(task));
+        tasks.emplace_back(SendDataTask{std::move(timeout_write_buffer), std::move(pipeline), &input});
     }
 
     return tasks;
@@ -1163,7 +1128,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
     if (is_executable_pool)
     {
-        process = takePooledWorker(*process_holder, configuration, sampler, worker_is_reused);
+        process = takePooledWorker(*process_holder, configuration, worker_is_reused);
     }
     else
     {
@@ -1175,7 +1140,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
             sampler->recordExecutablePid(process->getPid());
     }
 
-    auto tasks = makeSendDataTasks(*process, input_pipes, configuration, context, sampler, is_executable_pool);
+    auto tasks = makeSendDataTasks(*process, input_pipes, configuration, context, sampler);
 
     auto source = std::make_unique<ShellCommandSource>(
         context,

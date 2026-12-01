@@ -377,28 +377,32 @@ namespace
                 inspectPooledWorkerBeforeTheBorrow();
                 discardPooledWorkerOverTheCap();
 
-                acquireRegion(coordinator_configuration.shared_memory_size);
-
-                if (command_holder)
-                    scrubRegionForBorrower();
-
-                acquireCommand(build_command_);
-
-                timeout_command_out = std::make_unique<TimeoutReadBufferFromFileDescriptor>(
-                    command->out.getFD(), command->err.getFD(), coordinator_configuration.command_read_timeout_milliseconds, coordinator_configuration.stderr_reaction,
-                    configuration_.sampler.get(), control_channel_buffer_size);
-
                 context = makeContextForReadingCommandOutput(context, configuration.read_fixed_number_of_rows);
-
-                timeout_command_in = std::make_unique<TimeoutWriteBufferFromFileDescriptor>(
-                    command->in.getFD(), coordinator_configuration.command_write_timeout_milliseconds, configuration_.sampler.get(), control_channel_buffer_size);
-
-                /// Before the first request, so that it is not read during this query and charged
-                /// to it.
-                discardStderrLeftByAPreviousBorrow();
-
                 setUpInputPipeline(std::move(input_pipe_));
 
+                setUpWorker(coordinator_configuration, build_command_);
+                if (worker_is_reused && !canReuseAfterIdleStderr())
+                {
+                    /// A replacement inherits a fresh region. Retire the old PID and release its
+                    /// query charge before reserving any pages for the new worker.
+                    {
+                        SCOPE_EXIT({
+                            if (configuration.sampler)
+                                configuration.sampler->discardPooledBaseline();
+                            timeout_command_in->cancel();
+                            timeout_command_in.reset();
+                            timeout_command_out.reset();
+                            command->discardWithoutGrace();
+                            command.reset();
+                            dropRegionAndWorker();
+                            query_memory_charge.releaseAll();
+                        });
+                        ProfileEvents::increment(ProfileEvents::ExecutableUDFSharedMemoryDirtyChannelDiscards);
+                        reportUnfitReusedWorker(*command, UnfitReusedWorker::STRAY_STDERR, stderr_reaction,
+                            "ShellCommandSharedMemorySource", "The process of an executable UDF", ", with its region,");
+                    }
+                    setUpWorker(coordinator_configuration, build_command_);
+                }
                 borrow.constructor_finished = true;
             }
             catch (...)
@@ -682,44 +686,32 @@ namespace
                 ProfileEvents::increment(ProfileEvents::ExecutableUDFSharedMemoryAllocatedBytes, shared_memory_region->footprint());
         }
 
-        /// Takes on the process - started for this borrow, or the pooled worker - only once the
-        /// region exists (`acquireRegion`): the command reaches it through the descriptor it
-        /// inherits at `exec` (see `shared_memory_region`). A pooled worker that served an earlier
-        /// borrow inherited it when it was started; `buildCommand` hands it back as it is.
-        /// `command` is the last thing the constructor takes on for the reason given at its
-        /// declaration.
-        void acquireCommand(const ShellCommandHolder::ShellCommandBuilderFunc & build_command)
+        /// The child must inherit its own region when it starts.
+        void setUpWorker(
+            const ShellCommandSourceCoordinator::Configuration & coordinator_configuration,
+            const ShellCommandHolder::ShellCommandBuilderFunc & build_command)
         {
+            acquireRegion(coordinator_configuration.shared_memory_size);
             if (command_holder)
             {
-                /// Whether this is a worker that has already served a borrow is decided by
-                /// what the holder still has after the probes before this: one they discarded is
-                /// gone, and `buildCommand` starts a fresh process on the region the holder
-                /// owns now.
+                scrubRegionForBorrower();
                 worker_is_reused = command_holder->hasReturnedCommand();
                 command = command_holder->buildCommand();
-
-                /// Borrow acquired: capture the pid for procfs sampling. Best-effort, and it
-                /// allocates, so a failure must not fail a query that is otherwise ready.
-                if (configuration.sampler)
-                {
-                    try
-                    {
-                        configuration.sampler->recordPidAcquired(command->getPid());
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException("ShellCommandSharedMemorySource");
-                    }
-                }
+                recordPooledAcquisitionNoThrow(configuration.sampler.get(), *command);
             }
             else
             {
                 command = build_command({{SHARED_MEMORY_CHILD_FD, shared_memory_region->fd()}});
-
                 if (configuration.sampler)
                     configuration.sampler->recordExecutablePid(command->getPid());
             }
+
+            timeout_command_out = std::make_unique<TimeoutReadBufferFromFileDescriptor>(
+                command->out.getFD(), command->err.getFD(), coordinator_configuration.command_read_timeout_milliseconds,
+                stderr_reaction, configuration.sampler.get(), control_channel_buffer_size);
+            timeout_command_in = std::make_unique<TimeoutWriteBufferFromFileDescriptor>(
+                command->in.getFD(), coordinator_configuration.command_write_timeout_milliseconds,
+                configuration.sampler.get(), control_channel_buffer_size);
         }
 
         void setUpInputPipeline(Pipe && input_pipe)
@@ -797,6 +789,8 @@ namespace
             {
                 auto output_format = context->getOutputFormat(format, write_buffer, input_header);
                 QueryPipeline pipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(input_block))));
+                /// The input pipeline already counted this block in `SelectedRows` and `SelectedBytes`.
+                pipeline.disableProfileEventUpdate();
                 pipeline.complete(output_format);
                 CompletedPipelineExecutor executor(pipeline);
                 executor.execute();
@@ -1587,24 +1581,11 @@ namespace
             return false;
         }
 
-        /// Takes anything a previous borrow's command left on its stderr off the pipe, without
-        /// putting it through `stderr_reaction`. The probe that decides whether a worker may be
-        /// pooled is one instant, so a command that writes a moment after answering slips past it.
-        /// Those bytes belong to the query that caused them, and that query is over; running them
-        /// through the reaction here would fail *this* query for something it did not do. They are
-        /// logged only when this function observes stderr.
-        void discardStderrLeftByAPreviousBorrow()
+        bool canReuseAfterIdleStderr()
         {
-            /// Only a worker that served an earlier borrow can have left anything: a process
-            /// started for this borrow (or just now, as a replacement) has no previous invocation,
-            /// and what it writes at startup is this query's - under `throw` it fails it, as on
-            /// the pipe path.
-            if (!is_pooled || !worker_is_reused)
-                return;
-
             try
             {
-                timeout_command_out->clearStderrOfAnEarlierBorrow("ShellCommandSharedMemorySource");
+                return timeout_command_out->canReuseAfterIdleStderr("ShellCommandSharedMemorySource");
             }
             catch (...)
             {

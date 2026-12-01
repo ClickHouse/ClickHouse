@@ -7,6 +7,7 @@
 # query it answered is over when `--go` is given (see `go_signal.py`).
 
 import argparse
+import fcntl
 import os
 import sys
 import threading
@@ -182,7 +183,30 @@ def stderr_flood_on_the_way_out():
     sys.exit(0)
 
 
+def measure_stdout_drain():
+    # EOF on stdin means ClickHouse has consumed the complete response frame.
+    if sys.stdin.buffer.read(1):
+        sys.exit("expected EOF after one response")
+    limit = 64 * 1024
+    capacity = fcntl.fcntl(1, getattr(fcntl, "F_GETPIPE_SZ", 1032))
+    data = b"x" * (limit + capacity + 1)
+    written = 0
+    try:
+        while written < len(data):
+            written += os.write(1, memoryview(data)[written:])
+    except BrokenPipeError:
+        pass
+
+    # The pipe can queue an additional capacity bytes independently of what ClickHouse read.
+    if limit <= written < len(data):
+        write_stderr(b"stdout drain bounded\n")
+    else:
+        write_stderr(f"unexpected stdout drain: wrote {written} bytes\n".encode())
+    sys.exit(0)
+
+
 AFTER_ANSWER = {
+    "measure-stdout-drain": measure_stdout_drain,
     "stderr-flood": stderr_flood,
     "last-words": last_words,
     "stray-byte": stray_byte,

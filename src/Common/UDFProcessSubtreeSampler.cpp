@@ -300,6 +300,17 @@ void UDFProcessSubtreeSampler::recordPoolWaitDone()
 }
 
 
+void UDFProcessSubtreeSampler::discardPooledBaseline() noexcept
+{
+    root_pid = -1;
+    borrow_acquired = false;
+    clear_refs_failed_any = false;
+    read_stat_failed_any = false;
+    subtree_truncated_any.store(false, std::memory_order_relaxed);
+    pre_snapshot.clear();
+    pre_walk_pids.clear();
+}
+
 void UDFProcessSubtreeSampler::recordPidAcquired(pid_t root_pid_)
 {
     root_pid = root_pid_;

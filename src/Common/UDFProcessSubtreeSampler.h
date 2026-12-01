@@ -70,6 +70,9 @@ public:
 
     void recordPoolWaitDone();
     void recordPidAcquired(pid_t root_pid);
+
+    /// The candidate worker was discarded before this borrow sent it a request.
+    void discardPooledBaseline() noexcept;
     void recordInputBytes(size_t bytes) noexcept;
     void recordOutputBytes(size_t bytes) noexcept;
     /// Pool path: stamps `elapsed_us` and reads the borrow's CPU and peak `VmHWM` out of

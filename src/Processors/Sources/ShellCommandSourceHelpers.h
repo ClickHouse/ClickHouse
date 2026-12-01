@@ -42,6 +42,9 @@ String readLeftoverStderrOfExitedProcess(const ShellCommand & process);
 /// so it is off where a fixed number of rows is read.
 ContextMutablePtr makeContextForReadingCommandOutput(const ContextPtr & context, bool read_fixed_number_of_rows);
 
+/// Take the CPU and RSS baseline for the worker selected for this borrow.
+void recordPooledAcquisitionNoThrow(UDFProcessSubtreeSampler * sampler, const ShellCommand & worker) noexcept;
+
 /// Records the end of a pooled borrow in the sampler, for both transports: before the worker is torn
 /// down or handed back, while its `/proc` entries still say what the borrow cost. Best-effort.
 void recordPooledReleaseNoThrow(UDFProcessSubtreeSampler * sampler, bool is_pooled, const char * log_name) noexcept;

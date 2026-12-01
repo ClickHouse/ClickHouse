@@ -112,7 +112,7 @@ public:
 
     /// The same read as `consumePendingStderr`, without putting what it finds through the reaction.
     /// For a caller that has to clear the pipe of somebody else's output - see
-    /// `discardStderrLeftByAPreviousBorrow`.
+    /// `canReuseAfterIdleStderr`.
     [[nodiscard]] String consumePendingStderrWithoutReaction() const { return readPendingStderr(); }
 
     /// Reads whatever is sitting unread on stderr right now, so a caller that is about to throw the
@@ -153,7 +153,7 @@ public:
     ///
     /// With `with_reaction` false the bytes are dropped whatever the reaction is. That is for a
     /// borrow that clears the pipe of a *previous* borrow's output before sending its own request
-    /// (`quarantineReusedWorker`, `discardStderrLeftByAPreviousBorrow`): those bytes are the
+    /// (`quarantineReusedWorker`, `canReuseAfterIdleStderr`): those bytes are the
     /// earlier query's, and putting them through this query's `stderr_reaction` would fail this
     /// query, under `throw`, for a diagnostic it did not cause. The caller has already read and
     /// reported what it could of them (`consumePendingStderrWithoutReaction`, which is capped);
@@ -165,9 +165,9 @@ public:
     /// Answered "yes" where the pipe cannot be measured, which only costs the wait.
     [[nodiscard]] bool stderrPipeIsNearlyFull(size_t bytes_already_read) const;
 
-    /// Drain diagnostics from the previous borrow before sending a new request.
-    /// Log a bounded excerpt for observed stderr and discard it silently under `none`.
-    void clearStderrOfAnEarlierBorrow(const char * log_name);
+    /// Under `throw`, leave idle diagnostics for the discard report and tell the caller to replace
+    /// the worker. Other reactions drain the pipe before this query sends a request.
+    [[nodiscard]] bool canReuseAfterIdleStderr(const char * log_name);
 
     /// For a caller that reads the command's stderr itself and needs those bytes to go through the
     /// configured reaction all the same - the bounded wait that reaps a command drains both pipes,
@@ -241,6 +241,9 @@ public:
         int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_, size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE);
 
     void nextImpl() override;
+
+    /// A pooled worker can be replaced while its input tasks are prepared, before they execute.
+    void setFD(int new_fd);
 
     /// Restore blocking mode before the command is returned to the process pool.
     /// Safe only while the fd is provably open (the send-data task calls this right

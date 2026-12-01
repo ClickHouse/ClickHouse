@@ -1295,57 +1295,36 @@ bool ShellCommand::tryWaitWithoutStatusCheck()
 }
 
 
-void ShellCommand::readBufferedOutput(int (&drain_fds)[2], const StderrSink & stderr_sink, size_t * stdout_bytes_drained) const
+void ShellCommand::readBufferedStderr(int & fd, const StderrSink & stderr_sink) const
 {
+    if (fd < 0)
+        return;
+
+    int available = 0;
+    if (0 != ::ioctl(fd, FIONREAD, &available))
+        throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot query the stderr pipe of shell command pid {} for buffered bytes", pid);
+
     char buffer[4096];
-    for (size_t i = 0; i < 2; ++i)
+    while (available > 0)
     {
-        if (drain_fds[i] < 0)
-            continue;
-
-        int available = 0;
-        if (0 != ::ioctl(drain_fds[i], FIONREAD, &available))
-        {
-            /// Not skipped, and not read some other way: what the command said on its way out is
-            /// what this read is for, and a pipe whose content cannot even be counted is a broken
-            /// descriptor - which has to be seen, not worked around.
-            const int saved_errno = errno;
-            ErrnoException::throwWithErrno(
-                ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, saved_errno,
-                "Cannot query the pipe of shell command pid {} for buffered bytes", pid);
-        }
-
-        /// Nothing read (`EAGAIN` on a descriptor `FIONREAD` just said holds bytes - the count went
-        /// stale - or EOF): the rest is left to the drain that follows, which polls, rather than
-        /// retried here on the strength of a count that is wrong.
-        while (available > 0 && drain_fds[i] >= 0)
-        {
-            const size_t bytes = readPipeOnce(
-                drain_fds, i, buffer, std::min(sizeof(buffer), static_cast<size_t>(available)), stderr_sink, stdout_bytes_drained);
-            if (bytes == 0)
-                break;
-            available -= static_cast<int>(bytes);
-        }
+        const size_t bytes = readPipeOnce(fd, buffer, std::min(sizeof(buffer), static_cast<size_t>(available)), &stderr_sink);
+        if (bytes == 0)
+            break;
+        available -= static_cast<int>(bytes);
     }
 }
 
-size_t ShellCommand::readPipeOnce(
-    int (&drain_fds)[2], size_t i, char * buffer, size_t size, const StderrSink & stderr_sink, size_t * stdout_bytes_drained) const
+size_t ShellCommand::readPipeOnce(int & fd, char * buffer, size_t size, const StderrSink * stderr_sink) const
 {
     ssize_t res = 0;
     do
-        res = ::read(drain_fds[i], buffer, size);
+        res = ::read(fd, buffer, size);
     while (res < 0 && errno == EINTR);
 
     if (res > 0)
     {
-        /// `drain_fds[1]` is `stderr`, and it is the only one a caller can ask for: the child's
-        /// `stdout` past this point is output the protocol did not ask for, and reading it is the
-        /// whole reason it is read.
-        if (i == 1 && stderr_sink)
-            stderr_sink(std::string_view(buffer, static_cast<size_t>(res)));
-        if (i == 0 && stdout_bytes_drained)
-            *stdout_bytes_drained += static_cast<size_t>(res);
+        if (stderr_sink && *stderr_sink)
+            (*stderr_sink)(std::string_view(buffer, static_cast<size_t>(res)));
         return static_cast<size_t>(res);
     }
 
@@ -1358,12 +1337,12 @@ size_t ShellCommand::readPipeOnce(
 
     /// `res == 0` is EOF, and an error that is not a retryable one will not go away either: this
     /// descriptor has nothing more to give.
-    drain_fds[i] = -1;
+    fd = -1;
     return 0;
 }
 
 void ShellCommand::drainOutputPipes(
-    int (&drain_fds)[2], const StderrSink & stderr_sink, UInt64 budget_ms, size_t * stdout_bytes_drained, int exit_fd) const
+    int (&drain_fds)[2], const StderrSink & stderr_sink, UInt64 budget_ms, size_t & stdout_remaining, int exit_fd) const
 {
     static constexpr UInt64 poll_step_ms = 5;
     char discard_buffer[4096];
@@ -1412,14 +1391,19 @@ void ShellCommand::drainOutputPipes(
             /// One read per readiness report: `poll` promises only that a single read will not
             /// block, and these descriptors are not necessarily non-blocking.
             if ((pfds[i].revents & POLLIN) != 0)
-                readPipeOnce(drain_fds, i, discard_buffer, sizeof(discard_buffer), stderr_sink, stdout_bytes_drained);
+            {
+                if (i == 0)
+                    stdout_remaining -= readPipeOnce(drain_fds[i], discard_buffer, std::min(sizeof(discard_buffer), stdout_remaining), nullptr);
+                else
+                    readPipeOnce(drain_fds[i], discard_buffer, sizeof(discard_buffer), &stderr_sink);
+            }
             else if ((pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
                 drain_fds[i] = -1;
         }
 
         /// The child has exited: back to the caller, which reaps it. What it wrote is still read
         /// above first, in this round.
-        if (pfds[2].revents != 0)
+        if (pfds[2].revents != 0 || (drain_fds[0] >= 0 && stdout_remaining == 0))
             return;
     }
 }
@@ -1441,37 +1425,9 @@ void ShellCommand::checkCancelled(const std::function<void()> & check_cancelled)
     }
 }
 
-bool ShellCommand::closeAbandonedStdout(int (&drain_fds)[2], const WaitDrainingOptions & options, size_t stdout_bytes_drained)
+bool ShellCommand::closeAbandonedStdout(int (&drain_fds)[2], bool limit_stdout_drain, size_t stdout_remaining)
 {
-    /// A caller that does not want the exit status wants only what the child says on stderr on
-    /// its way out. Two kinds of child have to be told apart by what they do with stdout in the
-    /// meantime. One writes a stray line past the rows it was asked for and then its diagnostic to
-    /// stderr: its stdout has to stay open and be read, or that stray write dies on `SIGPIPE` with
-    /// the diagnostic still unwritten - and under `stderr_reaction` `throw` that diagnostic is the
-    /// whole point. The other never stops writing (`LIMIT` over a command that produces forever):
-    /// reading its stdout keeps it alive, and busy, for the whole termination budget, where it
-    /// used to die at once on the first write into the closed pipe. The two are told apart by
-    /// volume: a stray line or two is a few bytes, a stream is not, so stdout is read up to a
-    /// pipe's worth of bytes and closed after that - the next write then hits the closed pipe and
-    /// the child dies on `SIGPIPE`, as it did before this wait existed. That is the contract, and
-    /// it is a narrower one than "late stderr is always seen": a command that writes more than a
-    /// pipe's worth of output past its rows and *then* its diagnostic is treated as the endless
-    /// kind, and the diagnostic is lost with it. The alternative - keeping stdout open for as long
-    /// as a stderr sink is wanted - would make every `LIMIT` over a streaming command wait out
-    /// the whole termination budget under the default `stderr_reaction`, which is the common
-    /// case; a diagnostic behind 64 KiB of stray output is not. With the status checked, stdout
-    /// stays open unless the caller explicitly abandoned the output early, such as under `LIMIT`.
-    /// In that case the exit status is still checked, except for the `SIGPIPE` this close causes.
-    static constexpr size_t stray_stdout_limit = 64 * 1024;
-
-    /// An abandoned output is also closed once `command_termination_timeout` has passed,
-    /// however little arrived: a producer that writes slowly would otherwise take hours to
-    /// reach the limit, and keep the query waiting for all of them. A command that is still
-    /// writing then dies on its next write; one that has stopped writing and only takes its
-    /// time to exit does not notice, and is waited for as long as it takes.
-    const bool stdout_abandoned_for_good = (!options.check_exit_status || options.limit_stdout_drain)
-        && (stdout_bytes_drained > stray_stdout_limit || (options.limit_stdout_drain && remainingTerminationTimeoutMs() == 0));
-    if (!stdout_abandoned_for_good || drain_fds[0] < 0)
+    if (drain_fds[0] < 0 || (stdout_remaining > 0 && !(limit_stdout_drain && remainingTerminationTimeoutMs() == 0)))
         return false;
 
     /// Only a close by the server can account for a subsequent `SIGPIPE`.
@@ -1521,10 +1477,10 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     /// would otherwise spin a core here for the whole termination budget.
     int drain_fds[2] = {out.getFD(), err.getFD()};
 
-    /// What has come off stdout, and whether it has been closed here: a stdout that floods past
-    /// what was asked of it, or that the caller abandoned, is closed rather than drained
-    /// (`closeAbandonedStdout`).
-    size_t stdout_bytes_drained = 0;
+    /// Keep a short trailing write alive long enough for the command to send its diagnostic.
+    /// Bound the drain for a streaming producer, including when a downstream `LIMIT` stops reading.
+    static constexpr size_t stray_stdout_limit = 64 * 1024;
+    size_t stdout_remaining = (!check_exit_status || options.limit_stdout_drain) ? stray_stdout_limit : std::numeric_limits<size_t>::max();
     bool stdout_closed_here = false;
 
     /// The child's `pidfd`, if the kernel gives one: polled together with the pipes, it lets the
@@ -1546,7 +1502,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     {
         checkCancelled(options.check_cancelled);
 
-        if (closeAbandonedStdout(drain_fds, options, stdout_bytes_drained))
+        if (closeAbandonedStdout(drain_fds, options.limit_stdout_drain, stdout_remaining))
             stdout_closed_here = true;
 
         const bool unbounded = check_exit_status && unbounded_status_wait;
@@ -1554,7 +1510,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
         /// At the deadline, deliver any queued diagnostics and probe the exit status once more.
         /// A command can close both outputs while it is still running.
         if (remaining_ms == 0)
-            readBufferedOutput(drain_fds, stderr_sink, &stdout_bytes_drained);
+            readBufferedStderr(drain_fds[1], stderr_sink);
 
         /// Reaped WITHOUT closing the pipes. Reaping is what makes the rest of what the child wrote
         /// final - its write ends are gone, so the pipes now hold exactly its last words and
@@ -1570,7 +1526,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
         auto proc_status = tryWaitImpl({.blocking = false, .check_exit_status = false, .close_streams = false});
         if (proc_status.is_process_terminated)
         {
-            /// What the pipes hold at this moment is the command's last words, and it is read
+            /// What stderr holds at this moment is the command's last words, and it is read
             /// whole, with no deadline of any kind: the bytes are counted (`FIONREAD`) and read
             /// exactly - a pipe of a megabyte, a sink that takes its time, a thread that is not
             /// scheduled for a while, none of that may cost a command its `boom` under
@@ -1578,7 +1534,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             /// everything it wrote is in the pipes already, and what may still arrive is written by
             /// a descendant that outlived it and inherited the write end. That is not waited for:
             /// the pipes are closed, and such a descendant gets `EPIPE` on its next write.
-            readBufferedOutput(drain_fds, stderr_sink);
+            readBufferedStderr(drain_fds[1], stderr_sink);
             closeStreams();
 
             /// A `SIGPIPE` after the abandoned stdout was closed here is not the command's failure
@@ -1610,7 +1566,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             continue;
         }
 
-        drainOutputPipes(drain_fds, stderr_sink, step_ms, &stdout_bytes_drained, exit_fd);
+        drainOutputPipes(drain_fds, stderr_sink, step_ms, stdout_remaining, exit_fd);
     }
 }
 
