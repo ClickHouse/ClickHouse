@@ -21,6 +21,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTDictionary.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -58,6 +59,7 @@
 #include <ostream>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/ranges.h>
@@ -485,7 +487,7 @@ struct NamedObjects
     /// The objects it may read when it is created.
     std::set<QualifiedName> names;
     /// Names that may not name a table here: two consecutive plain arguments of a table function or an engine, and what
-    /// a dictionary source on another host reads.
+    /// a string that the server parses later reads.
     std::set<QualifiedName> uncertain;
     /// The objects that its table expressions read on this server.
     std::set<QualifiedName> referenced;
@@ -493,17 +495,23 @@ struct NamedObjects
     std::set<String> guessed;
     /// The functions it calls.
     std::set<String> calls;
+    /// The databases that a `merge` with a named database reads, which can be outside the dump.
+    std::vector<NameMatcher> merge_databases;
+    /// The plain sharding keys of a `Distributed` engine, which the server lists as tables.
+    std::set<String> sharding_keys;
 };
 
 /// What the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of each
-/// dumped `Overlay` database.
+/// dumped `Overlay` database and `inner_owner` the owner of each hidden helper table.
 NamedObjects namedObjects(
     const ASTCreateQuery & create, const String & database, const NamesByDatabase & emitted,
-    const std::map<String, std::set<String>> & overlay_sources)
+    const std::map<String, std::set<String>> & overlay_sources, const std::map<QualifiedName, InnerOwner> & inner_owner)
 {
     NamedObjects result;
     auto & names = result.names;
+    /// Where a name goes and the database of a name without one, which a string the server parses later changes.
     std::set<QualifiedName> * added = &names;
+    String binding = database;
     auto add = [&](const IAST & node, const String & default_database) -> std::optional<QualifiedName>
     {
         auto name = qualifiedName(node, default_database);
@@ -524,7 +532,9 @@ NamedObjects namedObjects(
         if (!function.arguments || function.arguments->children.empty())
             return;
         const auto & arguments = function.arguments->children;
-        if (functionIsDictGet(function.name) || functionIsJoinGet(function.name) || function.name == "dictionary")
+        /// The server lists no dependency for `predictXGBoost`, which reads its model dictionary like `dictGet`.
+        if (functionIsDictGet(function.name) || functionIsJoinGet(function.name) || function.name == "dictionary"
+            || function.name == "predictXGBoost")
         {
             add(*arguments[0], default_database);
             add_guess(*arguments[0]);
@@ -565,7 +575,7 @@ NamedObjects namedObjects(
             forEachNode(*columns, [&](const IAST & column_node)
             {
                 if (const auto * function = column_node.as<ASTFunction>())
-                    add_function(*function, database);
+                    add_function(*function, binding);
             });
             addFunctionCalls(*columns, result.calls);
         }
@@ -579,29 +589,42 @@ NamedObjects namedObjects(
         {
             const auto * regexp_function = arguments.size() == 2 ? arguments[0]->as<ASTFunction>() : nullptr;
             NameMatcher database_matches;
+            bool named_database = false;
             if (arguments.size() == 1)
-                database_matches = [&](const String & db) { return db == database; };
+                database_matches = [db = binding](const String & other) { return other == db; };
             else if (regexp_function && equalsCaseInsensitive(regexp_function->name, "REGEXP") && regexp_function->arguments
                      && regexp_function->arguments->children.size() == 1)
+            {
                 database_matches = regexpMatcher(*regexp_function->arguments->children[0]);
+                named_database = plainName(*regexp_function->arguments->children[0]).has_value();
+            }
             else if (const auto name = plainName(*arguments[0]))
-                database_matches = [db = name->empty() ? database : *name](const String & other) { return other == db; };
+            {
+                database_matches = [db = name->empty() ? binding : *name](const String & other) { return other == db; };
+                named_database = true;
+            }
             else
                 database_matches = [](const String &) { return true; };
 
             const NameMatcher table_matches = regexpMatcher(*arguments.back());
+            if (named_database && added == &names)
+                result.merge_databases.push_back(database_matches);
             for (const auto & [db, tables] : emitted)
                 if (database_matches(db))
                     for (const auto & table : tables)
                         if (table_matches(table))
-                            names.emplace(db, table);
+                            added->emplace(db, table);
             for (const auto & [overlay, sources] : overlay_sources)
                 if (database_matches(overlay))
                     for (const auto & source : sources)
                         if (auto tables = emitted.find(source); tables != emitted.end())
                             for (const auto & table : tables->second)
                                 if (table_matches(table))
-                                    names.emplace(overlay, table);
+                                    added->emplace(overlay, table);
+            /// A hidden helper table is read through the object that creates it.
+            for (const auto & [helper, owner] : inner_owner)
+                if (database_matches(helper.first) && table_matches(helper.second))
+                    added->insert(owner.owner);
         }
         catch (const Exception & e)
         {
@@ -620,7 +643,8 @@ NamedObjects namedObjects(
 
     /// A table function or a table engine. What it reads on other servers is not read on this one.
     std::set<const IAST *> remote_nodes;
-    auto add_call = [&](const ASTFunction & function, bool is_engine)
+    std::function<void(IParser &&, const String &)> add_text;
+    std::function<void(const ASTFunction &, bool)> add_call = [&](const ASTFunction & function, bool is_engine)
     {
         if (function.arguments)
             forEachNode(*function.arguments, add_structure);
@@ -631,25 +655,40 @@ NamedObjects namedObjects(
                 add_merge(arguments);
             return;
         }
+        /// A literal `eval` query is read like a dictionary source's query; a computed one names nothing.
+        if (function.name == "eval")
+        {
+            if (const auto text = arguments.size() == 1 ? plainName(*arguments[0]) : std::nullopt)
+                add_text(ParserSelectWithUnionQuery(), *text);
+            return;
+        }
         /// A parameterized view call.
-        auto own_tables = emitted.find(database);
+        auto own_tables = emitted.find(binding);
         if (!is_engine
             && (function.name.contains('.') || (own_tables != emitted.end() && own_tables->second.contains(function.name))))
-            names.insert(splitName(function.name, database));
+            added->insert(splitName(function.name, binding));
         if (!readsClickHouseTables(function.name))
             return;
         if (readsRemotely(function.name))
         {
             if (function.arguments)
                 forEachNode(*function.arguments, [&](const IAST & node) { remote_nodes.insert(&node); });
-            /// The table follows the address or the cluster, as a qualified name or a database and a table; the
-            /// arguments after it are credentials or a sharding key.
+            /// The table follows the address or the cluster, as a qualified name, a database and a table, or a table
+            /// function; the arguments after it are credentials or a sharding key.
             arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const ASTPtr & argument)
             {
                 return argument->as<ASTSetQuery>() != nullptr;
             }), arguments.end());
-            if (arguments.size() > 1 && !add(*arguments[1], ""))
-                add_pair(arguments, 1);
+            if (function.name == "Distributed" && arguments.size() > 3)
+                if (const auto * key = dynamic_cast<const ASTIdentifier *>(arguments[3].get()); key && key->name_parts.size() == 1)
+                    result.sharding_keys.insert(key->name());
+            if (arguments.size() > 1)
+            {
+                if (const auto * nested = arguments[1]->as<ASTFunction>())
+                    add_call(*nested, false);
+                else if (!add(*arguments[1], ""))
+                    add_pair(arguments, 1);
+            }
             return;
         }
         /// A qualified argument, two consecutive plain ones, or the only one.
@@ -660,58 +699,78 @@ NamedObjects namedObjects(
         }
         if (arguments.size() == 1)
         {
-            add(*arguments[0], database);
+            add(*arguments[0], binding);
             add_guess(*arguments[0]);
         }
+    };
+
+    /// The query settings that wrap a query in another one; `sort` names only columns.
+    auto add_settings = [&](const SettingsChanges & changes)
+    {
+        for (const auto & change : changes)
+        {
+            if (change.value.getType() != Field::Types::String)
+                continue;
+            const auto & text = change.value.safeGet<String>();
+            if (change.name == "select")
+                add_text(ParserNotEmptyExpressionList(true), text);
+            else if (change.name == "filter")
+                add_text(ParserExpression(), text);
+            else if (change.name == "order")
+                add_text(ParserOrderByExpressionList(), text);
+        }
+    };
+
+    /// `exact` for the CREATE itself, whose local reads are referenced. In a string, a table without a database is a
+    /// guess, and its query settings are read too.
+    auto visit = [&](const IAST & root, bool exact)
+    {
+        forEachNode(root, [&](const IAST & node)
+        {
+            add_reads(node, binding, exact && !remote_nodes.contains(&node));
+            if (const auto * table = node.as<ASTTableExpression>())
+            {
+                if (!exact && table->database_and_table_name)
+                    add_guess(*table->database_and_table_name);
+                if (const auto * function = table->table_function ? table->table_function->as<ASTFunction>() : nullptr)
+                    add_call(*function, false);
+            }
+            else if (const auto * storage = node.as<ASTStorage>(); storage && storage->engine)
+                add_call(*storage->engine, true);
+            else if (const auto * set = node.as<ASTSetQuery>(); set && !exact)
+                add_settings(set->changes);
+        });
+    };
+
+    /// A string that the server parses later only orders the dump, as what it reads is not checked here.
+    add_text = [&](IParser && parser, const String & text)
+    {
+        const ASTPtr ast = tryParse(parser, text);
+        if (!ast)
+            return;
+        auto * outer = std::exchange(added, &result.uncertain);
+        visit(*ast, false);
+        added = outer;
+        addFunctionCalls(*ast, result.calls);
     };
 
     /// A call is visited before its arguments, so `remote_nodes` holds them by then.
     if (const auto * function = create.as_table_function ? create.as_table_function->as<ASTFunction>() : nullptr)
         add_call(*function, false);
-    forEachNode(create, [&](const IAST & node)
-    {
-        add_reads(node, database, !remote_nodes.contains(&node));
-        if (const auto * table = node.as<ASTTableExpression>())
-        {
-            if (const auto * function = table->table_function ? table->table_function->as<ASTFunction>() : nullptr)
-                add_call(*function, false);
-        }
-        else if (const auto * storage = node.as<ASTStorage>(); storage && storage->engine)
-            add_call(*storage->engine, true);
-    });
+    visit(create, true);
     if (!create.as_table.empty())
         names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
     addFunctionCalls(create, result.calls);
 
-    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition or its query, which bind a name
-    /// without a database to `default`, as the server does. What a source on another host reads is uncertain here.
-    auto add_text = [&](IParser && parser, const String & text, bool on_other_host)
-    {
-        const ASTPtr ast = tryParse(parser, text);
-        if (!ast)
-            return;
-        added = on_other_host ? &result.uncertain : &names;
-        forEachNode(*ast, [&](const IAST & node)
-        {
-            add_reads(node, "default", false);
-            if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
-                add_guess(*table->database_and_table_name);
-        });
-        added = &names;
-        addFunctionCalls(*ast, result.calls);
-    };
+    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition, its query, its attribute
+    /// expressions and its query settings, which bind a name without a database to `default`, as the server does.
     if (create.dictionary && create.dictionary->source && create.dictionary->source->elements
         && equalsCaseInsensitive(create.dictionary->source->name, "clickhouse"))
     {
-        const auto & elements = create.dictionary->source->elements->children;
-        const bool on_other_host = std::ranges::any_of(elements, [](const ASTPtr & element)
-        {
-            const auto * pair = element->as<ASTPair>();
-            return pair && pair->first == "host";
-        });
+        binding = "default";
         std::optional<String> source_database;
         std::optional<String> source_table;
-        for (const auto & element : elements)
+        for (const auto & element : create.dictionary->source->elements->children)
         {
             const auto * pair = element->as<ASTPair>();
             const auto text = pair && pair->second ? plainName(*pair->second) : std::nullopt;
@@ -722,10 +781,18 @@ NamedObjects namedObjects(
             else if (pair->first == "table")
                 source_table = text;
             else if (pair->first == "where")
-                add_text(ParserExpression(), *text, on_other_host);
+                add_text(ParserExpression(), *text);
             else if (pair->first == "query")
-                add_text(ParserSelectWithUnionQuery(), *text, on_other_host);
+                add_text(ParserSelectWithUnionQuery(), *text);
         }
+        if (create.dictionary_attributes_list)
+            for (const auto & child : create.dictionary_attributes_list->children)
+                if (const auto * attribute = child->as<ASTDictionaryAttributeDeclaration>(); attribute && attribute->expression)
+                    if (const auto text = plainName(*attribute->expression))
+                        add_text(ParserExpression(), *text);
+        if (create.dictionary->dict_settings)
+            add_settings(create.dictionary->dict_settings->changes);
+        binding = database;
         if (source_table)
             names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
     }
@@ -1307,19 +1374,25 @@ void dumpDatabaseSchema(
     /// What an object's own CREATE names, including through the server's columns, is an edge of the object that creates
     /// it on replay: a helper's edges move to its owner, and an edge to a helper goes to the helper's owner.
     std::map<QualifiedName, std::set<QualifiedName>> unseen_references;
+    std::map<QualifiedName, std::set<String>> outside_merge_databases;
     std::map<QualifiedName, std::set<String>> function_calls;
     for (const auto & object : objects)
     {
-        NamedObjects named = namedObjects(object.create(), object.database, emitted, overlay_sources);
+        NamedObjects named = namedObjects(object.create(), object.database, emitted, overlay_sources, inner_owner);
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
         std::set<QualifiedName> & names = named.names;
         for (const auto & [db, table] : object.loading_dependencies)
         {
             const QualifiedName name{db.empty() ? object.database : db, table};
-            names.insert(name);
-            if (!named.guessed.contains(table))
-                referenced.insert(name);
+            if (named.sharding_keys.contains(table))
+                named.uncertain.insert(name);
+            else
+            {
+                names.insert(name);
+                if (!named.guessed.contains(table))
+                    referenced.insert(name);
+            }
         }
         if (const auto * targets = object.create().targets)
             for (const auto & target : targets->targets)
@@ -1336,6 +1409,10 @@ void dumpDatabaseSchema(
         function_calls[object.key()] = std::move(named.calls);
 
         const QualifiedName self = owner_of(object.key());
+        for (const auto & matches : named.merge_databases)
+            for (const auto & [db, _] : database_info)
+                if (!dumped.contains(db) && !DatabaseCatalog::isPredefinedDatabase(db) && matches(db))
+                    outside_merge_databases[self].insert(db);
         for (const auto & name : names)
         {
             if (auto it = inner_owner.find(name); it != inner_owner.end() && it->second.uuid_named && it->second.owner != self)
@@ -1407,6 +1484,17 @@ void dumpDatabaseSchema(
         for (const auto & edge : edges)
             err << "Warning: " << fullName(name) << " may depend on " << fullName(edge)
                 << ", which is outside the dumped database(s).\n";
+    /// The tables of a database outside the dump are not listed, and a broad regexp names only a few databases.
+    for (const auto & [name, outside] : outside_merge_databases)
+    {
+        auto it = outside.begin();
+        for (size_t i = 0; i < 3 && it != outside.end(); ++i, ++it)
+            err << "Warning: " << fullName(name) << " may read tables of database " << backQuoteIfNeed(*it)
+                << ", which is outside the dumped database(s).\n";
+        if (it != outside.end())
+            err << "Warning: " << fullName(name) << " may read tables of " << std::distance(it, outside.end())
+                << " more databases outside the dumped database(s).\n";
+    }
     for (const auto & [name, references] : unseen_references)
         for (const auto & reference : references)
             err << "Warning: " << fullName(name) << " references " << fullName(reference)
