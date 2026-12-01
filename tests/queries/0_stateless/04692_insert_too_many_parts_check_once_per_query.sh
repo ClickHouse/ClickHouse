@@ -30,6 +30,27 @@ done
 
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM crossing"
 
+# The rejection is shared as well: a table that is already at the threshold rejects the whole parallel
+# INSERT before any of its streams writes anything. The INSERT is split into many blocks, so that several
+# streams receive data; none of them may write after another one has been rejected, and none may re-run
+# the check and pass it. The table keeps its single part and its single row.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE full_table (x UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS parts_to_throw_insert = 1;
+    SYSTEM STOP MERGES full_table;
+"
+$CLICKHOUSE_CLIENT --async_insert 0 --query "INSERT INTO full_table VALUES (0)"
+for _ in {1..5}
+do
+    # shellcheck disable=SC2086
+    $CLICKHOUSE_CLIENT $PARALLEL_INSERT --max_block_size 1000 --min_insert_block_size_rows 1000 --min_insert_block_size_bytes 0 \
+        --query "INSERT INTO full_table SELECT number FROM numbers(100000)" 2>&1 | grep -o -m1 'TOO_MANY_PARTS'
+done
+
+$CLICKHOUSE_CLIENT --query "
+    SELECT count() FROM full_table;
+    SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'full_table' AND active;
+"
+
 # Only the rejection is shared across the streams. The `parts_to_delay_insert` backpressure applies
 # per block, so every sink that receives data still delays before writing - the shared pre-write check
 # does not weaken the throttling of parallel inserts. `parts_to_delay_insert = 1` makes every block
