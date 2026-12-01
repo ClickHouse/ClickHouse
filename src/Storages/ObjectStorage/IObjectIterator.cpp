@@ -185,9 +185,11 @@ ObjectInfoPtr ObjectIteratorSplitByBuckets::next(size_t id)
 
 ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & object_info) const
 {
+    /// Formats other than `Parquet` have no internal blocks, so the file stays one task.
+    /// Dropping it here would make `bucket` granularity return no rows.
     auto splitter = FormatFactory::instance().getSplitter(configuration->format);
     if (!splitter)
-        return {};
+        return {object_info};
 
     ObjectInfos result;
 
@@ -214,12 +216,6 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
                 ProfileEvents::increment(ProfileEvents::ObjectStorageQueryConditionCacheSkippedFiles);
                 return {};
             }
-        }
-        else
-        {
-            /// Formats other than `Parquet` have no internal blocks, so the file stays one task.
-            /// Dropping it here would make `bucket` granularity return no rows.
-            pending_objects_info.push(std::move(last_object_info));
         }
     }
 
