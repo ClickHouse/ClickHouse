@@ -22,6 +22,7 @@
 #include <Common/WKB.h>
 #include <Common/config_version.h>
 #include <base/arithmeticOverflow.h>
+#include <base/sanitizer_defs.h>
 #include <Common/formatReadable.h>
 #include <Common/Arena.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -1453,7 +1454,8 @@ public:
     [[nodiscard]] size_t estimatedDataEncodedSize() const { return values.size() * sizeof(T); }
 
     /// Appends the encoded values to `out` and starts a new page.
-    void flush(PODArray<char> & out)
+    /// The deltas wrap around intentionally, see above.
+    NO_SANITIZE_UNSIGNED_OVERFLOW void flush(PODArray<char> & out)
     {
         /// The header: <block size in values> <number of miniblocks in a block> <total value count> <first value>.
         writeVarUInt(VALUES_PER_BLOCK, out);
