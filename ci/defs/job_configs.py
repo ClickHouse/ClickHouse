@@ -459,7 +459,7 @@ class JobConfigs:
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
             command="python3 ./ci/jobs/vm_fast_test_job.py",
-            timeout=3 * 3600,
+            timeout=3600,
         ),
     )
     # The clang-tidy build does not link anything, so its object files are split
