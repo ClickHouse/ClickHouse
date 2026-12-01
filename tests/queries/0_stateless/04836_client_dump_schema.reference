@@ -38,7 +38,6 @@ CREATE MATERIALIZED VIEW d_a.a_mv
 CREATE MATERIALIZED VIEW d_a.mv_merge_db
 CREATE MATERIALIZED VIEW d_a.mv_merge_re
 Warning: d_a.dict_query may depend on default.v0, which is outside the dumped database(s).
-Warning: d_a.dict_where may depend on default.v1, which is outside the dumped database(s).
 Warning: d_a.uses_kv may depend on default.kv, which is outside the dumped database(s).
 Warning: d_a.rmv runs as definer user default, which the dump does not create; create it before replaying.
 Warning: d_a.over_pv has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.

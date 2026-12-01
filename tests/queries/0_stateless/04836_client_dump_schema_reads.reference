@@ -1,0 +1,26 @@
+--- order
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_s
+CREATE TABLE d_s.base
+CREATE TABLE d_s.tgt
+CREATE TABLE d_s.train
+CREATE TABLE d_s.zzz_src
+CREATE DICTIONARY d_s.aab_query_merge
+CREATE DICTIONARY d_s.aad_filter
+CREATE DICTIONARY d_s.aae_query_filter
+CREATE DICTIONARY d_s.zzz_model
+CREATE MATERIALIZED VIEW d_s.zzz_mv
+CREATE VIEW d_s.zzz_view
+CREATE TABLE d_s.aaa_xgboost
+CREATE DICTIONARY d_s.aac_expression
+CREATE VIEW d_s.aaf_remote
+CREATE MATERIALIZED VIEW d_s.aag_eval
+CREATE MATERIALIZED VIEW d_s.aah_inner
+--- what merge and Distributed may read outside the dump
+Warning: d_w.merge_db may read tables of database d_b, which is outside the dumped database(s).
+Warning: d_w.merge_regexp may read tables of database d_b, which is outside the dumped database(s).
+Warning: d_w.merge_regexp may read tables of database d_c1, which is outside the dumped database(s).
+Warning: d_w.merge_regexp may read tables of database d_c2, which is outside the dumped database(s).
+Warning: d_w.merge_regexp may read tables of 1 more databases outside the dumped database(s).
