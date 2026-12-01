@@ -2,6 +2,7 @@ import concurrent.futures
 import json
 import subprocess
 import time
+import uuid
 
 import pytest
 
@@ -2093,48 +2094,57 @@ def test_view_drop_interrupts_long_poll(pulsar_cluster):
     # an idle topic it waits for messages for up to `pulsar_poll_timeout_ms`. Dropping
     # the view must end that wait instead of waiting for it, and the message that the
     # cycle has already read must still reach the target table.
+    #
+    # The table, the topic and the subscriptions have names of their own in every run:
+    # the wait below reads the server log, where a line left by an earlier run against
+    # the same server would end it before this run's message is polled.
+    suffix = uuid.uuid4().hex[:8]
+    table = f"pulsar_view_drop_{suffix}"
+    topic = f"view_drop_long_poll_topic_{suffix}"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query("DROP TABLE IF EXISTS test.pulsar_view_drop SYNC")
     instance.query(
         pulsar_table(
-            "test.pulsar_view_drop",
-            "view_drop_long_poll_topic",
-            "view_drop_long_poll_group",
+            f"test.{table}",
+            topic,
+            f"view_drop_long_poll_group_{suffix}",
             extra_settings=LONG_POLL_SETTINGS,
         )
     )
-    instance.query(
-        pulsar_table(
-            "test.pulsar_writer",
-            "view_drop_long_poll_topic",
-            "view_drop_long_poll_writer_group",
+    try:
+        instance.query(
+            pulsar_table(
+                "test.pulsar_writer",
+                topic,
+                f"view_drop_long_poll_writer_group_{suffix}",
+            )
         )
-    )
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value UInt64)
-        ENGINE = MergeTree ORDER BY key
-        """
-    )
-    instance.query(
-        """
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-        SELECT key, value FROM test.pulsar_view_drop
-        """
-    )
+        instance.query(
+            """
+            CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree ORDER BY key
+            """
+        )
+        instance.query(
+            f"""
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT key, value FROM test.{table}
+            """
+        )
 
-    # As in the test above: the only message is returned right away, and the cycle
-    # then waits for the next one, which never comes.
-    instance.query("INSERT INTO test.pulsar_writer VALUES (1, 1)")
-    instance.wait_for_log_line(
-        r"Storage Pulsar\(pulsar_view_drop\).*Polled messages: 1",
-        timeout=120,
-    )
+        # As in the test above: the only message is returned right away, and the cycle
+        # then waits for the next one, which never comes.
+        instance.query("INSERT INTO test.pulsar_writer VALUES (1, 1)")
+        instance.wait_for_log_line(
+            rf"Storage Pulsar\({table}\).*Polled messages: 1",
+            timeout=120,
+        )
 
-    instance.query("DROP TABLE test.consumer SYNC", timeout=60)
+        instance.query("DROP TABLE test.consumer SYNC", timeout=60)
 
-    # The cycle ended by writing what it had read: a synchronous `DROP` returns only
-    # after the cycle has stopped using the view.
-    assert instance.query("SELECT key, value FROM test.view") == "1\t1\n"
-
-    instance.query("DROP TABLE test.pulsar_view_drop SYNC")
+        # The cycle ended by writing what it had read: a synchronous `DROP` returns only
+        # after the cycle has stopped using the view.
+        assert instance.query("SELECT key, value FROM test.view") == "1\t1\n"
+    finally:
+        # Shutting the table down ends a cycle that is still waiting, so a failure
+        # here does not leave the other tables of the test in use.
+        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
