@@ -360,9 +360,13 @@ size_t MergeSortingTransform::remergeThreshold() const
 
     /// A re-merge copies `limit` rows; with `rows_after_partial_sort` of `sort_input_rows` input rows reaching this
     /// transform since the previous re-merge, the same copy work per input row allows a proportionally lower threshold.
-    const size_t scaled_bytes = static_cast<size_t>(
-        static_cast<double>(max_bytes_before_remerge) * static_cast<double>(rows_after_partial_sort)
-        / static_cast<double>(sort_input_rows));
+    /// The product is computed in `double` and capped before it is converted back: the maximum setting value is not
+    /// representable as `size_t` once it has been rounded up.
+    const double scaled = static_cast<double>(max_bytes_before_remerge) * static_cast<double>(rows_after_partial_sort)
+        / static_cast<double>(sort_input_rows);
+    const size_t scaled_bytes = scaled >= static_cast<double>(max_bytes_before_remerge)
+        ? max_bytes_before_remerge
+        : static_cast<size_t>(scaled);
     /// At least a few chunks of `limit` rows, twice the largest chunk held (the rows a re-merge keeps may be the
     /// widest ones, and the next re-merge must still lower the memory by the ratio) or 1 MiB between re-merges: a
     /// re-merge cannot free more than that, and every one costs a merge and a log record.
