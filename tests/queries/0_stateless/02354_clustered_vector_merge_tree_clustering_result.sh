@@ -12,7 +12,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The hidden centroids dictionary of a table is named after its UUID.
 function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
 
-TREE="Tuple(cid UInt32, vec Array(Float32), parent UInt32, level UInt8, radius Float32)"
+TREE="Tuple(cid UInt32, vec Array(Float32), parent UInt32, level UInt8)"
 
 function create_table()
 {
@@ -24,11 +24,11 @@ function create_table()
 # The elements of the tuple are matched by name; the leaves keep their order.
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples_tree (vec $TREE) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO samples_tree VALUES ((10, [0, 0], 0, 0, 1)), ((20, [10, 0], 0, 0, 1)), ((30, [0, 10], 0, 0, 1)), ((40, [10, 10], 0, 0, 1));
+INSERT INTO samples_tree VALUES ((10, [0, 0], 0, 0)), ((20, [10, 0], 0, 0)), ((30, [0, 10], 0, 0)), ((40, [10, 10], 0, 0));
 CREATE TABLE samples_duplicate_cid (vec $TREE) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO samples_duplicate_cid VALUES ((10, [0, 0], 0, 0, 1)), ((10, [10, 0], 0, 0, 1)), ((30, [0, 10], 0, 0, 1)), ((40, [10, 10], 0, 0, 1));
+INSERT INTO samples_duplicate_cid VALUES ((10, [0, 0], 0, 0)), ((10, [10, 0], 0, 0)), ((30, [0, 10], 0, 0)), ((40, [10, 10], 0, 0));
 CREATE TABLE samples_top_parent (vec $TREE) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO samples_top_parent VALUES ((10, [0, 0], 7, 0, 1)), ((20, [10, 0], 7, 0, 1)), ((30, [0, 10], 7, 0, 1)), ((40, [10, 10], 7, 0, 1));
+INSERT INTO samples_top_parent VALUES ((10, [0, 0], 7, 0)), ((20, [10, 0], 7, 0)), ((30, [0, 10], 7, 0)), ((40, [10, 10], 7, 0));
 CREATE TABLE samples_unnamed (vec Tuple(Array(Float32), UInt8, UInt32, UInt32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples_unnamed SELECT ([0, 0], 0, number + 1, 0) FROM numbers(4);
 CREATE TABLE samples_no_parent (vec Tuple(vec Array(Float32), level UInt8, cid UInt64)) ENGINE = MergeTree ORDER BY tuple();

@@ -36,7 +36,7 @@ struct IvfOrganization
     String samples_table;
     /// Aggregate function which trains the centroids from the samples, and its parameters. By contract, the first parameter
     /// is the number of clusters k, and the function returns either the k centroids as Array(Array(Float32)) or a tree of
-    /// centroids as Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32[, radius Float32])) with k leaves.
+    /// centroids as Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32)) with k leaves.
     String clustering_function;
     Array clustering_parameters;
     /// If not 0, clusters with more than this number of rows are split in the background (their rows stay where they are).
@@ -67,7 +67,7 @@ void checkIvfOrganizationForTable(
 /// Whether the query replays the DDL of another replica in the Shared Catalog (ClickHouse Cloud).
 bool isSharedCatalogReplay(const ContextPtr & context);
 
-/// Internal objects of an IVF table : the centroids table (level, cid, cid_end, parent, vec, active, radius, generation,
+/// Internal objects of an IVF table : the centroids table (level, cid, cid_end, parent, vec, active, generation,
 /// generation_size, split_from, created_at = the time of the write) and a dictionary over it. Level 0 holds the leaves; each write
 /// (training, split) is a generation with its expected size. A leaf is retired if it is not active or another leaf has it as
 /// split_from. Every leaf owns the range of cluster ids [cid, cid_end): training spreads the leaves over the ids of its epoch (see

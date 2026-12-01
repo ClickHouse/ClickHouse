@@ -395,11 +395,10 @@ namespace
 {
 
 /// Contract of clustering functions: the result is either the leaf centroids, Array(Array(Float32)), or the tree of centroids,
-/// Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32[, radius Float32])) with named elements in any order.
+/// Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32)) with named elements in any order.
 struct IvfClusteringResult
 {
     bool is_tree = false;
-    bool has_radius = false;
 };
 
 IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const String & clustering_function)
@@ -410,7 +409,7 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Clustering function {} of ClusteredVectorMergeTree must return Array(Array(Float32)) or "
-            "Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32[, radius Float32])), but returns {}",
+            "Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32)), but returns {}",
             clustering_function, type->getName());
     };
 
@@ -426,7 +425,7 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
 
     const std::map<String, DataTypePtr> expected_elements = {
         {"vec", vector}, {"level", std::make_shared<DataTypeUInt8>()}, {"cid", std::make_shared<DataTypeUInt32>()},
-        {"parent", std::make_shared<DataTypeUInt32>()}, {"radius", float32}};
+        {"parent", std::make_shared<DataTypeUInt32>()}};
     IvfClusteringResult result{.is_tree = true};
     std::set<String> seen;
     for (size_t i = 0; i < tuple->getElements().size(); ++i)
@@ -436,9 +435,8 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
         if (expected == expected_elements.end() || !expected->second->equals(*tuple->getElements()[i]) || !seen.insert(name).second)
             throw_unexpected();
     }
-    if (seen.size() < 4 || (seen.size() == 4 && seen.contains("radius")))
+    if (seen.size() != expected_elements.size())
         throw_unexpected();
-    result.has_radius = seen.contains("radius");
     return result;
 }
 
@@ -679,13 +677,15 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
     const String hnsw_index;
 #endif
 
-    /// One partition per level, since HNSW is built per part. Rows are ordered by parent, so the children of the chosen
-    /// centroids are read by primary key. Centroids are wide, hence the small granularity.
+    /// One partition per level, since HNSW is built per part. HNSW is built in the order of the rows of a part, and
+    /// neighbouring cluster ids are neighbouring centroids (siblings of the tree, or a cluster and its split children):
+    /// inserted one after another they form islands that the search does not reach. Hence the order by a hash of the
+    /// cluster id. Centroids are wide, hence the small granularity.
     executeInternalQuery(fmt::format(
         "CREATE TABLE {} "
-        "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, radius Float32, "
+        "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, "
         "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now(){}) "
-        "ENGINE = {} PARTITION BY level ORDER BY (level, parent, cid) SETTINGS index_granularity = 256",
+        "ENGINE = {} PARTITION BY level ORDER BY (level, cityHash64(cid)) SETTINGS index_granularity = 256",
         centroids_table_id.getFullTableName(), hnsw_index, centroids_engine), internal_context);
 
     /// Writes of the centroids reload the dictionary explicitly. In addition, every minute or two the dictionary checks a
@@ -738,14 +738,12 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
     const auto [samples_storage, aggregate_function] = getClusteringFunction(arguments, samples_table, context);
     const auto result_form = checkClusteringResultType(aggregate_function->getResultType(), arguments.clustering_function);
 
-    /// Both forms of the result become (vec, level, cid, parent, radius) tuples; plain centroids are leaves numbered from 1.
+    /// Both forms of the result become (vec, level, cid, parent) tuples; plain centroids are leaves numbered from 1.
     String nodes;
     if (result_form.is_tree)
-        nodes = fmt::format(
-            "arrayMap(c -> (tupleElement(c, 'vec'), tupleElement(c, 'level'), tupleElement(c, 'cid'), tupleElement(c, 'parent'), {}), result)",
-            result_form.has_radius ? "tupleElement(c, 'radius')" : "toFloat32(0)");
+        nodes = "arrayMap(c -> (tupleElement(c, 'vec'), tupleElement(c, 'level'), tupleElement(c, 'cid'), tupleElement(c, 'parent')), result)";
     else
-        nodes = "arrayMap((c, i) -> (c, toUInt8(0), toUInt32(i), toUInt32(0), toFloat32(0)), result, arrayEnumerate(result))";
+        nodes = "arrayMap((c, i) -> (c, toUInt8(0), toUInt32(i), toUInt32(0)), result, arrayEnumerate(result))";
 
     /// For cosine distance the centroids are normalized, because rows are assigned by L2 distance, which agrees with cosine
     /// distance only for unit vectors.
@@ -772,14 +770,14 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
         const bool cosine = arguments.distance_function == "cosineDistance";
         const UInt64 num_coarse_clusters = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_clusters))));
         all_nodes = fmt::format(
-            "arrayConcat(nodes, arrayMap((c, i) -> (c, toUInt8(1), toUInt32(i), toUInt32(0), toFloat32(0)), "
+            "arrayConcat(nodes, arrayMap((c, i) -> (c, toUInt8(1), toUInt32(i), toUInt32(0)), "
             "arrayReduce('hierarchicalKMeans({0}, 16, 20, {1}, 42, {2})', arrayMap(n -> {3}, nodes)) AS coarse, arrayEnumerate(coarse)))",
             num_coarse_clusters, num_clusters, cosine ? 1 : 0, cosine ? "L2Normalize(n.1)" : "n.1");
     }
 
     const String select_query = fmt::format(
         "SELECT node.2, if(node.2 = 0, {12} + (leaf - 1) * {9}, node.3), "
-        "if(node.2 = 0, if(leaf = {8}, {10}, {12} + leaf * {9}), 0), node.4, {1}, true, node.5, 0, length(all_nodes) "
+        "if(node.2 = 0, if(leaf = {8}, {10}, {12} + leaf * {9}), 0), node.4, {1}, true, 0, length(all_nodes) "
         "FROM (SELECT all_nodes, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
         "FROM (SELECT {11} AS all_nodes FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
         "FROM (SELECT {3}({4})({5}) AS result FROM {6}) "
@@ -798,7 +796,7 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
         backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName(),
         arguments.dimensions, num_clusters, leaf_range, end_cluster_id, all_nodes, first_cluster_id);
     const String insert_query = fmt::format(
-        "INSERT INTO {} (level, cid, cid_end, parent, vec, active, radius, generation, generation_size) VALUES",
+        "INSERT INTO {} (level, cid, cid_end, parent, vec, active, generation, generation_size) VALUES",
         centroids_table_id.getFullTableName());
     const String reload_query = fmt::format("SYSTEM RELOAD DICTIONARY {}", centroids_dictionary_id.getFullTableName());
 
@@ -1001,10 +999,10 @@ void trySplitLargeClusters(const StorageID & table_id, const StorageInMemoryMeta
     const String cluster_list = fmt::format("[{}]", fmt::join(clusters, ", "));
     const String first_child_ends = fmt::format("[{}]", fmt::join(first_children_ends, ", "));
     executeInternalQuery(fmt::format(
-        "INSERT INTO {0} (level, cid, cid_end, parent, vec, active, radius, generation, generation_size, split_from) "
+        "INSERT INTO {0} (level, cid, cid_end, parent, vec, active, generation, generation_size, split_from) "
         "SELECT 0, if(position = 1, transform(cluster, {1}, [{12}], toUInt64(0)), transform(cluster, {1}, {13}, toUInt64(0))), "
         "if(position = 1, transform(cluster, {1}, {13}, toUInt64(0)), transform(cluster, {1}, [{14}], toUInt64(0))), "
-        "transform(cluster, {1}, [{2}], toUInt64(0)), {3}, true, 0, (SELECT max(generation) FROM {0}) + 1, count() OVER (), cluster "
+        "transform(cluster, {1}, [{2}], toUInt64(0)), {3}, true, (SELECT max(generation) FROM {0}) + 1, count() OVER (), cluster "
         "FROM (SELECT {4} AS cluster, {5}({6})({7}) AS result FROM {8} "
         "WHERE {4} IN {1} AND rand() / 4294967295. < transform({4}, {1}, [{9}], 0.) GROUP BY cluster "
         "HAVING length(result) = {10} AND arrayAll(c -> length(c) = {11}, result)) "
