@@ -177,7 +177,7 @@ static constexpr std::array explicit_request_setting_names = {"upload_checksum_a
 void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
-    validateNamedCollection(collection, s3_named_collection_required_keys, s3_named_collection_optional_keys);
+    validateNamedCollection(collection, s3NamedCollectionRequiredKeys(), s3NamedCollectionOptionalKeys());
 
     /// Resolve relative URLs against the `s3_base` setting. When the setting rewrote the URL,
     /// record the resolved value so that `StorageObjectStorageConfiguration::initialize`

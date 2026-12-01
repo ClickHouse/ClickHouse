@@ -208,7 +208,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
     {
         auto & collection = *named_collection;
 
-        validateNamedCollection(collection, {}, s3_database_named_collection_keys);
+        validateNamedCollection(collection, {}, s3DatabaseNamedCollectionKeys());
 
         result.url_prefix = collection.getOrDefault<String>("url", "");
         result.no_sign_request = collection.getOrDefault<bool>("no_sign_request", false);
