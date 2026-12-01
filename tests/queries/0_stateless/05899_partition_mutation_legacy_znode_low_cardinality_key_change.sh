@@ -21,7 +21,7 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS $TABLE SYNC"
 
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE $TABLE (p LowCardinality(String), n Int64)
-    ENGINE = ReplicatedMergeTree('$ZK_PATH', '1')
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$TABLE', '1')
     PARTITION BY p ORDER BY tuple()"
 
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO $TABLE VALUES ('a', 1), ('b', 2), ('c', 3)"
