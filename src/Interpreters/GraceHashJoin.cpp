@@ -607,6 +607,8 @@ void GraceHashJoin::GraceHashJoinStats::foldIn(const HashJoin & in_memory_join)
     UInt64 right_table_rows = in_memory_join.getRightTableRowCount();
     right_rows += right_table_rows;
     unique_keys += in_memory_join.getTotalRowCount();
+    /// Sum the final probe state of each retired bucket and the current state of the live bucket.
+    fingerprints.add(in_memory_join.getFingerprintLookupStats());
     peak_in_memory_bytes = std::max(peak_in_memory_bytes, in_memory_join.getPeakBuildBytes());
 
     if (const auto * match_stats = in_memory_join.getMatchStats())
@@ -650,6 +652,7 @@ StepAnalysisReport GraceHashJoin::getAnalysisReport() const
     hash_table_metrics.emplace_back(MetricKey::Memory, stats_snapshot.peak_in_memory_bytes);
     hash_table_metrics.emplace_back(MetricKey::Buckets, stats_snapshot.num_buckets);
     hash_table_metrics.emplace_back(MetricKey::Rehashes, stats_snapshot.num_rehashes);
+    stats_snapshot.fingerprints.appendTo(hash_table_metrics);
     report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     MetricList spill_metrics;

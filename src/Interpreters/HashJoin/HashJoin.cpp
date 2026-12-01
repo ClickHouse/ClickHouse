@@ -860,6 +860,15 @@ void HashJoin::setTotals(const Block & block)
     IJoin::setTotals(block);
 }
 
+FingerprintLookupStats HashJoin::getFingerprintLookupStats() const
+{
+    const auto * decision = fingerprint_decision.load(std::memory_order_relaxed);
+    if (!decision)
+        return {};
+    const auto & table = *data->tables.front();
+    return {decision, table.preparedFingerprintBuckets(), table.activeFingerprintBuckets()};
+}
+
 StepAnalysisReport HashJoin::getAnalysisReport() const
 {
     StepAnalysisReport report;
@@ -883,16 +892,7 @@ StepAnalysisReport HashJoin::getAnalysisReport() const
     MetricList hash_table_metrics;
     hash_table_metrics.emplace_back(MetricKey::UniqueKeys, getTotalRowCount());
     hash_table_metrics.emplace_back(MetricKey::Memory, getPeakBuildBytes());
-    if (const auto * decision = fingerprint_decision.load(std::memory_order_relaxed))
-    {
-        hash_table_metrics.emplace_back(MetricKey::FingerprintLookup, String(decision));
-        const auto & table = *data->tables.front();
-        if (const auto prepared = table.preparedFingerprintBuckets())
-        {
-            hash_table_metrics.emplace_back(MetricKey::FingerprintBuckets, prepared);
-            hash_table_metrics.emplace_back(MetricKey::ActiveFingerprintBuckets, table.activeFingerprintBuckets());
-        }
-    }
+    getFingerprintLookupStats().appendTo(hash_table_metrics);
     report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;

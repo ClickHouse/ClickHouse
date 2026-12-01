@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
@@ -65,6 +66,7 @@ class GraceHashJoin final : public IJoin
         size_t right_spilled_compressed_bytes = 0;
 
         UInt64 left_rows_total = 0;
+        FingerprintLookupStats fingerprints;
         MatchedRowsAccumulator matched_left;
         MatchedRowsAccumulator matched_right;
 

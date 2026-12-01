@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
@@ -327,6 +328,7 @@ public:
     /// Peak bytes the build occupied
     size_t getPeakBuildBytes() const { return peak_build_bytes; }
 
+    FingerprintLookupStats getFingerprintLookupStats() const;
     StepAnalysisReport getAnalysisReport() const override;
     const MatchedRowsStats * getMatchStats() const { return matched_rows_stats.get(); }
 
