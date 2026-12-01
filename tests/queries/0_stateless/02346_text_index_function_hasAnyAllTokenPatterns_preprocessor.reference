@@ -1,0 +1,52 @@
+-- lower(msg): index on, index off, direct read off, SELECT list, Merge, Merge with index off
+hasAnyTokenLike(msg, Charg%)	24	24	24	24	24	24
+hasAnyTokenLike(msg, charg%)	24	24	24	24	24	24
+hasAnyTokenLike(msg, %HARG%)	32	32	32	32	32	32
+hasAnyTokenLike(msg, [Refund, FAIL%])	16	16	16	16	16	16
+NOT hasAnyTokenLike(msg, CH_RGED)	40	40	40	40	40	40
+hasAllTokenLike(msg, [Charg%, TWICE])	8	8	8	8	8	8
+hasAllTokenLike(msg, Refund%)	8	8	8	8	8	8
+-- the index is read
+Parts: 1 | Granules: 3
+Granules: 8/8
+Granules: 3/8
+1	0
+-- with the tokenizer argument: no preprocessor in any query, the index is not used
+hasAnyTokenLike(msg, Charg%, splitByNonAlpha)	8	8	8	8
+Parts: 1 | Granules: 8
+Granules: 8/8
+Payment Charged twice	1
+REFUND CHARGED	0
+charged again	0
+recharge Failed	0
+user login ok	0
+-- after GROUP BY: splitByNonAlpha without the preprocessor
+Payment Charged twice	0	1	0
+REFUND CHARGED	0	0	0
+charged again	1	0	1
+recharge Failed	0	0	0
+user login ok	0	0	0
+-- ALTER TABLE DELETE: the rows are checked with splitByNonAlpha without the preprocessor, as for hasToken
+Payment Charged twice	8
+REFUND CHARGED	8
+recharge Failed	8
+user login ok	32
+Payment Charged twice	8
+recharge Failed	8
+user login ok	32
+-- Array(String) with lower(arr)
+hasAnyTokenLike(arr, Charg%)	16	16	16	16
+hasAllTokenLike(arr, [CHARG%, Twice])	8	8	8
+Parts: 1 | Granules: 2
+Granules: 8/8
+Granules: 2/8
+-- Map element index with upper(m[k]): m[k] and its subcolumn m.key_k
+hasAnyTokenLike(m[k], prod%)	16	16	16	16	16
+Parts: 1 | Granules: 2
+Granules: 8/8
+Granules: 2/8
+-- replaceRegexpAll is not a case mapping: the raw values, the index is not used
+hasAnyTokenLike(msg, 12%)	8	8	8
+hasAnyTokenLike(msg, charg%)	0	0	0
+Parts: 1 | Granules: 8
+Granules: 8/8

@@ -19,8 +19,8 @@ prod	0
 -- ALTER TABLE DELETE with the tokenizer argument
 56
 48
--- lower preprocessor: the raw values in every shape
-0
+-- lower preprocessor: applied in the filter, not after GROUP BY or to the rows of a mutation
+8
 8
 Charged	0	1
 other	0	0

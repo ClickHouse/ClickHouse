@@ -1,6 +1,6 @@
 -- Tags: no-parallel-replicas
--- Without a tokenizer argument, `hasAnyTokenLike` uses the index tokenizer only where the index is read,
--- and `splitByNonAlpha` elsewhere (e.g. after GROUP BY), like `hasAnyTokens`.
+-- Without a tokenizer argument, `hasAnyTokenLike` uses the index tokenizer and preprocessor only where the index is read,
+-- and `splitByNonAlpha` without the preprocessor elsewhere (e.g. after GROUP BY), like `hasAnyTokens`.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -48,7 +48,7 @@ SELECT count() FROM tab;
 
 DROP TABLE tab;
 
-SELECT '-- lower preprocessor: the raw values in every shape';
+SELECT '-- lower preprocessor: applied in the filter, not after GROUP BY or to the rows of a mutation';
 
 CREATE TABLE tab
 (

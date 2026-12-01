@@ -86,20 +86,20 @@ hasAnyTokenRegexp(msg, \'^c\')	0
 hasAnyTokenRegexp(msg, \'^c\')	0
 hasAnyTokenRegexp(msg, \'^c\')	0
 hasAnyTokenRegexp(msg, \'^c\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'CHARG%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
-hasAnyTokenLike(msg, \'charg%\')	0
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'CHARG%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
+hasAnyTokenLike(msg, \'charg%\')	8
 hasAnyTokenLike(msg, \'%\')	64
 hasAnyTokenLike(msg, \'%\')	64
 hasAnyTokenLike(msg, \'%\')	64
@@ -107,15 +107,15 @@ hasAnyTokenLike(msg, \'%\')	64
 hasAnyTokenLike(msg, \'%\')	64
 hasAnyTokenLike(msg, \'%\')	64
 hasAnyTokenLike(msg, \'%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-NOT hasAnyTokenLike(msg, \'charg%\')	64
-8	0
-8	0
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+NOT hasAnyTokenLike(msg, \'charg%\')	56
+8	8
+8	8
 hasAnyTokenLike(msg, \'charg%\')	5
 hasAnyTokenLike(msg, \'charg%\')	5
 hasAnyTokenLike(msg, \'charg%\')	5
@@ -174,12 +174,8 @@ hasAnyTokenLike	8
 hasAnyTokenLike	8
 hasAnyTokenLike	8
 hasAnyTokenLike	8
-hasAnyTokenLike	8
-hasAnyTokenLike	8
-hasAnyTokenLike	8
 hasAnyTokenRegexp	8
 hasAnyTokenRegexp	8
-hasAnyTokenLike	8
 hasAnyTokenLike	1	0
 env:prod	8
 env:prod	8

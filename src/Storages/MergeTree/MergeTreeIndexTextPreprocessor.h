@@ -33,6 +33,9 @@ public:
 
     [[nodiscard]] bool isASCIILowerOrUpper() const { return is_ascii_lower_or_upper; }
 
+    /// True when the preprocessor is `lower`, `upper`, `lowerUTF8` or `upperUTF8` of the index column, or a composition of them.
+    [[nodiscard]] bool isCaseMapping() const { return is_case_mapping; }
+
     /// Copy of the index expression; for an `Array` index the analysis that builds `original_actions` rewrites it in place.
     [[nodiscard]] const ASTPtr & getIndexExpressionAST() const { return index_expression_ast; }
 
@@ -40,6 +43,8 @@ private:
     /// True only when the preprocessor is exactly lower/upper applied directly to the index column
     /// (no nested transformations, and not the UTF-8 variants).
     bool is_ascii_lower_or_upper = false;
+    /// These functions leave `%`, `_` and `\` unchanged, so they can be applied to a LIKE pattern.
+    bool is_case_mapping = false;
     /// The name of the column on which the index is defined.
     String index_column_name;
     /// The type of the column on which the index is defined.

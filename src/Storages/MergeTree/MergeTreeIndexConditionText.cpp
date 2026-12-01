@@ -436,6 +436,11 @@ bool MergeTreeIndexConditionText::isPerTokenPatternFunction(const String & funct
     return function_name == "hasAnyTokenLike" || function_name == "hasAllTokenLike" || function_name == "hasAnyTokenRegexp";
 }
 
+bool MergeTreeIndexConditionText::appliesPreprocessorToTokenPatterns() const
+{
+    return has_preprocessor && preprocessor->isCaseMapping();
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
@@ -2035,6 +2040,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
         }
 
+        /// The query plan applies the same preprocessor to the input and the patterns, see `appliesPreprocessorToTokenPatterns`.
+        const bool applies_preprocessor = function_node.getArgumentsSize() == 2 && appliesPreprocessorToTokenPatterns();
+        if (applies_preprocessor)
+        {
+            for (auto & needle : needles)
+                needle = preprocessor->processConstant(needle);
+        }
+
         /// Compile all patterns like the function does, so an invalid one always throws.
         std::vector<OptimizedRegularExpression> patterns;
         for (const auto & needle : needles)
@@ -2045,10 +2058,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 patterns.emplace_back(Regexps::createRegexp</*like*/ true, /*similar_to*/ false, /*no_capture*/ true, /*case_insensitive*/ false>(needle));
         }
 
-        /// The index is used only if the function sees the stored tokens (no preprocessor, no postprocessor)
+        /// The index is used only if the function sees the stored tokens (no postprocessor, no preprocessor it does not apply)
         /// and no needle is empty, since an empty needle or array matches every token or none.
         const bool has_empty_needle = std::ranges::any_of(needles, [](const String & needle) { return needle.empty(); });
-        if (has_preprocessor || has_postprocessor || needles.empty() || has_empty_needle
+        if ((has_preprocessor && !applies_preprocessor) || has_postprocessor || needles.empty() || has_empty_needle
             || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
             return rewrite_only();
 
@@ -2617,26 +2630,46 @@ std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_n
     return tuple_column_name + "." + name;
 }
 
-std::optional<String> getTupleElementChainSubcolumnName(const ActionsDAG::Node & node)
+std::optional<String> getElementChainSubcolumnName(const ActionsDAG::Node & node, const IsShadowingColumn & is_shadowing_column)
 {
     const auto * function = node.getWithoutAlias();
-    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base
-        || function->function_base->getName() != "tupleElement" || function->children.size() != 2)
+    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base || function->children.size() != 2)
         return {};
 
+    const auto function_name = function->function_base->getName();
     const auto * parent = function->children[0]->getWithoutAlias();
     const auto * element = function->children[1]->getWithoutAlias();
-    if (parent->column || !element->column)
-        return {};
-
-    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
-    if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+    if ((function_name != "tupleElement" && function_name != "arrayElement") || parent->column || !element->column)
         return {};
 
     auto parent_name = parent->type == ActionsDAG::ActionType::INPUT ? std::optional<String>(parent->result_name)
-                                                                      : getTupleElementChainSubcolumnName(*parent);
-    return parent_name ? getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField()) : std::nullopt;
+                                                                      : getElementChainSubcolumnName(*parent, is_shadowing_column);
+    if (!parent_name)
+        return {};
+
+    std::optional<String> name;
+    if (function_name == "arrayElement")
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(parent->result_type.get());
+        name = map_type ? getMapElementSubcolumnName(*parent_name, *map_type, element->column->getField()) : std::nullopt;
+    }
+    else
+    {
+        /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
+        if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+            return {};
+
+        name = getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField());
+        /// An element of a column or of its regular subcolumn is a regular subcolumn too.
+        if (is_shadowing_column(*parent_name))
+            return name;
+    }
+
+    /// Below a map element no subcolumn is regular, so a regular column or subcolumn of that name is another column.
+    if (name && is_shadowing_column(*name))
+        return {};
+    return name;
 }
 
 bool MergeTreeIndexConditionText::hasIndexForMapElementSubcolumn(const RPNBuilderTreeNode & node) const
@@ -2675,16 +2708,18 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementSubcolumn(const RPNBuilde
     {
         /// `m[1]` and `m['k']` are the same element of a map with the key `Enum8('k' = 1)`.
         const auto * map_type = typeid_cast<const DataTypeMap *>(parent_dag_node->result_type.get());
-        auto subcolumn_name = map_type ? getMapElementSubcolumnName(parent_node.getColumnName(), *map_type, key) : std::nullopt;
+        /// The map `tupleElement(t, 'n')` of `tupleElement(t, 'n')['k']` is the subcolumn `t.n` of a table column.
+        const auto chain_name = is_table_column ? std::nullopt : getElementChainSubcolumnName(*parent_dag_node, is_column_shadowing_map_subcolumn);
+        auto subcolumn_name = map_type ? getMapElementSubcolumnName(chain_name.value_or(parent_node.getColumnName()), *map_type, key) : std::nullopt;
         if (!subcolumn_name)
             return false;
 
         return subcolumn_name == map_element_subcolumn_name
-            || (is_table_column && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
+            || ((is_table_column || chain_name) && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
     }
 
     /// A chain such as `tupleElement(tupleElement(t, 'n'), 'k')` reads the subcolumn `t.n.k` of a table column.
-    auto subcolumn_name = getTupleElementChainSubcolumnName(*node.getDAGNode());
+    auto subcolumn_name = getElementChainSubcolumnName(*node.getDAGNode(), is_column_shadowing_map_subcolumn);
     return subcolumn_name && (subcolumn_name == tuple_element_subcolumn_name || hasIndexForColumn(*subcolumn_name));
 }
 

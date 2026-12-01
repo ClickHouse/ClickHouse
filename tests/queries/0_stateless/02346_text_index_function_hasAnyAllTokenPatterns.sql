@@ -190,7 +190,7 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE
 
 DROP TABLE tab;
 
-SELECT '-- lower preprocessor: the functions see the raw values and do not use the index';
+SELECT '-- lower preprocessor: the functions apply it to the values and the patterns and use the index';
 
 CREATE TABLE tab
 (
@@ -214,7 +214,7 @@ SELECT count() FROM tab WHERE hasAnyTokenRegexp(msg, '^C');
 
 DROP TABLE tab;
 
--- The tokenizer of the index is still used.
+-- The tokenizer of the index is used as well.
 CREATE TABLE tab
 (
     id UInt32,

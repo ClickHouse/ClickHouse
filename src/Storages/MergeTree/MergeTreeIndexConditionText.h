@@ -151,8 +151,9 @@ std::optional<String> getMapElementSubcolumnName(const String & map_column_name,
 /// Returns the subcolumn `t.<element>` that reads `tupleElement(t, element)`, or `std::nullopt` if there is none.
 std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_name, const DataTypeTuple & tuple_type, const Field & element);
 
-/// Returns the subcolumn of a table column that a chain of `tupleElement` reads, e.g. `t.n.k` for `t.1.1`, or `std::nullopt`.
-std::optional<String> getTupleElementChainSubcolumnName(const ActionsDAG::Node & node);
+/// Returns the subcolumn of a table column that a chain of `tupleElement` and map `arrayElement` reads, e.g. `t.n.k` for `t.1.1`
+/// or `t.n.key_k` for `tupleElement(t, 'n')['k']`, or `std::nullopt`.
+std::optional<String> getElementChainSubcolumnName(const ActionsDAG::Node & node, const IsShadowingColumn & is_shadowing_column);
 
 /// Condition for text index.
 /// Unlike conditions for other indexes, it can be used after analysis
@@ -179,6 +180,8 @@ public:
     static bool isSupportedFunction(const String & function_name);
     /// `hasAnyTokenLike`, `hasAllTokenLike` and `hasAnyTokenRegexp`.
     static bool isPerTokenPatternFunction(const String & function_name);
+    /// Whether these functions without a tokenizer argument apply the preprocessor to their input and patterns.
+    [[nodiscard]] bool appliesPreprocessorToTokenPatterns() const;
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
