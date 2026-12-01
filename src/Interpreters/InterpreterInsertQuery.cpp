@@ -431,6 +431,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
 
     pipeline.dropTotalsAndExtremes();
 
+    std::vector<bool> nulls_from_source_only(query_sample_block.columns(), false);
+
     /// Allow to insert Nullable into non-Nullable columns, NULL values will be added as defaults values.
     if (context_->getSettingsRef()[Setting::insert_null_as_default])
     {
@@ -456,6 +458,7 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
                             query_columns[col_idx].name));
+                    nulls_from_source_only[col_idx] = true;
                 }
             }
         }
@@ -465,7 +468,13 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
             pipeline.getHeader().getColumnsWithTypeAndName(),
             query_sample_block.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
-            context_);
+            context_,
+            /*ignore_constant_values=*/ false,
+            /*add_cast_columns=*/ false,
+            /*new_names=*/ nullptr,
+            /*columns_contain_compiled_function=*/ nullptr,
+            /*materialize_constants=*/ true,
+            &nulls_from_source_only);
     auto actions = std::make_shared<ExpressionActions>(std::move(actions_dag), ExpressionActionsSettings(context_, CompileExpressions::yes));
 
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
@@ -704,6 +713,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
     VectorWithMemoryTracking<Chain> sink_chains
         = insert_dependencies->createChainWithDependenciesForAllStreams(query.returning ? &returning_output : nullptr);
+    ProcessorPtr commit_sink = insert_dependencies->createCommitSink(sink_chains.front().getOutputSharedHeader());
 
     pipeline.resize(insert_dependencies->getSinkStreamSize());
 
@@ -739,8 +749,13 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // resize() does not lower, so limitMaxThreads is needed even after resize(sink_stream_size).
     pipeline.limitMaxThreads(insert_dependencies->getViewProcessingNumThreads());
 
-    pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType) -> ProcessorPtr
+    /// All the streams go to the commit sink.
+    pipeline.resize(1);
+
+    pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
     {
+        if (stream_type == QueryPipelineBuilder::StreamType::Main)
+            return std::exchange(commit_sink, nullptr);
         return std::make_shared<EmptySink>(cur_header);
     });
 
@@ -1231,6 +1246,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
     const Settings & settings = context_->getSettingsRef();
 
     auto sink_chains = insert_dependencies->createChainWithDependenciesForAllStreams(returning_output);
+    auto commit_sink = insert_dependencies->createCommitSink(sink_chains.front().getOutputSharedHeader());
     const size_t sink_stream_size = insert_dependencies->getSinkStreamSize();
     chassert(sink_chains.size() == sink_stream_size);
     chassert(sink_stream_size >= 1);
@@ -1331,23 +1347,29 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
 
     chassert(stream_outputs.size() == sink_chains.size());
 
-    /// Connect each parallel stream to its sink chain and terminate it with an empty sink.
+    /// Connect each parallel stream to its sink chain and terminate all of them with the commit sink.
+    auto commit_resize = std::make_shared<ResizeProcessor>(sink_chains.front().getOutputSharedHeader(), sink_chains.size(), 1);
+    connect(commit_resize->getOutputs().front(), commit_sink->getInputs().front());
+
     QueryPlanResourceHolder resources;
     size_t stream_index = 0;
+    auto commit_resize_input = commit_resize->getInputs().begin();
     for (auto & sink_chain : sink_chains)
     {
         connect(*stream_outputs[stream_index], sink_chain.getInputPort());
         ++stream_index;
 
-        auto sink = std::make_shared<EmptySink>(sink_chain.getOutputSharedHeader());
-        connect(sink_chain.getOutputPort(), sink->getPort());
+        connect(sink_chain.getOutputPort(), *commit_resize_input);
+        ++commit_resize_input;
 
         for (auto processor : sink_chain.getProcessors())
             processors->emplace_back(std::move(processor));
-        processors->emplace_back(std::move(sink));
 
         resources = sink_chain.detachResources();
     }
+
+    processors->emplace_back(std::move(commit_resize));
+    processors->emplace_back(std::move(commit_sink));
 
     QueryPipeline pipeline(std::move(resources), std::move(processors), pipeline_input);
 
