@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/Exception.h>
 #include <DataTypes/IDataType.h>
+#include <Functions/IFunction.h>
 
 namespace DB
 {
@@ -17,6 +18,15 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// These functions depend on the input row order or block boundaries.
+bool mustStayBeforeSorting(const DB::IFunctionBase & function)
+{
+    const auto name = function.getName();
+    return name == "blockNumber" || name == "blockSize" || name == "neighbor" || name == "rowNumberInAllBlocks"
+        || name == "rowNumberInBlock" || name == "runningAccumulate" || name == "runningConcurrency" || name == "runningDifference"
+        || name == "runningDifferenceStartingWithFirstValue";
+}
 
 const DB::SharedHeader & getChildOutputHeader(DB::QueryPlan::Node & node)
 {
@@ -64,6 +74,15 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
         if (typeid_cast<FillingStep *>(child_node->children.front()->step.get()))
             return 0;
 
+    const auto & expression = expression_step->getExpression();
+
+    for (const auto & node : expression.getNodes())
+    {
+        if ((node.type == ActionsDAG::ActionType::FUNCTION && mustStayBeforeSorting(*node.function_base))
+            || ActionsDAG::hasUnsafeHiddenLambdaBody(node, mustStayBeforeSorting))
+            return 0;
+    }
+
     NameSet sort_columns;
     for (const auto & col : sorting_step->getSortDescription())
         sort_columns.insert(col.column_name);
@@ -72,7 +91,6 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     /// They may be missing if the plan was transformed by another optimization
     /// (e.g. `convertJoinToIn` can introduce qualified column names like `ty.c0`
     /// that are not in the expression DAG).
-    const auto & expression = expression_step->getExpression();
     {
         NameSet output_names;
         for (const auto * output : expression.getOutputs())
