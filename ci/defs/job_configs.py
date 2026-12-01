@@ -356,6 +356,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/promql_compliance_job.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_comment_hook.py",
             "./tests/integration/",
+            # The gRPC tests import these through symlinks.
+            "./utils/grpc-client/pb2",
             "./ci/docker/integration",
             "./ci/jobs/scripts/docker_in_docker.sh",
             "./ci/jobs/scripts/prefetch-integration-test-images",
