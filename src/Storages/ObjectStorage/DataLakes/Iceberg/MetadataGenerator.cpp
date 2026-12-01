@@ -122,7 +122,7 @@ bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var n
     return Iceberg::IcebergSchemaProcessor::allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>());
 }
 
-void appendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Array::Ptr & schemas, Poco::JSON::Object::Ptr & schema)
+void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Array::Ptr & schemas, Poco::JSON::Object::Ptr & schema)
 {
     /// Another writer can make an older schema current without removing newer schemas.
     Int32 max_schema_id = 0;
@@ -516,7 +516,7 @@ void MetadataGenerator::generateDropColumnMetadata(const String & column_name)
     if (index_to_drop == fields->size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
     current_schema->getArray(Iceberg::f_fields)->remove(index_to_drop);
-    appendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateAddColumnMetadata(const String & column_name, DataTypePtr type)
@@ -564,7 +564,7 @@ void MetadataGenerator::generateAddColumnMetadata(const String & column_name, Da
     new_field->set(Iceberg::f_type, new_type.first);
 
     current_schema->getArray(Iceberg::f_fields)->add(new_field);
-    appendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateModifyColumnMetadata(const String & column_name, DataTypePtr type)
@@ -626,7 +626,7 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    appendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateRenameColumnMetadata(const String & column_name, const String & new_column_name)
@@ -671,7 +671,7 @@ void MetadataGenerator::generateRenameColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    appendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 }
