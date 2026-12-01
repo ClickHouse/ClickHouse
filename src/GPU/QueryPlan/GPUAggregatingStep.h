@@ -22,9 +22,9 @@ namespace DB
   * Keys of integers, at most 8 bytes together, with aggregates `CucoGroupBy` takes, go into one hash table on the device,
   * which a few lanes add the rows of the chunks they take to at once; it is finalized once they are done.
   *
-  * Otherwise each of a few lanes groups the rows of the chunks it takes into groups of its own, split into parts by a hash
-  * of the keys, and each part of the groups of every lane is merged on its own, as the buckets of a two-level aggregation
-  * are.
+  * Otherwise, as `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups
+  * of its own, split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all of them is
+  * merged on its own, as the buckets of a two-level aggregation are.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -44,7 +44,8 @@ public:
         Names keys_,
         std::vector<Aggregate> aggregates_,
         std::optional<Columns> result_over_no_rows_,
-        StatsCollectingParams stats_collecting_params_ = {});
+        StatsCollectingParams stats_collecting_params_ = {},
+        bool use_hash_table_ = true);
 
     String getName() const override { return "GPUAggregating"; }
 
@@ -75,6 +76,8 @@ private:
     const std::optional<Columns> result_over_no_rows;
     /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupByEntry`.
     const StatsCollectingParams stats_collecting_params;
+    /// Whether keys `CucoGroupBy` takes go into its hash table: `gpu_aggregation_hash_table`.
+    const bool use_hash_table;
     Layout layout;
 };
 

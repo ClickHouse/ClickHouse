@@ -70,6 +70,7 @@ namespace Setting
     extern const SettingsFloat gpu_filtered_read_max_selectivity;
     extern const SettingsUInt64 gpu_aggregation_batch_bytes;
     extern const SettingsUInt64 gpu_aggregation_readers;
+    extern const SettingsBool gpu_aggregation_hash_table;
     extern const SettingsBool serialize_query_plan;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 max_rows_to_read;
@@ -976,7 +977,8 @@ bool optimizeAggregationFromGPUCompressedColumns(
             std::move(keys),
             std::move(columns->aggregates),
             std::move(result_over_no_rows),
-            params.stats_collecting_params),
+            params.stats_collecting_params,
+            context->getSettingsRef()[Setting::gpu_aggregation_hash_table]),
         top,
         "GROUP BY on the device, one row per group");
 

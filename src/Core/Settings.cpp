@@ -12111,6 +12111,12 @@ A `GROUP BY` that reads whole parts as compressed blocks (`ReadFromGPUCompressed
 each part as it arrives on the device, and this setting does not apply to it.
 )", EXPERIMENTAL, \
         {"26.11", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
+    DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over keys of integers, at most 8 bytes together, goes
+into one hash table on the device (`CucoGroupBy`), which the batches of every stream add to at once, rather than through
+cuDF, which groups each batch apart and merges them.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
     DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
 How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over
 compressed blocks (`ReadFromGPUCompressedColumns`). 0 takes as many as the read of the parts on the
