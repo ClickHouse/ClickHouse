@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-ordinary-database, no-parallel
+# Tags: no-replicated-database, no-ordinary-database, no-parallel, no-fasttest
 # Tag no-replicated-database: tables of `Replicated` databases are not reattached.
 # Tag no-ordinary-database: `EXCHANGE TABLES` requires an `Atomic` database.
-# Tag no-parallel: the failpoint is global.
+# Tags no-parallel, no-fasttest: the failpoint is server-global state.
 
 # `reattach_tables_before_query_execution_probability` must detach the same table that it has checked:
 # a concurrent `EXCHANGE TABLES` must not put a `Memory` table under the checked name, which would lose its rows.
