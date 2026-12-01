@@ -144,8 +144,9 @@ class VM:
         return ["-i", str(self.key), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
 
     def ssh(self, script, check=True):
+        # The script goes in the command, not on stdin: a guest process that reads stdin would eat the rest of it.
         return subprocess.run(
-            ["ssh", *self._ssh_args(), f"{GUEST_USER}@{self.ip}", "bash -s"], input=script, text=True, check=check
+            ["ssh", "-n", *self._ssh_args(), f"{GUEST_USER}@{self.ip}", f"bash -c {shlex.quote(script)}"], check=check
         ).returncode
 
     def rsync(self, src, dst, to_guest=True, excludes=(), includes=()):
