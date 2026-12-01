@@ -104,10 +104,26 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
 /// preserved because all NULL keys collapse into one output group.
 ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats & input_relation);
 
+/// The smaller of the numbers of distinct values of two columns, which bounds a column whose values are values of
+/// both (the keys of an equi-join, the columns of an `INTERSECT`), together with its origin: whether it is a number
+/// estimated from metadata (`ColumnStatsOrigin::EstimatedFromMetadata`). When both numbers are equal, either may be
+/// the estimate from metadata; the minimum takes that origin then, as it only makes the estimate of a join on the
+/// column more conservative.
+struct MinimumDistinctValues
+{
+    UInt64 value = 0;
+    bool from_metadata = false;
+
+    /// Sets the minimum as the number of distinct values of `stats`. A minimum estimated from metadata sets its
+    /// origin as well, so a measured number that is lowered to an estimate from metadata is marked as such.
+    void applyTo(ColumnStats & stats) const;
+};
+
+MinimumDistinctValues getMinimumDistinctValues(const ColumnStats & left, const ColumnStats & right);
+
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
-/// Anti joins and full joins leave both inputs unchanged. An updated side that takes a minimum estimated from
-/// metadata takes its origin as well (`ColumnStatsOrigin::EstimatedFromMetadata`), so a measured key that gets an
-/// estimate from metadata is marked as such.
+/// Anti joins and full joins leave both inputs unchanged. An updated side takes the minimum with its origin, see
+/// `MinimumDistinctValues`.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,

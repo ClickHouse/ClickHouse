@@ -173,7 +173,9 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
         {
             /// Every output row also matches a row of each other input, so a column's NDV is
             /// bounded by every input's NDV at the same position. Without this the `Distinct`
-            /// above would estimate from the first input's NDVs alone.
+            /// above would estimate from the first input's NDVs alone. The minimum comes with its
+            /// origin, so that an estimate from metadata of any input stays one whatever the order
+            /// of the inputs, see `MinimumDistinctValues`.
             const auto & input_headers = intersect_or_except_step->getInputHeaders();
             for (size_t input_index = 1; input_index < expression->inputs.size(); ++input_index)
             {
@@ -194,8 +196,8 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
                     auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
                     if (other_column == other.column_statistics.end())
                         continue;
-                    output_column->second.num_distinct_values
-                        = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
+                    QueryPlanOptimizations::getMinimumDistinctValues(output_column->second, other_column->second)
+                        .applyTo(output_column->second);
                 }
             }
             /// Without the clamp a row-count reduction could leave a column NDV above the row count.
@@ -969,9 +971,12 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
     {
         /// The inputs can have the same values or different ones, so the sum is the upper limit of the distinct
         /// count. An input without a distinct count for the column adds its rows, which is the upper limit of
-        /// its distinct values. If no input has a distinct count, the output has none.
+        /// its distinct values. If no input has a distinct count, the output has none. A sum with a distinct count
+        /// estimated from metadata (`ColumnStatsOrigin::EstimatedFromMetadata`) is as much of an estimate as that
+        /// count, which can be far below the actual one, so it keeps that origin.
         Float64 distinct_values = 0;
         bool has_distinct_count = false;
+        bool has_distinct_count_from_metadata = false;
         Float64 bytes = 0;
         for (size_t input_index = 0; input_index < inputs_statistics.size(); ++input_index)
         {
@@ -986,6 +991,8 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
             if (has_statistics && input_column_statistics->second.num_distinct_values > 0)
             {
                 has_distinct_count = true;
+                has_distinct_count_from_metadata
+                    |= input_column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata;
                 distinct_values += Float64(input_column_statistics->second.num_distinct_values);
             }
             else
@@ -1004,8 +1011,12 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
         auto & column_statistics = statistics.column_statistics[output_header.getByPosition(position).name];
         column_statistics.avg_bytes = bytes / statistics.estimated_row_count;
         if (has_distinct_count)
+        {
             column_statistics.num_distinct_values
                 = QueryPlanOptimizations::toUInt64Saturating(std::min(distinct_values, statistics.estimated_row_count));
+            if (has_distinct_count_from_metadata)
+                column_statistics.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+        }
     }
 
     statistics.estimated_bytes_per_row = estimateRowWidth(output_header, statistics.column_statistics);

@@ -1,0 +1,6 @@
+INTERSECT ALL of a measured key with the foreign key, joined with the unique key: 1 if the join has at most the rows of its larger input.
+1
+The same with the inputs of INTERSECT ALL in the other order.
+1
+UNION ALL of the foreign key with itself, joined with the unique key.
+1
