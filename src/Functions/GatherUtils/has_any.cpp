@@ -18,11 +18,11 @@ constexpr size_t min_needles_for_lookup = 4;
 /// Hashing a longer string can cost more than the comparisons that the set saves.
 constexpr size_t max_needle_size = 256;
 
-/// Work in `ConstArrayLookup` units: a lookup is estimated between one and `min_needles_for_lookup` comparisons.
+/// Work in `ConstArrayLookup` units. A comparison usually stops in the first bytes, hashing reads the whole string.
 constexpr size_t string_compare_work = 150;
 constexpr size_t string_lookup_work = 400;
 constexpr size_t string_build_work = 900;
-constexpr size_t string_build_work_per_byte = 13;
+constexpr size_t string_hash_work_per_byte = 13;
 
 enum class NeedleSearch
 {
@@ -73,6 +73,17 @@ NO_INLINE size_t findNeedle(
     return to;
 }
 
+size_t stringBytes(const ColumnString & column, size_t begin, size_t end)
+{
+    const auto & offsets = column.getOffsets();
+    return offsets[static_cast<ssize_t>(end) - 1] - offsets[static_cast<ssize_t>(begin) - 1];
+}
+
+size_t stringLookupWork(const ColumnString & haystack, size_t begin, size_t end)
+{
+    return string_lookup_work * (end - begin) + string_hash_work_per_byte * stringBytes(haystack, begin, end);
+}
+
 void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::Offsets & offsets,
     const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t from_row, size_t size)
 {
@@ -104,6 +115,8 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         return true;
     }
     const size_t needles_end = needles.begin + needles.size;
+    /// The first needle not searched in the row where the search stopped.
+    size_t resume_needle = needles.begin;
 
     auto lookup_rows = [&](size_t from_row, auto && try_search, auto && add_lookup_work)
     {
@@ -119,7 +132,10 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         }
         if (!use_set)
         {
-            hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, from_row, size);
+            const size_t begin = first.offsets[static_cast<ssize_t>(from_row) - 1];
+            result[from_row]
+                = findNeedle(*haystack, begin, first.offsets[from_row], *needle_column, resume_needle, needles_end) < needles_end;
+            hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, from_row + 1, size);
             return;
         }
         HashSet<std::string_view> needle_set;
@@ -139,7 +155,7 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
                 const std::string_view element = haystack->getDataAt(j);
                 found = element.size() <= max_needle_size && needle_lengths[element.size()] && needle_set.has(element);
             }
-            add_lookup_work(string_lookup_work * (j - begin));
+            add_lookup_work(stringLookupWork(*haystack, begin, j));
             result[row] = found;
         }
     };
@@ -158,10 +174,13 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         if (!found && begin != end)
         {
             const size_t needle_work = (end - begin) * string_compare_work;
-            work.table += (end - begin) * string_lookup_work;
+            work.table += stringLookupWork(*haystack, begin, end);
             work.search += needle_work;
             if (work.exceeded())
+            {
+                resume_needle = needles.begin + 1;
                 return false;
+            }
             const size_t allowed_work = work.allowed() - work.search;
             const size_t searched_end = (needles.size - 1) * needle_work <= allowed_work
                 ? needles_end
@@ -170,16 +189,17 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
             found = i < searched_end;
             work.search += (i + found - needles.begin - 1) * needle_work;
             if (!found && searched_end < needles_end)
+            {
+                resume_needle = searched_end;
                 return false;
+            }
         }
         result[row] = found;
         return true;
     };
 
-    const auto & needle_offsets = needle_column->getOffsets();
-    const size_t needle_bytes
-        = needle_offsets[static_cast<ssize_t>(needles_end) - 1] - needle_offsets[static_cast<ssize_t>(needles.begin) - 1];
-    const size_t build_work = string_build_work * needles.size + string_build_work_per_byte * needle_bytes;
+    const size_t build_work
+        = string_build_work * needles.size + string_hash_work_per_byte * stringBytes(*needle_column, needles.begin, needles_end);
     ConstArrayLookup::searchThenLookup(first.offsets, size, build_work, search_row, lookup_rows);
     return true;
 }

@@ -8,3 +8,4 @@
 737 needles, first needle, then a switch	1100	0
 737 needles and one longer than 256 bytes, last	40	0
 737 needles, a switch in the second half of a block	200	0
+737 needles, the search stopped in the last row of a block	94336	0
