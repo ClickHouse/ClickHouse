@@ -18,6 +18,7 @@ empty right side, INNER	1	1
 empty right side, LEFT	4	1
 two-stream probe	2	1
 serial layout from cached stats	4	1
+cached size of a grown probe	4	1
 1000	6879937819667658287
 1000	6879937819667658287
 1000	1080294199748678623

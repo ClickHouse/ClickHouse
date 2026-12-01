@@ -25,6 +25,7 @@ DROP TABLE IF EXISTS t_probe_width_stats;
 DROP TABLE IF EXISTS t_probe_width_memory;
 DROP TABLE IF EXISTS t_probe_width_memory_one;
 DROP TABLE IF EXISTS t_probe_width_arrays;
+DROP TABLE IF EXISTS t_probe_width_grown;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
 CREATE TABLE t_probe_width_dim (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
@@ -157,6 +158,17 @@ SELECT 'serial layout from cached stats',
     sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
     sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE SELECT count() FROM numbers(1000000) AS l JOIN (SELECT * FROM remote('127.0.0.1', currentDatabase(), t_probe_width_dim)) AS r ON toString(l.number) = r.v);
+
+-- A size cached by an earlier run does not make the count of this one exact.
+CREATE TABLE t_probe_width_grown (k UInt64) ENGINE = Memory;
+INSERT INTO t_probe_width_grown SELECT number FROM numbers(30000) SETTINGS max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k FORMAT Null;
+TRUNCATE TABLE t_probe_width_grown;
+INSERT INTO t_probe_width_grown SELECT number FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT 'cached size of a grown probe',
+    sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
+    sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 
 -- Results do not change, and RIGHT and FULL joins emit each unmatched right row once.
@@ -172,3 +184,4 @@ DROP TABLE t_probe_width_stats;
 DROP TABLE t_probe_width_memory;
 DROP TABLE t_probe_width_memory_one;
 DROP TABLE t_probe_width_arrays;
+DROP TABLE t_probe_width_grown;
