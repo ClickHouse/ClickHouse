@@ -55,7 +55,7 @@ struct AggregateFunctionTimeSeriesTopKMasksData
         UInt64 key{};
     };
 
-    /// A binary heap of at most k entries with the worst kept entry at the front (see `better()` in the aggregate function).
+    /// A binary heap of at most k entries with the worst kept entry at the front (see `isBetter` in the aggregate function).
     using Heap = VectorWithMemoryTracking<Entry>;
 
     /// `heaps[t]` keeps the best (at most `k_per_step[t]`) candidates seen so far at time step `t`.
@@ -260,26 +260,9 @@ public:
 
         /// Only the generic keys referenced by entries are written, once each, and entries refer to them by their position in this list.
         [[maybe_unused]] VectorWithMemoryTracking<UInt64> key_positions;
+        [[maybe_unused]] VectorWithMemoryTracking<UInt64> used_keys;
         if constexpr (is_generic_key)
-        {
-            key_positions.assign(state.keys->size(), NOT_MAPPED);
-            VectorWithMemoryTracking<UInt64> used_keys;
-            for (const Heap & heap : state.heaps)
-            {
-                for (const Entry & entry : heap)
-                {
-                    if (key_positions[entry.key] == NOT_MAPPED)
-                    {
-                        key_positions[entry.key] = used_keys.size();
-                        used_keys.push_back(entry.key);
-                    }
-                }
-            }
-
-            writeVarUInt(used_keys.size(), buf);
-            for (UInt64 key : used_keys)
-                key_serialization->serializeBinary(*state.keys, key, buf, FormatSettings{});
-        }
+            used_keys = collectUsedKeys(*state.keys, state.heaps, key_positions);
 
         for (const Heap & heap : state.heaps)
         {
@@ -292,6 +275,14 @@ public:
                 else
                     writeBinaryLittleEndian(entry.key, buf);
             }
+        }
+
+        /// The generic keys are written after the entries, so `deserialize` knows how many keys there can be before reading them.
+        if constexpr (is_generic_key)
+        {
+            writeVarUInt(used_keys.size(), buf);
+            for (UInt64 key : used_keys)
+                key_serialization->serializeBinary(*state.keys, key, buf, FormatSettings{});
         }
     }
 
@@ -325,15 +316,7 @@ public:
             state.k_per_step.push_back(k);
         }
 
-        if constexpr (is_generic_key)
-        {
-            size_t num_keys = 0;
-            readVarUInt(num_keys, buf);
-            state.keys = key_type->createColumn();
-            for (size_t i = 0; i != num_keys; ++i)
-                key_serialization->deserializeBinary(*state.keys, buf, FormatSettings{});
-        }
-
+        [[maybe_unused]] size_t num_entries = 0;
         for (size_t t = 0; t != num_steps; ++t)
         {
             size_t heap_size = 0;
@@ -352,19 +335,35 @@ public:
                 Entry entry;
                 readBinaryLittleEndian(entry.rank, buf);
                 if constexpr (is_generic_key)
-                {
                     readVarUInt(entry.key, buf);
-                    if (entry.key >= state.keys->size())
-                        throw Exception(ErrorCodes::INCORRECT_DATA,
-                                        "Cannot deserialize state of aggregate function {}: key index {} is out of range ({} keys)",
-                                        getName(), entry.key, state.keys->size());
-                }
                 else
-                {
                     readBinaryLittleEndian(entry.key, buf);
-                }
                 heap.push_back(std::move(entry));
             }
+            num_entries += heap_size;
+        }
+
+        /// Each written key is referenced by at least one entry, so the number of keys is bounded by the entries already read
+        /// (this matters for keys which take no bytes, e.g. of type `Tuple()`, for which the input itself gives no bound).
+        if constexpr (is_generic_key)
+        {
+            size_t num_keys = 0;
+            readVarUInt(num_keys, buf);
+            if (num_keys > num_entries)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                                "Cannot deserialize state of aggregate function {}: {} keys exceed the number of entries {}",
+                                getName(), num_keys, num_entries);
+
+            state.keys = key_type->createColumn();
+            for (size_t i = 0; i != num_keys; ++i)
+                key_serialization->deserializeBinary(*state.keys, buf, FormatSettings{});
+
+            for (const Heap & heap : state.heaps)
+                for (const Entry & entry : heap)
+                    if (entry.key >= num_keys)
+                        throw Exception(ErrorCodes::INCORRECT_DATA,
+                                        "Cannot deserialize state of aggregate function {}: key index {} is out of range ({} keys)",
+                                        getName(), entry.key, num_keys);
         }
 
         state.initialized = true;
@@ -418,7 +417,7 @@ public:
 
 private:
     /// Returns whether candidate `a` should be kept rather than candidate `b`, a strict total order (the ranking rules are documented in the .cpp file).
-    static bool better(const Entry & a, const Entry & b, const IColumn * keys)
+    static bool isBetter(const Entry & a, const Entry & b, const IColumn * keys)
     {
         if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
         {
@@ -453,51 +452,70 @@ private:
             return a < b;
     }
 
-    /// Keeps `heap` holding the (at most k) best entries seen so far, with the worst kept entry at the front (`better` is the "less" comparator of the heap).
+    /// Keeps `heap` holding the (at most k) best entries seen so far, with the worst kept entry at the front (`isBetter` is the "less" comparator of the heap).
     /// Returns whether the entry was kept.
     static bool insertToHeap(Heap & heap, UInt64 k, const Entry & entry, const IColumn * keys)
     {
-        auto less = [keys](const Entry & a, const Entry & b) { return better(a, b, keys); };
+        auto better = [keys](const Entry & a, const Entry & b) { return isBetter(a, b, keys); };
         if (heap.size() < k)
         {
             heap.push_back(entry);
-            std::push_heap(heap.begin(), heap.end(), less);
+            std::push_heap(heap.begin(), heap.end(), better);
             return true;
         }
-        if (k && less(entry, heap.front()))
+        if (k && better(entry, heap.front()))
         {
-            std::pop_heap(heap.begin(), heap.end(), less);
+            std::pop_heap(heap.begin(), heap.end(), better);
             heap.back() = entry;
-            std::push_heap(heap.begin(), heap.end(), less);
+            std::push_heap(heap.begin(), heap.end(), better);
             return true;
         }
         return false;
     }
 
+    /// Returns the row indices in `keys` of the keys referenced by the entries of `heaps`, each once, in the order of their first reference.
+    /// `positions` is set to map a row index in `keys` to the position of that key in the returned list (or `NOT_MAPPED`).
+    static VectorWithMemoryTracking<UInt64> collectUsedKeys(
+        const IColumn & keys,
+        const VectorWithMemoryTracking<Heap> & heaps,
+        VectorWithMemoryTracking<UInt64> & positions)
+    {
+        positions.assign(keys.size(), NOT_MAPPED);
+        VectorWithMemoryTracking<UInt64> used_keys;
+        for (const Heap & heap : heaps)
+        {
+            for (const Entry & entry : heap)
+            {
+                UInt64 & position = positions[entry.key];
+                if (position == NOT_MAPPED)
+                {
+                    position = used_keys.size();
+                    used_keys.push_back(entry.key);
+                }
+            }
+        }
+        return used_keys;
+    }
+
     /// Removes the keys which are no longer referenced by any entry if `keys` has grown to more than twice the number of entries.
     static void compactKeysIfNeeded(Data & state, size_t num_entries)
     {
-        if (state.keys->size() > 2 * std::max<size_t>(num_entries, 1))
+        if (state.keys->size() > 2 * num_entries)
             compactKeys(state);
     }
 
     static void compactKeys(Data & state)
     {
-        VectorWithMemoryTracking<UInt64> new_indices(state.keys->size(), NOT_MAPPED);
+        VectorWithMemoryTracking<UInt64> positions;
+        const auto used_keys = collectUsedKeys(*state.keys, state.heaps, positions);
+
         MutableColumnPtr new_keys = state.keys->cloneEmpty();
+        for (UInt64 key : used_keys)
+            new_keys->insertFrom(*state.keys, key);
+
         for (Heap & heap : state.heaps)
-        {
             for (Entry & entry : heap)
-            {
-                UInt64 & new_index = new_indices[entry.key];
-                if (new_index == NOT_MAPPED)
-                {
-                    new_index = new_keys->size();
-                    new_keys->insertFrom(*state.keys, entry.key);
-                }
-                entry.key = new_index;
-            }
-        }
+                entry.key = positions[entry.key];
         state.keys = std::move(new_keys);
     }
 

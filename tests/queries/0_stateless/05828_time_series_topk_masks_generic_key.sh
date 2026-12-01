@@ -13,7 +13,7 @@ $CLICKHOUSE_CLIENT -n -q "
 DROP TABLE IF EXISTS topk_generic_input;
 DROP TABLE IF EXISTS topk_generic_states;
 
--- 200 series, 6 time steps, many equal values (ties) and some missing values. 'instance' is zero-padded, so the order of the serialized tags is the order of n.
+-- 200 series, 6 time steps, many equal values (ties) and some missing values. 'instance' is zero-padded, so the order of the tags is the order of n.
 CREATE TABLE topk_generic_input (n UInt64, tags Array(Tuple(String, String)), v Array(Nullable(Float64))) ENGINE = MergeTree ORDER BY n;
 INSERT INTO topk_generic_input SELECT n, [('instance', lpad(toString(n), 3, '0')), ('job', concat('j', toString(n % 5)))],
     arrayMap(t -> if((n + t) % 11 = 0, NULL, toFloat64((n * 7 + t * 13) % 50)), range(6))
@@ -42,6 +42,9 @@ SELECT timeSeriesTopKMasks(1, toNullable(toString(n)), v) FROM topk_generic_inpu
 SELECT timeSeriesTopKMasks(1, (n, toString(n)), v) FROM topk_generic_input WHERE n < 6;
 SELECT timeSeriesTopKMasks(1, n, v) FROM topk_generic_input WHERE n < 0;
 SELECT timeSeriesTopKMasks(1, tags, v) FROM topk_generic_input WHERE n < 0;
+-- As for other aggregate functions, Nullable and LowCardinality are removed from the key type and rows with a NULL key are skipped.
+SELECT toTypeName(timeSeriesTopKMasks(1, toNullable(toString(n)), v)), toTypeName(timeSeriesTopKMasks(1, toLowCardinality(toString(n)), v)) FROM topk_generic_input;
+SELECT timeSeriesTopKMasks(1, if(n = 5, NULL, toString(n)), v) FROM topk_generic_input WHERE n < 6;
 
 SELECT '-- Tags keys select the same series as UInt64 keys';
 SELECT
@@ -60,6 +63,13 @@ CREATE TABLE topk_generic_states (part UInt8, st AggregateFunction(timeSeriesTop
 INSERT INTO topk_generic_states SELECT n % 7, timeSeriesTopKMasksState(3, tags, v) FROM topk_generic_input GROUP BY n % 7;
 SELECT timeSeriesTopKMasksMerge(st) = (SELECT timeSeriesTopKMasks(3, tags, v) FROM topk_generic_input) FROM topk_generic_states;
 SELECT finalizeAggregation(timeSeriesTopKMasksState(3, tags, v)) = timeSeriesTopKMasks(3, tags, v) FROM topk_generic_input;
+
+SELECT '-- Malformed states';
+-- The keys follow the entries, so a number of keys greater than the number of entries is rejected before reading the keys (keys of type Tuple() take no bytes).
+SELECT hex(timeSeriesTopKMasksState(1, tuple(), [1.0]));
+SELECT finalizeAggregation(CAST(unhex('010101010000000000000001000000000000F03F0001'), 'AggregateFunction(timeSeriesTopKMasks, UInt8, Tuple(), Array(Float64))'));
+SELECT finalizeAggregation(CAST(unhex('010101010000000000000000FFFFFFFFFFFFFFFFFF01'), 'AggregateFunction(timeSeriesTopKMasks, UInt8, Tuple(), Array(Float64))')); -- { serverError INCORRECT_DATA }
+SELECT finalizeAggregation(CAST(unhex('010101010000000000000001000000000000F03F0101'), 'AggregateFunction(timeSeriesTopKMasks, UInt8, Tuple(), Array(Float64))')); -- { serverError INCORRECT_DATA }
 
 SELECT '-- Many keys, keys which are no longer selected are dropped from the state';
 SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(number)]) FROM numbers(10000);
