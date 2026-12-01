@@ -10,6 +10,8 @@ Granules: 1/2
 Condition: (dt in [1704153600, 1704153600])
 Granules: 1/2
 1	1
+Condition: (dt in [\'1704153600\', \'1704153600\'])
+Granules: 1/2
 -- date-time text on a hashed key
 1	1
 -- date-time text in a tuple, and a whole text read as a tuple or an array
@@ -17,12 +19,22 @@ Granules: 1/2
 Condition: (t in [(1704153600, 1), (1704153600, 1)])
 Granules: 1/2
 1	1
+Condition: (t in [(1704153600, 1), (1704153600, 1)])
+Granules: 1/2
 1	1
+Condition: (a in [[1704153600], [1704153600]])
+Granules: 1/2
 -- a tuple constant whose element names differ from the column\'s
 1	1
 -- date-time text against statistics
 1	1
+Statistics
+Parts: 1/2
+PrimaryKey
+Parts: 1/1
 -- date-time text against Parquet row groups
+1	1
+1
 1	1
 -- the mode decides the reading
 2024-02-01 00:00:00

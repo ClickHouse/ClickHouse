@@ -1,5 +1,6 @@
 -- Index analysis must read date-time text with `cast_string_to_date_time_mode`, as the comparison does.
 -- `pruned` goes through index analysis, `honest` reads every row.
+-- Random settings limits: materialize_statistics_on_insert=(1, 1)
 
 SET force_primary_key_reverse_order = 0;      -- for the Granules assertion
 SET explain_query_plan_default = 'legacy';    -- for the Condition/Granules assertions
@@ -53,6 +54,9 @@ SELECT trim(explain)
 FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_plain WHERE dt = '20240102')
 WHERE trim(explain) ILIKE 'condition:%' OR trim(explain) ILIKE 'granules:%';
 SELECT (SELECT count() FROM t_text_utc WHERE dt = '20240102'), (SELECT countIf(dt = '20240102') FROM t_text_utc);
+SELECT trim(explain)
+FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_utc WHERE dt = '20240102')
+WHERE trim(explain) ILIKE 'condition:%' OR trim(explain) ILIKE 'granules:%';
 
 SELECT '-- date-time text on a hashed key';
 SELECT (SELECT count() FROM t_text_hash WHERE dt = '20240102'), (SELECT countIf(dt = '20240102') FROM t_text_hash);
@@ -63,7 +67,13 @@ SELECT trim(explain)
 FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_tuple WHERE t = ('20240102', 1))
 WHERE trim(explain) ILIKE 'condition:%' OR trim(explain) ILIKE 'granules:%';
 SELECT (SELECT count() FROM t_text_tuple WHERE t = '(\'20240102\',1)'), (SELECT countIf(t = '(\'20240102\',1)') FROM t_text_tuple);
+SELECT trim(explain)
+FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_tuple WHERE t = '(\'20240102\',1)')
+WHERE trim(explain) ILIKE 'condition:%' OR trim(explain) ILIKE 'granules:%';
 SELECT (SELECT count() FROM t_text_array WHERE a = '[\'20240102\']'), (SELECT countIf(a = '[\'20240102\']') FROM t_text_array);
+SELECT trim(explain)
+FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_array WHERE a = '[\'20240102\']')
+WHERE trim(explain) ILIKE 'condition:%' OR trim(explain) ILIKE 'granules:%';
 
 SELECT '-- a tuple constant whose element names differ from the column''s';
 SELECT (SELECT count() FROM t_text_named WHERE t = CAST(('2024-01-02 00:00:00', 1), 'Tuple(b String, a UInt32)')),
@@ -73,6 +83,10 @@ SELECT '-- date-time text against statistics';
 SELECT (SELECT count() FROM t_text_stats WHERE dt = '20240102'
         SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 0),
        (SELECT countIf(dt = '20240102') FROM t_text_stats);
+SELECT trim(explain)
+FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_stats WHERE dt = '20240102'
+      SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 0)
+WHERE trim(explain) IN ('Statistics', 'PrimaryKey') OR trim(explain) ILIKE 'parts:%';
 
 SELECT '-- date-time text against Parquet row groups';
 INSERT INTO FUNCTION file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime') SELECT dt FROM t_text_transform
@@ -80,6 +94,13 @@ SETTINGS output_format_parquet_row_group_size = 1, engine_file_truncate_on_inser
 SELECT (SELECT count() FROM file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime') WHERE dt = '20240102'
         SETTINGS input_format_parquet_filter_push_down = 1),
        (SELECT countIf(dt = '20240102') FROM file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime'));
+SELECT count() FROM file(currentDatabase() || '_05962.parquet', Parquet, 'dt DateTime') WHERE dt = '20240102'
+SETTINGS input_format_parquet_filter_push_down = 1, log_comment = '05962_parquet_row_groups';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['ParquetPrunedRowGroups'], ProfileEvents['ParquetReadRowGroups']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '05962_parquet_row_groups' AND type = 'QueryFinish'
+ORDER BY event_time_microseconds DESC LIMIT 1;
 
 SELECT '-- the mode decides the reading';
 SELECT dt FROM t_text_plain WHERE dt = '01/02/2024' SETTINGS cast_string_to_date_time_mode = 'best_effort';
