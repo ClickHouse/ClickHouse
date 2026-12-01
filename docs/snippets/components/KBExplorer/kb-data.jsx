@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "Default paths and files of a ClickHouse server installation",
+      "description": "Where a ClickHouse server installed from the deb or rpm packages keeps its configuration, logs, data, binaries and service files, and how to check the paths on your server.",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Setup & installation",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "Differences Between Official and 3rd-Party ClickHouse Builds",
       "description": "Understand the key differences between official ClickHouse builds and 3rd-party builds, including updates, compatibility, and security considerations.",
@@ -402,6 +414,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "How do ClickHouse version numbers work?",
+      "description": "What the four numbers of a ClickHouse version (year, month, patch, build) mean, how stable and LTS releases differ, which versions are supported, and what the revision is.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "cloud-services/change-billing-email",
       "title": "How do I change my billing contact in ClickHouse Cloud?",
       "description": "Let's learn how to change your billing address in ClickHouse Cloud.",
@@ -526,6 +550,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "How to add a disk to a ClickHouse server",
+      "description": "Add a second disk to a self-managed ClickHouse server by declaring it in the storage configuration and adding it to the volume of the storage policy that your tables use.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "setup-installation/llvm-clang-up-to-date",
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
@@ -569,6 +605,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "How to check whether a server setting can be changed without a restart",
+      "description": "Use the changeable_without_restart column of system.server_settings to find out whether a change to a server setting is applied on configuration reload or needs a restart.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "How to check whether inserts were deduplicated",
+      "description": "Find inserts that ClickHouse skipped as duplicates: the DuplicatedInsertedBlocks event in system.query_log and the INSERT_WAS_DEDUPLICATED entries of system.part_log.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "How to check your ClickHouse Cloud service state",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -586,6 +646,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "How to configure logging for clickhouse-odbc-bridge",
+      "description": "Set the log files and the log level of clickhouse-odbc-bridge with the odbc_bridge_* keys in the logger section of the ClickHouse server configuration.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -640,6 +712,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "How to enable column statistics for JOIN optimization when compatibility is set to an older version",
+      "description": "With a compatibility setting below 26.4 in the default profile, tables get no automatic column statistics after an upgrade. Enable them per table and backfill existing parts.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "How to enable SSL with Let's Encrypt on a single ClickHouse server",
       "description": "Learn how to set up SSL for a single ClickHouse server using Let's Encrypt, including certificate issuance, configuration, and validation.",
@@ -668,6 +752,18 @@ export const kbIndex = {
       "tags": [
         "Data Modelling",
         "Functions"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "How to find the oldest unfinished mutation and kill stuck mutations",
+      "description": "Use system.mutations to get the age of the oldest unfinished mutation, read latest_fail_reason to see why it cannot finish, and remove it with KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Managing Data"
       ]
     },
     {
@@ -759,6 +855,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "How to keep FINAL queries fast on ReplacingMergeTree",
+      "description": "Make SELECT ... FINAL on ReplacingMergeTree read less data: filter on the leading sorting key columns, keep the partition key inside the sorting key, and know the related settings.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "How to Measure Query Processing Time Without Returning Rows",
       "description": "Learn how to use the `FORMAT Null` option in ClickHouse to measure query processing time without returning any rows to the client.",
@@ -766,6 +874,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "How to monitor ClickHouse for broken and lost data parts",
+      "description": "Watch the reason column of system.detached_parts for parts that the server set aside as broken, and lost_part_count in system.replicas for parts that no replica has.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -826,6 +946,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "How to size min_insert_block_size_bytes to avoid TOO_MANY_PARTS on wide tables",
+      "description": "min_insert_block_size_bytes counts uncompressed bytes in memory, so parts on disk are much smaller than the setting. Measure compression and insert memory before you raise it.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "How to test queries on different ClickHouse versions without installing ClickHouse",
+      "description": "Use ClickHouse Fiddle to run a query on a chosen ClickHouse version in the browser, and learn what the compatibility setting and system.settings_changes can tell you.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1195,6 +1338,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "Useful queries for monitoring and alerting",
+      "description": "Queries over ClickHouse system tables for dashboards and alerts: restarts, failed queries, memory limit errors, CPU usage and wait, memory, load average, failed merges.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1351,6 +1506,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "Why a query setting in CREATE TABLE ... SETTINGS has no effect on later inserts",
+      "description": "A query setting in the SETTINGS clause of CREATE TABLE applies only to the CREATE statement and is not stored in the table. Learn where to set it so that inserts use it.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1359,6 +1525,18 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "Why does system.errors show errors for queries that succeeded?",
+      "description": "system.errors counts every exception the server raises, including those it handles internally, so a counter can grow while all queries succeed. Use system.query_log to find real failures.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
+        "Troubleshooting"
       ]
     },
     {
