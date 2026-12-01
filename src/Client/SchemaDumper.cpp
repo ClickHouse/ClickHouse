@@ -527,33 +527,55 @@ struct NamedObjects
     std::set<String> sharding_keys;
 };
 
-/// What the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of each
-/// dumped `Overlay` database and `inner_owner` the owner of each hidden helper table.
-NamedObjects namedObjects(
-    const ASTCreateQuery & create, const String & database, const NamesByDatabase & emitted,
-    const std::map<String, std::set<String>> & overlay_sources, const std::map<QualifiedName, InnerOwner> & inner_owner)
+/// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
+/// each dumped `Overlay` database and `inner_owner` the owner of each hidden helper table.
+class NameCollector
 {
+public:
+    NameCollector(
+        const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & overlay_sources_,
+        const std::map<QualifiedName, InnerOwner> & inner_owner_)
+        : database(database_), emitted(emitted_), overlay_sources(overlay_sources_), inner_owner(inner_owner_), binding(database_)
+    {
+    }
+
+    NamedObjects collect(const ASTCreateQuery & create);
+
+private:
+    const String & database;
+    const NamesByDatabase & emitted;
+    const std::map<String, std::set<String>> & overlay_sources;
+    const std::map<QualifiedName, InnerOwner> & inner_owner;
     NamedObjects result;
-    auto & names = result.names;
     /// Where a name goes and the database of a name without one, which a string the server parses later changes.
-    std::set<QualifiedName> * added = &names;
-    String binding = database;
-    auto add = [&](const IAST & node, const String & default_database) -> std::optional<QualifiedName>
+    std::set<QualifiedName> * added = &result.names;
+    String binding;
+    /// The `WITH` names, which a table expression can read instead of a table.
+    std::set<String> with_names;
+    /// The arguments of a table function or a table engine that reads on other servers, which are not read on this one.
+    std::set<const IAST *> remote_nodes;
+    /// The attribute expressions of a `CLICKHOUSE` dictionary source, which are read with the source.
+    std::set<const IAST *> source_nodes;
+    /// How many strings deep the current one is.
+    size_t string_depth = 0;
+
+    std::optional<QualifiedName> add(const IAST & node, const String & default_database)
     {
         auto name = qualifiedName(node, default_database);
         if (!name || name->first.empty() || name->second.empty())
             return std::nullopt;
         added->insert(*name);
         return name;
-    };
-    auto add_guess = [&](const IAST & node)
+    }
+
+    void addGuess(const IAST & node)
     {
         if (auto name = qualifiedName(node, ""); name && name->first.empty())
             result.guessed.insert(name->second);
-    };
+    }
 
     /// A function that reads a table by name.
-    auto add_function = [&](const ASTFunction & function, const String & default_database)
+    void addFunction(const ASTFunction & function, const String & default_database)
     {
         if (!function.arguments || function.arguments->children.empty())
             return;
@@ -563,20 +585,19 @@ NamedObjects namedObjects(
             || function.name == "predictXGBoost")
         {
             add(*arguments[0], default_database);
-            add_guess(*arguments[0]);
+            addGuess(*arguments[0]);
         }
         else if (functionIsInOrGlobalInOperator(function.name) && arguments.size() == 2
                  && dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
         {
             add(*arguments[1], default_database);
-            add_guess(*arguments[1]);
+            addGuess(*arguments[1]);
         }
-    };
+    }
 
     /// A table that a table expression names, unless it is a `WITH` name, and a function that reads a table by name.
     /// `exact` when the table expression is read on this server, under the binding of `default_database`.
-    std::set<String> with_names;
-    auto add_reads = [&](const IAST & node, const String & default_database, bool exact)
+    void addReads(const IAST & node, const String & default_database, bool exact)
     {
         if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
         {
@@ -586,11 +607,11 @@ NamedObjects namedObjects(
         else if (const auto * with = node.as<ASTWithElement>())
             with_names.insert(with->name);
         else if (const auto * function = node.as<ASTFunction>())
-            add_function(*function, default_database);
-    };
+            addFunction(*function, default_database);
+    }
 
     /// A string argument can be a `structure`, whose DEFAULT expressions can read tables too.
-    auto add_structure = [&](const IAST & node)
+    void addStructure(const IAST & node)
     {
         const auto * literal = node.as<ASTLiteral>();
         if (!literal || literal->value.getType() != Field::Types::String)
@@ -601,21 +622,21 @@ NamedObjects namedObjects(
             forEachNode(*columns, [&](const IAST & column_node)
             {
                 if (const auto * function = column_node.as<ASTFunction>())
-                    add_function(*function, binding);
+                    addFunction(*function, binding);
             });
             addFunctionCalls(*columns, result.calls);
         }
-    };
+    }
 
-    /// `merge` reads every table its regexps match, and through an `Overlay` database the tables of its sources. A
-    /// regexp that does not compile reads nothing, since every read of the object then fails.
-    auto add_merge = [&](const ASTs & arguments)
+    /// `merge` reads every table its regexps match, and through an `Overlay` database the tables of its sources.
+    void addMerge(const ASTs & arguments)
     {
+        const auto * regexp_function = arguments.size() == 2 ? arguments[0]->as<ASTFunction>() : nullptr;
+        NameMatcher database_matches;
+        NameMatcher table_matches;
+        bool named_database = false;
         try
         {
-            const auto * regexp_function = arguments.size() == 2 ? arguments[0]->as<ASTFunction>() : nullptr;
-            NameMatcher database_matches;
-            bool named_database = false;
             if (arguments.size() == 1)
                 database_matches = [db = binding](const String & other) { return other == db; };
             else if (regexp_function && equalsCaseInsensitive(regexp_function->name, "REGEXP") && regexp_function->arguments
@@ -631,63 +652,61 @@ NamedObjects namedObjects(
             }
             else
                 database_matches = [](const String &) { return true; };
-
-            const NameMatcher table_matches = regexpMatcher(*arguments.back());
-            if (named_database && added == &names)
-                result.merge_databases.push_back(database_matches);
-            for (const auto & [db, tables] : emitted)
-                if (database_matches(db))
-                    for (const auto & table : tables)
-                        if (table_matches(table))
-                            added->emplace(db, table);
-            for (const auto & [overlay, sources] : overlay_sources)
-                if (database_matches(overlay))
-                    for (const auto & source : sources)
-                        if (auto tables = emitted.find(source); tables != emitted.end())
-                            for (const auto & table : tables->second)
-                                if (table_matches(table))
-                                    added->emplace(overlay, table);
-            /// A hidden helper table is read through the object that creates it.
-            for (const auto & [helper, owner] : inner_owner)
-                if (database_matches(helper.first) && table_matches(helper.second))
-                    added->insert(owner.owner);
+            table_matches = regexpMatcher(*arguments.back());
         }
         catch (const Exception & e)
         {
+            /// A regexp that does not compile reads nothing, since every read of the object then fails.
             if (e.code() != ErrorCodes::CANNOT_COMPILE_REGEXP)
                 throw;
+            return;
         }
-    };
 
-    auto add_pair = [&](const ASTs & arguments, size_t i)
+        if (named_database && added == &result.names)
+            result.merge_databases.push_back(database_matches);
+        for (const auto & [db, tables] : emitted)
+            if (database_matches(db))
+                for (const auto & table : tables)
+                    if (table_matches(table))
+                        added->emplace(db, table);
+        for (const auto & [overlay, sources] : overlay_sources)
+            if (database_matches(overlay))
+                for (const auto & source : sources)
+                    if (auto tables = emitted.find(source); tables != emitted.end())
+                        for (const auto & table : tables->second)
+                            if (table_matches(table))
+                                added->emplace(overlay, table);
+        /// A hidden helper table is read through the object that creates it.
+        for (const auto & [helper, owner] : inner_owner)
+            if (database_matches(helper.first) && table_matches(helper.second))
+                added->insert(owner.owner);
+    }
+
+    void addPair(const ASTs & arguments, size_t i)
     {
         if (i + 1 < arguments.size())
             if (auto first = plainName(*arguments[i]))
                 if (auto second = plainName(*arguments[i + 1]))
                     result.uncertain.emplace(*first, *second);
-    };
+    }
 
     /// A table function or a table engine. What it reads on other servers is not read on this one.
-    std::set<const IAST *> remote_nodes;
-    /// The attribute expressions of a `CLICKHOUSE` dictionary source, which are read with the source.
-    std::set<const IAST *> source_nodes;
-    std::function<void(IParser &&, const String &)> add_text;
-    std::function<void(const ASTFunction &, bool)> add_call = [&](const ASTFunction & function, bool is_engine)
+    void addCall(const ASTFunction & function, bool is_engine)
     {
         if (function.arguments)
-            forEachNode(*function.arguments, add_structure);
+            forEachNode(*function.arguments, [&](const IAST & node) { addStructure(node); });
         ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
         if (equalsCaseInsensitive(function.name, "merge"))
         {
             if (arguments.size() == 1 || arguments.size() == 2)
-                add_merge(arguments);
+                addMerge(arguments);
             return;
         }
         /// A literal `eval` query is read like a dictionary source's query; a computed one names nothing.
         if (function.name == "eval")
         {
             if (const auto text = arguments.size() == 1 ? plainName(*arguments[0]) : std::nullopt)
-                add_text(ParserSelectWithUnionQuery(), *text);
+                addText(ParserSelectWithUnionQuery(), *text);
             return;
         }
         /// A parameterized view call.
@@ -713,9 +732,9 @@ NamedObjects namedObjects(
             if (arguments.size() > 1)
             {
                 if (const auto * nested = arguments[1]->as<ASTFunction>())
-                    add_call(*nested, false);
+                    addCall(*nested, false);
                 else if (!add(*arguments[1], ""))
-                    add_pair(arguments, 1);
+                    addPair(arguments, 1);
             }
             return;
         }
@@ -723,17 +742,17 @@ NamedObjects namedObjects(
         for (size_t i = 0; i < arguments.size(); ++i)
         {
             add(*arguments[i], "");
-            add_pair(arguments, i);
+            addPair(arguments, i);
         }
         if (arguments.size() == 1)
         {
             add(*arguments[0], binding);
-            add_guess(*arguments[0]);
+            addGuess(*arguments[0]);
         }
-    };
+    }
 
     /// The query settings that wrap a query in another one; `sort` names only columns.
-    auto add_settings = [&](const SettingsChanges & changes)
+    void addSettings(const SettingsChanges & changes)
     {
         for (const auto & change : changes)
         {
@@ -741,43 +760,42 @@ NamedObjects namedObjects(
                 continue;
             const auto & text = change.value.safeGet<String>();
             if (change.name == "select")
-                add_text(ParserNotEmptyExpressionList(true), text);
+                addText(ParserNotEmptyExpressionList(true), text);
             else if (change.name == "filter")
-                add_text(ParserExpression(), text);
+                addText(ParserExpression(), text);
             else if (change.name == "order")
-                add_text(ParserOrderByExpressionList(), text);
+                addText(ParserOrderByExpressionList(), text);
         }
-    };
+    }
 
     /// `exact` for the CREATE itself, whose local reads are referenced. Elsewhere, what a name reads only orders the dump, a
     /// table without a database is a guess, and query settings are read too.
-    auto visit = [&](const IAST & root, bool exact)
+    void visit(const IAST & root, bool exact)
     {
-        auto * outer = std::exchange(added, exact ? &names : &result.uncertain);
+        auto * outer = std::exchange(added, exact ? &result.names : &result.uncertain);
         forEachNode(root, [&](const IAST & node)
         {
             if (exact && source_nodes.contains(&node))
                 return;
-            add_reads(node, binding, exact && !remote_nodes.contains(&node));
+            addReads(node, binding, exact && !remote_nodes.contains(&node));
             if (const auto * table = node.as<ASTTableExpression>())
             {
                 if (!exact && table->database_and_table_name)
-                    add_guess(*table->database_and_table_name);
+                    addGuess(*table->database_and_table_name);
                 if (const auto * function = table->table_function ? table->table_function->as<ASTFunction>() : nullptr)
-                    add_call(*function, false);
+                    addCall(*function, false);
             }
             else if (const auto * storage = node.as<ASTStorage>(); storage && storage->engine)
-                add_call(*storage->engine, true);
+                addCall(*storage->engine, true);
             else if (const auto * set = node.as<ASTSetQuery>(); set && !exact)
-                add_settings(set->changes);
+                addSettings(set->changes);
         });
         added = outer;
-    };
+    }
 
     /// A string that the server parses later, read 2 strings deep at most: the server runs no `eval` inside a query that
     /// `eval` generated.
-    size_t string_depth = 0;
-    add_text = [&](IParser && parser, const String & text)
+    void addText(IParser && parser, const String & text)
     {
         const ASTPtr ast = string_depth < 2 ? tryParse(parser, text) : nullptr;
         if (!ast)
@@ -786,8 +804,11 @@ NamedObjects namedObjects(
         visit(*ast, false);
         --string_depth;
         addFunctionCalls(*ast, result.calls);
-    };
+    }
+};
 
+NamedObjects NameCollector::collect(const ASTCreateQuery & create)
+{
     const bool clickhouse_source = create.dictionary && create.dictionary->source && create.dictionary->source->elements
         && equalsCaseInsensitive(create.dictionary->source->name, "clickhouse");
     std::vector<const IAST *> source_expressions;
@@ -801,10 +822,10 @@ NamedObjects namedObjects(
 
     /// A call is visited before its arguments, so `remote_nodes` holds them by then.
     if (const auto * function = create.as_table_function ? create.as_table_function->as<ASTFunction>() : nullptr)
-        add_call(*function, false);
+        addCall(*function, false);
     visit(create, true);
     if (!create.as_table.empty())
-        names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
+        result.names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
     addFunctionCalls(create, result.calls);
 
     /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition, its query, its attribute
@@ -825,29 +846,29 @@ NamedObjects namedObjects(
             else if (pair->first == "table")
                 source_table = text;
             else if (pair->first == "where")
-                add_text(ParserExpression(), *text);
+                addText(ParserExpression(), *text);
             else if (pair->first == "query")
-                add_text(ParserSelectWithUnionQuery(), removeWhereConditionPlaceholder(*text));
+                addText(ParserSelectWithUnionQuery(), removeWhereConditionPlaceholder(*text));
         }
         for (const auto * expression : source_expressions)
         {
             if (const auto text = plainName(*expression))
-                add_text(ParserExpression(), *text);
+                addText(ParserExpression(), *text);
             else
                 visit(*expression, false);
         }
         if (create.dictionary->dict_settings)
-            add_settings(create.dictionary->dict_settings->changes);
+            addSettings(create.dictionary->dict_settings->changes);
         binding = database;
         if (source_table)
-            names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
+            result.names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
     }
 
     std::erase_if(result.referenced, [&](const QualifiedName & name)
     {
         return name.first == database && with_names.contains(name.second);
     });
-    return result;
+    return std::move(result);
 }
 
 /// The named collections a CREATE passes by name to an engine, a table function or a dictionary source.
@@ -1427,7 +1448,7 @@ void dumpDatabaseSchema(
     std::map<QualifiedName, std::set<String>> function_calls;
     for (const auto & object : objects)
     {
-        NamedObjects named = namedObjects(object.create(), object.database, emitted, overlay_sources, inner_owner);
+        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner).collect(object.create());
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
         std::set<QualifiedName> & names = named.names;
