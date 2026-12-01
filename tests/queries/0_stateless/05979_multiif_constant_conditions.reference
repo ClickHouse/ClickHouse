@@ -1,0 +1,29 @@
+first condition is true
+SELECT toUInt64(7) AS x\nFROM numbers(3) AS __table1
+middle condition is true
+SELECT multiIf(equals(__table1.number, 0), toUInt64(7), toUInt64(8)) AS x\nFROM numbers(3) AS __table1
+false conditions
+SELECT multiIf(equals(__table1.number, 0), toUInt64(7), toUInt64(9)) AS x\nFROM numbers(3) AS __table1
+all conditions are false
+SELECT __table1.number AS x\nFROM numbers(3) AS __table1
+no window step
+0
+values
+0	a	a	b	0	b
+1	a	b	d	1	c
+2	a	b	e	2	c
+the result type does not change
+UInt64	1
+UInt64	2
+aggregate functions and arrayJoin stay
+1
+1
+6
+group_by_use_nulls
+true
+\N
+true
+\N
+a	1
+b	2
+\N	3
