@@ -360,6 +360,21 @@ TEST(ParserRolesOrUsersSet, SubstitutedKeywordNameStaysQuoted)
         ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
         EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
     }
+
+    /// With a host, the user name is checked without it, and the whole name is quoted: a bare `NONE` would end the list before `@`.
+    const std::string query_with_host = "GRANT USAGE ON *.* TO {target:Identifier}@localhost";
+    ParserQuery parser_with_host(query_with_host.data() + query_with_host.size());
+    ASTPtr ast_with_host = parseQuery(parser_with_host, query_with_host, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast_with_host);
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE@localhost`"},
+             {"r1", "GRANT USAGE ON *.* TO r1@'localhost'"}})
+    {
+        ASTPtr substituted = ast_with_host->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
 }
 
 TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)

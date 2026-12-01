@@ -20,6 +20,7 @@ public:
     explicit ASTUserNameWithHost(const String & name_);
     explicit ASTUserNameWithHost(ASTPtr && name_ast_, String && host_pattern_ = "");
 
+    String getBaseName() const;
     String getHostPattern() const;
     String toString() const;
     bool usernameWasQueryParameter() const { return username_was_query_parameter; }
@@ -36,7 +37,6 @@ protected:
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;

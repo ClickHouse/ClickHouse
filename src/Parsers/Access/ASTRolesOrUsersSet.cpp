@@ -12,9 +12,10 @@ namespace DB
 namespace
 {
     /// `ParserRolesOrUsersSet` reads these bare words as keywords, so a role or user with such a name must stay quoted.
+    /// `DEFAULT` too: `ParserSetRoleQuery` reads `SET ROLE DEFAULT` before the roles list.
     bool isRolesOrUsersSetKeyword(std::string_view name)
     {
-        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER"})
+        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER", "DEFAULT"})
             if (equalsCaseInsensitive(name, keyword))
                 return true;
         return false;
@@ -26,9 +27,10 @@ namespace
             ostr << "ID(" << quoteString(name.toString()) << ")";
         /// Before the query parameter case: a parameter that was substituted (`{target:Identifier}` bound to `NONE`)
         /// would otherwise be formatted bare, and the query sent to the other hosts would read it as the keyword.
-        /// A parameter that is not substituted yet keeps its placeholder, which is not a keyword.
-        else if (const String str = name.toString(); isRolesOrUsersSetKeyword(str))
-            ostr << backQuote(str);
+        /// A parameter that is not substituted yet keeps its placeholder, which is not a keyword. The user name is checked
+        /// without the host, and the whole `name@host` is quoted, because a bare keyword would end the list before `@`.
+        else if (isRolesOrUsersSetKeyword(name.getBaseName()))
+            ostr << backQuote(name.toString());
         else if (name.usernameWasQueryParameter())
             name.format(ostr, settings);
         else
