@@ -1640,9 +1640,9 @@ TEST(Statistics, CountMinSketchDeserializeCorrupted)
     };
 
     /// In the second preamble long: [8, 12) the number of buckets, 12 the number of hashes, [13, 15) the seed hash.
-    auto with_dimensions = [&](UInt32 buckets, UInt8 hashes)
+    auto with_dimensions = [&](UInt32 buckets, UInt8 hashes, const String & base)
     {
-        String bytes = sketch_bytes;
+        String bytes = base;
         memcpy(bytes.data() + 8, &buckets, sizeof(buckets));
         bytes[12] = static_cast<char>(hashes);
         return with_size(bytes.size(), bytes);
@@ -1689,10 +1689,13 @@ TEST(Statistics, CountMinSketchDeserializeCorrupted)
     }
 
     /// A valid sketch of other dimensions.
-    expect_illegal_statistics("1 hash x 3 buckets", with_dimensions(3, 1));
+    expect_illegal_statistics("1 hash x 3 buckets", with_dimensions(3, 1, sketch_bytes));
 
     /// The number of counters overflows 32 bits, so `datasketches` 5.2.0 parses a sketch without counters.
-    expect_illegal_statistics("2 hashes x 2^31 buckets", with_dimensions(1u << 31, 2));
+    expect_illegal_statistics("2 hashes x 2^31 buckets", with_dimensions(1u << 31, 2, sketch_bytes));
+
+    /// An empty sketch with dimensions whose counters `datasketches` would allocate (4 GiB) before it checks anything else.
+    expect_illegal_statistics("empty, 1 hash x 2^29 buckets", with_dimensions(1u << 29, 1, empty_sketch_bytes));
 
     /// Truncated payloads with a consistent size. `datasketches` 5.2.0 does not detect a sketch that is
     /// at most 16 bytes too short.
