@@ -309,7 +309,7 @@ public:
             {
                 serialize = [&](size_t col_idx, const Array & values)
                 {
-                    values_serializations[col_idx]->serializeBinary(values[col_idx], buf, {});
+                    values_serializations[col_idx]->serializeBinary(values[col_idx], buf, getDefaultFormatSettings());
                 };
                 break;
             }
@@ -337,7 +337,7 @@ public:
                         }
                     }
 
-                    promoted_values_serializations[col_idx]->serializeBinary(value, buf, {});
+                    promoted_values_serializations[col_idx]->serializeBinary(value, buf, getDefaultFormatSettings());
                 };
                 break;
             }
@@ -351,7 +351,7 @@ public:
 
         for (const auto & elem : merged_maps)
         {
-            keys_serialization->serializeBinary(elem.first, buf, {});
+            keys_serialization->serializeBinary(elem.first, buf, getDefaultFormatSettings());
             for (size_t col = 0; col < values_types.size(); ++col)
                 serialize(col, elem.second);
         }

@@ -136,7 +136,7 @@ public:
         SerializationInfoPtr info = type_ptr->getSerializationInfo(*column);
         SerializationPtr type_serialization_ptr = type_ptr->getSerialization(*info);
 
-        type_serialization_ptr->serializeBinary(*column, row_num, *data(place).calculator, {});
+        type_serialization_ptr->serializeBinary(*column, row_num, *data(place).calculator, getDefaultFormatSettings());
     }
 
     void addBatchSparseSinglePlace(

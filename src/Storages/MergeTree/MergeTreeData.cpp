@@ -11677,7 +11677,7 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     auto column = nested_type->createColumn();
     column->insert(converted);
     WriteBufferFromOwnString parsed_text;
-    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, {});
+    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, getDefaultFormatSettings());
 
     bool spells_parsed_value = true;
     if (which.isDateOrDate32())

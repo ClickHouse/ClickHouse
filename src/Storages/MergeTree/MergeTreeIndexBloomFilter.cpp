@@ -596,7 +596,7 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(
 
     auto key_column = key_type->createColumn();
     ReadBufferFromString buf(serialized_key);
-    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, FormatSettings());
+    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
 
     Field key_field;
     key_column->get(0, key_field);

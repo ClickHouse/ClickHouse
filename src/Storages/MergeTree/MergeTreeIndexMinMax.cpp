@@ -59,8 +59,8 @@ void MergeTreeIndexGranuleMinMax::serializeBinary(WriteBuffer & ostr) const
 
     for (size_t i = 0; i < index_sample_block.columns(); ++i)
     {
-        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, {});
-        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, {});
+        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, getDefaultFormatSettings());
+        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, getDefaultFormatSettings());
     }
 }
 

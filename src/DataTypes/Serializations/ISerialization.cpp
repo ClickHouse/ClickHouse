@@ -666,8 +666,7 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
-    static const FormatSettings default_settings;
-    serializeBinary(column, row_num, ostr, default_settings);
+    serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const

@@ -1512,7 +1512,7 @@ void SingleValueDataGeneric::write(WriteBuffer & buf, const ISerialization & ser
     if (!value.isNull())
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(value, buf, {});
+        serialization.serializeBinary(value, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1524,7 +1524,7 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, {});
+        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
@@ -1635,7 +1635,7 @@ void SingleValueDataGenericWithColumn::write(WriteBuffer & buf, const ISerializa
     if (value)
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(*value, 0, buf, {});
+        serialization.serializeBinary(*value, 0, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1650,7 +1650,7 @@ void SingleValueDataGenericWithColumn::read(ReadBuffer & buf, const ISerializati
     {
         auto new_value = type->createColumn();
         new_value->reserve(1);
-        serialization.deserializeBinary(*new_value, buf, {});
+        serialization.deserializeBinary(*new_value, buf, getDefaultFormatSettings());
         value = std::move(new_value);
     }
 }

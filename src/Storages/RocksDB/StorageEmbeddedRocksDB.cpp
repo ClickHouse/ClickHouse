@@ -499,7 +499,7 @@ void StorageEmbeddedRocksDB::mutate(const MutationCommands & commands, ContextPt
 
                 for (size_t j = 0; j < columns.size(); ++j)
                 {
-                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, {});
+                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, getDefaultFormatSettings());
                 }
                 auto status = batch.Delete(wb_key.str());
                 if (!status.ok())
@@ -1523,7 +1523,7 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
                 null_map[i] = 0;
                 break;
             }
-            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, {});
+            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
         }
         wb.finalize();
     }
