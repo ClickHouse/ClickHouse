@@ -1030,6 +1030,8 @@ def test_cancelled_attach_keeps_parts(cluster, broken_s3):
             f"ATTACH TABLE {table}", settings={"max_execution_time": 2}
         )
         assert "TIMEOUT_EXCEEDED" in error, error
+        # Added only to the error of a part taken for broken.
+        assert "Part contains files" not in error, error
         assert (
             get_throttled(node) > throttled_before
         ), "the part was not read from S3, so the assertions below would be vacuous"
@@ -1079,6 +1081,7 @@ def test_cancelled_attach_keeps_projection(cluster, broken_s3):
             f"ATTACH TABLE {table}", settings={"max_execution_time": 2}
         )
         assert "TIMEOUT_EXCEEDED" in error, error
+        assert "Part contains files" not in error, error
         assert (
             get_throttled(node) > throttled_before
         ), "the projection was not read from S3, so the assertions below would be vacuous"
@@ -1162,6 +1165,48 @@ def test_cancelled_check_table_keeps_part(cluster, broken_s3):
                 == ""
             )
             assert int(node.query(f"SELECT count() FROM {table}")) == 10
+    finally:
+        broken_s3.reset()
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_cancelled_check_table_keeps_cache(cluster, broken_s3):
+    """A `CHECK TABLE` cancelled while reading a part through a filesystem cache must fail, not drop
+    the part's cache to check it again."""
+    node = cluster.instances["node"]
+    table = "t_cancelled_check_cache"
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (id UInt64) ENGINE = MergeTree ORDER BY id "
+        f"SETTINGS storage_policy = 'broken_s3_cache'"
+    )
+    try:
+        node.query(f"INSERT INTO {table} SELECT number FROM numbers(10)")
+        node.query(f"SELECT * FROM {table} FORMAT Null")
+        uuid = node.query(
+            f"SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+        ).strip()
+        # The downloaded cache segments of this table only: the cache is shared by the whole server.
+        cached_query = (
+            f"SELECT sum(length(cache_paths)) FROM system.remote_data_paths "
+            f"WHERE disk_name = 'broken_s3_cache' AND position(local_path, '{uuid}/') > 0"
+        )
+        cached = int(node.query(cached_query))
+        assert cached > 0
+
+        # The check first reads `columns.txt`, which the `SELECT` did not cache.
+        broken_s3.setup_at_object_get(count=1000000, action="slow_down")
+        throttled_before = get_throttled(node)
+        error = node.query_and_get_error(
+            f"CHECK TABLE {table}", settings={"max_execution_time": 2}
+        )
+        assert "TIMEOUT_EXCEEDED" in error, error
+        assert (
+            get_throttled(node) > throttled_before
+        ), "the part was not read from S3, so the assertion below would be vacuous"
+
+        broken_s3.reset()
+        assert int(node.query(cached_query)) == cached
     finally:
         broken_s3.reset()
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")

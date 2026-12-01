@@ -738,6 +738,8 @@ IMergeTreeDataPart::Checksums checkDataPart(
             /// Transient error (memory limit, retryable Azure 403/timeout): rethrow so the caller retries later instead of treating the part as verified; a genuinely broken part still surfaces on retry.
             throw;
         }
+        if (isQueryCancellation(std::current_exception()))
+            throw;
         return drop_cache_and_check();
     }
 }

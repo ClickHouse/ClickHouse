@@ -25,6 +25,13 @@
                 <s3_min_upload_part_size>5242880</s3_min_upload_part_size>
                 <persistent_removal_log>true</persistent_removal_log>
             </broken_s3_multipart>
+            <broken_s3_cache>
+                <type>cache</type>
+                <disk>broken_s3</disk>
+                <path>/tmp/broken_s3_cache/</path>
+                <max_size>1Gi</max_size>
+                <skip_access_check>1</skip_access_check>
+            </broken_s3_cache>
         </disks>
         <policies>
             <broken_s3>
@@ -33,6 +40,9 @@
             <broken_s3_multipart>
                 <volumes><main><disk>broken_s3_multipart</disk></main></volumes>
             </broken_s3_multipart>
+            <broken_s3_cache>
+                <volumes><main><disk>broken_s3_cache</disk></main></volumes>
+            </broken_s3_cache>
         </policies>
     </storage_configuration>
 </clickhouse>
