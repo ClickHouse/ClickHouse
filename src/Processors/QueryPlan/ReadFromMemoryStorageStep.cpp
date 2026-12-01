@@ -280,6 +280,33 @@ static Columns readColumnsFromBlock(const Block & src, const NamesAndTypesList &
     return columns;
 }
 
+/// Reads the columns only for the rows of the block that `cut` keeps. The stored columns are cut before they are
+/// converted to the types of the read, because a conversion can fail on a value, and its exception must not disclose
+/// a row that the row-level security filter hides (e.g. a `String` value stored before `MODIFY COLUMN` to `UInt64`).
+static Columns readColumnsFromBlockRows(
+    const Block & src, const NamesAndTypesList & columns_to_read, const Names & nested_arrays, const std::function<ColumnPtr(const IColumn &)> & cut)
+{
+    NameSet stored_names(nested_arrays.begin(), nested_arrays.end());
+    for (const auto & column : columns_to_read)
+        stored_names.insert(column.getNameInStorage());
+
+    Block cut_src;
+    for (const auto & elem : src)
+        if (stored_names.contains(elem.name))
+            cut_src.insert({cut(*elem.column->decompress()), elem.type, elem.name});
+
+    /// None of the columns is stored in the block, so they are filled with the defaults for all its rows.
+    if (!cut_src.columns())
+    {
+        Columns columns = readColumnsFromBlock(src, columns_to_read, nested_arrays);
+        for (auto & column : columns)
+            column = cut(*column);
+        return columns;
+    }
+
+    return readColumnsFromBlock(cut_src, columns_to_read, nested_arrays);
+}
+
 class MemorySource : public ISource
 {
     using InitializerFunc = std::function<void(std::shared_ptr<const Blocks> &)>;
@@ -556,7 +583,9 @@ private:
             if (missing.empty())
                 return;
 
-            Columns columns = readColumnsFromBlock(src, missing, nested_arrays);
+            Columns columns = combined_mask.empty()
+                ? readColumnsFromBlock(src, missing, nested_arrays)
+                : readColumnsFromBlockRows(src, missing, nested_arrays, [&](const IColumn & column) { return column.filter(combined_mask, num_rows); });
 
             auto column_it = columns.begin();
             for (const auto & name_and_type : missing)
@@ -564,8 +593,6 @@ private:
                 ColumnPtr column = std::move(*column_it);
                 ++column_it;
                 num_read_bytes += column->byteSize();
-                if (!combined_mask.empty())
-                    column = column->filter(combined_mask, num_rows);
                 block.insert({column, name_and_type.type, name_and_type.name});
             }
         };
@@ -733,7 +760,7 @@ protected:
 
         MutableColumns result_columns = getPort().getHeader().cloneEmptyColumns();
         size_t num_rows = 0;
-        /// The size of the whole deferred columns materialized from the blocks.
+        /// The size of the deferred columns materialized from the blocks for the requested rows.
         size_t num_read_bytes = 0;
 
         for (const auto & [block_index, rows_in_block] : block_rows)
@@ -744,12 +771,13 @@ protected:
 
             const Block & src = (*data)[block_index];
 
-            Columns block_columns = readColumnsFromBlock(src, columns, nested_arrays);
+            Columns block_columns = readColumnsFromBlockRows(
+                src, columns, nested_arrays, [&](const IColumn & column) { return column.index(*rows_in_block, 0); });
 
             for (size_t i = 0; i < block_columns.size(); ++i)
             {
                 num_read_bytes += block_columns[i]->byteSize();
-                result_columns[i]->insertRangeFrom(*block_columns[i]->index(*rows_in_block, 0), 0, rows_in_block->size());
+                result_columns[i]->insertRangeFrom(*block_columns[i], 0, rows_in_block->size());
             }
 
             num_rows += rows_in_block->size();
@@ -759,7 +787,7 @@ protected:
 
         /// Reports the read progress explicitly, because the automatic accounting of `ISource` uses
         /// the returned chunk, which holds only the requested rows, while the deferred columns of each
-        /// block are materialized as a whole (and decompressed for a table with `compress = true`).
+        /// block are decompressed as a whole for a table with `compress = true`.
         /// The rows are already counted by the main branch, so only the requested rows are reported here,
         /// the same as the automatic accounting would do.
         progress(num_rows, num_read_bytes);
