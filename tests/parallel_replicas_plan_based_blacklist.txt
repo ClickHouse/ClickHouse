@@ -1,5 +1,3 @@
-    A read with direct read from a text index stays local (`__text_index_*` columns cannot be shipped), so the query does not use parallel replicas
-05410_time_series_tags_functions_parallel_replicas_expired_context
 
     `SHUFFLE` is not shipped with the plan fragment, so replicas return every row they read and lazy materialization does not apply
 05480_shuffle_clause
