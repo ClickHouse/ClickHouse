@@ -1,6 +1,7 @@
 #include <Storages/ObjectStorage/HDFS/Client/DataTransfer.h>
 
 #include <Common/DNSResolver.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
@@ -11,6 +12,9 @@
 
 #include <crc32c/crc32c.h>
 #include <zlib.h>
+
+#include <sys/socket.h>
+#include <cerrno>
 
 
 /// `Sender`, `PacketReceiver`, `PacketHeader` and `DFSPacket` in Hadoop, the messages of `datatransfer.proto`.
@@ -23,6 +27,7 @@ namespace ErrorCodes
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int HDFS_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int NETWORK_ERROR;
 }
 
 namespace HDFS
@@ -108,6 +113,37 @@ BlockOpResponse DataNodeConnection::receiveResponse()
 bool DataNodeConnection::hasDataToRead()
 {
     return in_buffer->hasPendingData() || socket.poll(Poco::Timespan(0), Poco::Net::Socket::SELECT_READ);
+}
+
+bool DataNodeConnection::trySendWithoutBlocking(std::string_view data)
+{
+    /// The data written to the buffer is always sent with `next`, so nothing is buffered here.
+    if (out_buffer->offset())
+        return false;
+    int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#endif
+    const int fd = socket.impl()->sockfd();
+    ssize_t sent = 0;
+    do
+    {
+        sent = ::send(fd, data.data(), data.size(), flags);
+    } while (sent < 0 && errno == EINTR);
+
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        return false;
+    if (sent < 0)
+        throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot send to HDFS datanode {}", datanode.toString());
+    if (static_cast<size_t>(sent) != data.size())
+    {
+        /// The rest of the data cannot be sent later without blocking, and the stream would be broken without it.
+        /// Ok: if it fails, the connection is already broken.
+        [[maybe_unused]] int res = ::shutdown(fd, SHUT_RDWR);
+        throw Exception(ErrorCodes::NETWORK_ERROR, "Sent only {} of {} bytes to HDFS datanode {} without blocking, the connection is closed",
+            sent, data.size(), datanode.toString());
+    }
+    return true;
 }
 
 /// The same as `DataTransferProtoUtil.checkBlockOpStatus` in Hadoop.

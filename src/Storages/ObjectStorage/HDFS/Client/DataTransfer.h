@@ -53,6 +53,10 @@ public:
     /// Whether there is received data to read without blocking.
     bool hasDataToRead();
 
+    /// Sends `data` only if it does not have to wait for the socket, and returns whether it was sent.
+    /// If only a part was sent, the connection is shut down, and the next operation with it fails.
+    bool trySendWithoutBlocking(std::string_view data);
+
     ReadBuffer & in() { return *in_buffer; }
     WriteBuffer & out() { return *out_buffer; }
     [[nodiscard]] const DatanodeInfo & getDatanode() const { return datanode; }
