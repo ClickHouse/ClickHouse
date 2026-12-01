@@ -1,25 +1,30 @@
-03036_archive*.zip :: example*.csv
-8	28	['03036_archive1.zip::example1.csv','03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv','03036_archive2.zip::example3.csv']
-8	28	['03036_archive1.zip::example1.csv','03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv','03036_archive2.zip::example3.csv']
-8	28	['03036_archive1.zip::example1.csv','03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv','03036_archive2.zip::example3.csv']
-03036_archive*.tar :: example*.csv
-10	63	['03036_archive1.tar::example1.csv','03036_archive1.tar::example4.csv','03036_archive2.tar::example3.csv','03036_archive2.tar::example4.csv','03036_archive2.tar::example5.csv']
-10	63	['03036_archive1.tar::example1.csv','03036_archive1.tar::example4.csv','03036_archive2.tar::example3.csv','03036_archive2.tar::example4.csv','03036_archive2.tar::example5.csv']
-10	63	['03036_archive1.tar::example1.csv','03036_archive1.tar::example4.csv','03036_archive2.tar::example3.csv','03036_archive2.tar::example4.csv','03036_archive2.tar::example5.csv']
-03036_archive1.zip :: example1.csv
-2	3	['03036_archive1.zip::example1.csv']
-2	3	['03036_archive1.zip::example1.csv']
-2	3	['03036_archive1.zip::example1.csv']
-03036_archive*.zip :: example2.csv
-4	14	['03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv']
-4	14	['03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv']
-4	14	['03036_archive1.zip::example2.csv','03036_archive2.zip::example2.csv']
+05963_archive*.zip :: example*.csv
+8	28	['05963_archive1.zip::example1.csv','05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv','05963_archive2.zip::example3.csv']
+8	28	['05963_archive1.zip::example1.csv','05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv','05963_archive2.zip::example3.csv']
+8	28	['05963_archive1.zip::example1.csv','05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv','05963_archive2.zip::example3.csv']
+05963_archive*.tar :: example*.csv
+10	63	['05963_archive1.tar::example1.csv','05963_archive1.tar::example4.csv','05963_archive2.tar::example3.csv','05963_archive2.tar::example4.csv','05963_archive2.tar::example5.csv']
+10	63	['05963_archive1.tar::example1.csv','05963_archive1.tar::example4.csv','05963_archive2.tar::example3.csv','05963_archive2.tar::example4.csv','05963_archive2.tar::example5.csv']
+10	63	['05963_archive1.tar::example1.csv','05963_archive1.tar::example4.csv','05963_archive2.tar::example3.csv','05963_archive2.tar::example4.csv','05963_archive2.tar::example5.csv']
+05963_archive1.zip :: example1.csv
+2	3	['05963_archive1.zip::example1.csv']
+2	3	['05963_archive1.zip::example1.csv']
+2	3	['05963_archive1.zip::example1.csv']
+05963_archive*.zip :: example2.csv
+4	14	['05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv']
+4	14	['05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv']
+4	14	['05963_archive1.zip::example2.csv','05963_archive2.zip::example2.csv']
 schema inference
 4	18
 4	18
 missing archive excluded by a _file filter
 0
 0
+workers whose user disables the archive syntax
+2	3
+4	14
+4	14
+4	14
 allow_archive_path_syntax = 0
 2	300
 2	300
