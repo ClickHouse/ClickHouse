@@ -92,30 +92,25 @@ commande de sauvegarde renvoie immédiatement, et le processus de sauvegarde s&#
 Si les commandes ne sont pas marquées `ASYNC`, le processus de sauvegarde est synchrone et
 la commande reste bloquée jusqu&#39;à ce que la sauvegarde soit terminée.
 
-## Sauvegardes concurrentes ou non concurrentes {#concurrent-vs-non-concurrent}
+## Sauvegardes concurrentes et non-concurrentes {#concurrent-vs-non-concurrent}
 
-Par défaut, ClickHouse autorise les sauvegardes et les restaurations
-concurrentes. Cela signifie que vous
-pouvez lancer simultanément plusieurs opérations de sauvegarde ou de restauration. Cependant,
-des paramètres au niveau du serveur permettent de désactiver ce comportement. Si vous définissez
-ces paramètres sur false, une seule opération de sauvegarde ou de restauration peut s’exécuter
-sur un cluster à la fois. Cela peut aider à éviter la contention des ressources ou d’éventuels
-conflits entre les opérations.
+Par défaut, une seule opération `BACKUP` et une seule opération `RESTORE` peuvent s’exécuter à la fois.
 
-Pour interdire les sauvegardes/restaurations concurrentes, vous pouvez utiliser respectivement les paramètres suivants :
+Si une deuxième opération `BACKUP` est lancée alors qu’une autre est déjà en cours, elle échoue avec l’erreur `CONCURRENT_ACCESS_NOT_SUPPORTED`.
+Il en va de même pour `RESTORE`.
+
+Pour les opérations `ON CLUSTER`, cette limite s’applique à l’ensemble du cluster.
+
+Pour autoriser les sauvegardes et restaurations concurrentes, définissez les deux paramètres du serveur suivants sur `true` :
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
-
-La valeur par défaut des deux est true ; par défaut, les sauvegardes/restaurations concurrentes sont donc
-autorisées. Lorsque ces paramètres sont définis sur false sur un cluster, une seule sauvegarde/restauration
-peut être exécutée sur un cluster à la fois.
 
 ## Sauvegardes compressées ou non compressées {#compressed-vs-uncompressed}
 

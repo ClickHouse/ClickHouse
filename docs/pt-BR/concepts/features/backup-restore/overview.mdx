@@ -93,27 +93,23 @@ o comando ficará bloqueado até que o backup seja concluído.
 
 ## Backups concorrentes vs. não concorrentes {#concurrent-vs-non-concurrent}
 
-Por padrão, o ClickHouse permite backups e restaurações concorrentes. Isso significa que você
-pode iniciar várias operações de backup ou restauração simultaneamente. No entanto,
-há configurações no nível do servidor que permitem desativar esse comportamento. Se você definir
-essas configurações como false, apenas uma operação de backup ou restauração poderá ser executada
-em um cluster por vez. Isso pode ajudar a evitar contenção de recursos ou possíveis
-conflitos entre operações.
+Por padrão, apenas um `BACKUP` e um `RESTORE` podem ser executados por vez.
 
-Para desativar backups/restaurações concorrentes, você pode usar estas configurações, respectivamente:
+Se um segundo `BACKUP` for iniciado enquanto outro estiver em execução, ele falhará com `CONCURRENT_ACCESS_NOT_SUPPORTED`.
+O mesmo vale para `RESTORE`.
+
+Em operações `ON CLUSTER`, o limite se aplica ao cluster inteiro.
+
+Para permitir backups e restaurações concorrentes, defina ambas as configurações do servidor como `true`:
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
-
-O valor padrão de ambos é true, então, por padrão, backups/restaurações
-concorrentes são permitidos. Quando essas configurações são false em um cluster, apenas um único backup/restauração
-pode ser executado no cluster por vez.
 
 ## Backups compactados vs. não compactados {#compressed-vs-uncompressed}
 

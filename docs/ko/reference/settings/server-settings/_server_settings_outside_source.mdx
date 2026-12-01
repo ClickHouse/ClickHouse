@@ -56,8 +56,8 @@ ClickHouse Cloud 배포에서는 기본적으로 활성화됩니다.
 {/* SQL
   WITH settings AS (
   SELECT arrayJoin([
-    ('allow_concurrent_backups', 'Bool','동일한 호스트에서 여러 백업 작업을 동시에 실행할 수 있는지 결정합니다.', 'true'),
-    ('allow_concurrent_restores', 'Bool', '동일한 호스트에서 여러 복원 작업을 동시에 실행할 수 있는지 결정합니다.', 'true'),
+    ('allow_concurrent_backups', 'Bool','동일한 호스트에서 여러 백업 작업을 동시에 실행할 수 있는지 결정합니다.', 'false'),
+    ('allow_concurrent_restores', 'Bool', '동일한 호스트에서 여러 복원 작업을 동시에 실행할 수 있는지 결정합니다.', 'false'),
     ('allowed_disk', 'String', '`File()`을 사용할 때 백업 대상 디스크입니다. `File`을 사용하려면 이 설정을 지정해야 합니다.', ''),
     ('allowed_path', 'String', '`File()`을 사용할 때 백업 대상 경로입니다. `File`을 사용하려면 이 설정을 지정해야 합니다.', ''),
     ('attempts_to_collect_metadata_before_sleep', 'UInt', '수집된 메타데이터를 비교한 후 불일치가 있을 경우, 대기 상태로 들어가기 전에 메타데이터를 수집하려고 시도하는 횟수입니다.', '2'),
@@ -70,7 +70,7 @@ ClickHouse Cloud 배포에서는 기본적으로 활성화됩니다.
     ('remove_backup_files_after_failure', 'Bool', '`BACKUP` 명령이 실패하면 ClickHouse는 실패 전에 백업으로 이미 복사된 파일을 제거하려고 시도하고, 그렇지 않으면 복사된 파일을 그대로 둡니다.', 'true'),
     ('sync_period_ms', 'UInt64', '조정된 백업/복원을 위한 동기화 주기(밀리초)입니다.', '5000'),
     ('test_inject_sleep', 'Bool', '테스트 관련 대기', 'false'),
-    ('test_randomize_order', 'Bool', 'true이면 테스트 목적으로 특정 작업의 순서를 무작위로 변경합니다.', 'false'),
+    ('test_randomize_order', 'Bool', 'true이면 테스트 목적으로 특정 작업의 순서를 무작위로 배치합니다.', 'false'),
     ('zookeeper_path', 'String', '`ON CLUSTER` 절을 사용할 때 백업 및 복원 메타데이터가 저장되는 ZooKeeper 경로입니다.', '/clickhouse/backups')
   ]) AS t )
   SELECT concat('`', t.1, '`') AS Setting, t.2 AS Type, t.3 AS Description, concat('`', t.4, '`') AS Default FROM settings FORMAT Markdown
@@ -78,21 +78,21 @@ ClickHouse Cloud 배포에서는 기본적으로 활성화됩니다.
 
 | 설정                                                  | 유형     | 설명                                                                                       | 기본값                   |
 | :-------------------------------------------------- | :----- | :--------------------------------------------------------------------------------------- | :-------------------- |
-| `allow_concurrent_backups`                          | Bool   | 동일한 호스트에서 여러 백업 작업을 동시에 실행할 수 있는지 결정합니다.                                                 | `true`                |
-| `allow_concurrent_restores`                         | Bool   | 동일한 호스트에서 여러 복원 작업을 동시에 실행할 수 있는지 결정합니다.                                                 | `true`                |
+| `allow_concurrent_backups`                          | Bool   | 동일한 호스트에서 여러 백업 작업을 동시에 실행할 수 있는지 결정합니다.                                                 | `false`               |
+| `allow_concurrent_restores`                         | Bool   | 동일한 호스트에서 여러 복원 작업을 동시에 실행할 수 있는지 결정합니다.                                                 | `false`               |
 | `allowed_disk`                                      | String | `File()`을 사용할 때 백업 대상 디스크입니다. `File`을 사용하려면 이 설정을 반드시 지정해야 합니다.                          | &#96;&#96;            |
 | `allowed_path`                                      | String | `File()`을 사용할 때 백업 대상 경로입니다. `File`을 사용하려면 이 설정을 반드시 지정해야 합니다.                           | &#96;&#96;            |
 | `attempts_to_collect_metadata_before_sleep`         | UInt   | 수집된 메타데이터를 비교한 후 불일치가 있는 경우, 잠시 대기하기 전에 메타데이터 수집을 시도하는 횟수입니다.                            | `2`                   |
-| `collect_metadata_timeout`                          | UInt64 | 백업 중 메타데이터를 수집할 때의 밀리초 단위 타임아웃입니다.                                                      | `600000`              |
+| `collect_metadata_timeout`                          | UInt64 | 백업 중 메타데이터를 수집할 때의 밀리초 단위 타임아웃입니다.                                                       | `600000`              |
 | `compare_collected_metadata`                        | Bool   | true이면 수집된 메타데이터를 기존 메타데이터와 비교하여 백업 중 변경되지 않았는지 확인합니다.                                   | `true`                |
-| `create_table_timeout`                              | UInt64 | 복원 중 테이블 생성 시 적용되는 밀리초 단위 타임아웃입니다.                                                      | `300000`              |
-| `max_attempts_after_bad_version`                    | UInt64 | 조정된 백업/복원 중 잘못된 버전 오류가 발생한 후 다시 시도할 수 있는 최대 횟수입니다.                                       | `3`                   |
+| `create_table_timeout`                              | UInt64 | 복원 중 테이블 생성 시 적용되는 밀리초 단위 타임아웃입니다.                                                       | `300000`              |
+| `max_attempts_after_bad_version`                    | UInt64 | 조정된 백업/복원 중 잘못된 버전 오류가 발생한 후 재시도할 수 있는 최대 횟수입니다.                                       | `3`                   |
 | `max_sleep_before_next_attempt_to_collect_metadata` | UInt64 | 메타데이터를 다시 수집하기 전에 대기하는 최대 시간(밀리초)입니다.                                                    | `5000`                |
 | `min_sleep_before_next_attempt_to_collect_metadata` | UInt64 | 메타데이터를 다시 수집하기 전에 대기하는 최소 시간(밀리초)입니다.                                                    | `100`                 |
 | `remove_backup_files_after_failure`                 | Bool   | `BACKUP` 명령이 실패하면 ClickHouse는 실패 전에 이미 백업으로 복사된 파일을 제거하려고 시도하며, 그렇지 않으면 복사된 파일을 그대로 둡니다. | `true`                |
 | `sync_period_ms`                                    | UInt64 | 조정된 백업/복원에 사용되는 밀리초 단위 동기화 주기입니다.                                                        | `5000`                |
 | `test_inject_sleep`                                 | Bool   | 테스트 관련 대기                                                                                | `false`               |
-| `test_randomize_order`                              | Bool   | true이면 테스트 목적으로 특정 작업의 순서를 무작위로 섞습니다.                                                    | `false`               |
+| `test_randomize_order`                              | Bool   | true이면 테스트 목적으로 특정 작업의 순서를 무작위로 배치합니다.                                                    | `false`               |
 | `zookeeper_path`                                    | String | `ON CLUSTER` 절을 사용할 때 백업 및 복원 메타데이터가 저장되는 ZooKeeper 내 경로입니다.                             | `/clickhouse/backups` |
 
 이 설정은 기본적으로 다음과 같이 구성됩니다.

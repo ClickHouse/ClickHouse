@@ -87,29 +87,25 @@ comando de copia de seguridad devuelve el control de inmediato y el proceso de c
 Si los comandos no se marcan como `ASYNC`, el proceso de copia de seguridad es síncrono y
 el comando queda bloqueado hasta que se completa la copia de seguridad.
 
-## Copias de seguridad concurrentes y no concurrentes {#concurrent-vs-non-concurrent}
+## Copias de seguridad concurrentes frente a non-concurrent {#concurrent-vs-non-concurrent}
 
-De forma predeterminada, ClickHouse permite realizar copias de seguridad y restauraciones de forma concurrente. Esto significa que
-puede iniciar varias operaciones de copia de seguridad o restauración simultáneamente. Sin embargo,
-hay ajustes a nivel de servidor que permiten desactivar este comportamiento. Si establece
-estos ajustes en false, solo se permitirá ejecutar una operación de copia de seguridad o restauración
-en un clúster a la vez. Esto puede ayudar a evitar la contención de recursos o posibles
-conflictos entre operaciones.
+De forma predeterminada, solo se puede ejecutar un `BACKUP` y un `RESTORE` a la vez.
 
-Para desactivar las copias de seguridad/restauraciones concurrentes, puede usar estos ajustes, respectivamente:
+Si se inicia un segundo `BACKUP` mientras otro está en ejecución, este falla con `CONCURRENT_ACCESS_NOT_SUPPORTED`.
+Lo mismo ocurre con `RESTORE`.
+
+En las operaciones `ON CLUSTER`, el límite se aplica a todo el cluster.
+
+Para permitir copias de seguridad y restauraciones concurrentes, establezca ambos ajustes del servidor en `true`:
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
-
-El valor predeterminado de ambos es true, por lo que, por defecto, se permiten
-las copias de seguridad/restauraciones concurrentes. Cuando estas configuraciones están en false en un clúster, solo se permite que una única copia de seguridad/restauración
-se ejecute en un clúster a la vez.
 
 ## Copias de seguridad comprimidas y sin comprimir {#compressed-vs-uncompressed}
 

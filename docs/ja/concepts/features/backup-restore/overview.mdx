@@ -84,28 +84,25 @@ PB のデータには通用しない可能性があります。考えられる�
 コマンドに `ASYNC` を指定しない場合、バックアップ処理は同期的に実行され、
 バックアップが完了するまでコマンドは待機します。
 
-## 同時実行バックアップと非同時実行バックアップ {#concurrent-vs-non-concurrent}
+## 同時実行バックアップと non-concurrent バックアップ {#concurrent-vs-non-concurrent}
 
-デフォルトでは、ClickHouse はバックアップと復元の同時実行を許可しています。つまり、
-複数のバックアップまたは復元操作を同時に開始できます。ただし、この動作を
-無効にできるサーバーレベルの設定もあります。これらの設定を false にすると、
-クラスター上で同時に実行できるバックアップまたは復元操作は 1 つだけになります。
-これにより、リソースの競合や、操作間で発生しうる競合を回避しやすくなります。
+デフォルトでは、同時に実行できる `BACKUP` と `RESTORE` はそれぞれ 1 つだけです。
 
-バックアップ/復元の同時実行を無効にするには、それぞれ次の設定を使用できます:
+別の `BACKUP` の実行中に 2 つ目の `BACKUP` を開始すると、`CONCURRENT_ACCESS_NOT_SUPPORTED` エラーで失敗します。
+`RESTORE` も同様です。
+
+`ON CLUSTER` 操作の場合、この制限はクラスター全体に適用されます。
+
+バックアップと復元の同時実行を許可するには、次の 2 つのサーバー設定をいずれも `true` に設定します。
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
-
-両方のデフォルト値は true であるため、デフォルトではバックアップ/復元の同時実行が
-許可されています。クラスターでこれらの設定が false の場合、そのクラスターでは一度に
-実行できるバックアップ/復元は 1 つだけです。
 
 ## 圧縮バックアップと非圧縮バックアップ {#compressed-vs-uncompressed}
 

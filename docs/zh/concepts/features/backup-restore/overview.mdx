@@ -95,27 +95,23 @@ PB 的数据。可选的方法有很多，它们各有优缺点，
 
 ## 并发与非并发备份 {#concurrent-vs-non-concurrent}
 
-默认情况下，ClickHouse 允许并发执行备份和恢复。这意味着你
-可以同时发起多个备份或恢复操作。不过，
-也可以通过 server 级别的设置来禁止这种行为。如果你将
-这些设置设为 false，那么任一时刻在一个 集群 上只允许运行
-一个备份或恢复操作。这有助于避免资源争用
-或操作之间可能发生的冲突。
+默认情况下，同一时间只能运行一个 `BACKUP` 和一个 `RESTORE`。
 
-要禁止并发备份/恢复，可以分别使用以下设置：
+如果在已有 `BACKUP` 运行时再启动一个 `BACKUP`，该操作会失败并返回 `CONCURRENT_ACCESS_NOT_SUPPORTED`。
+`RESTORE` 也是如此。
+
+对于 `ON CLUSTER` 操作，该限制作用于整个集群。
+
+要允许并发备份和恢复，请将以下两个服务器设置均设为 `true`：
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
-
-两者的默认值均为 true，因此默认允许并发执行备份/恢复操作。
-当这些设置在集群中为 false 时，任一时刻整个集群只允许运行一个备份/恢复
-操作。
 
 ## 压缩与未压缩备份 {#compressed-vs-uncompressed}
 

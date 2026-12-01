@@ -51,13 +51,13 @@ Use la dirección de origen para la autenticación de clientes conectados a trav
 
 Configuración de las copias de seguridad, utilizada al ejecutar las sentencias [`BACKUP` y `RESTORE`](/es/concepts/features/backup-restore/overview).
 
-La siguiente configuración puede establecerse mediante subetiquetas:
+La siguiente configuración puede establecerse mediante sub-tags:
 
 {/* SQL
   WITH settings AS (
   SELECT arrayJoin([
-    ('allow_concurrent_backups', 'Bool','Determina si varias operaciones de copia de seguridad pueden ejecutarse de forma concurrente en el mismo host.', 'true'),
-    ('allow_concurrent_restores', 'Bool', 'Determina si varias operaciones de restauración pueden ejecutarse de forma concurrente en el mismo host.', 'true'),
+    ('allow_concurrent_backups', 'Bool','Determina si varias operaciones de copia de seguridad pueden ejecutarse de forma concurrente en el mismo host.', 'false'),
+    ('allow_concurrent_restores', 'Bool', 'Determina si varias operaciones de restauración pueden ejecutarse de forma concurrente en el mismo host.', 'false'),
     ('allowed_disk', 'String', 'Disco en el que realizar la copia de seguridad al usar `File()`. Esta configuración debe establecerse para poder usar `File`.', ''),
     ('allowed_path', 'String', 'Ruta en la que realizar la copia de seguridad al usar `File()`. Esta configuración debe establecerse para poder usar `File`.', ''),
     ('attempts_to_collect_metadata_before_sleep', 'UInt', 'Número de intentos para recopilar metadatos antes de entrar en espera en caso de inconsistencia tras comparar los metadatos recopilados.', '2'),
@@ -78,8 +78,8 @@ La siguiente configuración puede establecerse mediante subetiquetas:
 
 | Ajuste                                              | Tipo   | Descripción                                                                                                                                                                            | Predeterminado        |
 | :-------------------------------------------------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------- |
-| `allow_concurrent_backups`                          | Bool   | Determina si varias operaciones de copia de seguridad pueden ejecutarse de forma concurrente en el mismo host.                                                                         | `true`                |
-| `allow_concurrent_restores`                         | Bool   | Determina si varias operaciones de restauración pueden ejecutarse de forma concurrente en el mismo host.                                                                               | `true`                |
+| `allow_concurrent_backups`                          | Bool   | Determina si varias operaciones de copia de seguridad pueden ejecutarse de forma concurrente en el mismo host.                                                                         | `false`               |
+| `allow_concurrent_restores`                         | Bool   | Determina si varias operaciones de restauración pueden ejecutarse de forma concurrente en el mismo host.                                                                               | `false`               |
 | `allowed_disk`                                      | String | Disco en el que realizar la copia de seguridad al usar `File()`. Este ajuste debe establecerse para poder usar `File`.                                                                 | &#96;&#96;            |
 | `allowed_path`                                      | String | Ruta en la que realizar la copia de seguridad al usar `File()`. Este ajuste debe establecerse para poder usar `File`.                                                                  | &#96;&#96;            |
 | `attempts_to_collect_metadata_before_sleep`         | UInt   | Número de intentos para recopilar metadatos antes de esperar en caso de inconsistencia tras comparar los metadatos recopilados.                                                        | `2`                   |

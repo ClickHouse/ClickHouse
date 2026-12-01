@@ -56,8 +56,8 @@ title: 源代码之外的服务器设置
 {/* SQL
   WITH settings AS (
   SELECT arrayJoin([
-    ('allow_concurrent_backups', 'Bool','确定是否允许同一主机上的多个备份操作并发运行。', 'true'),
-    ('allow_concurrent_restores', 'Bool', '确定是否允许同一主机上的多个恢复操作并发运行。', 'true'),
+    ('allow_concurrent_backups', 'Bool','确定是否允许同一主机上的多个备份操作并发运行。', 'false'),
+    ('allow_concurrent_restores', 'Bool', '确定是否允许同一主机上的多个恢复操作并发运行。', 'false'),
     ('allowed_disk', 'String', '使用 `File()` 时要备份到的磁盘。要使用 `File`，必须设置此项。', ''),
     ('allowed_path', 'String', '使用 `File()` 时要备份到的路径。要使用 `File`，必须设置此项。', ''),
     ('attempts_to_collect_metadata_before_sleep', 'UInt', '比较已收集的元数据后，如果发现不一致，则在进入休眠前收集元数据的尝试次数。', '2'),
@@ -69,8 +69,8 @@ title: 源代码之外的服务器设置
     ('min_sleep_before_next_attempt_to_collect_metadata', 'UInt64', '下次尝试收集元数据前的最短休眠时间（毫秒）。', '100'),
     ('remove_backup_files_after_failure', 'Bool', '如果 `BACKUP` 命令失败，ClickHouse 会尝试删除失败前已复制到备份中的文件；否则将保留这些已复制的文件。', 'true'),
     ('sync_period_ms', 'UInt64', '协调备份/恢复的同步周期（毫秒）。', '5000'),
-    ('test_inject_sleep', 'Bool', '与测试相关的休眠时间', 'false'),
-    ('test_randomize_order', 'Bool', '如果为 true，则会为测试目的随机打乱某些操作的顺序。', 'false'),
+    ('test_inject_sleep', 'Bool', '测试相关的休眠', 'false'),
+    ('test_randomize_order', 'Bool', '如果为 true，则会为测试目的随机化某些操作的顺序。', 'false'),
     ('zookeeper_path', 'String', '使用 `ON CLUSTER` 子句时，在 ZooKeeper 中存储备份和恢复元数据的路径。', '/clickhouse/backups')
   ]) AS t )
   SELECT concat('`', t.1, '`') AS Setting, t.2 AS Type, t.3 AS Description, concat('`', t.4, '`') AS Default FROM settings FORMAT Markdown
@@ -78,8 +78,8 @@ title: 源代码之外的服务器设置
 
 | 设置                                                  | 类型     | 描述                                                             | 默认值                   |
 | :-------------------------------------------------- | :----- | :------------------------------------------------------------- | :-------------------- |
-| `allow_concurrent_backups`                          | Bool   | 决定同一主机上是否允许多个备份操作同时运行。                                         | `true`                |
-| `allow_concurrent_restores`                         | Bool   | 决定同一主机上是否允许多个恢复操作同时运行。                                         | `true`                |
+| `allow_concurrent_backups`                          | Bool   | 决定同一主机上是否允许多个备份操作并发运行。                                         | `false`               |
+| `allow_concurrent_restores`                         | Bool   | 决定同一主机上是否允许多个恢复操作并发运行。                                         | `false`               |
 | `allowed_disk`                                      | String | 使用 `File()` 时用于存放备份的磁盘。必须设置此项才能使用 `File`。                      | &#96;&#96;            |
 | `allowed_path`                                      | String | 使用 `File()` 时用于存放备份的路径。必须设置此项才能使用 `File`。                      | &#96;&#96;            |
 | `attempts_to_collect_metadata_before_sleep`         | UInt   | 在比较已收集的元数据后，如果发现存在不一致，则在进入休眠前尝试收集元数据的次数。                       | `2`                   |
@@ -91,8 +91,8 @@ title: 源代码之外的服务器设置
 | `min_sleep_before_next_attempt_to_collect_metadata` | UInt64 | 下次尝试收集元数据前的最短休眠时间 (毫秒) 。                                       | `100`                 |
 | `remove_backup_files_after_failure`                 | Bool   | 如果 `BACKUP` 命令失败，ClickHouse 会尝试删除在失败前已复制到备份中的文件；否则会保留这些已复制的文件。 | `true`                |
 | `sync_period_ms`                                    | UInt64 | 协调备份/恢复的同步周期 (毫秒) 。                                            | `5000`                |
-| `test_inject_sleep`                                 | Bool   | 用于测试的休眠设置                                                      | `false`               |
-| `test_randomize_order`                              | Bool   | 如果为 true，则会出于测试目的打乱某些操作的顺序。                                    | `false`               |
+| `test_inject_sleep`                                 | Bool   | 测试相关的休眠                                                      | `false`               |
+| `test_randomize_order`                              | Bool   | 如果为 true，则会出于测试目的随机化某些操作的顺序。                                    | `false`               |
 | `zookeeper_path`                                    | String | 使用 `ON CLUSTER` 子句时，在 ZooKeeper 中存储备份和恢复元数据的路径。                | `/clickhouse/backups` |
 
 此设置默认配置如下：

@@ -51,13 +51,13 @@ ClickHouse Cloud のデプロイでは、デフォルトで有効です。
 
 [`BACKUP` と `RESTORE`](/ja/concepts/features/backup-restore/overview) ステートメントの実行時に使用する、バックアップの設定です。
 
-以下の設定はサブタグで指定できます。
+以下の設定は子タグで指定できます。
 
 {/* SQL
   WITH settings AS (
   SELECT arrayJoin([
-    ('allow_concurrent_backups', 'Bool','同じホスト上で複数のバックアップ操作を同時実行できるかどうかを指定します。', 'true'),
-    ('allow_concurrent_restores', 'Bool', '同じホスト上で複数のリストア操作を同時実行できるかどうかを指定します。', 'true'),
+    ('allow_concurrent_backups', 'Bool','同じホスト上で複数のバックアップ操作を同時実行できるかどうかを指定します。', 'false'),
+    ('allow_concurrent_restores', 'Bool', '同じホスト上で複数のリストア操作を同時実行できるかどうかを指定します。', 'false'),
     ('allowed_disk', 'String', '`File()` の使用時にバックアップ先として使用するディスクです。`File` を使用するには、この設定を指定する必要があります。', ''),
     ('allowed_path', 'String', '`File()` の使用時にバックアップ先として使用するパスです。`File` を使用するには、この設定を指定する必要があります。', ''),
     ('attempts_to_collect_metadata_before_sleep', 'UInt', '収集したメタデータの比較後に不整合があった場合、スリープに入る前にメタデータ収集を試行する回数です。', '2'),
@@ -78,8 +78,8 @@ ClickHouse Cloud のデプロイでは、デフォルトで有効です。
 
 | 設定                                                  | 型      | 説明                                                                                              | デフォルト                 |
 | :-------------------------------------------------- | :----- | :---------------------------------------------------------------------------------------------- | :-------------------- |
-| `allow_concurrent_backups`                          | Bool   | 同じホスト上で複数のバックアップ操作を同時実行できるかどうかを決定します。                                                           | `true`                |
-| `allow_concurrent_restores`                         | Bool   | 同じホスト上で複数のリストア操作を同時実行できるかどうかを決定します。                                                             | `true`                |
+| `allow_concurrent_backups`                          | Bool   | 同じホスト上で複数のバックアップ操作を同時実行できるかどうかを決定します。                                                           | `false`               |
+| `allow_concurrent_restores`                         | Bool   | 同じホスト上で複数のリストア操作を同時実行できるかどうかを決定します。                                                             | `false`               |
 | `allowed_disk`                                      | String | `File()` を使用する際のバックアップ先ディスクです。`File` を使用するには、この設定を指定する必要があります。                                  | &#96;&#96;            |
 | `allowed_path`                                      | String | `File()` を使用する際のバックアップ先パスです。`File` を使用するには、この設定を指定する必要があります。                                    | &#96;&#96;            |
 | `attempts_to_collect_metadata_before_sleep`         | UInt   | 収集したメタデータの比較後に不整合が見つかった場合、スリープに入る前にメタデータ収集を試みる回数です。                                             | `2`                   |
