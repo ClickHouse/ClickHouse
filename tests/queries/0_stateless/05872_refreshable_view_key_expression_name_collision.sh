@@ -56,6 +56,17 @@ $CLICKHOUSE_CLIENT -q "SELECT * FROM tgt_saf ORDER BY key"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM tgt_old ORDER BY key"
 $CLICKHOUSE_CLIENT -q "SELECT view, exception FROM system.view_refreshes WHERE database = currentDatabase() AND view IN ('rmv_saf', 'rmv_old') ORDER BY view"
 
+# A TTL that `ATTACH` accepts leniently, but that a fresh definition refuses without `allow_suspicious_ttl_expressions`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE tgt_ttl (d Date, key Int32, value UInt64) ENGINE = MergeTree ORDER BY tuple()
+        TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(ZSTD(1), LZ4)
+        SETTINGS allow_suspicious_ttl_expressions = 1;
+    CREATE MATERIALIZED VIEW rmv_ttl REFRESH EVERY 1 YEAR TO tgt_ttl EMPTY AS SELECT d, key, value FROM src_kv;
+"
+$CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW rmv_ttl; SYSTEM WAIT VIEW rmv_ttl;"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM tgt_ttl"
+$CLICKHOUSE_CLIENT -q "SELECT exception FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rmv_ttl'"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv;
     DROP TABLE tgt;
@@ -63,6 +74,8 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE tgt_saf;
     DROP TABLE rmv_old;
     DROP TABLE tgt_old;
+    DROP TABLE rmv_ttl;
+    DROP TABLE tgt_ttl;
     DROP TABLE src;
     DROP TABLE src_kv;
 "

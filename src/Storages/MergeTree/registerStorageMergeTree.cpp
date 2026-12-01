@@ -714,16 +714,16 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// runs under `LoadingStrictnessLevel::ATTACH`. Definitions read back from metadata stored on this
     /// server (short `ATTACH`, `ATTACH DATABASE`, restart) carry `attach_short_syntax`, and
     /// `SECONDARY_CREATE` (`Replicated`-database DDL replay, `RESTORE`) also replays validated ones.
-    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
-
-    /// A definition re-derived from metadata stored in Keeper arrives as a plain `CREATE` with no
-    /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
+    /// A definition re-derived from metadata stored in Keeper, or the target that a refreshable view recreates,
+    /// arrives as a plain `CREATE` with no metadata transaction, so neither `mode` nor `is_ddl_replay` can tell
+    /// it apart from user input.
     const bool is_stored_definition = args.getLocalContext()->isRecoveryFromStoredMetadata();
+    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax) && !is_stored_definition;
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Columns inferred from ZooKeeper describe an already existing table,
     /// so a new replica of a table predating this check still starts.
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
     {
         for (const auto & column : columns)
         {
@@ -1217,7 +1217,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 
     /// Not for a full-definition `ATTACH` either, so an existing table with such an expression stays loadable.
@@ -1225,7 +1225,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
 
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
+    if (is_fresh_definition && !is_ddl_replay)
         MergeTreeData::checkStoredExpressions(metadata, args.getLocalContext());
 
     DataTypes data_types = metadata.partition_key.data_types;
@@ -1281,7 +1281,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
           * of a definition an older initiator committed. `ALTER TABLE ... RESET SETTING table_readonly`
           * is the way out of that state.
           */
-        if (is_fresh_definition && !is_ddl_replay && !is_stored_definition
+        if (is_fresh_definition && !is_ddl_replay
             && (*storage_settings)[MergeTreeSetting::table_readonly])
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for ReplicatedMergeTree");
 
