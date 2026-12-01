@@ -281,13 +281,18 @@ clickhousectl cloud clickhouse list --debug
 
 ### Select an organization {#organizations}
 
-Organization-scoped commands pick the organization automatically only when your credentials reach exactly one. Otherwise pass `--org-id`, or `--org-name` with the exact name; without either, the command exits 2 and lists each organization's ID and name:
+Organization-scoped commands choose the organization in this order: `--org-id` or exact `--org-name`, then the project's pinned organization (`cloud use`), then the only organization your credentials reach. When credentials reach several organizations and nothing selects one, the command exits 2 and lists each organization's ID and name:
 
 ```bash
 clickhousectl cloud org list
-clickhousectl cloud clickhouse list --org-id <org-id>
+clickhousectl cloud use --org-name "My Org"            # Pin an org for this project (or --org-id <org-id>)
+clickhousectl cloud use                                # Show the active pin
+clickhousectl cloud use --clear                        # Unpin
+clickhousectl cloud clickhouse list --org-id <org-id>  # Override for one command
 clickhousectl cloud clickhouse list --org-name "My Org"
 ```
+
+`cloud use` resolves and verifies the organization, then writes the pin to `.clickhouse/context.json` in the project root (git-ignored, per checkout). Commands that use the pin print a note naming it to stderr while keeping stdout and JSON output unchanged. A pin applies only to the API URL it was set against. Showing and clearing the pin need no credentials.
 
 Most resource commands take a positional ID or an exact `--name`. See [authentication and access](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/authentication.md) for permissions, restricted keys and logout cleanup.
 
@@ -412,6 +417,8 @@ Monitor and recover:
 clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"   # OAuth only, read-only
 clickhousectl cloud postgres logs <postgres-id> \
   --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
+clickhousectl cloud postgres blocking-queries list <postgres-id> \
+  --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
 clickhousectl cloud postgres backup list <postgres-id>
 clickhousectl cloud postgres restore <postgres-id> \
   --name restored-app --restore-target 2026-10-01T12:00:00Z
@@ -419,7 +426,7 @@ clickhousectl cloud postgres read-replica create <postgres-id> --name app-db-rep
 clickhousectl cloud postgres promote <replica-id>
 ```
 
-`cloud postgres query` accepts only OAuth, so it fails while a higher-priority API key source is active. `metrics`, `slow-queries` and `prometheus` cover monitoring; `logs`, `metrics`, `slow-queries` and `backup list` also accept `--name` in place of the ID. `restore` copies the source's current IPv4 access rules onto the restored service unless you pass `--ip-allow` or `--block-public-access`. Restores and replicas return without a password. `promote` and `switchover` return once accepted; after a promote, poll `postgres get --json` until the replica reports `isPrimary: true`. See the [Managed Postgres guide](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md).
+`cloud postgres query` accepts only OAuth, so it fails while a higher-priority API key source is active. `metrics`, `slow-queries`, `blocking-queries` (Beta) and `prometheus` cover monitoring; `logs`, `metrics`, `slow-queries`, `blocking-queries` and `backup list` also accept `--name` in place of the ID. `blocking-queries list` covers up to 31 days and accepts `--db-name`, `--db-user` and `--app` filters (requires blocking-query collection enabled in the Cloud console). `restore` copies the source's current IPv4 access rules onto the restored service unless you pass `--ip-allow` or `--block-public-access`. Restores and replicas return without a password. `promote` and `switchover` return once accepted; after a promote, poll `postgres get --json` until the replica reports `isPrimary: true`. See the [Managed Postgres guide](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md).
 
 ### ClickPipes {#clickpipes}
 
@@ -466,6 +473,8 @@ clickhousectl cloud clickpipe create kafka <service-id> \
   --column 'event_id:Int64' --column 'event_type:String' --start-paused
 ```
 
+For Avro with a Confluent schema registry, `clickpipe create kafka` and `clickpipe schema-discover kafka` accept either `--schema-registry-username`/`--schema-registry-password`, or OAuth client credentials (`--schema-registry-client-id`, `--schema-registry-client-secret` and `--schema-registry-token-url`, plus optional `--schema-registry-scope` and `--schema-registry-audience`).
+
 BigQuery pipes run a snapshot by default. For CDC, pass `--replication-mode cdc`, a `--replication-method`, and a per-table watermark column or events function in `--table-mapping-json`; schedule syncs with `--sync-cron` or `--sync-interval-seconds`. Operate existing pipes:
 
 ```bash
@@ -492,10 +501,12 @@ clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.
 clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
 clickhousectl cloud clickstack webhook validate <service-id> --file webhook.json
 clickhousectl cloud clickstack alert create <service-id> --file alert.json
+clickhousectl cloud clickstack alert silence <service-id> <alert-id> --for 2h
+clickhousectl cloud clickstack alert unsilence <service-id> <alert-id>
 clickhousectl cloud clickstack dashboard get <service-id> <dashboard-id> --json > dashboard-before.json
 ```
 
-**Every ClickStack update replaces the complete resource.** Save the current state with `get --json` and send the full definition, not only the changed fields. See the [ClickStack guide](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md).
+`alert silence` and `alert unsilence` (Beta) pause and resume alert notifications; pass `--for` (`30m`, `2h`, `1d`) or an RFC 3339 `--until` timestamp, and select the alert by ID or `--name`. **Every ClickStack update replaces the complete resource.** Save the current state with `get --json` and send the full definition, not only the changed fields. See the [ClickStack guide](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md).
 
 ### UDFs in Cloud {#cloud-udfs}
 
@@ -514,12 +525,13 @@ To run each step yourself, use `udf create`, `udf version create`, `udf attach` 
 clickhousectl cloud org get --org-id <org-id>
 clickhousectl cloud org update --org-id <org-id> --new-name "Renamed Org"
 clickhousectl cloud org usage --org-id <org-id> --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org inference-usage --org-id <org-id> --from-date 2026-09-01 --to-date 2026-09-30
 clickhousectl cloud org prometheus discovery --org-id <org-id>
 clickhousectl cloud org notifications --org-id <org-id> --severity warning
 clickhousectl cloud activity list --from-date 2026-09-01 --to-date 2026-09-30
 ```
 
-`cloud org` subcommands take `--org-id`, never a positional ID. `org usage` covers at most 31 days. `org` also has `quota`, `balance`, `notification-types`, `role` (custom organization roles), `preview` (list and toggle preview features, Beta) and `byoc` (BYOC infrastructure, including `byoc access` to control when ClickHouse personnel may access it, Beta). Notifications are Beta.
+`cloud org` subcommands select the organization with `--org-id`, `--org-name` or a [`cloud use`](#organizations) pin — never a positional ID. `org get` includes the organization's read-only AI settings. `org usage` and `org inference-usage` (Beta, AI inference spend per day, provider and model) each cover at most 31 days. `org` also has `quota`, `balance`, `notification-types`, `role` (custom organization roles), `preview` (list and toggle preview features, Beta) and `byoc` (BYOC infrastructure, including `byoc access` to control when ClickHouse personnel may access it, `--access-model restricted --restricted-facts <file>` on `validate`/`create`, and `byoc enrollment-token` to mint a one-time connector token — all Beta). Notifications are Beta.
 
 Manage members, invitations and API keys:
 
