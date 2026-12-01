@@ -1464,6 +1464,9 @@ public:
     /// Commands that rewrite data are refused meanwhile, because their guards read the live `merging_params`.
     bool hasPendingEngineModification() const;
 
+    /// Throws if `commands` rewrite data while an engine change from `MODIFY ENGINE` is pending.
+    void checkNoPendingEngineModificationForMutation(const MutationCommands & commands) const;
+
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> cloneAndLoadDataPart(
         const MergeTreeData::DataPartPtr & src_part,
         const String & tmp_part_prefix,

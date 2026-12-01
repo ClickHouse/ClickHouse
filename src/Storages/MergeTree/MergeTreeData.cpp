@@ -8200,14 +8200,19 @@ bool MergeTreeData::hasPendingEngineModification() const
     return metadata_snapshot->new_engine != nullptr;
 }
 
-void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const
+void MergeTreeData::checkNoPendingEngineModificationForMutation(const MutationCommands & commands) const
 {
-    /// The guards on the special columns of an engine (for example, `UPDATE sign = ...`) read the live
-    /// `merging_params`, which stays the old engine until the next table load. See `checkAlterIsPossible`.
     if (commands.hasNonEmptyMutationCommands() && hasPendingEngineModification())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Mutations are not supported while an engine change from ALTER TABLE ... MODIFY ENGINE is pending. "
             "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
+}
+
+void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const
+{
+    /// The guards on the special columns of an engine (for example, `UPDATE sign = ...`) read the live
+    /// `merging_params`, which stays the old engine until the next table load. See `checkAlterIsPossible`.
+    checkNoPendingEngineModificationForMutation(commands);
 
     /// Every command that passes `hasNonEmptyMutationCommands` rewrites parts on disk.
     /// Callers that synthesize an ALTER on behalf of a lightweight write relax the setting

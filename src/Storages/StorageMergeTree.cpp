@@ -891,7 +891,10 @@ void StorageMergeTree::alter(
                 /// Must run before alterTable() (so a rejection leaves no invalid engine clause on disk)
                 /// and after changeSettings (so getSettings() sees a MODIFY SETTING in the same statement).
                 if (new_metadata.new_engine)
+                {
+                    checkNoUnfinishedMutationsForEngineModification();
                     applyEngineModification(new_metadata.new_engine, new_metadata, local_context);
+                }
 
                 if (!maybe_mutation_commands.empty())
                     prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
@@ -1314,6 +1317,46 @@ void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
     background_operations_assignee.trigger();
 }
 
+void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
+{
+    /// The guards of the new engine on its special columns apply only after the table is reloaded,
+    /// so a mutation admitted under the old engine could rewrite, for example, the sign column of
+    /// `CollapsingMergeTree` and the new engine would then collapse the wrong rows. Mutation versions
+    /// are allocated under the alter lock, which the caller holds, so a mutation that is not seen here
+    /// is allocated after this `ALTER` and is refused by `checkNoPendingEngineModificationForMutation`.
+    std::optional<Int64> unfinished_mutation;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+        {
+            if (!entry.is_done)
+            {
+                unfinished_mutation = version;
+                break;
+            }
+        }
+    }
+
+    if (!unfinished_mutation)
+    {
+        /// A mutation that has its version but is not registered in `current_mutations_by_version` yet.
+        for (const auto & block : getCommittingBlocks())
+        {
+            if (block.op == CommittingBlock::Op::Mutation)
+            {
+                unfinished_mutation = block.number;
+                break;
+            }
+        }
+    }
+
+    if (unfinished_mutation)
+        throw Exception(ErrorCodes::UNFINISHED,
+            "Cannot change the engine with ALTER TABLE ... MODIFY ENGINE while mutation {} is not finished. "
+            "Wait for the mutations to finish or kill them with KILL MUTATION",
+            *unfinished_mutation);
+}
+
 Int64 StorageMergeTree::startMutation(PreparedMutationEntry prepared, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::startMutation");
@@ -1564,6 +1607,10 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
+        /// `checkMutationIsPossible` ran before the lock was taken, so a `MODIFY ENGINE` may have
+        /// committed since. Under the lock, it either sees this mutation's version and refuses, or
+        /// it has committed and this check refuses the mutation.
+        checkNoPendingEngineModificationForMutation(commands);
         prepared.emplace(prepareMutationEntry(commands, query_context));
     }
     Int64 version = startMutation(std::move(*prepared), query_context);

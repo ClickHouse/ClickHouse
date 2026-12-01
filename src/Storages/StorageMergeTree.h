@@ -289,6 +289,9 @@ private:
 
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
+    /// Throws if a mutation is unfinished or has its version allocated but is not registered yet.
+    void checkNoUnfinishedMutationsForEngineModification() const;
+
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);
     /// Wait until mutation with version will finish mutation for all parts
     void waitForMutation(Int64 version, bool wait_for_another_mutation);
