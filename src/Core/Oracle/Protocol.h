@@ -165,6 +165,10 @@ constexpr UInt32 VERIFIER_TYPE_12C = 0x4815;
 /// Character sets. The client always asks for AL32UTF8, and the server converts the data.
 constexpr UInt16 CHARSET_AL32UTF8 = 873;
 constexpr UInt16 CHARSET_AL16UTF16 = 2000;
+
+/// The character set `UTF8` of Oracle, which is CESU-8: a character outside of the basic plane
+/// is a pair of surrogates, each of them encoded as three bytes.
+constexpr UInt16 CHARSET_UTF8 = 871;
 constexpr UInt8 ENCODING_MULTI_BYTE = 0x01;
 constexpr UInt8 ENCODING_CONV_LENGTH = 0x02;
 

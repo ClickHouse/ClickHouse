@@ -718,7 +718,14 @@ ValueReader createValueReader(const ColumnInfo & column, const DataTypePtr & typ
                         appendUTF16BEAsUTF8(value, text);
                         assert_cast<ColumnString &>(destination).insertData(text.data(), text.size());
                     };
-                if (national_charset != CHARSET_AL32UTF8 && national_charset != 871)
+                if (national_charset == CHARSET_UTF8)
+                    return [](IColumn & destination, std::string_view value)
+                    {
+                        String text;
+                        appendCESU8AsUTF8(value, text);
+                        assert_cast<ColumnString &>(destination).insertData(text.data(), text.size());
+                    };
+                if (national_charset != CHARSET_AL32UTF8)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "The national character set {} of the Oracle server is not supported, cannot read the column `{}`",
                         national_charset, column.name);
@@ -981,9 +988,16 @@ void fillBindColumn(
         return;
     }
 
+    /// A column without a time zone in Oracle holds a local time: it is the time in the time zone of the column
+    /// in ClickHouse, the same as when it is read. A column with a time zone holds an instant. Oracle makes it
+    /// of the time that is sent and of the time zone of the session, which is UTC, so the time in UTC is sent.
+    const bool remote_column_has_time_zone = remote_column.type == TypeNum::TIMESTAMP_TZ || remote_column.type == TypeNum::TIMESTAMP_LTZ;
+
     if (which.isDateTime())
     {
-        const auto & time_zone = assert_cast<const DataTypeDateTime &>(*nested_type).getTimeZone();
+        const auto & time_zone = remote_column_has_time_zone
+            ? DateLUT::instance("UTC")
+            : assert_cast<const DataTypeDateTime &>(*nested_type).getTimeZone();
         const auto & data = assert_cast<const ColumnUInt32 &>(*nested_column).getData();
         fill(TypeNum::DATE, DATE_ENCODED_SIZE, [&](size_t row) { appendDateTime(bind, data[row], 0, false, time_zone, *nested_type); });
         return;
@@ -992,7 +1006,7 @@ void fillBindColumn(
     if (which.isDateTime64())
     {
         const auto & datetime_type = assert_cast<const DataTypeDateTime64 &>(*nested_type);
-        const auto & time_zone = datetime_type.getTimeZone();
+        const auto & time_zone = remote_column_has_time_zone ? DateLUT::instance("UTC") : datetime_type.getTimeZone();
         const UInt32 scale = datetime_type.getScale();
         const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(scale);
         const Int64 nanosecond_multiplier = DecimalUtils::scaleMultiplier<Int64>(MAX_TIMESTAMP_SCALE - scale);

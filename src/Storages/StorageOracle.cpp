@@ -127,6 +127,9 @@ struct ComparedConstants
     /// The text of a constant is converted by Oracle to the type of the column, and a `DATE` has no fraction.
     UInt32 max_time_scale = 0;
 
+    /// A number. Oracle does not compare a date with a number, and ClickHouse compares it with the number of seconds.
+    bool has_number = false;
+
     /// A string. It is sent to Oracle only for a column of dates, and only in the format below,
     /// so the text of a string from a query never gets into the query for Oracle as it is.
     bool has_text = false;
@@ -139,6 +142,9 @@ struct ComparedConstants
     {
         const DataTypePtr nested = removeNullable(removeLowCardinality(type));
         const WhichDataType which(nested);
+
+        if (which.isInteger() || which.isFloat() || which.isDecimal())
+            has_number = true;
 
         if (which.isFloat())
         {
@@ -520,7 +526,8 @@ private:
                     if (!is_time && constants->second.has_text)
                         safe = false;
                     if (is_time
-                        && (constants->second.has_time_in_other_time_zone
+                        && (constants->second.has_number
+                            || constants->second.has_time_in_other_time_zone
                             || constants->second.has_other_text
                             || (it->type == Oracle::TypeNum::DATE && constants->second.max_time_scale > 0)))
                         safe = false;

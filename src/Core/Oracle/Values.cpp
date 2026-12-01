@@ -381,6 +381,45 @@ String formatUniversalRowID(std::string_view bytes)
     return res;
 }
 
+void appendCESU8AsUTF8(std::string_view bytes, String & out)
+{
+    const auto * data = reinterpret_cast<const UInt8 *>(bytes.data());
+    const size_t size = bytes.size();
+    out.reserve(out.size() + size);
+
+    /// A surrogate is encoded as `ED A0..BF 80..BF`: the high ones have `A0..AF` in the second byte, the low ones `B0..BF`.
+    const auto is_surrogate = [&](size_t pos, UInt8 second_byte_prefix)
+    {
+        return pos + 3 <= size && data[pos] == 0xED && (data[pos + 1] & 0xF0) == second_byte_prefix && (data[pos + 2] & 0xC0) == 0x80;
+    };
+
+    size_t pos = 0;
+    while (pos < size)
+    {
+        if (is_surrogate(pos, 0xA0) && is_surrogate(pos + 3, 0xB0))
+        {
+            const UInt32 high = (static_cast<UInt32>(data[pos + 1] & 0x0F) << 6) | (data[pos + 2] & 0x3F);
+            const UInt32 low = (static_cast<UInt32>(data[pos + 4] & 0x0F) << 6) | (data[pos + 5] & 0x3F);
+            const UInt32 code_point = 0x10000 + ((high << 10) | low);
+            out.push_back(static_cast<char>(0xF0 | (code_point >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+            pos += 6;
+        }
+        else if (is_surrogate(pos, 0xA0) || is_surrogate(pos, 0xB0))
+        {
+            out += "\xEF\xBF\xBD";
+            pos += 3;
+        }
+        else
+        {
+            out.push_back(static_cast<char>(data[pos]));
+            ++pos;
+        }
+    }
+}
+
 void appendUTF16BEAsUTF8(std::string_view bytes, String & out)
 {
     constexpr UInt32 replacement = 0xFFFD;

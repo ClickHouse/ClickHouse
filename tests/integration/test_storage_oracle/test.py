@@ -164,6 +164,25 @@ def test_types(started_cluster):
     empty_objects = oracle("query('SELECT EMPTY_BLOB() AS b, EMPTY_CLOB() AS c FROM dual')")
     assert node.query(f"SELECT B, C FROM {empty_objects} FORMAT TSVRaw") == "\\N\t\\N\n"
 
+    # A column with a time zone in Oracle holds an instant, whatever the time zone of the column in ClickHouse is,
+    # and a column without a time zone holds the local time of the column in ClickHouse.
+    node.query("DROP TABLE IF EXISTS oracle_tokyo")
+    node.query(
+        f"CREATE TABLE oracle_tokyo (ID UInt8, TSTZ Nullable(DateTime64(3, 'Asia/Tokyo')), TS Nullable(DateTime64(6, 'Asia/Tokyo'))) ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'types_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+    node.query("INSERT INTO oracle_tokyo VALUES (6, '2024-01-01 09:00:00', '2024-01-01 09:00:00')")
+    assert (
+        node.query("SELECT TSTZ, toTimeZone(TSTZ, 'UTC'), TS FROM oracle_tokyo WHERE ID = 6 FORMAT TSVRaw")
+        == "2024-01-01 09:00:00.000\t2024-01-01 00:00:00.000\t2024-01-01 09:00:00.000000\n"
+    )
+    assert (
+        node.query(f"SELECT TSTZ, TS FROM {types_table} WHERE ID = 6 FORMAT TSVRaw", settings={"session_timezone": "UTC"})
+        == "2024-01-01 00:00:00.000\t2024-01-01 09:00:00.000000\n"
+    )
+    cluster.run_oracle_sql("DELETE FROM types_table WHERE id = 6;\nCOMMIT;\n")
+    node.query("DROP TABLE oracle_tokyo")
+
     # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
     expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")
     assert (
@@ -222,6 +241,11 @@ def test_pushdown(started_cluster):
         ("ID > 29990 AND true", "number > 29990"),
         ("ID > 29990 AND NULL", "0"),
         ("ID > 29990 OR 0", "number > 29990"),
+        # A date is compared with a number of seconds by ClickHouse, and Oracle does not compare a date with a number.
+        (
+            "CREATED = 1704070800 OR ID = 5",
+            "(toDateTime64('2024-01-01 00:00:00', 0) + INTERVAL number HOUR) = 1704070800 OR number = 5",
+        ),
         # The constant on the left, and a number written as a string.
         ("29990 < ID AND 3 >= GRP", "number > 29990 AND number % 7 <= 3"),
         ("ID = '29991' OR GRP = '5'", "number = 29991 OR number % 7 = 5"),

@@ -92,4 +92,8 @@ String formatUniversalRowID(std::string_view bytes);
 /// a trailing odd byte are replaced with U+FFFD.
 void appendUTF16BEAsUTF8(std::string_view bytes, String & out);
 
+/// CESU-8 (the national character set `UTF8`) to UTF-8: a pair of surrogates becomes one character of four bytes.
+/// An unpaired surrogate is replaced with U+FFFD. The other bytes are copied as they are.
+void appendCESU8AsUTF8(std::string_view bytes, String & out);
+
 }
