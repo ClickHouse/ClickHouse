@@ -10927,8 +10927,8 @@ or Unity catalog throws.
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_single_manifest_for_all_partitions, false, R"(
 An `INSERT` into a partitioned Iceberg table writes one manifest file for all the partitions it touches, like Spark
-and PyIceberg, instead of one manifest file per partition. This holds per insert stream: every stream commits its own
-snapshot with its own manifest, so an `INSERT` writes exactly one manifest only with `max_insert_threads = 1`.
+and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
+per snapshot the `INSERT` commits, see `iceberg_insert_snapshots_count`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
 `ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
 )", 0, \
