@@ -691,6 +691,43 @@ def _run_promql_ddl(sql: str):
         raise RuntimeError(f"{sql}: {error}")
 
 
+def _run_promql_http_api(path_prefix: str, case: promqltest.EvalCase, session=None):
+    prefix = path_prefix.strip("/")
+    if case.kind == "range":
+        url = f"http://{node.ip_address}:9093/{prefix}/api/v1/query_range"
+        params = {
+            "query": case.expr,
+            "start": str(case.start_s),
+            "end": str(case.end_s),
+            "step": str(case.step_s),
+        }
+    else:
+        url = f"http://{node.ip_address}:9093/{prefix}/api/v1/query"
+        params = {
+            "query": case.expr,
+            "time": str(case.time_s),
+        }
+    client = session if session is not None else requests
+    try:
+        response = client.get(url, params=params, timeout=DEFAULT_QUERY_TIMEOUT)
+    except Exception as e:
+        return None, str(e)
+
+    try:
+        body = response.json()
+    except Exception:
+        return None, f"HTTP {response.status_code}: {response.text[:200]}"
+
+    if body.get("status") == "success":
+        return body.get("data"), None
+
+    error_msg = body.get("error", response.text[:200])
+    error_type = body.get("errorType", "")
+    if error_type:
+        return None, f"HTTP {response.status_code} {error_type}: {error_msg}"
+    return None, f"HTTP {response.status_code}: {error_msg}"
+
+
 def _print_promqltest_report(title: str, record: dict) -> None:
     print("\n" + "=" * 80)
     print(title)
@@ -721,6 +758,7 @@ def test_promql_extended_support():
     extended_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
     native_histograms_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
 
+    http_session = requests.Session()
     table = promqltest.TABLE_NAME
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:
@@ -743,9 +781,10 @@ def test_promql_extended_support():
                             )
                     continue
                 seen.append(command.eval_id)
+                is_native_histogram = promqltest.is_native_histogram_eval(command)
                 target_record = (
                     native_histograms_record
-                    if promqltest.is_native_histogram_eval(command)
+                    if is_native_histogram
                     else extended_record
                 )
                 excluded = promqltest.classify_eval(command)
@@ -754,11 +793,16 @@ def test_promql_extended_support():
                         target_record, excluded, command.exclusion_reason() or ""
                     )
                     continue
-                sql = promqltest.eval_sql(table, command)
-                tsv, err = _run_promql_sql(sql)
-                status, reason = promqltest.compare_eval(command, tsv, err)
+                if is_native_histogram:
+                    data, err = _run_promql_http_api("promqltest", command, http_session)
+                    status, reason = promqltest.compare_http_eval(command, data, err)
+                else:
+                    sql = promqltest.eval_sql(table, command)
+                    tsv, err = _run_promql_sql(sql)
+                    status, reason = promqltest.compare_eval(command, tsv, err)
                 promqltest.update_suite_record(target_record, status, reason)
     finally:
+        http_session.close()
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
     expected_ids = promqltest.manifest_eval_ids(scenarios)

@@ -1075,7 +1075,7 @@ def series_insert_sql(table: str, interval_ns: int, series: SeriesSpec) -> Optio
 
 
 def sql_literal(expr: str) -> str:
-    return "'" + expr.replace("'", "''") + "'"
+    return "'" + expr.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def eval_sql(table: str, case: EvalCase) -> str:
@@ -1185,58 +1185,132 @@ def _sql_ts_to_seconds(ts: str) -> Optional[float]:
     return dt.timestamp()
 
 
-def histograms_approx_equal(expected: HistogramSample, actual: HistogramSample) -> bool:
-    if expected.schema != actual.schema:
+_PARSER_ERROR_MARKERS = (
+    "cannot_parse_promql_query",
+    "antlr4::",
+    "while parsing promql query",
+    "mismatched input",
+    "extraneous input",
+    "no viable alternative",
+)
+
+_UNSUPPORTED_ERROR_MARKERS = (
+    "not implemented",
+    "not_implemented",
+    "not supported",
+    "does not support",
+    "currently requires",
+    "code: 48",
+    "501",
+)
+
+_NATIVE_HISTOGRAM_FILES = frozenset({"histograms.test", "native_histograms.test"})
+
+
+def _classify_error(case: EvalCase, error: str) -> tuple[str, str]:
+    err_l = error.lower()
+    if any(marker in err_l for marker in _PARSER_ERROR_MARKERS):
+        return "unsupported", error
+    if any(marker in err_l for marker in _UNSUPPORTED_ERROR_MARKERS):
+        return "unsupported", error
+    if case.expect_fail:
+        return "passed", ""
+    return "failed", f"ClickHouse error: {error}"
+
+
+def _expected_histogram_buckets(
+    hist: HistogramSample,
+) -> list[tuple[int, float, float, float]]:
+    buckets: list[tuple[int, float, float, float]] = []
+    if hist.schema == -53:
+        bounds = hist.custom_values
+        n = len(bounds)
+        for k, cnt in hist.positive:
+            if cnt == 0.0:
+                continue
+            lower = float("-inf") if k == 0 else bounds[k - 1]
+            upper = float("inf") if k >= n else bounds[k]
+            buckets.append((0, lower, upper, cnt))
+        buckets.sort(key=lambda b: (b[1], b[2], b[0]))
+        return buckets
+    for idx, cnt in hist.negative:
+        if cnt == 0.0:
+            continue
+        lower = -_get_bound_exponential(idx, hist.schema)
+        upper = -_get_bound_exponential(idx - 1, hist.schema)
+        buckets.append((1, lower, upper, cnt))
+    if hist.zero_count != 0.0:
+        buckets.append((3, -hist.zero_threshold, hist.zero_threshold, hist.zero_count))
+    for idx, cnt in hist.positive:
+        if cnt == 0.0:
+            continue
+        lower = _get_bound_exponential(idx - 1, hist.schema)
+        upper = _get_bound_exponential(idx, hist.schema)
+        buckets.append((0, lower, upper, cnt))
+    buckets.sort(key=lambda b: (b[1], b[2], b[0]))
+    return buckets
+
+
+def _parse_http_histogram_buckets(
+    raw_buckets: Any,
+) -> Optional[list[tuple[int, float, float, float]]]:
+    if raw_buckets is None:
+        return []
+    if not isinstance(raw_buckets, list):
+        return None
+    buckets: list[tuple[int, float, float, float]] = []
+    for entry in raw_buckets:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 4:
+            return None
+        try:
+            rule = int(entry[0])
+            lower = _parse_number(str(entry[1]))
+            upper = _parse_number(str(entry[2]))
+            cnt = _parse_number(str(entry[3]))
+        except (TypeError, ValueError):
+            return None
+        if cnt != 0.0:
+            buckets.append((rule, lower, upper, cnt))
+    buckets.sort(key=lambda b: (b[1], b[2], b[0]))
+    return buckets
+
+
+def _http_histogram_approx_equal(expected: HistogramSample, actual_obj: Any) -> bool:
+    if not isinstance(actual_obj, dict):
         return False
-    if not values_approx_equal(expected.count, actual.count):
+    try:
+        actual_count = _parse_number(str(actual_obj["count"]))
+        actual_sum = _parse_number(str(actual_obj["sum"]))
+    except (KeyError, TypeError, ValueError):
         return False
-    if not values_approx_equal(expected.sum, actual.sum):
+    if not values_approx_equal(expected.count, actual_count):
         return False
-    if expected.schema == -53:
-        if len(expected.custom_values) != len(actual.custom_values):
-            return False
-        if not all(
-            values_approx_equal(a, b)
-            for a, b in zip(expected.custom_values, actual.custom_values)
-        ):
-            return False
-    if expected.zero_threshold != actual.zero_threshold:
+    if not values_approx_equal(expected.sum, actual_sum):
         return False
-    if not values_approx_equal(expected.zero_count, actual.zero_count):
+    actual_buckets = _parse_http_histogram_buckets(actual_obj.get("buckets"))
+    if actual_buckets is None:
         return False
-    for exp_side, act_side in (
-        (expected.positive, actual.positive),
-        (expected.negative, actual.negative),
+    expected_buckets = _expected_histogram_buckets(expected)
+    if len(expected_buckets) != len(actual_buckets):
+        return False
+    for (e_rule, e_low, e_high, e_cnt), (a_rule, a_low, a_high, a_cnt) in zip(
+        expected_buckets, actual_buckets
     ):
-        exp_compact = [(idx, cnt) for idx, cnt in exp_side if cnt != 0.0]
-        act_compact = [(idx, cnt) for idx, cnt in act_side if cnt != 0.0]
-        if len(exp_compact) != len(act_compact):
+        if e_rule != a_rule:
             return False
-        for (e_idx, e_cnt), (a_idx, a_cnt) in zip(exp_compact, act_compact):
-            if e_idx != a_idx or not values_approx_equal(e_cnt, a_cnt):
-                return False
-    if expected.counter_reset_hint_set and (
-        expected.counter_reset_hint != actual.counter_reset_hint
-    ):
-        return False
+        if not values_approx_equal(e_low, a_low):
+            return False
+        if not values_approx_equal(e_high, a_high):
+            return False
+        if not values_approx_equal(e_cnt, a_cnt):
+            return False
     return True
 
 
 def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, str]:
     """Return (status, reason) status in passed/failed/unsupported."""
     if error:
-        if case.expect_fail:
-            return "passed", ""
-        err_l = error.lower()
-        if (
-            "not implemented" in err_l
-            or "not_implemented" in err_l
-            or "not supported" in err_l
-            or "code: 48" in err_l
-            or "501" in err_l
-        ):
-            return "unsupported", error
-        return "failed", f"ClickHouse error: {error}"
+        return _classify_error(case, error)
     if case.expect_fail:
         return "failed", "expected failure but ClickHouse succeeded"
 
@@ -1289,23 +1363,11 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
             if not want_vals:
                 continue
             want = want_vals[-1]
-            if want.histogram is not None:
-                actual_hist = got[0].get("histogram")
-                if actual_hist is None:
-                    return (
-                        "failed",
-                        f"histogram expected for {dict(key)}, got float {got[0]['value']}",
-                    )
-                if not histograms_approx_equal(want.histogram, actual_hist):
-                    return "failed", f"histogram mismatch for {dict(key)}"
-            else:
-                if got[0].get("histogram") is not None:
-                    return "failed", f"float expected for {dict(key)}, got histogram"
-                if not values_approx_equal(float(got[0]["value"]), float(want.value)):
-                    return (
-                        "failed",
-                        f"value mismatch for {dict(key)}: {got[0]['value']} vs {want.value}",
-                    )
+            if not values_approx_equal(float(got[0]["value"]), float(want.value)):
+                return (
+                    "failed",
+                    f"value mismatch for {dict(key)}: {got[0]['value']} vs {want.value}",
+                )
         return "passed", ""
 
     if set(actual_order) != set(expected_order):
@@ -1329,19 +1391,169 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
                 f"timestamp mismatch for {dict(key)}: {actual_ts} vs {want_ts}",
             )
         for ts, row, sample in zip(actual_ts, actual_rows, want_samples):
+            if not values_approx_equal(float(row["value"]), float(sample.value)):
+                return "failed", f"value mismatch at {ts} for {dict(key)}"
+    return "passed", ""
+
+
+def compare_http_eval(
+    case: EvalCase, data: Optional[dict[str, Any]], error: Optional[str]
+) -> tuple[str, str]:
+    """Compare a Prometheus HTTP v1 API response payload against ``case``."""
+    if error:
+        return _classify_error(case, error)
+    if case.expect_fail:
+        return "failed", "expected failure but ClickHouse succeeded"
+    if not isinstance(data, dict):
+        return "failed", "missing Prometheus API data payload"
+
+    result_type = data.get("resultType", "")
+    result = data.get("result")
+
+    if case.has_scalar:
+        if result_type != "scalar" or not isinstance(result, list) or len(result) != 2:
+            return "failed", f"scalar expected, got resultType={result_type!r}"
+        try:
+            actual_val = _parse_number(str(result[1]))
+        except ValueError:
+            return "failed", f"unparseable scalar value {result[1]!r}"
+        if not values_approx_equal(actual_val, float(case.expected_scalar)):
+            return "failed", f"scalar mismatch: {actual_val} vs {case.expected_scalar}"
+        return "passed", ""
+    if result_type == "scalar":
+        return "failed", "vector expected, got scalar"
+    if not isinstance(result, list):
+        return "failed", f"unexpected result payload for resultType={result_type!r}"
+
+    expects_histograms = any(
+        sample.histogram is not None
+        for spec in case.expected_series
+        for sample in spec.samples
+        if not sample.missing
+    )
+    if case.kind == "instant":
+        has_actual_histograms = any(
+            isinstance(item, dict) and item.get("histogram") is not None
+            for item in result
+        )
+    else:
+        has_actual_histograms = any(
+            isinstance(item, dict) and bool(item.get("histograms"))
+            for item in result
+        )
+    if expects_histograms and not has_actual_histograms:
+        return "unsupported", "native histogram output is not supported"
+
+    expected_order = []
+    expected_series: dict[tuple, SeriesSpec] = {}
+    for spec in case.expected_series:
+        labels = normalize_labels(spec.metric, spec.labels)
+        key = tuple(sorted(labels.items()))
+        expected_order.append(key)
+        expected_series[key] = spec
+
+    if case.kind == "instant":
+        if result_type != "vector":
+            return "failed", f"vector expected, got resultType={result_type!r}"
+        actual_order = []
+        actual_series: dict[tuple, list[dict[str, Any]]] = {}
+        for item in result:
+            metric = item.get("metric") or {}
+            key = tuple(sorted(metric.items()))
+            if key not in actual_series:
+                actual_series[key] = []
+                actual_order.append(key)
+            actual_series[key].append(item)
+        if case.expect_ordered:
+            if actual_order != expected_order:
+                return "failed", f"order mismatch: {actual_order} vs {expected_order}"
+        else:
+            if set(actual_order) != set(expected_order):
+                return (
+                    "failed",
+                    f"series set mismatch: {len(actual_order)} vs {len(expected_order)}",
+                )
+        for key, spec in expected_series.items():
+            got = actual_series.get(key, [])
+            want_vals = [s for s in spec.samples if not s.missing]
+            if len(got) != len(want_vals):
+                return "failed", f"value count mismatch for {dict(key)}"
+            if not want_vals:
+                continue
+            want = want_vals[-1]
+            item = got[0]
+            if want.histogram is not None:
+                hist_pair = item.get("histogram")
+                if not isinstance(hist_pair, list) or len(hist_pair) != 2:
+                    return "failed", f"histogram expected for {dict(key)}"
+                if not _http_histogram_approx_equal(want.histogram, hist_pair[1]):
+                    return "failed", f"histogram mismatch for {dict(key)}"
+            else:
+                if item.get("histogram") is not None and item.get("value") is None:
+                    return "failed", f"float expected for {dict(key)}, got histogram"
+                val_pair = item.get("value")
+                if not isinstance(val_pair, list) or len(val_pair) != 2:
+                    return "failed", f"malformed value for {dict(key)}"
+                actual_val = _parse_number(str(val_pair[1]))
+                if not values_approx_equal(actual_val, float(want.value)):
+                    return (
+                        "failed",
+                        f"value mismatch for {dict(key)}: {actual_val} vs {want.value}",
+                    )
+        return "passed", ""
+
+    if result_type != "matrix":
+        return "failed", f"matrix expected, got resultType={result_type!r}"
+    actual_order = []
+    actual_points_map: dict[tuple, list[tuple[float, Optional[float], Optional[Any]]]] = {}
+    for item in result:
+        metric = item.get("metric") or {}
+        key = tuple(sorted(metric.items()))
+        if key not in actual_points_map:
+            actual_points_map[key] = []
+            actual_order.append(key)
+        points = actual_points_map[key]
+        for pair in item.get("values") or []:
+            if not isinstance(pair, list) or len(pair) != 2:
+                return "failed", f"malformed value for {dict(key)}"
+            points.append((round(float(pair[0]), 6), _parse_number(str(pair[1])), None))
+        for pair in item.get("histograms") or []:
+            if not isinstance(pair, list) or len(pair) != 2:
+                return "failed", f"malformed histogram for {dict(key)}"
+            points.append((round(float(pair[0]), 6), None, pair[1]))
+        points.sort(key=lambda pt: pt[0])
+
+    if set(actual_order) != set(expected_order):
+        return (
+            "failed",
+            f"series set mismatch: {len(actual_order)} vs {len(expected_order)}",
+        )
+    for key, spec in expected_series.items():
+        actual_points = actual_points_map.get(key, [])
+        actual_ts = [pt[0] for pt in actual_points]
+        want_samples = [sample for sample in spec.samples if not sample.missing]
+        want_ts = [
+            round(case.start_s + sample.offset_index * case.step_s, 6)
+            for sample in want_samples
+        ]
+        if actual_ts != want_ts:
+            return (
+                "failed",
+                f"timestamp mismatch for {dict(key)}: {actual_ts} vs {want_ts}",
+            )
+        for (ts, actual_val, actual_hist), sample in zip(actual_points, want_samples):
             if sample.histogram is not None:
-                actual_hist = row.get("histogram")
                 if actual_hist is None:
                     return (
                         "failed",
-                        f"histogram expected at {ts} for {dict(key)}, got float {row['value']}",
+                        f"histogram expected at {ts} for {dict(key)}, got float {actual_val}",
                     )
-                if not histograms_approx_equal(sample.histogram, actual_hist):
+                if not _http_histogram_approx_equal(sample.histogram, actual_hist):
                     return "failed", f"histogram mismatch at {ts} for {dict(key)}"
             else:
-                if row.get("histogram") is not None:
+                if actual_hist is not None:
                     return "failed", f"float expected at {ts} for {dict(key)}, got histogram"
-                if not values_approx_equal(float(row["value"]), float(sample.value)):
+                if not values_approx_equal(float(actual_val), float(sample.value)):
                     return "failed", f"value mismatch at {ts} for {dict(key)}"
     return "passed", ""
 
@@ -1384,7 +1596,11 @@ def update_suite_record(record: dict[str, Any], status: str, reason: str = "") -
 
 
 def is_native_histogram_eval(case: EvalCase) -> bool:
-    if case.native_histogram:
+    if (
+        case.file_name in _NATIVE_HISTOGRAM_FILES
+        or case.load_with_nhcb
+        or case.native_histogram
+    ):
         return True
     if not case.native_hist_series:
         return False

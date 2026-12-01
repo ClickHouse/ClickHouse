@@ -79,13 +79,51 @@ def _pr_has_comp_promql(info: Info) -> bool:
     return False
 
 
-def _suite_row(suite_id: str, current: dict, baseline: Optional[dict]) -> dict:
+_CASE_SET_META_KEYS = (
+    "upstream_sha",
+    "excluded_files",
+    "excluded_native_histogram",
+    "excluded_assertions",
+)
+
+
+def _suite_total(suite: dict) -> int:
+    total = suite.get("total")
+    if total is not None:
+        return int(total)
+    return int(suite["passed"]) + int(suite["failed"]) + int(suite["unsupported"])
+
+
+def _suite_case_sets_match(current: dict, baseline: dict) -> bool:
+    if _suite_total(current) != _suite_total(baseline):
+        return False
+    for key in _CASE_SET_META_KEYS:
+        cur_val = current.get(key)
+        base_val = baseline.get(key)
+        if cur_val is not None and base_val is not None and cur_val != base_val:
+            return False
+    return True
+
+
+def _suite_row(
+    suite_id: str,
+    current: dict,
+    baseline: Optional[dict],
+    *,
+    from_zero: bool = False,
+) -> dict:
     new_pct = float(current["pct"])
     cur_passed = int(current["passed"])
     cur_failed = int(current["failed"])
     cur_unsup = int(current["unsupported"])
     if not math.isfinite(new_pct):
         raise ValueError(f"non-finite pct in suite {suite_id}")
+    if (
+        baseline is not None
+        and not from_zero
+        and not _suite_case_sets_match(current, baseline)
+    ):
+        baseline = None
     row = {
         "id": suite_id,
         "title": _SUITE_TITLES.get(suite_id, suite_id),
@@ -192,7 +230,7 @@ def main() -> int:
                 }
             elif suite_id != SUITE_COMPLIANCE and from_zero:
                 baseline = None
-            rows.append(_suite_row(suite_id, current, baseline))
+            rows.append(_suite_row(suite_id, current, baseline, from_zero=from_zero))
     except (KeyError, TypeError, ValueError) as e:
         print(
             "PromQL compliance job: invalid result or baseline "

@@ -92,24 +92,24 @@ def test_comment_renders_native_histograms_below_extended_support():
     payload = build_result_payload(
         {"pct": 100.0, "passed": 539, "failed": 0, "unsupported": 0, "total": 539},
         {
-            "pct": 94.63,
-            "passed": 705,
-            "failed": 17,
+            "pct": 94.6721,
+            "passed": 693,
+            "failed": 16,
             "unsupported": 23,
-            "total": 745,
+            "total": 732,
             "upstream_sha": "3da2514eff5ce503de2e8f355cae8ca58a2a35ed",
             "excluded_native_histogram": 0,
-            "excluded_assertions": 248,
+            "excluded_assertions": 121,
         },
         {
-            "pct": 13.45,
-            "passed": 64,
-            "failed": 239,
-            "unsupported": 173,
-            "total": 476,
+            "pct": 14.5194,
+            "passed": 71,
+            "failed": 55,
+            "unsupported": 363,
+            "total": 489,
             "upstream_sha": "3da2514eff5ce503de2e8f355cae8ca58a2a35ed",
             "excluded_native_histogram": 0,
-            "excluded_assertions": 373,
+            "excluded_assertions": 500,
         },
     )
     suites = suites_from_payload(payload)
@@ -150,6 +150,40 @@ def test_comment_renders_native_histograms_below_extended_support():
     assert "native-histogram exclusions" not in body
 
 
+def test_suite_row_drops_baseline_on_case_set_mismatch():
+    baseline = {
+        "pct": 94.6721,
+        "passed": 693,
+        "failed": 16,
+        "unsupported": 23,
+        "total": 732,
+        "upstream_sha": "3da2514eff5ce503de2e8f355cae8ca58a2a35ed",
+        "excluded_files": ["info.test"],
+        "excluded_native_histogram": 0,
+        "excluded_assertions": 248,
+    }
+    different_total = dict(baseline, pct=94.6309, passed=705, failed=17, total=745)
+    row = _suite_row(SUITE_EXTENDED, different_total, baseline)
+    assert row["has_baseline"] is False
+    assert row["base_pct"] is None
+    assert row["base_passed"] is None
+    assert row["delta"] is None
+
+    different_sha = dict(baseline, upstream_sha="0" * 40)
+    assert _suite_row(SUITE_EXTENDED, different_sha, baseline)["delta"] is None
+
+    different_files = dict(baseline, excluded_files=["histograms.test", "info.test"])
+    assert _suite_row(SUITE_EXTENDED, different_files, baseline)["delta"] is None
+
+    different_nh = dict(baseline, excluded_native_histogram=149)
+    assert _suite_row(SUITE_EXTENDED, different_nh, baseline)["delta"] is None
+
+    same_set = dict(baseline, pct=95.0, passed=695, failed=14)
+    matched = _suite_row(SUITE_EXTENDED, same_set, baseline)
+    assert matched["has_baseline"] is True
+    assert round(matched["delta"], 4) == 0.3279
+
+
 def test_loader_routes_native_histograms_and_expands_schemas(tmp_path: Path):
     expanded = promqltest.expand_histogram_token(
         "{{schema:-1 sum:4 count:1 buckets:[1] offset:1}}+{{schema:0 sum:4 count:4 buckets:[2 2] offset:1}}x1"
@@ -162,6 +196,11 @@ def test_loader_routes_native_histograms_and_expands_schemas(tmp_path: Path):
 
     test_file = tmp_path / "sample.test"
     test_file.write_text(
+        "load 5m\n"
+        "\tplain_metric 1+1x2\n\n"
+        "eval instant at 10m plain_metric\n"
+        "\tplain_metric 3\n\n"
+        "clear\n\n"
         "load_with_nhcb 5m\n"
         "\tdemo_bucket{le=\"1\"} 0+2x2\n"
         "\tdemo_bucket{le=\"+Inf\"} 0+4x2\n"
@@ -173,10 +212,150 @@ def test_loader_routes_native_histograms_and_expands_schemas(tmp_path: Path):
         "\t{} 8\n"
     )
     scenarios = promqltest.parse_test_file(test_file)
-    assert len(scenarios) == 1
-    rows = promqltest.load_insert_values(scenarios[0].loads[0])
+    assert len(scenarios) == 2
+    assert not promqltest.is_native_histogram_eval(scenarios[0].evals[0])
+
+    rows = promqltest.load_insert_values(scenarios[1].loads[0])
     assert len(rows) == 5
     assert any("('demo', {}, [], [" in row and "-53" in row for row in rows)
-    evals = scenarios[0].evals
-    assert not promqltest.is_native_histogram_eval(evals[0])
+    evals = scenarios[1].evals
+    assert promqltest.is_native_histogram_eval(evals[0])
     assert promqltest.is_native_histogram_eval(evals[1])
+
+
+def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
+    test_file = tmp_path / "hist.test"
+    test_file.write_text(
+        "load 1m\n"
+        "\texp_hist {{schema:0 sum:2 count:5 z_bucket:1 z_bucket_w:0.1 buckets:[1 2] n_buckets:[1]}}\n"
+        "\tcbh_hist {{schema:-53 sum:5 count:4 custom_values:[5 10] buckets:[1 2 1]}}\n"
+        "\tmixed_hist 1 {{schema:0 sum:5 count:4 buckets:[1 2 1]}}\n\n"
+        "eval instant at 1m exp_hist\n"
+        "\texp_hist {{schema:0 sum:2 count:5 z_bucket:1 z_bucket_w:0.1 buckets:[1 2] n_buckets:[1]}}\n\n"
+        "eval range from 0 to 1m step 1m cbh_hist\n"
+        "\tcbh_hist {{schema:-53 sum:5 count:4 custom_values:[5 10] buckets:[1 2 1]}}\n\n"
+        "eval range from 0 to 1m step 1m mixed_hist\n"
+        "\tmixed_hist 1 {{schema:0 sum:5 count:4 buckets:[1 2 1]}}\n"
+    )
+    evals = promqltest.parse_test_file(test_file)[0].evals
+    exp_case, cbh_case, mixed_case = evals
+
+    exp_payload = {
+        "resultType": "vector",
+        "result": [
+            {
+                "metric": {"__name__": "exp_hist"},
+                "histogram": [
+                    60,
+                    {
+                        "count": "5",
+                        "sum": "2",
+                        "buckets": [
+                            [1, "-1", "-0.5", "1"],
+                            [3, "-0.1", "0.1", "1"],
+                            [0, "0.5", "1", "1"],
+                            [0, "1", "2", "2"],
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    assert promqltest.compare_http_eval(exp_case, exp_payload, None) == ("passed", "")
+
+    bad_exp_payload = {
+        "resultType": "vector",
+        "result": [
+            {
+                "metric": {"__name__": "exp_hist"},
+                "histogram": [
+                    60,
+                    {
+                        "count": "5",
+                        "sum": "2",
+                        "buckets": [
+                            [1, "-1", "-0.5", "1"],
+                            [3, "-0.1", "0.1", "1"],
+                            [0, "0.5", "1", "9"],
+                            [0, "1", "2", "2"],
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    status, _ = promqltest.compare_http_eval(exp_case, bad_exp_payload, None)
+    assert status == "failed"
+
+    cbh_payload = {
+        "resultType": "matrix",
+        "result": [
+            {
+                "metric": {"__name__": "cbh_hist"},
+                "histograms": [
+                    [
+                        0,
+                        {
+                            "count": "4",
+                            "sum": "5",
+                            "buckets": [
+                                [0, "-Inf", "5", "1"],
+                                [0, "5", "10", "2"],
+                                [0, "10", "+Inf", "1"],
+                            ],
+                        },
+                    ]
+                ],
+            }
+        ],
+    }
+    assert promqltest.compare_http_eval(cbh_case, cbh_payload, None) == ("passed", "")
+
+    empty_vector = {"resultType": "vector", "result": []}
+    status, _ = promqltest.compare_http_eval(exp_case, empty_vector, None)
+    assert status == "unsupported"
+
+    float_only_vector = {
+        "resultType": "vector",
+        "result": [{"metric": {"__name__": "exp_hist"}, "value": [60, "5"]}],
+    }
+    status, _ = promqltest.compare_http_eval(exp_case, float_only_vector, None)
+    assert status == "unsupported"
+
+    float_only_mixed = {
+        "resultType": "matrix",
+        "result": [{"metric": {"__name__": "mixed_hist"}, "values": [[0, "1"]]}],
+    }
+    status, _ = promqltest.compare_http_eval(mixed_case, float_only_mixed, None)
+    assert status == "unsupported"
+
+
+def test_sql_literal_escapes_backslashes_and_expect_fail_rejects_parse_errors():
+    expr = r'histogram_quantile(0.99, {__name__=~"request_duration_seconds\\d*_bucket"})'
+    assert r"\\\\d*" in promqltest.sql_literal(expr)
+
+    fail_case = promqltest.EvalCase(
+        eval_id="histograms.test:668",
+        file_name="histograms.test",
+        line=668,
+        kind="instant",
+        expr='histogram_quantiles(testhistogram3, "start", 0, 0.5, 1)',
+        time_s=3000.0,
+        expect_fail=True,
+    )
+    parse_err = (
+        "Code: 756. DB::Exception: mismatched input '(' expecting <EOF> "
+        "while parsing PromQL query. (CANNOT_PARSE_PROMQL_QUERY)"
+    )
+    not_impl_err = "Code: 48. DB::Exception: Function 'x' is not implemented. (NOT_IMPLEMENTED)"
+    dup_err = (
+        "Code: 768. DB::Exception: Multiple series have the same tags, "
+        "duplicate series in the same result set are not allowed. (CANNOT_EXECUTE_PROMQL_QUERY)"
+    )
+
+    assert promqltest.compare_eval(fail_case, "", parse_err)[0] == "unsupported"
+    assert promqltest.compare_http_eval(fail_case, None, parse_err)[0] == "unsupported"
+    assert promqltest.compare_eval(fail_case, "", not_impl_err)[0] == "unsupported"
+    assert promqltest.compare_http_eval(fail_case, None, not_impl_err)[0] == "unsupported"
+    assert promqltest.compare_eval(fail_case, "", dup_err) == ("passed", "")
+    assert promqltest.compare_http_eval(fail_case, None, dup_err) == ("passed", "")
