@@ -998,8 +998,20 @@ bool PostgreSQLReplicationHandler::checkReplicationStateOnAttach(pqxx::nontransa
         /// from the snapshot exported for the user-managed replication slot. The replication slot is kept.
         if (user_managed_slot && is_fresh_definition && !user_provided_snapshot.empty())
         {
-            if (publication_exists)
-                checkPublicationReusableForUserManagedSnapshot(tx);
+            /// The changes committed after the snapshot are decoded with the publication as it was when they were
+            /// committed. A publication created after the snapshot did not exist for the changes in between: `pgoutput`
+            /// fails to decode them, so the replication would never get past them, and they are not in the snapshot.
+            if (!publication_exists)
+                throw Exception(
+                    ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
+                    "Cannot start MaterializedPostgreSQL replication from the snapshot supplied for the user-managed "
+                    "replication slot {}: publication {} does not exist. A publication created after the snapshot was "
+                    "exported cannot be used for the changes committed in between, which are not in the snapshot either. "
+                    "Create the publication for the replicated tables, then create a new replication slot and pass the "
+                    "snapshot exported for it (`materialized_postgresql_snapshot`). Startup will be retried",
+                    replication_slot, doubleQuoteString(publication_name));
+
+            checkPublicationReusableForUserManagedSnapshot(tx);
 
             LOG_INFO(
                 log,

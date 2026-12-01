@@ -3939,6 +3939,11 @@ def test_fresh_attach_table_snapshot_interrupted_by_server_termination(started_c
     pg_manager.create_postgres_table(table)
     cursor = pg_manager.get_db_cursor()
     cursor.execute(f"INSERT INTO {table} SELECT i, i FROM generate_series(0, 49) AS i")
+    # The publication must exist when the snapshot is exported, see
+    # `test_fresh_attach_table_refuses_snapshot_exported_before_publication`.
+    cursor.execute(
+        f"CREATE PUBLICATION \"postgres_database_{table}_ch_publication\" FOR TABLE ONLY {table}"
+    )
 
     replication_connection = get_postgres_conn(
         ip=started_cluster.postgres_ip,
@@ -3984,6 +3989,59 @@ def test_fresh_attach_table_snapshot_interrupted_by_server_termination(started_c
     drop_replication_slot(replication_connection, slot_name)
     replication_connection.close()
     cursor.execute(f"DROP PUBLICATION IF EXISTS \"postgres_database_{table}_ch_publication\"")
+
+
+def test_fresh_attach_table_refuses_snapshot_exported_before_publication(started_cluster):
+    # A fresh full-definition `ATTACH TABLE` with a user-managed replication slot whose snapshot was exported before the
+    # publication existed. The changes committed in between are decoded with the publication as it was then, which
+    # `pgoutput` cannot do: the replication would never get past them. The attach is refused instead.
+    table = "fresh_attach_missing_publication_table"
+    table_uuid = "00000000-0000-0000-0000-000000125990"
+    slot_name = "fresh_attach_missing_publication_slot"
+    publication = f"postgres_database_{table}_ch_publication"
+    pg_manager.create_postgres_table(table)
+    cursor = pg_manager.get_db_cursor()
+    cursor.execute(f"DROP PUBLICATION IF EXISTS \"{publication}\"")
+    cursor.execute(f"INSERT INTO {table} VALUES (1, 10)")
+
+    replication_connection = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        replication=True,
+        auto_commit=True,
+    )
+    snapshot = create_replication_slot(replication_connection, slot_name=slot_name)
+    cursor.execute(f"INSERT INTO {table} VALUES (2, 20)")
+
+    instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    instance.query(
+        f"""
+        SET allow_experimental_materialized_postgresql_table=1;
+        ATTACH TABLE default.{table} UUID '{table_uuid}' (key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}')
+        ORDER BY key
+        SETTINGS materialized_postgresql_replication_slot = '{slot_name}',
+                 materialized_postgresql_snapshot = '{snapshot}',
+                 materialized_postgresql_backoff_min_ms = 100,
+                 materialized_postgresql_backoff_max_ms = 100
+        """
+    )
+    assert_logs_contain_with_retry(
+        instance,
+        f"replication slot {slot_name}: publication .{publication}. does not exist",
+        retry_count=60,
+        sleep_time=1,
+    )
+    cursor.execute(
+        f"SELECT count() FROM pg_publication WHERE pubname = '{publication}'"
+    )
+    assert cursor.fetchone()[0] == 0
+
+    instance.query(f"DROP TABLE {table} SYNC")
+    drop_replication_slot(replication_connection, slot_name)
+    replication_connection.close()
+    cursor.execute(f"DROP PUBLICATION IF EXISTS \"{publication}\"")
 
 
 @pytest.mark.parametrize("with_tables_list", [True, False])
@@ -4516,6 +4574,79 @@ def test_attach_bootstraps_listed_table_whose_first_snapshot_failed(started_clus
     check_tables_are_synchronized(instance, bad, materialized_database=mat_db)
 
     pg_manager.drop_materialized_db(mat_db)
+
+
+def test_attach_bootstraps_table_whose_schema_was_renamed_before_snapshot(started_cluster):
+    # A table of `materialized_postgresql_tables_list` whose first snapshot failed takes it on attach. Before that, its
+    # schema is renamed and renamed back, with an insert in between. `pgoutput` sends the `Relation` message of the table
+    # only once, with the historical schema name, before the snapshot position. The changes after the snapshot position
+    # come without another `Relation` message, so its column layout must be kept for them.
+    schema = "historical_schema"
+    away = "historical_schema_away"
+    good = "historical_schema_good"
+    bad = "historical_schema_bad"
+    mat_db = "historical_schema_database"
+    cursor = pg_manager.get_db_cursor()
+    cursor.execute(f"DROP SCHEMA IF EXISTS {away} CASCADE")
+    create_postgres_schema(cursor, schema)
+    cursor.execute(f"CREATE TABLE {schema}.{good} (key integer PRIMARY KEY, value integer)")
+    cursor.execute(f"CREATE TABLE {schema}.{bad} (key integer NOT NULL, value integer)")
+    cursor.execute(f"INSERT INTO {schema}.{good} SELECT i, i FROM generate_series(0, 9) AS i")
+    cursor.execute(f"INSERT INTO {schema}.{bad} SELECT i, i FROM generate_series(0, 9) AS i")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        materialized_database=mat_db,
+        settings=[
+            f"materialized_postgresql_tables_list = '{schema}.{good}, {schema}.{bad}'",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+    )
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{good}`",
+        "10\t45\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+    assert 0 == int(instance.query(f"EXISTS TABLE {mat_db}.`{schema}.{bad}`"))
+
+    instance.stop_clickhouse()
+    # The primary key is added first: a change of the table itself would make `pgoutput` send another `Relation` message.
+    cursor.execute(f"ALTER TABLE {schema}.{bad} ADD PRIMARY KEY (key)")
+    cursor.execute(f"ALTER SCHEMA {schema} RENAME TO {away}")
+    cursor.execute(f"INSERT INTO {away}.{bad} VALUES (10, 10)")
+    cursor.execute(f"ALTER SCHEMA {away} RENAME TO {schema}")
+    instance.start_clickhouse()
+
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{bad}`",
+        "11\t55\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+    cursor.execute(f"INSERT INTO {schema}.{bad} VALUES (11, 11)")
+    cursor.execute(f"INSERT INTO {schema}.{good} VALUES (10, 10)")
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{bad}`",
+        "12\t66\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{good}`",
+        "11\t55\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+
+    pg_manager.drop_materialized_db(mat_db)
+    cursor.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
 def test_attach_keeps_snapshot_position_of_bootstrapped_table_across_retry(
