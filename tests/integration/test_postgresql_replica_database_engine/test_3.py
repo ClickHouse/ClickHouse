@@ -194,6 +194,68 @@ def test_sorting_key_follows_index_column_order(started_cluster):
     pg_manager.drop_materialized_db()
 
 
+def test_covering_index_include_columns_not_in_sorting_key(started_cluster):
+    pk_table = "test_covering_primary_key"
+    ri_table = "test_covering_replica_identity"
+    nullable_table = "test_covering_nullable_include"
+    pg_manager.create_postgres_table(
+        pk_table,
+        "",
+        """CREATE TABLE "{}" (key integer, value text NOT NULL, PRIMARY KEY (key) INCLUDE (value))""",
+    )
+    pg_manager.create_postgres_table(
+        ri_table,
+        "",
+        """CREATE TABLE "{}" (key integer NOT NULL, key2 integer NOT NULL, value text NOT NULL)""",
+    )
+    pg_manager.execute(
+        f"CREATE UNIQUE INDEX {ri_table}_idx ON {ri_table} (key2, key) INCLUDE (value)"
+    )
+    pg_manager.execute(
+        f"ALTER TABLE {ri_table} REPLICA IDENTITY USING INDEX {ri_table}_idx"
+    )
+    pg_manager.create_postgres_table(
+        nullable_table,
+        "",
+        """CREATE TABLE "{}" (key integer, value text, PRIMARY KEY (key) INCLUDE (value))""",
+    )
+    pg_manager.execute(f"INSERT INTO {pk_table} VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+    pg_manager.execute(
+        f"INSERT INTO {ri_table} VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c')"
+    )
+    pg_manager.execute(
+        f"INSERT INTO {nullable_table} VALUES (1, 'a'), (2, NULL), (3, 'c')"
+    )
+
+    tables = [pk_table, ri_table, nullable_table]
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[f"materialized_postgresql_tables_list = '{','.join(tables)}'"],
+    )
+    for table in tables:
+        check_tables_are_synchronized(
+            instance, table, postgres_database=pg_manager.get_default_database()
+        )
+    assert (
+        instance.query(
+            f"SELECT name, sorting_key FROM system.tables WHERE database = 'test_database' AND name IN ('{pk_table}', '{ri_table}', '{nullable_table}') ORDER BY name"
+        )
+        == f"{nullable_table}\tkey\n{pk_table}\tkey\n{ri_table}\tkey2, key\n"
+    )
+
+    for table in tables:
+        pg_manager.execute(f"UPDATE {table} SET value = 'a2' WHERE key = 1")
+        pg_manager.execute(f"DELETE FROM {table} WHERE key = 2")
+        pg_manager.execute(f"UPDATE {table} SET key = 4 WHERE key = 3")
+    for table in tables:
+        check_tables_are_synchronized(
+            instance, table, postgres_database=pg_manager.get_default_database()
+        )
+
+    pg_manager.drop_materialized_db()
+
+
 def test_materialized_view(started_cluster):
     pg_manager.execute("DROP TABLE IF EXISTS test_table")
     pg_manager.execute(
@@ -3665,6 +3727,52 @@ def test_user_managed_slot_with_unique_consumer_identifier_rejected(started_clus
     assert "0" == instance.query(
         "SELECT count() FROM system.tables WHERE database = 'default' AND name = 'test_user_slot_table'"
     ).strip()
+
+
+def test_table_engine_unsupported_structure_error(started_cluster):
+    # The initial load used to swallow the error from fetching the remote table structure and throw
+    # LOGICAL_ERROR `No table attributes` instead. CREATE must fail with the actual reason.
+    pg_manager.execute("DROP TABLE IF EXISTS mpg_like_source")
+    pg_manager.execute(
+        "CREATE TABLE mpg_like_source (key integer PRIMARY KEY, a integer[])"
+    )
+    cases = {
+        "mpg_unsupported_dims": (
+            f"(key integer PRIMARY KEY, a integer{'[]' * 101})",
+            "PostgreSQL array has unsupported number of dimensions: 101",
+        ),
+        "mpg_unsupported_numeric": (
+            "(key integer PRIMARY KEY, a numeric(100, 2))",
+            "Precision 100 and scale 2 are too big and not supported",
+        ),
+        "mpg_empty_like_array": (
+            "(LIKE mpg_like_source INCLUDING ALL)",
+            "PostgreSQL relation containing arrays cannot be empty",
+        ),
+    }
+    for table, (definition, message) in cases.items():
+        pg_manager.execute(f"DROP TABLE IF EXISTS {table}")
+        pg_manager.execute(f"CREATE TABLE {table} {definition}")
+
+        instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        error = instance.query_and_get_error(
+            f"""
+            SET enable_materialized_postgresql_table=1;
+            CREATE TABLE {table} (key Int32)
+            ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') ORDER BY key
+            """
+        )
+        assert "LOGICAL_ERROR" not in error, error
+        assert message in error, error
+
+        pg_manager.execute(
+            f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'postgres_database_{table}_ch_replication_slot'"
+        )
+        pg_manager.execute(
+            f"DROP PUBLICATION IF EXISTS postgres_database_{table}_ch_publication"
+        )
+        pg_manager.execute(f"DROP TABLE {table}")
+    pg_manager.execute("DROP TABLE mpg_like_source")
 
 
 if __name__ == "__main__":

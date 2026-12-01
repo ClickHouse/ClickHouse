@@ -12,7 +12,8 @@ class ExecutableFunctionVariantAdaptor final : public IExecutableFunction
 public:
     explicit ExecutableFunctionVariantAdaptor(
         std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_,
-        size_t variant_argument_index_);
+        size_t variant_argument_index_,
+        ColumnsWithTypeAndName build_arguments_);
 
     [[nodiscard]] String getName() const override { return function_overload_resolver->getName(); }
 
@@ -35,6 +36,8 @@ private:
     /// We remember the original IFunctionOverloadResolver to be able to build function for types inside Variant column.
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver;
     size_t variant_argument_index;
+    /// The arguments the result type was computed from.
+    ColumnsWithTypeAndName build_arguments;
     /// When true (default), throw an exception if a variant type is incompatible with the function.
     /// When false, return NULL for incompatible rows instead.
     /// Resolved at construction time from the `variant_throw_on_type_mismatch` setting or the strictness
@@ -63,7 +66,7 @@ public:
 
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return std::make_unique<ExecutableFunctionVariantAdaptor>(function_overload_resolver, variant_argument_index);
+        return std::make_unique<ExecutableFunctionVariantAdaptor>(function_overload_resolver, variant_argument_index, build_arguments);
     }
 
     bool isSuitableForConstantFolding() const override { return false; }
@@ -88,6 +91,7 @@ private:
     /// We remember the original IFunctionOverloadResolver to be able to build function for types inside Variant column.
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver;
     DataTypes arguments;
+    ColumnsWithTypeAndName build_arguments;
     DataTypePtr return_type;
     size_t variant_argument_index;
 };
