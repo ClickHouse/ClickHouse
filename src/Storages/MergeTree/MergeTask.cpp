@@ -538,6 +538,20 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     if (isTTLMergeType(global_ctx->future_part->merge_type) && global_ctx->ttl_merges_blocker->isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts with TTL");
 
+    /// The format of the merged part was chosen when the merge was assigned, and for a replicated table it is recorded
+    /// in the entry of the replication log, which can be executed much later. A part in `Parquet` format can be written
+    /// only while the codecs allow it, and they could have changed since then, e.g. `default_compression_codec` was set
+    /// to a codec with encryption. Then the format is chosen again, as in `MutateTask::prepare`: otherwise the writer
+    /// would refuse the codec on every attempt, and the merge would never be done.
+    /// The format of a projection part is chosen right before its merge, see `MergeProjectionPartsTask`.
+    if (!global_ctx->parent_part
+        && global_ctx->future_part->part_format.part_type == MergeTreeDataPartType::Parquet
+        && !global_ctx->data->canUseParquetPartFormat(*global_ctx->metadata_snapshot, /*projection=*/ nullptr))
+    {
+        global_ctx->future_part->part_format
+            = FutureMergedMutatedPart::chooseFormatOfMergedPart(global_ctx->future_part->parts, /*projection=*/ nullptr);
+    }
+
     LOG_DEBUG(ctx->log, "Merging {} parts: from {} to {} into {} with storage {}",
         global_ctx->future_part->parts.size(),
         global_ctx->future_part->parts.front()->name,

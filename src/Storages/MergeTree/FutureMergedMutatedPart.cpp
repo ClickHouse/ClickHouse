@@ -9,15 +9,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-void FutureMergedMutatedPart::assign(
-    MergeTreeData::DataPartsVector parts_,
-    MergeTreeData::DataPartsVector patch_parts_,
+MergeTreeDataPartFormat FutureMergedMutatedPart::chooseFormatOfMergedPart(
+    const MergeTreeData::DataPartsVector & parts_,
     ProjectionDescriptionRawPtr projection,
     const CompressionCodecPtr & inherited_codec)
 {
-    if (parts_.empty())
-        return;
-
     size_t sum_rows = 0;
     size_t sum_bytes_uncompressed = 0;
     MergeTreeDataPartType future_part_type;
@@ -42,7 +38,20 @@ void FutureMergedMutatedPart::assign(
     /// The storage type needs no clamping to the sources: merges always rewrite the data, and a
     /// mutation whose result storage type differs from the source's is routed to a full rewrite
     /// (see `rewritesAllPartColumns`).
-    assign(std::move(parts_), std::move(patch_parts_), {future_part_type, chosen_format.storage_type});
+    return {future_part_type, chosen_format.storage_type};
+}
+
+void FutureMergedMutatedPart::assign(
+    MergeTreeData::DataPartsVector parts_,
+    MergeTreeData::DataPartsVector patch_parts_,
+    ProjectionDescriptionRawPtr projection,
+    const CompressionCodecPtr & inherited_codec)
+{
+    if (parts_.empty())
+        return;
+
+    auto future_part_format = chooseFormatOfMergedPart(parts_, projection, inherited_codec);
+    assign(std::move(parts_), std::move(patch_parts_), future_part_format);
 }
 
 void FutureMergedMutatedPart::assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, MergeTreeDataPartFormat future_part_format)
