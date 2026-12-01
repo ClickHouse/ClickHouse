@@ -170,7 +170,6 @@
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Storages/MaterializedView/RefreshSet.h>
-#include <Interpreters/SynonymsExtensions.h>
 #include <Interpreters/Lemmatizers.h>
 #include <Interpreters/ClusterDiscovery.h>
 #include <Interpreters/TransactionManager.h>
@@ -739,9 +738,6 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::unique_ptr<WasmModuleManager> wasm_module_manager;
 
 #if USE_NLP
-    mutable OnceFlag synonyms_extensions_initialized;
-    mutable std::optional<SynonymsExtensions> synonyms_extensions;
-
     mutable OnceFlag lemmatizers_initialized;
     mutable std::optional<Lemmatizers> lemmatizers;
 #endif
@@ -1301,6 +1297,9 @@ struct ContextSharedPart : boost::noncopyable
 
         stopIntrospectionServers();
 
+        /// Not earlier: storages (the final flush of `Buffer`) and introspection queries may still use dictionaries.
+        SHUTDOWN(log, "dictionaries background threads", external_dictionaries_loader, shutdownDictionaries());
+
         FileCacheFactory::instance().clear();
 
         NamedCollectionFactory::instance().shutdown();
@@ -1734,6 +1733,7 @@ ContextData::ContextData(const ContextData &o) :
     is_analyzing_background_expressions(o.is_analyzing_background_expressions),
     skip_forced_projection_check(o.skip_forced_projection_check),
     is_view_inner_query(o.is_view_inner_query),
+    allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
@@ -3704,6 +3704,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             create.set(create.sql_security, sql_security);
 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
+            /// The view body is stored SQL: read table names in it as written.
+            view_context->setAllowCompoundTableIdentifierQualification(false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -3998,6 +4000,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     create.set(create.sql_security, sql_security);
 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
+    /// The view body is stored SQL: read table names in it as written.
+    view_context->setAllowCompoundTableIdentifierQualification(false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -5262,15 +5266,6 @@ WasmModuleManager & Context::getWasmModuleManager() const
 }
 
 #if USE_NLP
-
-SynonymsExtensions & Context::getSynonymsExtensions() const
-{
-    callOnce(shared->synonyms_extensions_initialized, [&] {
-        shared->synonyms_extensions.emplace(getConfigRef());
-    });
-
-    return *shared->synonyms_extensions;
-}
 
 Lemmatizers & Context::getLemmatizers() const
 {

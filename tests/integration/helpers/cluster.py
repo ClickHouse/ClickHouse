@@ -1163,6 +1163,8 @@ class ClickHouseCluster:
         self.prometheus_servers = set()
         self.prometheus_remote_write_handlers = []
         self.prometheus_remote_read_handlers = []
+        # Whether the "writer" Prometheus scrapes native histograms and sends them over remote-write.
+        self.prometheus_writer_native_histograms = False
 
         # available when with_ytsaurus = True
         self._ytsaurus_port = None
@@ -1187,22 +1189,6 @@ class ClickHouseCluster:
         if p.exists(self.instances_dir):
             shutil.rmtree(self.instances_dir, ignore_errors=True)
             logging.debug(f"Removed :{self.instances_dir}")
-
-        if with_spark:
-            pass
-
-            # (
-            #     pyspark.sql.SparkSession.builder.appName("spark_test")
-            #     # The jars are now linked to "$SPARK_HOME/jars" and we don't
-            #     # need packages to be downloaded once and once again
-            #     # .config(
-            #     #     "spark.jars.packages",
-            #     #     "org.apache.hudi:hudi-spark3.3-bundle_2.12:0.13.0,io.delta:delta-core_2.12:2.2.0,org.apache.iceberg:iceberg-spark-runtime-3.3_2.12:1.1.0",
-            #     # )
-            #     .master("local")
-            #     .getOrCreate()
-            #     .stop()
-            # )
 
         self.port_pool = PortPoolManager()
         # For La Casa Del Dolor to run upgrades
@@ -1471,13 +1457,6 @@ class ClickHouseCluster:
         # We used to remove unused images, but it is too aggressive and causes issues in
         # CI because of races between pulling and pruning.
         # https://github.com/ClickHouse/ClickHouse/issues/80470#issuecomment-3631989064
-        # try:
-        #     logging.debug("Trying to prune unused images...")
-
-        #     run_and_check(["docker", "image", "prune", "-f"])
-        #     logging.debug("Images pruned")
-        # except:
-        #     pass
 
         # Remove unused volumes
         try:
@@ -2319,12 +2298,20 @@ class ClickHouseCluster:
         self.with_prometheus = True
         return self.base_prometheus_cmd
 
+    def setup_prometheus_writer_native_histograms(self, env_variables):
+        # With `scrape_native_histograms` Prometheus prefers the protobuf scrape format, so the classic `_bucket` series of a metric
+        # which also has a native histogram are no longer scraped. Native histograms with custom buckets are not sent by Prometheus
+        # over remote-write 1.0, so classic histograms are not converted to them here.
+        self.prometheus_writer_native_histograms = True
+        env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
+
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
         handler_urls = []
         for host, port, path in self.prometheus_remote_write_handlers:
             handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'}}" for url in handler_urls]) + ']'
+        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2382,6 +2369,7 @@ class ClickHouseCluster:
         with_hive=False,
         with_coredns=False,
         with_prometheus_writer=False,
+        prometheus_writer_native_histograms=False,
         with_prometheus_reader=False,
         with_prometheus_receiver=False,
         with_iceberg_catalog=False,
@@ -2845,6 +2833,8 @@ class ClickHouseCluster:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'writer')
             )
+            if prometheus_writer_native_histograms:
+                self.setup_prometheus_writer_native_histograms(env_variables)
         if with_prometheus_reader:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'reader')
@@ -2924,8 +2914,6 @@ class ClickHouseCluster:
     def get_instance_ip(self, instance_name):
         logging.debug("get_instance_ip instance_name={}".format(instance_name))
         docker_id = self.get_instance_docker_id(instance_name)
-        # for cont in self.docker_client.containers.list():
-        # logging.debug("CONTAINERS LIST: ID={} NAME={} STATUS={}".format(cont.id, cont.name, cont.status))
         handle = self.docker_client.containers.get(docker_id)
         return list(handle.attrs["NetworkSettings"]["Networks"].values())[0][
             "IPAddress"
@@ -2934,8 +2922,6 @@ class ClickHouseCluster:
     def get_instance_global_ipv6(self, instance_name):
         logging.debug("get_instance_ip instance_name={}".format(instance_name))
         docker_id = self.get_instance_docker_id(instance_name)
-        # for cont in self.docker_client.containers.list():
-        # logging.debug("CONTAINERS LIST: ID={} NAME={} STATUS={}".format(cont.id, cont.name, cont.status))
         handle = self.docker_client.containers.get(docker_id)
         return list(handle.attrs["NetworkSettings"]["Networks"].values())[0][
             "GlobalIPv6Address"
@@ -2943,9 +2929,6 @@ class ClickHouseCluster:
 
     def get_container_id(self, instance_name):
         return self.get_instance_docker_id(instance_name)
-        # docker_id = self.get_instance_docker_id(instance_name)
-        # handle = self.docker_client.containers.get(docker_id)
-        # return handle.attrs['Id']
 
     def get_container_logs(self, instance_name):
         container_id = self.get_container_id(instance_name)
@@ -6368,6 +6351,12 @@ class ClickHouseInstance:
                 if not wait_start:
                     return exec_id
                 if expected_to_fail:
+                    # The exec is detached, so the server process may not exist yet. Without
+                    # waiting for the exec, `wait_start_failed` could see no process and
+                    # return before the server has started, let alone failed.
+                    self.wait_exec_finished(
+                        exec_id, start_wait_sec + start_time - time.time()
+                    )
                     self.wait_start_failed(start_wait_sec + start_time - time.time())
                     return
                 time.sleep(1)
@@ -6440,6 +6429,16 @@ class ClickHouseInstance:
         self.dump_backtrace("on start timeout")
         if last_err is not None:
             raise last_err
+
+    def wait_exec_finished(self, exec_id, timeout_sec):
+        """Wait until the exec is no longer running. Returns False on timeout."""
+        deadline = time.time() + timeout_sec
+        while True:
+            if not self.cluster.docker_client.api.exec_inspect(exec_id)["Running"]:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def wait_start_failed(self, start_wait_sec):
         start_time = time.time()
