@@ -86,7 +86,7 @@ bool isEmptyArray(const DataTypeArray & array)
 }
 
 /// `[]` converts to any array and `[[]]` to an array with as many dimensions, so they do not change the common type.
-/// Skipping them keeps the custom names of the other types, such as `LineString`.
+/// Skipping them keeps the custom name of the other type, such as `LineString`.
 DataTypes removeEmptyArrays(const DataTypes & arrays)
 {
     size_t max_dimensions = 0;
@@ -104,10 +104,17 @@ DataTypes removeEmptyArrays(const DataTypes & arrays)
             result.push_back(type);
     }
 
+    if (result.size() == arrays.size())
+        return result;
+
+    /// Different names, such as `LineString` and `Ring`, have no common one to keep.
     /// A custom serialization may reject the empty values: the `Quantized` codec requires its declared dimensions.
-    if (result.size() < arrays.size()
-        && std::ranges::any_of(result, [](const DataTypePtr & type)
-            { return anyInTypeTree(*type, [](const IDataType & node) { return node.getCustomSerialization() != nullptr; }); }))
+    const String name = result.front()->getName();
+    if (std::ranges::any_of(result, [&](const DataTypePtr & type)
+        {
+            return type->getName() != name
+                || anyInTypeTree(*type, [](const IDataType & node) { return node.getCustomSerialization() != nullptr; });
+        }))
         return arrays;
 
     return result;

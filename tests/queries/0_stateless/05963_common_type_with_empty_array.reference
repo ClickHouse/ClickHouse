@@ -16,6 +16,7 @@ Ring	Polygon	Array(Polygon)
 LineString	LINESTRING()
 LineString	LINESTRING(0 0,1 1)
 LineString	LINESTRING()
+LineString
 LineString	LINESTRING(0 0,1 1)
 Array(LineString)
 LineString	0
@@ -28,5 +29,8 @@ Nested(a UInt32)	SimpleAggregateFunction(groupArrayArray, Array(UInt64))	[]
 Array(UInt8)	Array(Bool)	Array(Array(Nothing))
 Variant(Array(Array(Nothing)), Array(UInt8))
 Variant(Array(Nothing), LineString)
+Array(Point)	POLYGON((0 0,1 0,1 1,0 0))	POLYGON((0 0,1 0,1 1,0 0))
+Array(Point)	POLYGON((0 0,1 0,1 1,0 0))	POLYGON((0 0,1 0,1 1,0 0))
+Array(Array(Point))	Array(Point)
 56
 72

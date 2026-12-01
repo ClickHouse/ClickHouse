@@ -10,6 +10,7 @@ SELECT toTypeName(if(number = 0, [[[(0., 0.), (1., 0.), (1., 1.)]]]::MultiPolygo
 SELECT toTypeName(if(number = 0, [(0., 0.)]::Ring, [])), toTypeName(if(number = 0, [[(0., 0.)]]::Polygon, [])), toTypeName(if(number = 0, [[[(0., 0.)]]]::MultiPolygon, [[]])) FROM numbers(1);
 
 SELECT toTypeName(multiIf(number = 0, [], number = 1, [(0., 0.), (1., 1.)]::LineString, [])), wkt(multiIf(number = 0, [], number = 1, [(0., 0.), (1., 1.)]::LineString, [])) FROM numbers(3);
+SELECT toTypeName(multiIf(number = 0, [(0., 0.)]::LineString, number = 1, [(1., 1.)]::LineString, [])) FROM numbers(1);
 SELECT toTypeName(arrayConcat([], [(0., 0.), (1., 1.)]::LineString)), wkt(arrayConcat([], [(0., 0.), (1., 1.)]::LineString));
 SELECT toTypeName([[(0., 0.), (1., 1.)]::LineString, []]);
 SELECT toTypeName(x), length(x) FROM (SELECT [(0., 0.), (1., 1.)]::LineString AS x UNION ALL SELECT []) ORDER BY length(x);
@@ -29,6 +30,11 @@ SELECT toTypeName(if(number = 0, [1], [])) AS t1, toTypeName(if(number = 0, [tru
 SELECT toTypeName(if(number = 0, [[]], [1])) FROM numbers(1) SETTINGS use_variant_as_common_type = 1;
 SELECT if(number = 0, [[]], [1]) FROM numbers(1) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 SELECT toTypeName(multiIf(number = 0, [], number = 1, NULL, [(0., 0.)]::LineString)) FROM numbers(1) SETTINGS use_variant_as_common_type = 1;
+
+-- Unchanged: several different names next to an empty array, in either order.
+WITH [(0., 0.), (1., 0.), (1., 1.), (0., 0.)] AS shape
+SELECT toTypeName(multiIf(number = 0, shape::LineString, number = 1, shape::Ring, [])), wkt(multiIf(number = 0, shape::LineString, number = 1, shape::Ring, [])), wkt(multiIf(number = 1, shape::Ring, number = 0, shape::LineString, [])) FROM numbers(2);
+SELECT toTypeName(multiIf(number = 0, [[(0., 0.)]::LineString], number = 1, [[(0., 0.)]::Ring], [[]])), toTypeName(multiIf(number = 0, [(0., 0.)]::LineString, number = 1, [(0., 0.)]::Array(Point), [])) FROM numbers(1);
 
 SET enable_quantized_codec = 1;
 DROP TABLE IF EXISTS t_common_type_empty_array_quantized;
