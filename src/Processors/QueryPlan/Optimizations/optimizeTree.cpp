@@ -15,6 +15,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -89,6 +90,11 @@ static bool canStopReadingInput(const IQueryPlanStep & step)
     /// A multiway inner merge finishes when any sorted input is exhausted.
     if (typeid_cast<const MultiwayMergeJoinStep *>(&step))
         return true;
+    /// The input of a prefilled join can end after its first chunk. Its build is already sealed.
+    if (const auto * filled_join = typeid_cast<const FilledJoinStep *>(&step))
+        return filled_join->getJoin()->alwaysReturnsEmptySet();
+    if (const auto * inequality = typeid_cast<const InequalityJoinStep *>(&step))
+        return inequality->canStopReadingEarly();
     if (const auto * range = typeid_cast<const LimitRangeStep *>(&step))
         return range->canStopReadingEarly();
     if (const auto * creating_set = typeid_cast<const CreatingSetStep *>(&step))
