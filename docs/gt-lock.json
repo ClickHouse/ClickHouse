@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T13:53:28.976Z",
+          "updatedAt": "2026-12-01T13:55:59.699Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-01T13:53:29.125Z",
+          "updatedAt": "2026-12-01T13:55:59.849Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-01T13:53:29.274Z",
+          "updatedAt": "2026-12-01T13:56:00.001Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-01T13:53:29.199Z",
+          "updatedAt": "2026-12-01T13:55:59.926Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-01T13:53:28.900Z",
+          "updatedAt": "2026-12-01T13:55:59.623Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-01T13:53:29.050Z",
+          "updatedAt": "2026-12-01T13:55:59.774Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-01T13:53:28.743Z",
+          "updatedAt": "2026-12-01T13:55:59.471Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-01T13:53:28.820Z",
+          "updatedAt": "2026-12-01T13:55:59.549Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -81119,47 +81119,47 @@
     },
     {
       "fileId": "7e9ecf1cc7311f44c2c0e6cf948f4ccb7f73e74071aab8a853ec7cb8c9bde5bd",
-      "versionId": "a81f34442cc1d6bee9a12034e1251424669cd0a56cbf2bc55142d1a60aec6b2f",
+      "versionId": "71f399703e17a836a338db0d7c1a3d1578ae4e18ed2a29d3e474d2f6f55506bb",
       "translations": {
+        "zh": {
+          "updatedAt": "2026-12-01T13:56:02.668Z",
+          "fileName": "zh/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
+          "postProcessHash": "b1072f509ce3f43d95f132261de42082a9c5cea7a7166dec9a3e49c54fb6ba5d"
+        },
         "es": {
-          "updatedAt": "2026-11-17T19:23:09.503Z",
+          "updatedAt": "2026-12-01T13:56:02.668Z",
           "fileName": "es/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "2c8ac31f34689465db770a6bae2f1885abbc4af33983be101e094d7cea4d0ae5"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.503Z",
-          "fileName": "ja/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "1c43348137bf169c6c9b8bf4f55b774251fe8d370875f7f687bb61057afbbb43"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.503Z",
-          "fileName": "ko/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "81ddd3c7f7e42770832387481c2e695f8368096e147224851344b59cc6e6960b"
+          "postProcessHash": "96ddb15c8772b8c1c5e96fa652e4a3315892b967539709733c7466bfe55456e3"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.504Z",
+          "updatedAt": "2026-12-01T13:56:02.669Z",
           "fileName": "pt-BR/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "0ec26a98bfc5bcd03a6bfa4159d1f911705e2f6be826d317e5b81382c2ebbde0"
+          "postProcessHash": "5d8550655eb27af374402eb682355425987b3e35570fe1ede324baf6745dc144"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.504Z",
+          "updatedAt": "2026-12-01T13:56:02.669Z",
           "fileName": "ru/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "6d9b095588d09ea993f424bcbf1dcf87f1d367f9b1d8b3c1240902ad01b53259"
+          "postProcessHash": "066cf0d61f3f13701b07c2de254338120d8914a7746a58b99bfbe079c1b1cf10"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.504Z",
-          "fileName": "zh/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "4d024d87a134bc0b735d00796e2a5296901761bc9b542996a9e11c2a761756e0"
+        "ko": {
+          "updatedAt": "2026-12-01T13:56:02.669Z",
+          "fileName": "ko/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
+          "postProcessHash": "233e8d54672f6024476b041131b2ca510917b2c78dd48e6be1148c56f472230d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-01T13:56:02.669Z",
+          "fileName": "ja/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
+          "postProcessHash": "3e3059405467bff0eea9d77da971a25f92a873f53d266352c398f4aeedb62749"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.504Z",
+          "updatedAt": "2026-12-01T13:56:02.670Z",
           "fileName": "ar/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "138d67b8c0459459b4803736c08d1d25424a1d701cef5f00c10c2691ff7e8bc7"
+          "postProcessHash": "5a38400b6dd6f96b7c6ee7afbc306d81e0057a45489bd0edf8fab7ee6353bef1"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.504Z",
+          "updatedAt": "2026-12-01T13:56:02.670Z",
           "fileName": "fr/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx",
-          "postProcessHash": "11ae29ab1a3bae72fac76ed7e987b36ef8a40fb59ee1c895880ce22ccc424925"
+          "postProcessHash": "8e66d49fed01cf3a76a13723954bbe5eff79aae2df400bcb2ab438da4f8232fa"
         }
       },
       "fileName": "integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse.mdx"
