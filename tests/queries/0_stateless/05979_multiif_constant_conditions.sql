@@ -1,16 +1,12 @@
--- A `multiIf` with constant conditions does not calculate the branches that it cannot take, for any number of arguments.
+-- A `multiIf` that can return only one value because of constant conditions becomes this value, for any number of arguments.
 
 SELECT 'first condition is true';
 EXPLAIN SYNTAX run_query_tree_passes = 1
 SELECT multiIf(1, toUInt64(7), number = 0, row_number() OVER (ORDER BY number), toUInt64(8)) AS x FROM numbers(3);
 
-SELECT 'middle condition is true';
+SELECT 'false condition, then true condition';
 EXPLAIN SYNTAX run_query_tree_passes = 1
-SELECT multiIf(number = 0, toUInt64(7), 1, toUInt64(8), number = 2, row_number() OVER (ORDER BY number), toUInt64(9)) AS x FROM numbers(3);
-
-SELECT 'false conditions';
-EXPLAIN SYNTAX run_query_tree_passes = 1
-SELECT multiIf(0, row_number() OVER (ORDER BY number), number = 0, toUInt64(7), 0, toUInt64(8), toUInt64(9)) AS x FROM numbers(3);
+SELECT multiIf(0, row_number() OVER (ORDER BY number), 1, number, number = 2, row_number() OVER (ORDER BY number), toUInt64(9)) AS x FROM numbers(3);
 
 SELECT 'all conditions are false';
 EXPLAIN SYNTAX run_query_tree_passes = 1
@@ -88,6 +84,8 @@ WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), co
 SETTINGS group_by_use_nulls = 1;
 WITH multiIf(1, 1, number = 0, 0, 0) AS k SELECT k, if(k, materialize(7), 8), count() FROM numbers(2) GROUP BY k WITH TOTALS;
 
-SELECT 'an unreachable branch without a window function stays';
+SELECT 'short-circuit evaluation skips a wide unreachable branch';
 SELECT sum(length(multiIf(number % 2 = 0, 'a', 0, toFixedString(toString(number), 4096), 'b'))) FROM numbers(65536)
+SETTINGS max_block_size = 65536, max_memory_usage = '64Mi', short_circuit_function_evaluation = 'enable';
+SELECT sum(length(x)) FROM (SELECT multiIf(number % 2 = 0, 'a', 0, toFixedString(toString(row_number() OVER ()), 4096), 'b') AS x FROM numbers(65536))
 SETTINGS max_block_size = 65536, max_memory_usage = '64Mi', short_circuit_function_evaluation = 'enable';

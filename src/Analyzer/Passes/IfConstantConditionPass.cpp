@@ -10,7 +10,6 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
-#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <DataTypes/IDataType.h>
 
@@ -129,13 +128,6 @@ Reachability getReachability(const QueryTreeNodes & arguments)
     return reachability;
 }
 
-/// A column of default values: it has the type of the argument that it replaces and, like it, it is not a constant.
-QueryTreeNodePtr makePlaceholder(const DataTypePtr & type, const ContextPtr & context)
-{
-    auto default_value = createResolvedFunction(context, "defaultValueOfTypeName", {std::make_shared<ConstantNode>(type->getName())});
-    return createResolvedFunction(context, "materialize", {std::move(default_value)});
-}
-
 /// By name, because `IDataType::equals` takes types with different time zones as equal.
 bool isSameType(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
@@ -240,18 +232,8 @@ public:
 
         /// With `group_by_use_nulls`, the analyzer converts the copies of a key to Nullable.
         const bool is_key_copy = node->as<FunctionNode &>().isConvertedToNullable() || key_copies.contains(node);
-        const auto [unreachable, result] = getReachability(*arguments);
-        if (result && tryReplaceWithArgument(node, (*arguments)[*result], is_key_copy))
-            return;
-
-        /// Only a window function needs steps of its own in the plan; other arguments cost what they did before.
-        /// The function keeps the number, the types and the constness of its arguments, and thus its result type.
-        for (const size_t i : unreachable)
-        {
-            auto & argument = (*arguments)[i];
-            if (hasWindowFunctionNodes(argument) && !isNotCreatable(argument->getResultType()))
-                argument = makePlaceholder(argument->getResultType(), getContext());
-        }
+        if (const auto result = getReachability(*arguments).result)
+            tryReplaceWithArgument(node, (*arguments)[*result], is_key_copy);
     }
 
 private:
