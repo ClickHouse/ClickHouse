@@ -94,12 +94,12 @@ CREATE TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ]
-                                [, position_increment_gap = G ]
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ]
                             )
 )
 ENGINE = MergeTree
@@ -135,12 +135,12 @@ ALTER TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ]
-                                [, position_increment_gap = G ]
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ]
                             )
 
 ```
@@ -621,12 +621,6 @@ Creating an index with `support_phrase_search = 1` requires the MergeTree settin
 Set `support_phrase_search = 0` (the default) to keep the posting-list-only storage; text indexes created without this argument remain position-less.
 The stored positions can be inspected in the column `positions` of the table function [mergeTreeTextIndex](/reference/functions/table-functions/mergeTreeTextIndex).
 
-For an index on an `Array` column, the tokens of all elements of a row share one sequence of positions, and parameter `position_increment_gap` (default: `63`, between `1` and `127`) sets the number of free positions between two elements.
-The gap keeps a phrase within one element, as [`hasPhrase`](#functions-example-hasphrase) requires, so that the function is answered by direct reads from the index.
-A larger gap increases the size of the positions.
-Elements without tokens (empty strings, `NULL`) add no gap.
-The parameter requires `support_phrase_search = 1`. A phrase never spans two elements, also with the `array` tokenizer, where every element is one token.
-
 <details markdown="1">
 
 <summary>Optional advanced parameters</summary>
@@ -664,6 +658,13 @@ ENGINE = MergeTree()
 ORDER BY tuple()
 SETTINGS text_index_posting_list_codec = 'none';
 ```
+
+Optional parameter `position_increment_gap` (default: `63`, between `1` and `127`) applies to an index on an `Array` column with `support_phrase_search = 1`.
+The tokens of all elements of a row share one sequence of positions, and the parameter sets the number of free positions between two elements.
+The gap keeps a phrase within one element, as [`hasPhrase`](#functions-example-hasphrase) requires, so that the function is answered by direct reads from the index.
+A larger gap increases the size of the positions.
+Elements without tokens (empty strings, `NULL`) add no gap.
+A phrase never spans two elements, also with the `array` tokenizer, where every element is one token.
 </details>
 
 *Index granularity.*
