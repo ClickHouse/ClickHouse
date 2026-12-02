@@ -332,8 +332,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     auto access = query_context->getAccess();
     size_t table_num = 0;
     ColumnsDescription res;
-    /// The types of each column in all source tables. The common type is derived from all of them at once
-    /// (as for `UNION`), so that each table can be cast to it.
+    /// Each source table must be castable to the common type, so it is derived from all source types at once.
     UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
     traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
