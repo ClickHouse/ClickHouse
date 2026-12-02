@@ -24,7 +24,6 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/UncompressedCache.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -2291,7 +2290,7 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
                 MemoryTrackerBlockerInThread not_credited_to_the_query;
                 delete cached_reader;
             },
-            ServerOwnedCacheEntryAllocator<SSTFileReader>());
+            ServerOwnedAllocator<SSTFileReader>());
     });
     /// `clearCaches` may have run while the reader was opening.
     if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
