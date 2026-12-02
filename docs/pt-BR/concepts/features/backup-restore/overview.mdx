@@ -98,9 +98,9 @@ Por padrão, apenas um `BACKUP` e um `RESTORE` podem ser executados por vez.
 Se um segundo `BACKUP` for iniciado enquanto outro estiver em execução, ele falhará com `CONCURRENT_ACCESS_NOT_SUPPORTED`.
 O mesmo vale para `RESTORE`.
 
-Em operações `ON CLUSTER`, o limite se aplica ao cluster inteiro.
+Em operações `ON CLUSTER`, o limite se aplica a todos os clusters que usam o mesmo caminho do Keeper (`backups.zookeeper_path`, `/clickhouse/backups` por padrão).
 
-Para permitir backups e restaurações concorrentes, defina ambas as configurações do servidor como `true`:
+Para permitir backups e restaurações concorrentes, defina ambas as configurações do servidor como `true` e reinicie o servidor:
 
 ```xml
 <clickhouse>
@@ -110,6 +110,8 @@ Para permitir backups e restaurações concorrentes, defina ambas as configuraç
     </backups>
 </clickhouse>
 ```
+
+O servidor lê essas configurações apenas uma vez, portanto `SYSTEM RELOAD CONFIG` não aplica as alterações.
 
 ## Backups compactados vs. não compactados {#compressed-vs-uncompressed}
 

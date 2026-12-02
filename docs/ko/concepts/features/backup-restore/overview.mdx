@@ -97,9 +97,9 @@ import S3Settings from '/snippets/ko/_s3_settings.mdx';
 `BACKUP`이 실행 중일 때 다른 `BACKUP`을 시작하면 `CONCURRENT_ACCESS_NOT_SUPPORTED` 오류가 발생하며 실패합니다.
 `RESTORE`도 마찬가지입니다.
 
-`ON CLUSTER` 작업에서는 이 제한이 클러스터 전체에 적용됩니다.
+`ON CLUSTER` 작업에서는 이 제한이 동일한 Keeper 경로(`backups.zookeeper_path`, 기본값 `/clickhouse/backups`)를 사용하는 모든 클러스터에 적용됩니다.
 
-백업과 복원을 동시에 실행할 수 있도록 하려면 다음 두 서버 설정(server settings)을 모두 `true`로 지정하십시오.
+백업과 복원을 동시에 실행할 수 있도록 하려면 다음 두 서버 설정(server settings)을 모두 `true`로 지정하고 서버를 재시작하십시오.
 
 ```xml
 <clickhouse>
@@ -109,6 +109,8 @@ import S3Settings from '/snippets/ko/_s3_settings.mdx';
     </backups>
 </clickhouse>
 ```
+
+서버는 이 설정을 한 번만 읽으므로 `SYSTEM RELOAD CONFIG`를 실행해도 변경 사항이 적용되지 않습니다.
 
 ## 압축 백업과 비압축 백업 {#compressed-vs-uncompressed}
 

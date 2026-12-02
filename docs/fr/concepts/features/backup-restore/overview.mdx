@@ -99,9 +99,9 @@ Par défaut, une seule opération `BACKUP` et une seule opération `RESTORE` peu
 Si une deuxième opération `BACKUP` est lancée alors qu’une autre est déjà en cours, elle échoue avec l’erreur `CONCURRENT_ACCESS_NOT_SUPPORTED`.
 Il en va de même pour `RESTORE`.
 
-Pour les opérations `ON CLUSTER`, cette limite s’applique à l’ensemble du cluster.
+Pour les opérations `ON CLUSTER`, cette limite s’applique à tous les clusters qui utilisent le même chemin Keeper (`backups.zookeeper_path`, `/clickhouse/backups` par défaut).
 
-Pour autoriser les sauvegardes et restaurations concurrentes, définissez les deux paramètres du serveur suivants sur `true` :
+Pour autoriser les sauvegardes et restaurations concurrentes, définissez les deux paramètres du serveur suivants sur `true`, puis redémarrez le serveur :
 
 ```xml
 <clickhouse>
@@ -111,6 +111,8 @@ Pour autoriser les sauvegardes et restaurations concurrentes, définissez les de
     </backups>
 </clickhouse>
 ```
+
+Le serveur ne lit ces paramètres qu’une seule fois : `SYSTEM RELOAD CONFIG` ne permet donc pas d’appliquer une modification.
 
 ## Sauvegardes compressées ou non compressées {#compressed-vs-uncompressed}
 

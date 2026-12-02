@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-02T13:59:56.073Z",
+          "updatedAt": "2026-12-02T14:02:36.252Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "zh": {
-          "updatedAt": "2026-12-02T13:59:56.227Z",
+          "updatedAt": "2026-12-02T14:02:36.409Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "fr": {
-          "updatedAt": "2026-12-02T13:59:56.380Z",
+          "updatedAt": "2026-12-02T14:02:36.563Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ar": {
-          "updatedAt": "2026-12-02T13:59:56.303Z",
+          "updatedAt": "2026-12-02T14:02:36.486Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ko": {
-          "updatedAt": "2026-12-02T13:59:55.995Z",
+          "updatedAt": "2026-12-02T14:02:36.177Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ru": {
-          "updatedAt": "2026-12-02T13:59:56.149Z",
+          "updatedAt": "2026-12-02T14:02:36.329Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "es": {
-          "updatedAt": "2026-12-02T13:59:55.834Z",
+          "updatedAt": "2026-12-02T14:02:36.018Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ja": {
-          "updatedAt": "2026-12-02T13:59:55.913Z",
+          "updatedAt": "2026-12-02T14:02:36.102Z",
           "fileName": "docs.json",
           "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         }
@@ -30424,47 +30424,47 @@
     },
     {
       "fileId": "5db7e608d37ecbeec40158bf8f779d1bf4ca24ffaceac489f6834339184995c8",
-      "versionId": "71501ec011d8722843251fec4ef222496e8bd530d3c41514412e244a4e4b7585",
+      "versionId": "17b10a345b915f338cdc66e193ff38b6b383378c4b0f72e18c3c2c26aec0978d",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-01T05:57:57.804Z",
-          "fileName": "ru/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "1470810ed89b49f555591ac184b28099e8903be203180b1bdb4d8c2ebb20afe1"
-        },
-        "zh": {
-          "updatedAt": "2026-12-01T05:57:57.804Z",
-          "fileName": "zh/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "c014401193cdbfc95e060015597996ddc5475b08959c3be643b5e397d67cefee"
-        },
-        "ar": {
-          "updatedAt": "2026-12-01T05:57:57.805Z",
-          "fileName": "ar/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "f2c7d29a73d93be7c465051620ac24c8cacb86b1bb4b33b2e6de66f233d1e00d"
-        },
-        "ja": {
-          "updatedAt": "2026-12-01T05:57:57.805Z",
-          "fileName": "ja/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "f52d66b3b4859dd83376f801d6367f918d04bdcbe8bcb290cbc410f9c865dc2a"
-        },
         "es": {
-          "updatedAt": "2026-12-01T05:57:57.806Z",
+          "updatedAt": "2026-12-02T14:02:39.480Z",
           "fileName": "es/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "95d4f1d9864dcc486f06e864e70195b9cbbba33e9ca4bf6474c6df73f7ef8dbd"
+          "postProcessHash": "3710230e2afface77d273fb1351431a0fd9c1a7d6c3116d74afc6136b34f8741"
         },
         "ko": {
-          "updatedAt": "2026-12-01T05:57:57.806Z",
+          "updatedAt": "2026-12-02T14:02:39.481Z",
           "fileName": "ko/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "f297ec6a83177c6ac7006fa68d392d887fd1023f4850fa5571d10cba06cbaf6c"
+          "postProcessHash": "c955272feb9741273455c1c9c7ae2cfcd39031decfbe1f88abf8dcc3a5516aa5"
         },
         "fr": {
-          "updatedAt": "2026-12-01T05:57:57.807Z",
+          "updatedAt": "2026-12-02T14:02:39.482Z",
           "fileName": "fr/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "112b7a988731b655bb51884a07b39b071977f4285977e8e2911e014e3a523c21"
+          "postProcessHash": "c6e64bfdfe7e6a0e184bb5d566a4cc1d95435c64ab168f7520997e883c5c5fd9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T14:02:39.482Z",
+          "fileName": "ja/concepts/features/backup-restore/overview.mdx",
+          "postProcessHash": "0367df71ad37444883e23996246ae3fabad4aafea0b3644482e525dbd338452c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T14:02:39.482Z",
+          "fileName": "ar/concepts/features/backup-restore/overview.mdx",
+          "postProcessHash": "fee18a4b03c92975ba5dffe35af52ed32ce3047725b8c317e9171ac665cc577f"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-01T05:57:57.807Z",
+          "updatedAt": "2026-12-02T14:02:39.483Z",
           "fileName": "pt-BR/concepts/features/backup-restore/overview.mdx",
-          "postProcessHash": "9bbe09f1fc19d789920fab481e5e5cc50a0adb679cdfaa7c2cde485150e1023f"
+          "postProcessHash": "159e20584543cf68b4be8c228c6e04930eb7acb7f1c41ac4f6d6f290b53ae6fa"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T14:02:39.483Z",
+          "fileName": "ru/concepts/features/backup-restore/overview.mdx",
+          "postProcessHash": "f4d515437746dbcb670528c5c877922cdfded2b8d6dc3c35e87067e75dabae29"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T14:02:39.483Z",
+          "fileName": "zh/concepts/features/backup-restore/overview.mdx",
+          "postProcessHash": "92e81a35ed2652a3861920eaead3a1e2a74fe836369fedc13f7391a315bea3fc"
         }
       },
       "fileName": "concepts/features/backup-restore/overview.mdx"

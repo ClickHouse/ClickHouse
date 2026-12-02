@@ -94,9 +94,9 @@ import S3Settings from '/snippets/ar/_s3_settings.mdx';
 إذا بدأت عملية `BACKUP` ثانية أثناء تشغيل عملية أخرى، فإنها تفشل مع الخطأ `CONCURRENT_ACCESS_NOT_SUPPORTED`.
 وينطبق الأمر نفسه على `RESTORE`.
 
-في العمليات التي تستخدم `ON CLUSTER`، يسري هذا الحد على العنقود بأكمله.
+في العمليات التي تستخدم `ON CLUSTER`، يسري هذا الحد على جميع العناقيد التي تستخدم مسار Keeper نفسه (`backups.zookeeper_path`، وقيمته الافتراضية `/clickhouse/backups`).
 
-للسماح بتشغيل النسخ الاحتياطية وعمليات الاستعادة بشكل متزامن، اضبط إعدادَي الخادم كليهما على `true`:
+للسماح بتشغيل النسخ الاحتياطية وعمليات الاستعادة بشكل متزامن، اضبط إعدادَي الخادم كليهما على `true` ثم أعد تشغيل الخادم:
 
 ```xml
 <clickhouse>
@@ -106,6 +106,8 @@ import S3Settings from '/snippets/ar/_s3_settings.mdx';
     </backups>
 </clickhouse>
 ```
+
+يقرأ الخادم هذه الإعدادات مرة واحدة فقط، لذا لا يؤدي تنفيذ `SYSTEM RELOAD CONFIG` إلى تطبيق أي تغيير عليها.
 
 ## النسخ الاحتياطية المضغوطة مقابل غير المضغوطة {#compressed-vs-uncompressed}
 

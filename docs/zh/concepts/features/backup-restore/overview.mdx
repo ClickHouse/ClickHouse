@@ -100,9 +100,9 @@ PB 的数据。可选的方法有很多，它们各有优缺点，
 如果在已有 `BACKUP` 运行时再启动一个 `BACKUP`，该操作会失败并返回 `CONCURRENT_ACCESS_NOT_SUPPORTED`。
 `RESTORE` 也是如此。
 
-对于 `ON CLUSTER` 操作，该限制作用于整个集群。
+对于 `ON CLUSTER` 操作，该限制作用于使用相同 Keeper 路径 (`backups.zookeeper_path`，默认为 `/clickhouse/backups`) 的所有集群。
 
-要允许并发备份和恢复，请将以下两个服务器设置均设为 `true`：
+要允许并发备份和恢复，请将以下两个服务端设置均设为 `true`，然后重启服务端：
 
 ```xml
 <clickhouse>
@@ -112,6 +112,8 @@ PB 的数据。可选的方法有很多，它们各有优缺点，
     </backups>
 </clickhouse>
 ```
+
+服务端只会读取这些设置一次，因此执行 `SYSTEM RELOAD CONFIG` 并不能使更改生效。
 
 ## 压缩与未压缩备份 {#compressed-vs-uncompressed}
 

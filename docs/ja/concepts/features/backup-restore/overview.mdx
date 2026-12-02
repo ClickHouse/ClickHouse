@@ -91,9 +91,9 @@ PB のデータには通用しない可能性があります。考えられる�
 別の `BACKUP` の実行中に 2 つ目の `BACKUP` を開始すると、`CONCURRENT_ACCESS_NOT_SUPPORTED` エラーで失敗します。
 `RESTORE` も同様です。
 
-`ON CLUSTER` 操作の場合、この制限はクラスター全体に適用されます。
+`ON CLUSTER` 操作の場合、この制限は同じ Keeper パス (`backups.zookeeper_path`、デフォルトは `/clickhouse/backups`) を使用するすべてのクラスターに適用されます。
 
-バックアップと復元の同時実行を許可するには、次の 2 つのサーバー設定をいずれも `true` に設定します。
+バックアップと復元の同時実行を許可するには、次の 2 つのサーバー設定をいずれも `true` に設定し、サーバーを再起動します。
 
 ```xml
 <clickhouse>
@@ -103,6 +103,8 @@ PB のデータには通用しない可能性があります。考えられる�
     </backups>
 </clickhouse>
 ```
+
+サーバーはこれらの設定を一度しか読み込まないため、`SYSTEM RELOAD CONFIG` を実行しても変更は反映されません。
 
 ## 圧縮バックアップと非圧縮バックアップ {#compressed-vs-uncompressed}
 
