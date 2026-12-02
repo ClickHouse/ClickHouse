@@ -35,6 +35,7 @@ node = cluster.add_instance(
         "configs/server.crt",
         "configs/server.key",
         "configs/dhparam.pem",
+        "configs/startup_scripts.xml",
     ],
     user_configs=["configs/users.xml"],
     env_variables=AWS_ENV,
@@ -724,6 +725,31 @@ def test_survives_server_restart(started_cluster):
 
     response = requests.head(catalog_url(f"/v1/my_warehouse/namespaces/{ns}%1Feu"))
     assert response.status_code == 204, response.text
+
+
+def test_startup_query_to_own_catalog(started_cluster):
+    # A startup script, like a refreshable view, can query a `DataLakeCatalog` database that points to the catalog
+    # of this server, before the server is ready. The catalog must answer by then, otherwise the startup waits
+    # for the timeouts of the catalog client.
+    ns = f"startup_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    table = f"rest_tables_db.`{ns}.events`"
+
+    node.query(create_database_query())
+    try:
+        node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
+        # The script from `configs/startup_scripts.xml` runs while these tables exist.
+        node.query("CREATE TABLE own_catalog_startup_rows (rows UInt64) ENGINE = MergeTree ORDER BY ()")
+        node.query(f"CREATE VIEW own_catalog_events AS SELECT * FROM {table}")
+
+        restart_node()
+
+        assert node.query("SELECT rows FROM own_catalog_startup_rows") == "2\n"
+    finally:
+        node.query("DROP VIEW IF EXISTS own_catalog_events SYNC")
+        node.query("DROP TABLE IF EXISTS own_catalog_startup_rows SYNC")
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
 
 def test_authentication(started_cluster):

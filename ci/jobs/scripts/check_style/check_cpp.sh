@@ -97,6 +97,8 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::ValueType
     ProfileEvents::dumpToMapColumn
     ProfileEvents::getProfileEvents
+    ProfileEvents::getSampleBlock
+    ProfileEvents::checkBlockStructure
     ProfileEvents::subtractIncrements
     ProfileEvents::ThreadIdToCountersSnapshot
     ProfileEvents::LOCAL_NAME
@@ -278,6 +280,7 @@ directories_to_lint_std_containers_usages=(
     src/Daemon
     src/Dictionaries
     src/Examples
+    src/Formats
     src/Functions
     src/IO
     src/Loggers
@@ -424,7 +427,7 @@ join -v1 <(grep '\.h$' "$STYLE_TMPDIR/nobase_all" | grep -v 'utils/wasm-parser/s
 # 14: Abbreviation checks and error message style
 {
 # Wrong spelling of abbreviations, e.g. SQL is right, Sql is wrong. XMLHttpRequest is very wrong.
-xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|arrow::flight|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
+xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|compileJsonSchemaFromString|arrow::flight|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
     echo "^ Abbreviations such as SQL, XML, HTTP, should be in all caps. For example, SQL is right, Sql is wrong. XMLHttpRequest is very wrong."
 
 xargs < "$STYLE_TMPDIR/all_excluded" grep -F -i 'ErrorCodes::LOGICAL_ERROR, "Logical error:' &&
@@ -543,6 +546,15 @@ if [ -n "$result" ]; then
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
 fi
 } > "$O.21" 2>&1 &
+
+# 22: No Boost.Geometry. The geometry is in `src/Common/Geometry` (namespace `DB::Geo`): it gives the same results,
+# works on the data in place and is several times faster. Including Boost.Geometry again would bring back
+# its compile time and two implementations whose results have to agree.
+{
+xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"]boost/geometry' |
+    grep . &&
+    echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
+} > "$O.22" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 
