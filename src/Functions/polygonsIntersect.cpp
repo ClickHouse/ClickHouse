@@ -4,7 +4,6 @@
 #include <Common/Geometry/Relate.h>
 
 
-
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -14,11 +13,6 @@
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
 
 namespace
 {

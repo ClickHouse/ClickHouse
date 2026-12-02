@@ -13,6 +13,7 @@
 #include <Common/Geometry/Turns.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -123,9 +124,9 @@ struct FailureDetails
 {
     /// The apex of the spike.
     Point spike;
-    /// The first of the turns found before the search stopped. It is not always the turn that is not acceptable:
-    /// this is what Boost.Geometry reports.
-    Turn turn;
+    /// The turns found before the search stopped at a turn that is not acceptable. The first of them is reported,
+    /// though it is not always the one that is not acceptable: this is what Boost.Geometry does.
+    Turns turns;
 };
 
 void writePoint(const Point & point, String & out)
@@ -161,7 +162,7 @@ void writeMessage(Failure failure, const FailureDetails & details, bool is_multi
     }
     else if (failure == Failure::SelfIntersections)
     {
-        const Turn & turn = details.turn;
+        const Turn & turn = details.turns.front();
         message += ". A self-intersection point was found at ";
         writePoint(turn.point, message);
         message += "; method: ";
@@ -194,76 +195,159 @@ bool isSpike(const Point & next, const Point & current, const Point & previous)
     return Side<CS>::apply(next, current, previous) == 0 && DirectionCode<CS>::apply(next, current, previous) < 1;
 }
 
+/// The bits of the absolute value of a number. They are ordered as the absolute values are, the infinity is above
+/// all finite numbers, and all NaN are above the infinity: a minimum or a maximum of them is found by a loop
+/// that is vectorized, unlike a loop over the numbers themselves.
+inline UInt64 magnitudeBits(Float64 value)
+{
+    return std::bit_cast<UInt64>(std::fabs(value));
+}
+
+/** Tells in a cheap pass that no three consecutive points of a ring can make a spike:
+  * `Side` is certainly not zero for each of them, which also means that no two of the three points are equal.
+  * `magnitude` is the largest absolute value of a coordinate, or 1; the ring has at least four points.
+  *
+  * `Side` answers zero if two of the points are equal within the tolerance, or if the determinant, as it calculates it
+  * (in the floating point, from the differences with one of the three points), is not above the machine epsilon
+  * multiplied by the largest of these differences and of 1. Let `e` be the largest difference of a coordinate
+  * of two consecutive points of the ring. Then:
+  * - a determinant of three consecutive points calculated in the floating point, from the differences with any of them,
+  *   differs from the exact one by less than `17 * epsilon * e^2`: the differences are at most `2 * e`;
+  * - if two of the points are equal within the tolerance, the exact determinant is at most `4 * epsilon * magnitude * e`.
+  * So if `Side` is zero, the determinant calculated here is below `epsilon * (34 * e^2 + 4 * magnitude * e + 2 * e + 1)`.
+  * The bound taken is several times larger (it is the one of `SideFilter<Cartesian>` for the largest possible
+  * differences). If the smallest of the determinants is above it, there are no spikes at all points but the first one.
+  *
+  * This does not hold if the products of the differences overflow: the answer is "no" for such coordinates.
+  */
+bool cornersAreCertain(PointsView ring, Float64 magnitude)
+{
+    /// The products of two differences of coordinates up to this do not overflow.
+    constexpr Float64 max_magnitude = 0x1p500;
+    if (magnitude > max_magnitude)
+        return false;
+
+    const size_t size = ring.size();
+    const Point * points = ring.data();
+
+    UInt64 min_determinant_bits = std::numeric_limits<UInt64>::max();
+    for (size_t i = 1; i + 1 < size; ++i)
+    {
+        const Float64 determinant
+            = (points[i].x - points[i - 1].x) * (points[i + 1].y - points[i].y) - (points[i].y - points[i - 1].y) * (points[i + 1].x - points[i].x);
+        min_determinant_bits = std::min(min_determinant_bits, magnitudeBits(determinant));
+    }
+    const Float64 min_determinant = std::bit_cast<Float64>(min_determinant_bits);
+
+    auto bound = [&](Float64 max_edge)
+    {
+        const Float64 difference = 4 * max_edge;
+        return std::numeric_limits<Float64>::epsilon() * (difference * (16 * difference + 4 * magnitude + 2) + 2);
+    };
+
+    /// No edge is longer than two magnitudes: usually this is enough, and the edges do not have to be looked at.
+    if (min_determinant > bound(2 * magnitude))
+        return true;
+
+    UInt64 max_edge_bits = 0;
+    for (size_t i = 1; i < size; ++i)
+    {
+        max_edge_bits = std::max(max_edge_bits, magnitudeBits(points[i].x - points[i - 1].x));
+        max_edge_bits = std::max(max_edge_bits, magnitudeBits(points[i].y - points[i - 1].y));
+    }
+    return min_determinant > bound(std::bit_cast<Float64>(max_edge_bits));
+}
+
 /// The checks of one ring that need nothing but its points, except its direction.
 Failure checkRingPoints(PointsView ring, FailureDetails & details)
 {
     const size_t size = ring.size();
     const Point * points = ring.data();
 
-    /// Counted without branches: the loop is vectorized.
-    size_t non_finite_count = 0;
+    UInt64 max_coordinate_bits = 0;
     for (size_t i = 0; i < size; ++i)
-        non_finite_count += static_cast<size_t>(!std::isfinite(points[i].x)) + static_cast<size_t>(!std::isfinite(points[i].y));
-    if (non_finite_count != 0)
+    {
+        max_coordinate_bits = std::max(max_coordinate_bits, magnitudeBits(points[i].x));
+        max_coordinate_bits = std::max(max_coordinate_bits, magnitudeBits(points[i].y));
+    }
+    if (max_coordinate_bits >= magnitudeBits(std::numeric_limits<Float64>::infinity()))
         return Failure::InvalidCoordinate;
 
     if (size < 4)
         return Failure::FewPoints;
 
-    /// The points are counted in runs: a run is a point and the points after it that are equal to it
-    /// (to the first point of the run, not to each other: the equality has a tolerance and is not transitive).
-    /// The spikes are looked for between the first points of the runs as well.
-    size_t run_count = 0;
-    for (size_t start = 0; start != size && run_count <= 4; start = nextDifferent(points, size, start))
-        ++run_count;
-    if (run_count < 4)
-        return Failure::WrongTopologicalDimension;
+    const Float64 magnitude = std::max(std::bit_cast<Float64>(max_coordinate_bits), 1.0);
+
+    /// Most rings have a proper angle at every point: then every point differs from the previous one,
+    /// and the angles at all points but the first one do not have to be looked at one by one.
+    const bool certain = cornersAreCertain(ring, magnitude);
+
+    if (!certain)
+    {
+        /// The points are counted in runs: a run is a point and the points after it that are equal to it
+        /// (to the first point of the run, not to each other: the equality has a tolerance and is not transitive).
+        /// The spikes are looked for between the first points of the runs as well.
+        size_t run_count = 0;
+        for (size_t start = 0; start != size && run_count <= 4; start = nextDifferent(points, size, start))
+            ++run_count;
+        if (run_count < 4)
+            return Failure::WrongTopologicalDimension;
+    }
 
     if (!PointEquals<CS>::apply(points[0], points[size - 1]))
         return Failure::NotClosed;
 
-    const Float64 magnitude = SideFilter<CS>::magnitudeOf(ring, 1.0);
-
-    size_t previous = 0;
-    size_t current = nextDifferent(points, size, 0);
-    while (current != size)
+    /// The angles at all points but the first one, in the order of the points.
+    if (!certain)
     {
-        /// Most of the time the next point makes a proper angle with the two before it:
-        /// then the three points are different, so it is the first point of the next run.
-        size_t next = current + 1;
-        if (next == size || SideFilter<CS>::certainSide(points[next], points[current], points[previous], magnitude) == 0)
+        size_t previous = 0;
+        size_t current = nextDifferent(points, size, 0);
+        while (current != size)
         {
-            next = nextDifferent(points, size, current);
-            if (next == size)
-                break;
-
-            if (isSpike(points[next], points[current], points[previous]))
+            /// If the next point makes a proper angle with the two before it, the three points are different,
+            /// so it is the first point of the next run.
+            size_t next = current + 1;
+            if (next == size || SideFilter<CS>::certainSide(points[next], points[current], points[previous], magnitude) == 0)
             {
-                details.spike = points[current];
-                return Failure::Spikes;
+                next = nextDifferent(points, size, current);
+                if (next == size)
+                    break;
+
+                if (isSpike(points[next], points[current], points[previous]))
+                {
+                    details.spike = points[current];
+                    return Failure::Spikes;
+                }
             }
+            previous = current;
+            current = next;
         }
-        previous = current;
-        current = next;
     }
 
     /// The angle at the first point: between the last point that differs from the last one, and the first point
     /// that differs from the first one.
     size_t last_different = size - 1;
-    while (last_different > 0 && PointEquals<CS>::apply(points[last_different - 1], points[size - 1]))
-        --last_different;
-
-    /// All points are equal to the last one, though not to each other. It can be only for a ring that is
-    /// a few machine epsilons wide. Boost.Geometry reads a point before the beginning of the ring then;
-    /// such a ring is taken as a spike.
-    if (last_different == 0)
+    size_t first_different = 1;
+    if (!certain)
     {
-        details.spike = points[0];
-        return Failure::Spikes;
+        while (last_different > 0 && PointEquals<CS>::apply(points[last_different - 1], points[size - 1]))
+            --last_different;
+
+        /// All points are equal to the last one, though not to each other. It can be only for a ring that is
+        /// a few machine epsilons wide. Boost.Geometry reads a point before the beginning of the ring then;
+        /// such a ring is taken as a spike.
+        if (last_different == 0)
+        {
+            details.spike = points[0];
+            return Failure::Spikes;
+        }
+
+        first_different = nextDifferent(points, size, 0);
     }
 
-    const size_t first_different = nextDifferent(points, size, 0);
-    if (isSpike(points[first_different], points[0], points[last_different - 1]))
+    const Point & before_first = points[last_different - 1];
+    const Point & after_first = points[first_different];
+    if (SideFilter<CS>::certainSide(after_first, points[0], before_first, magnitude) == 0 && isSpike(after_first, points[0], before_first))
     {
         details.spike = points[0];
         return Failure::Spikes;
@@ -594,8 +678,22 @@ struct RelatedItem
     size_t part_count = 0;
     /// The box of all its points.
     Box bounds;
+    /// The largest absolute value of a coordinate, or 1.
+    Float64 magnitude = 1;
     /// The relation with an item that is far enough does not have to be calculated, see `certainlyApart`.
     bool can_be_skipped = false;
+
+    /// `exterior` is its ring, or the exterior ring if it is a polygon.
+    void setBounds(const Box & bounds_, PointsView exterior)
+    {
+        bounds = bounds_;
+        magnitude = std::max(
+            {std::fabs(bounds.min_corner.x), std::fabs(bounds.max_corner.x), std::fabs(bounds.min_corner.y), std::fabs(bounds.max_corner.y), 1.0});
+        can_be_skipped = magnitude < max_magnitude && exterior.front().x == exterior.back().x && exterior.front().y == exterior.back().y;
+    }
+
+    /// The products of two differences of coordinates below this do not overflow.
+    static constexpr Float64 max_magnitude = 0x1p500;
 };
 
 /** The two items are so far apart that their relation is known without calculating it:
@@ -619,30 +717,183 @@ bool certainlyApart(const RelatedItem & a, const RelatedItem & b)
     if (!a.can_be_skipped || !b.can_be_skipped)
         return false;
 
-    const Float64 magnitude = std::max(
-        {std::fabs(a.bounds.min_corner.x), std::fabs(a.bounds.max_corner.x), std::fabs(a.bounds.min_corner.y), std::fabs(a.bounds.max_corner.y),
-         std::fabs(b.bounds.min_corner.x), std::fabs(b.bounds.max_corner.x), std::fabs(b.bounds.min_corner.y), std::fabs(b.bounds.max_corner.y),
-         1.0});
-    const Float64 margin = 0x1p-36 * magnitude;
+    const Float64 margin = 0x1p-36 * std::max(a.magnitude, b.magnitude);
 
     return b.bounds.min_corner.x - a.bounds.max_corner.x > margin || a.bounds.min_corner.x - b.bounds.max_corner.x > margin
         || b.bounds.min_corner.y - a.bounds.max_corner.y > margin || a.bounds.min_corner.y - b.bounds.max_corner.y > margin;
 }
 
-/// The coordinates above which `certainlyApart` does not hold: the products of two differences of smaller coordinates
-/// do not overflow.
-constexpr Float64 max_coordinate_to_skip = 0x1p500;
 
-bool isExactlyClosed(PointsView ring)
+/** Tells whether one of the points is outside the ring (not inside and not on its boundary), with the answers
+  * of `PointInRing` for every point, but without reading the whole ring for every point.
+  *
+  * The position of a point is the winding number of the ring around it: a sum over the segments of the ring,
+  * where a segment counts only if it reaches the vertical line of the point: if the `x` of the point is in the range
+  * of the `x` of the segment, within the tolerance. So the sequence of only these segments, in their order,
+  * gives the same answer. (Where the sequence skips a part of the ring, it gets a segment between two points
+  * that are on the same side of the vertical line and beyond the tolerance, which does not count either;
+  * a point that is repeated does not change the answer.)
+  *
+  * The ring is cut into chains of segments along which `x` does not decrease, or does not increase:
+  * the segments of a chain that reach a vertical line are consecutive and are found by a binary search.
+  * The points are taken in the order of `x`, and the chains that reach the vertical line of the current point
+  * are kept in a list as the line moves.
+  */
+class PointsOutsideRing
 {
-    return ring.front().x == ring.back().x && ring.front().y == ring.back().y;
-}
+public:
+    static bool any(PointsView ring, const Vector<Point> & points)
+    {
+        /// For a few points the preparation costs more than it saves.
+        if (points.size() < min_points_to_prepare)
+        {
+            for (const Point & point : points)
+                if (PointInRing<CS>::apply(point, ring) < 0)
+                    return true;
+            return false;
+        }
 
-bool isModerate(const Box & box)
-{
-    return std::fabs(box.min_corner.x) < max_coordinate_to_skip && std::fabs(box.max_corner.x) < max_coordinate_to_skip
-        && std::fabs(box.min_corner.y) < max_coordinate_to_skip && std::fabs(box.max_corner.y) < max_coordinate_to_skip;
-}
+        return PointsOutsideRing(ring).anyOf(points);
+    }
+
+private:
+    static constexpr size_t min_points_to_prepare = 8;
+
+    struct Chain
+    {
+        /// The points from `begin` to `end`, both included.
+        UInt32 begin;
+        UInt32 end;
+        bool increasing;
+        Float64 min_x;
+        Float64 max_x;
+    };
+
+    PointsView ring;
+    Vector<Chain> chains;
+
+    explicit PointsOutsideRing(PointsView ring_)
+        : ring(ring_)
+    {
+        const Point * data = ring.data();
+        const size_t size = ring.size();
+        size_t begin = 0;
+        while (begin + 1 < size)
+        {
+            /// Segments along which `x` does not change go with either direction.
+            int direction = 0;
+            size_t end = begin + 1;
+            for (; end < size; ++end)
+            {
+                const int step = (data[end].x > data[end - 1].x) - (data[end].x < data[end - 1].x);
+                if (step != 0)
+                {
+                    if (direction == 0)
+                        direction = step;
+                    else if (step != direction)
+                        break;
+                }
+            }
+
+            Chain & chain = chains.emplace_back();
+            chain.begin = static_cast<UInt32>(begin);
+            chain.end = static_cast<UInt32>(end - 1);
+            chain.increasing = direction >= 0;
+            chain.min_x = chain.increasing ? data[begin].x : data[end - 1].x;
+            chain.max_x = chain.increasing ? data[end - 1].x : data[begin].x;
+            begin = end - 1;
+        }
+    }
+
+    /// Appends the points of the chain from the last one before the range of `x` to the first one after it:
+    /// the segments between them are the segments of the chain that reach the range.
+    /// The range and the range of the chain have common points.
+    void appendSegmentsInRange(const Chain & chain, Float64 lower, Float64 upper, Vector<Point> & out) const
+    {
+        const Point * first = ring.data() + chain.begin;
+        const Point * last = ring.data() + chain.end;
+        const Point * from;
+        const Point * to;
+        if (chain.increasing)
+        {
+            from = std::partition_point(first + 1, last + 1, [&](const Point & point) { return point.x < lower; });
+            to = std::partition_point(from, last + 1, [&](const Point & point) { return point.x <= upper; });
+        }
+        else
+        {
+            from = std::partition_point(first + 1, last + 1, [&](const Point & point) { return point.x > upper; });
+            to = std::partition_point(from, last + 1, [&](const Point & point) { return point.x >= lower; });
+        }
+        out.insert(out.end(), from - 1, std::min(to, last) + 1);
+    }
+
+    bool anyOf(const Vector<Point> & points) const
+    {
+        /// The coordinates are finite, so the orders are total.
+        Vector<UInt32> points_order(points.size());
+        for (size_t i = 0; i < points.size(); ++i)
+            points_order[i] = static_cast<UInt32>(i);
+        std::sort(points_order.begin(), points_order.end(), [&](UInt32 left, UInt32 right) { return points[left].x < points[right].x; });
+
+        Vector<UInt32> chains_order(chains.size());
+        for (size_t i = 0; i < chains.size(); ++i)
+            chains_order[i] = static_cast<UInt32>(i);
+        std::sort(chains_order.begin(), chains_order.end(), [&](UInt32 left, UInt32 right) { return chains[left].min_x < chains[right].min_x; });
+
+        /// The chains that can reach the vertical line of the current point, and the ones that do.
+        Vector<UInt32> active;
+        Vector<UInt32> reaching;
+        Vector<Point> segments;
+        size_t next_chain = 0;
+
+        for (const UInt32 point_index : points_order)
+        {
+            const Point & point = points[point_index];
+
+            /// The segments that count are the ones that reach `band`. A chain is taken into the list and dropped
+            /// from it by a range twice as wide: the bounds are rounded, so the bounds of the next point can be
+            /// a little before the bounds of this one, and a chain that is dropped must not be needed again.
+            const auto band = PointInRing<CS>::probe(point);
+            const Float64 reach = 16 * std::numeric_limits<Float64>::epsilon() * std::max(std::fabs(point.x), 1.0);
+            const Float64 low = point.x - reach;
+            const Float64 high = point.x + reach;
+
+            while (next_chain < chains_order.size() && chains[chains_order[next_chain]].min_x <= high)
+                active.push_back(chains_order[next_chain++]);
+
+            reaching.clear();
+            for (size_t i = 0; i < active.size();)
+            {
+                const Chain & chain = chains[active[i]];
+                if (chain.max_x < low)
+                {
+                    active[i] = active.back();
+                    active.pop_back();
+                    continue;
+                }
+                if (chain.max_x >= band.lower && chain.min_x <= band.upper)
+                    reaching.push_back(active[i]);
+                ++i;
+            }
+
+            /// In the order of the ring.
+            std::sort(reaching.begin(), reaching.end());
+
+            segments.clear();
+            for (const UInt32 chain_index : reaching)
+                appendSegmentsInRange(chains[chain_index], band.lower, band.upper, segments);
+
+            /// No segments count: the point is outside. (A ring of less than four points has no inside as well.)
+            if (segments.empty() || ring.size() < 4)
+                return true;
+
+            if (PointInRing<CS>::applyToLine(point, PointsView(segments.data(), segments.size())) < 0)
+                return true;
+        }
+
+        return false;
+    }
+};
 
 
 /** The graph that tells whether the interior of a polygon is connected. Its vertices are the rings of the polygon
@@ -788,17 +1039,12 @@ public:
                 return Failure::WrongOrientation;
         }
 
-        /// A polygon without interior rings has only one ring, and a ring must not meet itself:
-        /// all turns are searched for, but none is acceptable.
+        /// The turns of the geometry with itself, up to the first one that is not acceptable.
         const ArealGeometry areal(geometry);
-        Turns turns;
-        if (!findTurns(areal, turns))
-        {
-            details.turn = turns.front();
+        if (!findTurns(areal, details.turns))
             return Failure::SelfIntersections;
-        }
 
-        return checkPolygons(areal, turns);
+        return checkPolygons(areal, details.turns);
     }
 
 private:
@@ -811,12 +1057,8 @@ private:
             return failure;
 
         const ArealGeometry areal(geometry);
-        Turns turns;
-        if (!findTurns(areal, turns))
-        {
-            details.turn = turns.front();
+        if (!findTurns(areal, details.turns))
             return Failure::SelfIntersections;
-        }
 
         return isProperlyOriented(ring, false, order) ? Failure::None : Failure::WrongOrientation;
     }
@@ -834,42 +1076,43 @@ private:
     {
         const size_t polygon_count = areal.polygonCount();
         const size_t ring_count = areal.ringCount();
-        const bool has_holes = ring_count > polygon_count;
 
-        /// The turns of every polygon: the ones between two of its rings.
-        Vector<UInt32> polygon_turns;
-        Vector<size_t> polygon_turns_end(polygon_count, 0);
-        if (!turns.empty())
+        /// Without interior rings there is nothing to check inside a polygon (and no turns inside it: they are not acceptable).
+        if (ring_count > polygon_count)
         {
-            for (const Turn & turn : turns)
-                if (turn.operations[0].seg_id.multi_index == turn.operations[1].seg_id.multi_index)
-                    ++polygon_turns_end[turn.operations[0].seg_id.multi_index];
-
-            size_t total = 0;
-            for (size_t & end : polygon_turns_end)
+            /// The turns of every polygon: the ones between two of its rings, in the order they were found.
+            Vector<UInt32> polygon_turns;
+            Vector<size_t> polygon_turns_end;
+            if (!turns.empty())
             {
-                /// For now it is the beginning.
-                const size_t count = end;
-                end = total;
-                total += count;
+                polygon_turns_end.resize(polygon_count, 0);
+                for (const Turn & turn : turns)
+                    if (turn.operations[0].seg_id.multi_index == turn.operations[1].seg_id.multi_index)
+                        ++polygon_turns_end[turn.operations[0].seg_id.multi_index];
+
+                size_t total = 0;
+                for (size_t & end : polygon_turns_end)
+                {
+                    /// For now it is the beginning.
+                    const size_t count = end;
+                    end = total;
+                    total += count;
+                }
+
+                polygon_turns.resize(total);
+                for (size_t i = 0; i < turns.size(); ++i)
+                    if (turns[i].operations[0].seg_id.multi_index == turns[i].operations[1].seg_id.multi_index)
+                        polygon_turns[polygon_turns_end[turns[i].operations[0].seg_id.multi_index]++] = static_cast<UInt32>(i);
             }
 
-            polygon_turns.resize(total);
-            for (size_t i = 0; i < turns.size(); ++i)
-                if (turns[i].operations[0].seg_id.multi_index == turns[i].operations[1].seg_id.multi_index)
-                    polygon_turns[polygon_turns_end[turns[i].operations[0].seg_id.multi_index]++] = static_cast<UInt32>(i);
-        }
+            auto turns_of_polygon = [&](size_t polygon)
+            {
+                if (polygon_turns.empty())
+                    return std::span<const UInt32>();
+                const size_t begin = polygon == 0 ? 0 : polygon_turns_end[polygon - 1];
+                return std::span<const UInt32>(polygon_turns.data() + begin, polygon_turns_end[polygon] - begin);
+            };
 
-        auto turns_of_polygon = [&](size_t polygon)
-        {
-            if (polygon_turns.empty())
-                return std::span<const UInt32>();
-            const size_t begin = polygon == 0 ? 0 : polygon_turns_end[polygon - 1];
-            return std::span<const UInt32>(polygon_turns.data() + begin, polygon_turns_end[polygon] - begin);
-        };
-
-        if (has_holes)
-        {
             /// For every ring: `touches_exterior` if it has a turn with the exterior ring of its polygon,
             /// `has_turns` if it has a turn with a ring of its polygon.
             Vector<UInt8> ring_flags(ring_count, 0);
@@ -920,12 +1163,16 @@ private:
         /// A ring that touches it is on one side of it as well (the turns are acceptable), and the side is told
         /// by the turns: they would not be acceptable if the ring were outside.
         const PointsView exterior = areal.ring(exterior_position).points;
+        Vector<Point> first_points;
+        first_points.reserve(hole_count);
         for (size_t i = 0; i < hole_count; ++i)
         {
             const size_t position = exterior_position + 1 + i;
-            if (!(ring_flags[position] & touches_exterior) && PointInRing<CS>::apply(areal.ring(position).points[0], exterior) < 0)
-                return Failure::InteriorRingsOutside;
+            if (!(ring_flags[position] & touches_exterior))
+                first_points.push_back(areal.ring(position).points[0]);
         }
+        if (PointsOutsideRing::any(exterior, first_points))
+            return Failure::InteriorRingsOutside;
 
         /// The rings without turns are related with each other. (The rings with turns only touch the other rings.)
         Vector<RelatedItem> items;
@@ -940,8 +1187,7 @@ private:
             RelatedItem & item = items.emplace_back();
             item.first_part = position;
             item.part_count = 1;
-            item.bounds = envelope(ring);
-            item.can_be_skipped = isExactlyClosed(ring) && isModerate(item.bounds);
+            item.setBounds(envelope(ring), ring);
             boxes.push_back(item.bounds);
         }
 
@@ -974,8 +1220,8 @@ private:
         if (polygon_count < 2)
             return false;
 
-        /// The polygons that have a turn where the boundaries cross are not looked at.
-        /// (All turns are acceptable here, so such a turn is between two rings of one polygon.)
+        /// The polygons that have a turn which is not marked as a mere touch are not looked at: neither with each other
+        /// nor with the other polygons. (All turns are acceptable here; this is what Boost.Geometry does.)
         Vector<UInt8> has_crossing_turns(polygon_count, 0);
         for (const Turn & turn : turns)
         {
@@ -1005,10 +1251,10 @@ private:
             const Box box = envelope(exterior);
             boxes.push_back(box);
 
-            item.bounds = box;
+            Box bounds = box;
             for (size_t i = 0; i < hole_count; ++i)
-                expand(item.bounds, envelope(areal.ring(exterior_position + 1 + i).points));
-            item.can_be_skipped = isExactlyClosed(exterior) && isModerate(item.bounds);
+                expand(bounds, envelope(areal.ring(exterior_position + 1 + i).points));
+            item.setBounds(bounds, exterior);
         }
 
         return anyItemsIntersect(items, boxes, GeometryType::Polygon);

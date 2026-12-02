@@ -26,6 +26,14 @@ bool isInverse(const Box & box)
     return box.min_corner.x == high && box.min_corner.y == high && box.max_corner.x == low && box.max_corner.y == low;
 }
 
+/// A box that is far from the antimeridian and from the poles, with its longitudes in order (this is what almost every
+/// box is). It is in the canonical form already, and none of the special cases below applies to it.
+bool isPlainBox(const Box & box)
+{
+    return box.min_corner.x > -179.0 && box.max_corner.x < 179.0 && box.min_corner.x <= box.max_corner.x
+        && box.min_corner.y > -89.0 && box.min_corner.y < 89.0 && box.max_corner.y > -89.0 && box.max_corner.y < 89.0;
+}
+
 /// A box in the canonical form: the start of its longitudes in (-180, 180], and the end not less than the start.
 Box normalizedBox(const Box & box)
 {
@@ -40,8 +48,8 @@ Box normalizedBox(const Box & box)
     /// A band between two parallels.
     const bool band = Math::largerOrEquals(std::fabs(lon_min - lon_max), 360.0);
 
-    normalizeLongitude(lon_min);
-    normalizeLongitude(lon_max);
+    lon_min = normalizeLongitude(lon_min);
+    lon_max = normalizeLongitude(lon_max);
 
     if ((Math::equals(lat_min, -90.0) && Math::equals(lat_max, -90.0)) || (Math::equals(lat_min, 90.0) && Math::equals(lat_max, 90.0)))
     {
@@ -207,40 +215,107 @@ Box envelopeOfBoxes(const Box & box0, const Box & box1)
     return Box(Point(lon_min, boxes[index_of_min]->min_corner.y), Point(lon_max, boxes[index_of_max]->max_corner.y));
 }
 
+/// The same for two plain boxes that together span less than a half of the globe: what `envelopeOfBoxes` comes to
+/// when there is one interval of longitudes per box and no gap to look for. Returns false if it is not the case.
+bool envelopeOfPlainBoxes(const Box & box0, const Box & box1, Box & result)
+{
+    if (!isPlainBox(box0) || !isPlainBox(box1))
+        return false;
+
+    const Float64 lon_min = Math::smaller(box1.min_corner.x, box0.min_corner.x) ? box1.min_corner.x : box0.min_corner.x;
+    const Float64 lon_max = Math::smaller(box0.max_corner.x, box1.max_corner.x) ? box1.max_corner.x : box0.max_corner.x;
+    if (Math::larger(lon_max - lon_min, 180.0))
+        return false;
+
+    const Float64 lat_min = Math::smaller(box1.min_corner.y, box0.min_corner.y) ? box1.min_corner.y : box0.min_corner.y;
+    const Float64 lat_max = Math::smaller(box0.max_corner.y, box1.max_corner.y) ? box1.max_corner.y : box0.max_corner.y;
+    result = Box(Point(lon_min, lat_min), Point(lon_max, lat_max));
+    return true;
 }
 
-void SegmentEnvelope<Spherical>::assignSegment(Box & box, const Point & p1, const Point & p2)
+/// The cosine and the sine of the latitude of a point.
+struct LatitudeTrig
 {
-    /// The ends with the longitudes in (-180, 180]; a pole has the longitude zero.
+    Float64 cos_lat;
+    Float64 sin_lat;
+};
+
+LatitudeTrig latitudeTrig(const Point & point)
+{
+    const SphericalTrig trig = sphericalTrig(point);
+    return LatitudeTrig{trig.cos_lat, trig.sin_lat};
+}
+
+/// How the azimuth `atan2(y, x)` compares with the right angle (the direction to the east).
+struct AzimuthSide
+{
+    bool is_less;
+    bool is_greater;
+};
+
+/// The box of an arc only needs to know on which side of the east direction the arc leaves each of its ends,
+/// and that is seen from the signs of `y` and `x` unless the azimuth is very close to the right angle:
+/// the arctangent is calculated only then. The margin is far above the error of `atan2`, and the right angle
+/// as a floating point number differs from pi / 2 by much less, so the answer is always the one of the comparison
+/// of the calculated azimuth.
+AzimuthSide compareAzimuthWithRightAngle(Float64 y, Float64 x)
+{
+    if (y > 0)
+    {
+        const Float64 margin = y * 1e-6;
+        if (x > margin)
+            return AzimuthSide{true, false};
+        if (x < -margin)
+            return AzimuthSide{false, true};
+    }
+    else if (y < 0 && x == x)
+    {
+        /// To the west: the azimuth is negative.
+        return AzimuthSide{true, false};
+    }
+
+    const Float64 azimuth = std::atan2(y, x);
+    return AzimuthSide{azimuth < half_pi, azimuth > half_pi};
+}
+
+/// The box of the arc between two points, given the functions of their latitudes.
+void assignArc(Box & box, const Point & p1, const LatitudeTrig & p1_trig, const Point & p2, const LatitudeTrig & p2_trig)
+{
     Float64 lon1 = p1.x;
     Float64 lat1 = p1.y;
     Float64 lon2 = p2.x;
     Float64 lat2 = p2.y;
 
-    normalizeLongitude(lon1);
-    const bool is_pole1 = Math::equals(std::fabs(lat1), 90.0);
-    if (is_pole1)
-        lon1 = 0;
-
-    normalizeLongitude(lon2);
-    const bool is_pole2 = Math::equals(std::fabs(lat2), 90.0);
-    if (is_pole2)
-        lon2 = 0;
-
     /// The functions of the latitudes follow the ends through the swaps below.
-    SphericalTrig trig1 = sphericalTrig(p1);
-    SphericalTrig trig2 = sphericalTrig(p2);
+    LatitudeTrig trig1 = p1_trig;
+    LatitudeTrig trig2 = p2_trig;
 
-    /// An arc to a pole goes along the meridian of its other end.
-    if (is_pole1 && is_pole2)
+    /// The ends with the longitudes in (-180, 180]; a pole has the longitude zero, and an arc to a pole goes along
+    /// the meridian of its other end. Far from the antimeridian and from the poles there is nothing to do.
+    const bool is_plain = lon1 > -179.0 && lon1 < 179.0 && lon2 > -179.0 && lon2 < 179.0
+        && lat1 > -89.0 && lat1 < 89.0 && lat2 > -89.0 && lat2 < 89.0;
+    if (!is_plain)
     {
-        lon1 = 0;
-        lon2 = 0;
+        lon1 = normalizeLongitude(lon1);
+        const bool is_pole1 = Math::equals(std::fabs(lat1), 90.0);
+        if (is_pole1)
+            lon1 = 0;
+
+        lon2 = normalizeLongitude(lon2);
+        const bool is_pole2 = Math::equals(std::fabs(lat2), 90.0);
+        if (is_pole2)
+            lon2 = 0;
+
+        if (is_pole1 && is_pole2)
+        {
+            lon1 = 0;
+            lon2 = 0;
+        }
+        else if (is_pole1)
+            lon1 = lon2;
+        else if (is_pole2)
+            lon2 = lon1;
     }
-    else if (is_pole1)
-        lon1 = lon2;
-    else if (is_pole2)
-        lon2 = lon1;
 
     if (lon1 == lon2)
     {
@@ -249,6 +324,16 @@ void SegmentEnvelope<Spherical>::assignSegment(Box & box, const Point & p1, cons
         {
             std::swap(lat1, lat2);
             std::swap(trig1, trig2);
+        }
+
+        /// It does not reach beyond the latitudes of its ends. (The calculation below gives the same: the difference
+        /// of the longitudes is zero, so both azimuths are the arctangent of the same pair of numbers, as long as
+        /// the cosines of the latitudes have the same sign.)
+        if (trig1.cos_lat > 0 && trig2.cos_lat > 0)
+        {
+            box.min_corner = Point(lon1, lat1);
+            box.max_corner = Point(lon2, lat2);
+            return;
         }
     }
     else
@@ -271,27 +356,33 @@ void SegmentEnvelope<Spherical>::assignSegment(Box & box, const Point & p1, cons
         }
     }
 
-    /// The azimuths of the arc at both ends.
+    /// The azimuths of the arc at both ends are the arctangents of these pairs.
     const Float64 dlon = lon2 * degrees_to_radians - lon1 * degrees_to_radians;
     const Float64 cos_dlon = std::cos(dlon);
     const Float64 sin_dlon = std::sin(dlon);
 
-    Float64 azimuth1 = std::atan2(sin_dlon * trig2.cos_lat, trig1.cos_lat * trig2.sin_lat - trig1.sin_lat * trig2.cos_lat * cos_dlon);
-    Float64 azimuth2 = std::atan2(sin_dlon * trig1.cos_lat, trig2.sin_lat * trig1.cos_lat * cos_dlon - trig2.cos_lat * trig1.sin_lat);
+    const Float64 azimuth1_y = sin_dlon * trig2.cos_lat;
+    const Float64 azimuth1_x = trig1.cos_lat * trig2.sin_lat - trig1.sin_lat * trig2.cos_lat * cos_dlon;
+    const Float64 azimuth2_y = sin_dlon * trig1.cos_lat;
+    const Float64 azimuth2_x = trig2.sin_lat * trig1.cos_lat * cos_dlon - trig2.cos_lat * trig1.sin_lat;
 
-    if (lat1 > lat2)
-    {
+    /// If the arc goes through the east or the west direction (one azimuth is less than the right angle, and the other
+    /// one is greater), it passes the point of its great circle that is the closest to a pole: its latitude is beyond
+    /// the latitudes of the ends.
+    const AzimuthSide side1 = compareAzimuthWithRightAngle(azimuth1_y, azimuth1_x);
+    const AzimuthSide side2 = compareAzimuthWithRightAngle(azimuth2_y, azimuth2_x);
+    const bool contains_vertex = (side1.is_less && side2.is_greater) || (side1.is_greater && side2.is_less);
+
+    /// The latitude of that point is calculated from the end with the lower latitude.
+    const bool is_second_lower = lat1 > lat2;
+    if (is_second_lower)
         std::swap(lat1, lat2);
-        std::swap(trig1, trig2);
-        std::swap(azimuth1, azimuth2);
-    }
 
-    /// If the arc goes through the east or the west direction, it passes the point of its great circle
-    /// that is the closest to a pole: its latitude is beyond the latitudes of the ends.
-    const bool contains_vertex = azimuth1 < azimuth2 ? (azimuth1 < half_pi && half_pi < azimuth2) : (azimuth1 > half_pi && half_pi > azimuth2);
     if (contains_vertex)
     {
-        const Float64 vertex_latitude = std::acos(std::fabs(trig1.cos_lat * std::sin(azimuth1)));
+        const Float64 azimuth = is_second_lower ? std::atan2(azimuth2_y, azimuth2_x) : std::atan2(azimuth1_y, azimuth1_x);
+        const Float64 cos_lat = is_second_lower ? trig2.cos_lat : trig1.cos_lat;
+        const Float64 vertex_latitude = std::acos(std::fabs(cos_lat * std::sin(azimuth)));
         if (lat1 + lat2 < 0)
         {
             const Float64 lat_min = -vertex_latitude * radians_to_degrees;
@@ -310,23 +401,43 @@ void SegmentEnvelope<Spherical>::assignSegment(Box & box, const Point & p1, cons
     box.max_corner = Point(lon2, lat2);
 }
 
+}
+
+void SegmentEnvelope<Spherical>::assignSegment(Box & box, const Point & p1, const Point & p2)
+{
+    assignArc(box, p1, latitudeTrig(p1), p2, latitudeTrig(p2));
+}
+
 void SegmentEnvelope<Spherical>::expandSegment(Box & box, const Point & p1, const Point & p2)
 {
     Box segment_box;
     assignSegment(segment_box, p1, p2);
-    box = envelopeOfBoxes(segment_box, normalizedBox(box));
+    if (!envelopeOfPlainBoxes(segment_box, box, box))
+        box = envelopeOfBoxes(segment_box, normalizedBox(box));
 }
 
 void SegmentEnvelope<Spherical>::assignChain(Box & box, const Point * points, size_t point_count, const Int8 /*directions*/[2])
 {
-    assignSegment(box, points[0], points[1]);
+    /// Every point but the ends of the chain is an end of two arcs.
+    LatitudeTrig trig = latitudeTrig(points[0]);
+    LatitudeTrig next_trig = latitudeTrig(points[1]);
+    assignArc(box, points[0], trig, points[1], next_trig);
     for (size_t i = 1; i + 1 < point_count; ++i)
-        expandSegment(box, points[i], points[i + 1]);
+    {
+        trig = next_trig;
+        next_trig = latitudeTrig(points[i + 1]);
+
+        Box segment_box;
+        assignArc(segment_box, points[i], trig, points[i + 1], next_trig);
+        if (!envelopeOfPlainBoxes(segment_box, box, box))
+            box = envelopeOfBoxes(segment_box, normalizedBox(box));
+    }
 }
 
 void SegmentEnvelope<Spherical>::expandBox(Box & box, const Box & other)
 {
-    box = envelopeOfBoxes(normalizedBox(other), normalizedBox(box));
+    if (!envelopeOfPlainBoxes(other, box, box))
+        box = envelopeOfBoxes(normalizedBox(other), normalizedBox(box));
 }
 
 }

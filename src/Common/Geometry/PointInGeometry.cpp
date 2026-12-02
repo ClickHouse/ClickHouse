@@ -12,8 +12,15 @@ namespace DB::Geo
 
 int PointInRing<Cartesian>::apply(const Point & point, PointsView ring)
 {
+    if (ring.size() < 4)
+        return -1;
+    return applyToLine(point, ring);
+}
+
+int PointInRing<Cartesian>::applyToLine(const Point & point, PointsView ring)
+{
     const size_t size = ring.size();
-    if (size < 4)
+    if (size < 2)
         return -1;
 
     const Float64 px = point.x;

@@ -1,5 +1,7 @@
 #include <Common/Geometry/SphericalSegmentIntersection.h>
 
+#include <Common/Geometry/SphericalLongitude.h>
+
 #include <cmath>
 #include <numbers>
 
@@ -30,21 +32,7 @@ Point fromVector(const Vector3 & vector)
     Float64 lon = std::atan2(vector.y, vector.x) * radians_to_degrees;
     const Float64 lat = std::asin(vector.z) * radians_to_degrees;
 
-    if (Math::equals(std::fabs(lon), 180.0))
-    {
-        lon = 180.0;
-    }
-    else if (lon > 180.0)
-    {
-        lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-        if (Math::equals(lon, -180.0))
-            lon = 180.0;
-    }
-    else if (lon < -180.0)
-    {
-        lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-    }
-
+    lon = Detail::normalizeLongitude(lon);
     if (Math::equals(std::fabs(lat), 90.0))
         lon = 0;
 

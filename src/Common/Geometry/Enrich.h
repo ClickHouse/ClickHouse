@@ -26,7 +26,7 @@ namespace DB::Geo
   * `reverse1`, `reverse2`: the segment indices of the turns refer to the rings of the geometry read backwards
   * (the second geometry of a difference).
   *
-  * It is defined for the coordinate system `Cartesian`.
+  * It is defined for the coordinate systems `Cartesian` and `Spherical`.
   */
 template <typename CS>
 void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,

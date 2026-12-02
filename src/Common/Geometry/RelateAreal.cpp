@@ -2,14 +2,12 @@
 
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/PointInGeometry.h>
-#include <Common/Geometry/RelateSort.h>
+#include <Common/Geometry/RelateTurnOrder.h>
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/SphericalTrig.h>
 #include <Common/Geometry/Turns.h>
 
 #include <algorithm>
-#include <cmath>
-#include <limits>
 
 /** The relation of two areal geometries, found the way Boost.Geometry does (`detail::relate::areal_areal`):
   * 1. The turns between the boundaries: every turn tells how the boundaries meet there (they cross, touch, or overlap).
@@ -207,37 +205,13 @@ int operationRank(Operation operation, int rank_union, int rank_intersection)
     return -1;
 }
 
-/// The order of the turns along the rings of one of the geometries (the one of the operation `op_id`):
-/// by the segment, then by the position on the segment, and at the same point by the operation.
-template <typename CS>
-struct TurnLess
+/// The order of the turns at one point of a ring of one of the geometries (the one of the operation `op_id`).
+/// Where the ring meets several rings of the other geometry, the operations are ordered so that the ring
+/// first leaves what it was in and then enters the next thing; relative to the exterior ring and a hole
+/// of the same polygon it is the other way round.
+struct LessOperationAreal
 {
-    const Turns & turns;
-    size_t op_id;
-
-    bool operator()(UInt32 left_index, UInt32 right_index) const
-    {
-        const Turn & left = turns[left_index];
-        const Turn & right = turns[right_index];
-        const SegmentId & left_id = left.operations[op_id].seg_id;
-        const SegmentId & right_id = right.operations[op_id].seg_id;
-
-        if (left_id < right_id)
-            return true;
-        if (!(left_id == right_id))
-            return false;
-
-        const SegmentRatio & left_fraction = left.operations[op_id].fraction;
-        const SegmentRatio & right_fraction = right.operations[op_id].fraction;
-        if (left_fraction == right_fraction && PointEquals<CS>::apply(left.point, right.point))
-            return lessOperation(left, right);
-        return left_fraction < right_fraction;
-    }
-
-    /// At the same point. Where the ring meets several rings of the other geometry, the operations are ordered so
-    /// that the ring first leaves what it was in and then enters the next thing; relative to the exterior ring
-    /// and a hole of the same polygon it is the other way round.
-    bool lessOperation(const Turn & left, const Turn & right) const
+    bool operator()(const Turn & left, const Turn & right, size_t op_id) const
     {
         const SegmentId & left_other_id = left.operations[1 - op_id].seg_id;
         const SegmentId & right_other_id = right.operations[1 - op_id].seg_id;
@@ -267,24 +241,6 @@ struct TurnLess
     }
 };
 
-/// The two turns are at the same point of a ring of the geometry of the operation `op_id`.
-template <typename CS>
-bool turnsOnTheSamePoint(size_t op_id, const Turn & previous, const Turn & current)
-{
-    const SegmentId & previous_id = previous.operations[op_id].seg_id;
-    const SegmentId & current_id = current.operations[op_id].seg_id;
-
-    if (previous_id.multi_index != current_id.multi_index || previous_id.ring_index != current_id.ring_index)
-        return false;
-
-    /// On different segments only if the second turn is at the start of the next segment.
-    if (previous_id.segment_index != current_id.segment_index
-        && (!current.operations[op_id].fraction.isZero() || previous_id.segment_index + 1 != current_id.segment_index))
-        return false;
-
-    return PointEquals<CS>::apply(previous.point, current.point);
-}
-
 /// Walks the turns in their order along the rings of one geometry and finds where a ring really enters
 /// the other geometry and where it really leaves it: at a point where it touches several rings of the other geometry,
 /// it can leave one and enter another at once, which is neither.
@@ -313,7 +269,7 @@ public:
 
         if (previous_turn && (exit_detected || enter_detected))
         {
-            const bool another_point = first_in_ring || !turnsOnTheSamePoint<CS>(op_id, *previous_turn, turn);
+            const bool another_point = first_in_ring || !Detail::turnsOnTheSamePoint<CS>(op_id, *previous_turn, turn);
 
             if (exit_detected)
             {
@@ -395,7 +351,7 @@ public:
             flags |= 4;
     }
 
-    /// `order` is the turns in the order of `TurnLess` for this geometry.
+    /// `order` is the turns in their order along the rings of this geometry.
     void apply(const Turns & turns, const UInt32 * order, size_t count)
     {
         if (count == 0)
@@ -516,157 +472,16 @@ bool mayLearnFromTurns(const RelateResult & result, bool transpose)
         || result.mayUpdate(exterior, interior, '2', transpose);
 }
 
-/// The order of the turns for the analysis of one geometry. A few turns are sorted in place, without an allocation.
-///
-/// Boost.Geometry sorts the turns with `std::sort`, and what the analysis finds depends on the order that it gives
-/// to the turns that compare equal (several turns at one point of a ring). Moreover, the comparison is not always
-/// an ordering: the positions on a segment are compared with a tolerance, and the order of operations at one point
-/// is not transitive when the ring meets rings of several polygons there. So `std::sort` is called the same way,
-/// from the same initial order (the order of the previous sort, or the order in which the turns were found),
-/// but only where it is safe; see `RelateSort.h`.
-class TurnOrder
-{
-public:
-    explicit TurnOrder(size_t count_)
-        : count(count_)
-    {
-        if (count > inline_capacity)
-        {
-            heap_order.resize(count);
-            order = heap_order.data();
-        }
-        for (size_t i = 0; i < count; ++i)
-            order[i] = static_cast<UInt32>(i);
-    }
-
-    template <typename CS>
-    void sort(const Turns & turns, size_t op_id)
-    {
-        const TurnLess<CS> less{turns, op_id};
-        if (count <= RelateSort::max_size_for_insertion_sort)
-        {
-            RelateSort::sortShortRangeLikeStd(order, count, less);
-            return;
-        }
-
-        /// A stable sort first: it is safe with any comparison, and its result shows whether the comparison is an ordering.
-        Vector<UInt32> sorted(order, order + count);
-        Vector<UInt32> buffer(count);
-        RelateSort::mergeSort(sorted.data(), sorted.data() + count, buffer.data(), less);
-
-        bool has_ties = false;
-        if (isOrdered(turns, op_id, sorted.data(), less, has_ties) && has_ties)
-        {
-            /// The order of the turns that compare equal is the one that `std::sort` makes.
-            std::sort(order, order + count, less);
-            return;
-        }
-
-        /// Without ties every sort gives this. And if the comparison is not an ordering, nothing better is defined.
-        std::copy(sorted.begin(), sorted.end(), order);
-    }
-
-    [[nodiscard]] const UInt32 * data() const { return order; }
-    [[nodiscard]] size_t size() const { return count; }
-
-private:
-    static constexpr size_t inline_capacity = 32;
-    /// Longer runs of turns at close positions of one segment are not verified.
-    static constexpr size_t max_verified_run = 64;
-
-    size_t count;
-    UInt32 inline_order[inline_capacity];
-    Vector<UInt32> heap_order;
-    UInt32 * order = inline_order;
-
-    /// Verifies that the comparison is an ordering of the turns, given the result of a sort by it.
-    ///
-    /// Turns of different segments are compared by the segments, and turns of one segment whose positions are apart
-    /// (see `SegmentRatio`) by the approximations of the positions: both are orderings. So it is enough to look at
-    /// every run of turns of one segment with close positions: the sorted run is cut into classes at the places
-    /// where a turn is less than the next one, and then every turn must be less than all turns of the next classes
-    /// and than none of its own and of the previous classes.
-    template <typename Less>
-    bool isOrdered(const Turns & turns, size_t op_id, const UInt32 * sorted, const Less & less, bool & has_ties) const
-    {
-        /// Positions that differ by this much or more are compared by their approximations.
-        constexpr Float64 min_distance_of_distinct = 50;
-
-        size_t classes[max_verified_run];
-        const SegmentId * previous_seg_id = nullptr;
-        Float64 previous_max_position = 0;
-        for (size_t begin = 0; begin < count;)
-        {
-            const TurnOperation & first = turns[sorted[begin]].operations[op_id];
-
-            /// The turns of the run must be after the previous run of the segment, and not close to it.
-            Float64 lowest_position = -std::numeric_limits<Float64>::infinity();
-            if (previous_seg_id)
-            {
-                if (first.seg_id == *previous_seg_id)
-                    lowest_position = previous_max_position + min_distance_of_distinct;
-                else if (!(*previous_seg_id < first.seg_id))
-                    return false;
-            }
-
-            Float64 max_position = first.fraction.approximation;
-            if (!std::isfinite(max_position) || max_position < lowest_position)
-                return false;
-
-            size_t end = begin + 1;
-            for (; end < count; ++end)
-            {
-                const TurnOperation & next = turns[sorted[end]].operations[op_id];
-                if (!(next.seg_id == first.seg_id))
-                    break;
-                const Float64 position = next.fraction.approximation;
-                if (!std::isfinite(position) || position < lowest_position)
-                    return false;
-                if (position - max_position >= min_distance_of_distinct)
-                    break;
-                max_position = std::max(max_position, position);
-            }
-            previous_seg_id = &first.seg_id;
-            previous_max_position = max_position;
-
-            const size_t size = end - begin;
-            if (size > max_verified_run)
-                return false;
-
-            if (size > 1)
-            {
-                const UInt32 * run = sorted + begin;
-                classes[0] = 0;
-                for (size_t i = 1; i < size; ++i)
-                    classes[i] = classes[i - 1] + (less(run[i - 1], run[i]) ? 1 : 0);
-                has_ties |= classes[size - 1] + 1 != size;
-
-                for (size_t i = 0; i < size; ++i)
-                {
-                    for (size_t j = i + 1; j < size; ++j)
-                    {
-                        if (less(run[i], run[j]) != (classes[i] != classes[j]) || less(run[j], run[i]))
-                            return false;
-                    }
-                }
-            }
-
-            begin = end;
-        }
-        return true;
-    }
-};
-
 /// The stages 3 and 4 for one of the geometries. Returns false if the answer is known.
 template <typename CS>
 bool analyseTurns(
-    size_t op_id, const Turns & turns, TurnOrder & order, const ArealGeometry & geometry, const ArealGeometry & other, RelateResult & result)
+    size_t op_id, const Turns & turns, Detail::RelateTurnOrder & order, const ArealGeometry & geometry, const ArealGeometry & other, RelateResult & result)
 {
     const bool transpose = op_id != 0;
     if (!mayLearnFromTurns(result, transpose))
         return true;
 
-    order.template sort<CS>(turns, op_id);
+    order.template sort<CS>(turns.data(), op_id, LessOperationAreal{});
 
     TurnsAnalyser<CS> analyser(op_id, result);
     for (size_t i = 0; i < order.size(); ++i)
@@ -719,7 +534,7 @@ void relate(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bo
     if (turns.empty())
         return;
 
-    TurnOrder order(turns.size());
+    Detail::RelateTurnOrder order(turns.size());
     if (!analyseTurns<CS>(0, turns, order, geometry1, geometry2, result))
         return;
     analyseTurns<CS>(1, turns, order, geometry2, geometry1, result);
@@ -740,5 +555,6 @@ bool relateAreal(const GeometryView & a, const GeometryView & b, const RelateMas
 }
 
 template bool relateAreal<Cartesian>(const GeometryView &, const GeometryView &, const RelateMask &, bool, bool);
+template bool relateAreal<Spherical>(const GeometryView &, const GeometryView &, const RelateMask &, bool, bool);
 
 }

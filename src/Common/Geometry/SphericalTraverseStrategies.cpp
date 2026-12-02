@@ -70,14 +70,14 @@ public:
         /// All these numbers are calculated with rounding errors of less than 1e-9 while the longitude of the point is
         /// not larger than a million degrees, so the margin makes every comparison certain.
         /// (A coordinate that is not a number is in no zone.)
-        constexpr Float64 margin = 1e-3;
+        constexpr Float64 margin = PointInRing<Spherical>::zone_margin;
         const Float64 longitude = point.x;
-        const bool has_zones = std::fabs(longitude) <= 1e6;
+        const bool has_zones = std::fabs(longitude) <= PointInRing<Spherical>::zone_max_longitude;
 
         /// 1: certainly to the west of the point; -1: certainly to the east; 0: the arcs of the vertex are examined.
         auto zone_of = [&](const Point & vertex) -> int
         {
-            if (!has_zones || !(std::fabs(vertex.y) < 89.9))
+            if (!has_zones || !(std::fabs(vertex.y) < PointInRing<Spherical>::zone_max_latitude))
                 return 0;
             const Float64 distance = longitude - vertex.x;
             if (distance > margin && distance < 180.0 - margin)
@@ -619,6 +619,13 @@ int PointInRing<Spherical>::apply(const Point & point, PointsView ring)
     if (ring.size() < 4)
         return -1;
     return SphericalWinding<Side<Spherical>>::pointInRing(point, ring);
+}
+
+int PointInRing<Spherical>::applyToLine(const Point & point, PointsView line)
+{
+    if (line.size() < 2)
+        return -1;
+    return SphericalWinding<Side<Spherical>>::pointInRing(point, line);
 }
 
 Box EnvelopeStrategy<Spherical>::envelope(PointsView ring)

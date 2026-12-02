@@ -117,12 +117,12 @@ public:
         Point(Coord x_, Coord y_) : x(x_), y(y_) {}
     };
     /** A ring used for describing the polygons: a closed sequence of points. */
-    using Ring = std::vector<Point>;
+    using Ring = VectorWithMemoryTracking<Point>;
     /** A polygon is an outer ring of points with zero or more cut out inner rings. */
     struct Polygon
     {
         Ring outer;
-        std::vector<Ring> inners;
+        VectorWithMemoryTracking<Ring> inners;
     };
 
 protected:

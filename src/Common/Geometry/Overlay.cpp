@@ -127,4 +127,9 @@ template void intersectionOf<Cartesian>(const GeometryView &, const GeometryView
 template void differenceOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 template void symDifferenceOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 
+template void unionOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
+template void intersectionOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
+template void differenceOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
+template void symDifferenceOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
+
 }

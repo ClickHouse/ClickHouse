@@ -22,6 +22,10 @@ namespace DB::Geo
 /// The ring is a sequence of points whose last point repeats the first one; its orientation does not matter.
 /// A ring of less than 4 points has no inside and no boundary: the answer is -1.
 ///
+/// `PointInRing<CS>::applyToLine(point, line)` is the same count for a line that is not closed, of 2 or more points:
+/// 0 if the point is on the line (on a segment of it, an end included); another value tells nothing by itself
+/// (it is the count of the passes of the line by the point). Always -1 for less than 2 points.
+///
 /// `PointInRing<CS>::Bounds` is what `bounds(ring)` remembers about a ring to answer faster for many points, and
 /// `PointInRing<CS>::Probe` is what `probe(point)` prepares of a point to ask about many rings:
 /// `certainlyOutside(bounds, probe)` is true only if `apply` returns -1 for the point and the ring, and costs nothing.
@@ -32,6 +36,7 @@ template <>
 struct PointInRing<Cartesian>
 {
     static int apply(const Point & point, PointsView ring);
+    static int applyToLine(const Point & point, PointsView line);
 
     /// The range of `x` of the points of the ring.
     struct Bounds
@@ -83,20 +88,54 @@ template <>
 struct PointInRing<Spherical>
 {
     static int apply(const Point & point, PointsView ring);
+    static int applyToLine(const Point & point, PointsView line);
 
-    /// Nothing is known in advance about a ring that could tell that a point is outside:
-    /// a ring on the sphere can go around a pole or over the antimeridian.
+    /// An arc counts for nothing if both its ends are to the east of the point, or both to the west,
+    /// by more than `zone_margin` and less than `180 - zone_margin` degrees (as the longitudes are written, without
+    /// turns around the sphere), and are not nearer than that to a pole (see `apply` for the proof).
+    /// So does a ring whose points are all so.
+    static constexpr Float64 zone_margin = 1e-3;
+    static constexpr Float64 zone_max_latitude = 90.0 - 0.1;
+    static constexpr Float64 zone_max_longitude = 1e6;
+
+    /// The range of the longitudes of the points of the ring, as they are written.
     struct Bounds
     {
+        Float64 min_x = std::numeric_limits<Float64>::infinity();
+        Float64 max_x = -std::numeric_limits<Float64>::infinity();
+        /// All coordinates are finite and no point is near to a pole.
+        bool is_usable = true;
     };
 
     struct Probe
     {
+        Float64 x;
     };
 
-    static Bounds bounds(PointsView) { return {}; }
-    static Probe probe(const Point &) { return {}; }
-    static bool certainlyOutside(const Bounds &, const Probe &) { return false; }
+    static Bounds bounds(PointsView ring)
+    {
+        Bounds res;
+        for (const Point & point : ring)
+        {
+            res.is_usable &= std::isfinite(point.x) && std::fabs(point.y) < zone_max_latitude;
+            res.min_x = std::min(res.min_x, point.x);
+            res.max_x = std::max(res.max_x, point.x);
+        }
+        return res;
+    }
+
+    static Probe probe(const Point & point) { return Probe{point.x}; }
+
+    /// The distances of the points of the ring from the point are between the distances of the two bounds.
+    static bool certainlyOutside(const Bounds & bounds, const Probe & probe)
+    {
+        if (!bounds.is_usable || !(std::fabs(probe.x) <= zone_max_longitude))
+            return false;
+
+        const Float64 nearest = probe.x - bounds.max_x;
+        const Float64 farthest = probe.x - bounds.min_x;
+        return (nearest > zone_margin && farthest < 180.0 - zone_margin) || (farthest < -zone_margin && nearest > -(180.0 - zone_margin));
+    }
 };
 
 

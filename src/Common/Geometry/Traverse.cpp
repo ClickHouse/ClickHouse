@@ -175,6 +175,10 @@ private:
     size_t listed_turn_count = 0;
     /// Every node has at most one edge: a walk has no choice and no need to know the components.
     bool components_matter = false;
+    /// If the components do not matter: for every turn, it is on a cycle of the graph. Only a walk that starts
+    /// on a cycle returns to its start; the others are not started (with components, they would stop at once,
+    /// where the component changes; without them they would go along a cycle that they have led to, in vain).
+    UInt8 * is_on_cycle = nullptr;
 
     /// The operations that the rings that are finished went along.
     UInt8 * finished = nullptr;
@@ -503,8 +507,12 @@ private:
         }
 
         if (components_matter)
+        {
             for (size_t code = 0; code < 2 * turn_count; ++code)
                 operations[code].component = operation(static_cast<OperationCode>(code)).enriched.component_id;
+        }
+        else
+            findCycles();
 
         finished = scratch.allocateFilled<UInt8>(2 * turn_count, 0);
         visited_stamps = scratch.allocateFilled<UInt32>(2 * turn_count, 0);
@@ -527,6 +535,68 @@ private:
         }
     }
 
+
+    /// Marks the turns that are on cycles of the graph, when every node is a turn with at most one edge.
+    void findCycles()
+    {
+        enum State : UInt8
+        {
+            NotVisited = 0,
+            OnCycle = 1,
+            OnPath = 2,
+            NotOnCycle = 3,
+        };
+
+        /// The next turn of a walk, or -1 if the walk cannot go on from the turn.
+        auto next_of = [&](size_t turn_index) -> Int64
+        {
+            if (turns[turn_index].discarded)
+                return -1;
+            for (int j = 0; j < 2; ++j)
+                if (operations[2 * turn_index + j].usable)
+                    return operations[2 * turn_index + j].target_node;
+            return -1;
+        };
+
+        is_on_cycle = scratch.allocateFilled<UInt8>(turn_count, NotVisited);
+        UInt32 * path = scratch.allocate<UInt32>(turn_count);
+
+        for (size_t start = 0; start < turn_count; ++start)
+        {
+            if (is_on_cycle[start] != NotVisited)
+                continue;
+
+            /// Follow the edges until the walk stops or comes to a turn that was visited: if that turn is on this path,
+            /// the path from it on is a cycle.
+            size_t path_size = 0;
+            size_t cycle_begin = 0;
+            bool has_cycle = false;
+            Int64 current = static_cast<Int64>(start);
+            while (current >= 0)
+            {
+                if (is_on_cycle[current] == OnPath)
+                {
+                    while (path[cycle_begin] != current)
+                        ++cycle_begin;
+                    has_cycle = true;
+                    break;
+                }
+                if (is_on_cycle[current] != NotVisited)
+                    break;
+
+                is_on_cycle[current] = OnPath;
+                path[path_size++] = static_cast<UInt32>(current);
+                current = next_of(static_cast<size_t>(current));
+            }
+
+            for (size_t i = 0; i < path_size; ++i)
+                is_on_cycle[path[i]] = has_cycle && i >= cycle_begin ? OnCycle : NotOnCycle;
+        }
+
+        /// (A node that is a cluster without turns ends a walk: its identifier is negative.)
+        for (size_t i = 0; i < turn_count; ++i)
+            is_on_cycle[i] = is_on_cycle[i] == OnCycle;
+    }
 
     /// The biconnected components of the graph.
     ///
@@ -1324,6 +1394,8 @@ private:
         {
             const Turn & turn = turns[turn_index];
             if (turn.discarded)
+                continue;
+            if (is_on_cycle && !is_on_cycle[turn_index])
                 continue;
 
             const Int64 source_node = nodeOf(turn_index);

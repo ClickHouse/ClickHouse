@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/EnrichStrategies.h>
 #include <Common/Geometry/Math.h>
+#include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/SortLikeStd.h>
 
@@ -701,51 +702,10 @@ void discardDuplicateTurns(const Sources & sources, Turns & turns, const RingOpe
 /// A ring of less points has no interior.
 constexpr size_t min_ring_size = 4;
 
-/// 1 if the point is inside the ring, 0 if it is on its boundary, -1 if it is outside.
-template <typename CS>
-int pointInRing(const Point & point, PointsView ring)
-{
-    if (ring.size() < min_ring_size)
-        return -1;
-
-    typename Winding<CS>::State state;
-    for (size_t i = 1; i < ring.size(); ++i)
-        if (!Winding<CS>::apply(point, ring[i - 1], ring[i], state))
-            break;
-    return Winding<CS>::result(state);
-}
-
-/// The same for a geometry: for the first of its polygons that has the point inside its exterior ring or on it.
-/// (So the answer for a point on the common boundary of two polygons, or inside two overlapping polygons,
-/// is the one for the first polygon.)
-template <typename CS>
-int pointInGeometry(const Point & point, const ArealGeometry & geometry)
-{
-    size_t position = 0;
-    for (size_t polygon = 0; polygon < geometry.polygonCount(); ++polygon)
-    {
-        const size_t interior_count = geometry.interiorRingCount(static_cast<Int32>(polygon));
-        int code = pointInRing<CS>(point, geometry.ring(position).points);
-        if (code == 1)
-        {
-            for (size_t i = 1; i <= interior_count; ++i)
-            {
-                const int interior_code = pointInRing<CS>(point, geometry.ring(position + i).points);
-                if (interior_code != -1)
-                {
-                    code = -interior_code;
-                    break;
-                }
-            }
-        }
-        if (code >= 0)
-            return code;
-        position += 1 + interior_count;
-    }
-    return -1;
-}
-
-/// `pointInGeometry` for many points and one geometry.
+/// `pointInGeometry` for many points and one geometry: 1 if a point is inside the geometry, 0 if it is on its boundary,
+/// -1 if it is outside. The answer is for the first of the polygons that has the point inside its exterior ring or on it
+/// (so for a point on the common boundary of two polygons, or inside two overlapping polygons, it is the one
+/// for the first polygon).
 ///
 /// If the winding number is accumulated only from the segments whose range of `x` contains the `x` of the point
 /// (see `Winding`), these segments are found with an index: the range of `x` of the geometry is cut into slabs,
@@ -782,9 +742,16 @@ public:
 private:
     int locateImpl(const Point & point) const
     {
-        if (slab_count == 0)
-            return pointInGeometry<CS>(point, geometry);
+        if constexpr (Winding<CS>::only_segments_at_x_matter)
+        {
+            if (slab_count != 0)
+                return locateInSlab(point);
+        }
+        return pointInGeometry<CS>(point, geometry);
+    }
 
+    int locateInSlab(const Point & point) const
+    {
         /// As in `pointInGeometry`; rings that are not in the slab do not have the point inside or on the boundary.
         const size_t slab = slabOf(point.x);
         const SegmentInSlab * position = segments.data() + slab_begin[slab];
@@ -1912,6 +1879,7 @@ void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealG
 }
 
 template void enrichTurns<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &);
+template void enrichTurns<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &);
 
 }
 
