@@ -1,0 +1,383 @@
+#pragma once
+
+#include "config.h"
+
+#if USE_MYSQL
+
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+
+#include <Common/ThreadPool_fwd.h>
+#include <Common/Logger.h>
+#include <Core/Block.h>
+#include <Core/Names.h>
+#include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Databases/MySQL/MySQLDDLParser.h>
+#include <Databases/MySQL/MySQLRowDecoder.h>
+#include <Interpreters/Context_fwd.h>
+#include <Parsers/IAST_fwd.h>
+#include <Storages/IStorage_fwd.h>
+#include <Storages/MySQL/MySQLReplicationConnection.h>
+#include <Storages/MySQL/MySQLReplicationState.h>
+
+
+namespace DB
+{
+
+class IDatabase;
+class ASTTableOverride;
+struct MaterializedMySQLSettings;
+
+/// What the system tables show about a table of a database with the `MaterializedMySQL` engine.
+struct MaterializedMySQLTableInfo
+{
+    String name;
+    String status;
+    String message;
+    UInt64 rows_read = 0;
+    UInt64 rows_written = 0;
+};
+
+/// What the system tables show about a database with the `MaterializedMySQL` engine.
+struct MaterializedMySQLDatabaseInfo
+{
+    String status;
+    String mysql_host;
+    UInt16 mysql_port = 0;
+    String mysql_database;
+    String mysql_version;
+    bool use_gtid = false;
+    /// The position up to which the changes are in the tables.
+    String position;
+    /// The time (of the MySQL server) of the last change which is in the tables.
+    time_t last_event_time = 0;
+    /// The last time when everything which was read from the binary log was in the tables.
+    time_t last_synchronized_time = 0;
+    UInt64 events_read = 0;
+    UInt64 bytes_read = 0;
+    UInt64 rows_written = 0;
+    UInt64 transactions = 0;
+    UInt64 ignored_statements = 0;
+    String last_error;
+    time_t last_error_time = 0;
+    VectorWithMemoryTracking<MaterializedMySQLTableInfo> tables;
+};
+
+/** Replicates a database of MySQL into the tables of a database of ClickHouse.
+  *
+  * It works in one thread, which
+  * - connects to MySQL and checks that it is configured in a way which allows the replication;
+  * - reads the tables of the database from MySQL in one transaction with a snapshot ("the snapshot"),
+  *   remembering the position of the binary log at that moment;
+  * - reads the binary log from that position and applies the changes to the tables;
+  * - starts over from what is saved if anything goes wrong: the connection is lost, a table cannot be written to
+  *   and so on. The pauses between the attempts grow up to a limit.
+  *
+  * A table in ClickHouse is a `ReplacingMergeTree` with the key of the table in MySQL as the sorting key
+  * and with two more columns: a version, which grows with every change, and a flag of a deleted row.
+  * An insert and an update write the new state of the row; a delete writes the row with the flag.
+  * The database shows these tables through `StorageMaterializedMySQL`, which reads them with `FINAL`.
+  *
+  * The changes are collected in memory and are written to the tables in batches, and then the position is saved.
+  * So after a failure some changes are applied again, which is fine: the same change with a larger version
+  * gives the same row.
+  *
+  * The structure of the tables is tracked by the statements in the binary log (see `MySQLDDLParser`).
+  * If a change cannot be applied to a table, the replication of this table stops, and the other tables go on.
+  * If a statement changes a table in a way which cannot be repeated on the table in ClickHouse (the key is changed,
+  * the rows are changed without events, and so on), the table is read from MySQL again, by the same procedure
+  * as at the beginning.
+  */
+class MySQLReplicationHandler : WithContext
+{
+public:
+    MySQLReplicationHandler(
+        IDatabase & database_,
+        const MySQLReplication::ConnectionParameters & connection_parameters_,
+        const MaterializedMySQLSettings & settings_,
+        ASTPtr table_overrides_,
+        ContextPtr context_);
+
+    ~MySQLReplicationHandler();
+
+    void startup();
+    void shutdown();
+
+    /// Waits until everything which is committed in MySQL by now is in the tables.
+    void waitUntilSynchronized(UInt64 timeout_ms);
+
+    /// Stops the replication of a table. The table of ClickHouse stays: see `dropRemovedTable`.
+    /// The query which calls it holds the lock of the name of the table, and the thread of the replication can be waiting
+    /// for that lock at the moment (to change the table as MySQL tells): if the thread does not take the request
+    /// in the given time, the request is withdrawn and an exception is thrown.
+    void removeTable(const String & table, UInt64 timeout_ms);
+    /// Drops the table of ClickHouse after `removeTable`. It is for a query which holds the lock of the name of the table
+    /// (`DETACH TABLE ... PERMANENTLY`): the thread of the replication cannot drop the table while that query waits for it.
+    void dropRemovedTable(const String & table) const;
+    /// Reads a table from MySQL (again) and replicates it from that moment.
+    void restartTable(const String & table);
+    /// Changes which tables are replicated: the ones which are not wanted anymore are removed,
+    /// the ones which are wanted now are read from MySQL.
+    void setTablesLists(const NameSet & include, const NameSet & exclude);
+
+    void applySettings(const MaterializedMySQLSettings & new_settings);
+
+    MaterializedMySQLDatabaseInfo getInfo() const;
+
+    /// Removes what is saved about the replication. For a database which is dropped.
+    void removeState();
+
+    static constexpr auto version_column_name = "_version";
+    static constexpr auto is_deleted_column_name = "_is_deleted";
+
+private:
+    using Position = MySQLReplication::Position;
+    using TableState = MySQLReplication::TableState;
+    using TableSchema = MySQLReplication::TableSchema;
+
+    /// The rows of a table which are read from the binary log and are not written to the table yet.
+    struct TableBuffer
+    {
+        /// The columns of the table of MySQL in the types of `getClickHouseType`, the flag of a deleted row and the version.
+        Block header;
+        MutableColumns columns;
+        /// The positions in the table of MySQL of the columns which the sorting key and the partitioning key
+        /// of the table in ClickHouse are calculated from: a row with another value of them is another row.
+        VectorWithMemoryTracking<size_t> identity_columns;
+
+        std::optional<MySQLReplication::RowDecoder> decoder;
+
+        /// The rows at the end of the buffer which belong to the transaction which is not finished yet.
+        size_t transaction_rows = 0;
+        /// Some rows of that transaction are written to the table already.
+        bool transaction_is_partially_written = false;
+
+        size_t rows() const { return columns.empty() ? 0 : columns.front()->size(); }
+    };
+
+    /// The rows of an XA transaction which is prepared and is neither committed nor rolled back yet.
+    struct PreparedTransaction
+    {
+        MapWithMemoryTracking<String, MutableColumns> rows;
+        std::optional<MySQLReplication::GTID> gtid;
+        /// Where the events of the transaction begin in the binary log.
+        String file;
+        UInt64 offset = 0;
+    };
+
+    /// A request from a query to the thread of the replication.
+    struct Command
+    {
+        enum class Kind : UInt8
+        {
+            RestartTable,
+            RemoveTable,
+            SetTablesLists,
+        };
+
+        Kind kind = Kind::RestartTable;
+        UInt64 id = 0;
+        String table;
+        NameSet include;
+        NameSet exclude;
+        std::promise<void> promise;
+    };
+
+    /// Waits until the thread of the replication has done what is asked.
+    /// If `accept_timeout_ms` is not zero and the thread does not take the request in that time, the request is withdrawn.
+    void executeCommand(Command command, UInt64 accept_timeout_ms = 0);
+
+    /// --- The thread.
+    void run();
+    void runAttempt();
+    /// Returns false if the thread is asked to stop.
+    bool sleepInterruptibly(UInt64 milliseconds);
+    void throwIfStopped() const;
+    void setStatus(const String & status);
+    void setError(const String & message);
+    void updateInfo();
+
+    /// --- The saved state.
+    String getStateDirectory() const;
+    bool loadState();
+    void saveState();
+    void initializeState(MySQLReplication::Connection & connection);
+
+    /// --- The tables in ClickHouse.
+    String getDatabaseName() const;
+    ContextMutablePtr createQueryContext() const;
+    StoragePtr tryGetNestedTable(const String & table) const;
+    void executeInternalQuery(const String & query) const;
+    const ASTTableOverride * tryGetTableOverride(const String & table) const;
+    DataTypePtr getColumnType(const String & table, const MySQLReplication::ColumnDefinition & column) const;
+    void createNestedTable(const String & nested_name, const String & table, const TableSchema & schema);
+    void dropNestedTable(const String & nested_name);
+    void renameNestedTable(const String & from, const String & to);
+    void alterNestedTable(
+        const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
+        const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<MySQLReplication::AlterAction> & actions,
+        UInt32 statement_time);
+    void insertIntoNestedTable(const String & nested_name, Block block);
+    void dropTemporaryTables();
+
+    /// --- The tables of MySQL.
+    String normalizeTableName(const String & name) const;
+    bool isTableWanted(const String & table) const;
+    TableBuffer & getBuffer(const String & table);
+    void resetBuffer(const String & table);
+    void markTableBroken(const String & table, const String & message);
+    void markTableSkipped(const String & table, const String & message);
+    void scheduleSnapshot(const String & table, const String & reason);
+    void forgetTable(const String & table);
+
+    /// --- The snapshot.
+    void snapshotPendingTables();
+    /// Reads the tables from MySQL. A table whose structure is changed while it is read stays in the `Snapshot` status.
+    void snapshotTables(MySQLReplication::Connection & connection, const Names & tables);
+    void dumpTable(MySQLReplication::Connection & connection, const String & table, const TableSchema & schema, const String & nested_name);
+
+    /// --- The stream of the events.
+    void streamEvents();
+    void processEvent(const MySQLReplication::Event & event);
+    void processRotate(const MySQLReplication::RotateEvent & event);
+    void processGTID(const MySQLReplication::GTIDEvent & event);
+    void processQuery(const MySQLReplication::QueryEvent & event, const MySQLReplication::EventHeader & header);
+    void processTableMap(MySQLReplication::TableMapEvent event);
+    void processRows(const MySQLReplication::RowsEvent & event);
+    void processXAPrepare(const MySQLReplication::XAPrepareEvent & event);
+    void processTransactionPayload(const MySQLReplication::TransactionPayloadEvent & event);
+    void processStatement(const MySQLReplication::Statement & statement, const MySQLReplication::QueryEvent & event, UInt32 statement_time);
+
+    /// The beginning of a group of events which make one transaction or one statement.
+    void beginGroup();
+    void beginTransaction();
+    void commitTransaction();
+    void rollbackTransaction();
+    void rollbackToSavepoint(const String & savepoint);
+    /// The end of a group of events with one GTID: the position moves past it.
+    void finishGroup(bool keep_gtid_pending = false);
+    void commitPreparedTransaction(const String & xid);
+    void rollbackPreparedTransaction(const String & xid);
+
+    /// Whether the change of the table which is being processed is in the data which was read from MySQL already.
+    bool isCoveredBySnapshot(const TableState & table) const;
+    /// Whether it is not known if it is.
+    bool isInSnapshotWindow(const TableState & table) const;
+
+    void applyCreateTable(const MySQLReplication::Statement & statement, const String & table);
+    void applyAlterTable(
+        const MySQLReplication::Statement & statement, const String & table, const String & query, UInt32 statement_time, bool strict_mode);
+    void applyDropTable(const String & table);
+    void applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours);
+    void applyTruncateTable(const String & table);
+
+    /// Writes the collected rows to the tables and saves the position.
+    void flush();
+    void flushIfNeeded();
+    Position getPositionToSave() const;
+    void processCommands();
+
+    IDatabase & database;
+    MySQLReplication::ConnectionParameters connection_parameters;
+    std::unique_ptr<MaterializedMySQLSettings> settings;
+    ASTPtr table_overrides;
+    LoggerPtr log;
+
+    /// The limits of what is collected in memory: they can be changed while the replication works.
+    std::atomic<UInt64> max_rows_in_buffer = 0;
+    std::atomic<UInt64> max_bytes_in_buffer = 0;
+    std::atomic<UInt64> flush_interval_ms = 0;
+
+    std::unique_ptr<ThreadFromGlobalPool> thread;
+    std::atomic<bool> stop_requested = false;
+    std::mutex wakeup_mutex;
+    std::condition_variable wakeup_condition;
+
+    /// Everything below is used by the thread of the replication only, unless it is said otherwise.
+
+    /// Which tables are replicated: the ones of the first list if it is not empty, except the ones of the second list.
+    NameSet include_tables;
+    NameSet exclude_tables;
+
+    MySQLReplication::ServerInfo server_info;
+    MySQLReplication::ReplicationState state;
+    bool state_is_changed = false;
+
+    UnorderedMapWithMemoryTracking<String, TableBuffer> buffers;
+    /// The numbers of the rows which were written to the tables from the binary log.
+    UnorderedMapWithMemoryTracking<String, UInt64> rows_written;
+    /// The numbers of the rows of the tables which were read from MySQL with a query.
+    UnorderedMapWithMemoryTracking<String, UInt64> rows_read;
+    size_t buffered_rows = 0;
+    size_t buffered_bytes = 0;
+    std::chrono::steady_clock::time_point last_flush_time;
+    std::chrono::steady_clock::time_point last_save_time;
+
+    /// The next version of a row.
+    UInt64 next_version = 1;
+
+    MySQLReplication::EventParser parser;
+    /// Where the event which is being processed begins and ends in the binary log.
+    String stream_file;
+    UInt64 stream_offset = 0;
+    UInt64 event_begin_offset = 0;
+
+    /// The position after the last group of events which is finished, and the set of the transactions before it.
+    Position finished_position;
+
+    /// The group of events which is being processed.
+    std::optional<MySQLReplication::GTID> current_gtid;
+    bool group_is_started = false;
+    String group_begin_file;
+    UInt64 group_begin_offset = 0;
+    bool in_transaction = false;
+    /// The identifier of the XA transaction if the group is a part of one.
+    String current_xid;
+    UInt32 last_event_time = 0;
+
+    /// The tables of the events with rows by the identifiers which the table map events give them. An empty name
+    /// means that the rows of the table are not needed.
+    UnorderedMapWithMemoryTracking<UInt64, String> table_maps;
+
+    /// The numbers of the rows of the tables in the current transaction at the moments of the savepoints.
+    MapWithMemoryTracking<String, MapWithMemoryTracking<String, size_t>> savepoints;
+
+    MapWithMemoryTracking<String, PreparedTransaction> prepared_transactions;
+
+    /// The stream has to be started again from the saved position, without it being an error.
+    bool restart_stream = false;
+
+    /// The values of the columns which identify a row, before and after an update.
+    String identity_before;
+    String identity_after;
+
+    std::mutex commands_mutex;
+    DequeWithMemoryTracking<Command> commands;
+    UInt64 last_command_id = 0;
+
+    /// For the queries which wait for the replication.
+    mutable std::mutex info_mutex;
+    std::condition_variable info_condition;
+    MaterializedMySQLDatabaseInfo info;
+    /// The position up to which the changes are in the tables, for `waitUntilSynchronized`.
+    Position synchronized_position;
+    bool has_pending_snapshots = false;
+    UInt64 events_read = 0;
+    UInt64 bytes_read = 0;
+    UInt64 transactions = 0;
+    UInt64 ignored_statements = 0;
+};
+
+}
+
+#endif

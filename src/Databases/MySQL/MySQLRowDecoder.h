@@ -1,0 +1,103 @@
+#pragma once
+
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <memory>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <Columns/IColumn.h>
+#include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Core/MySQL/MySQLCharset.h>
+#include <Databases/MySQL/MySQLTableSchema.h>
+#include <DataTypes/Serializations/ISerialization.h>
+
+
+namespace DB::MySQLReplication
+{
+
+class PayloadReader;
+
+/// The character sets of the collations of a server by the identifiers of the collations.
+using CollationCharsets = UnorderedMapWithMemoryTracking<UInt32, String>;
+
+/** Puts the values of a column of a MySQL table to a column of ClickHouse of the type `getClickHouseType`.
+  *
+  * The values come in two forms: as text in the result of the query which reads the table at the beginning
+  * (in a session with the `utf8mb4` character set and the UTC time zone), and in the binary form in the events
+  * of the binary log. The same value in both forms gives the same value in ClickHouse: the two forms meet here.
+  */
+class ValueConverter
+{
+public:
+    explicit ValueConverter(const ColumnDefinition & definition_);
+    ~ValueConverter();
+
+    ValueConverter(ValueConverter &&) noexcept;
+
+    const ColumnDefinition & getDefinition() const { return definition; }
+    const DataTypePtr & getType() const { return type; }
+
+    void insertNull(IColumn & column) const;
+    void insertFromText(IColumn & column, std::string_view text);
+    /// `binlog_type` and `metadata` are the type of the column in the table map event; they must pass `checkBinlogType`.
+    void insertFromBinary(IColumn & column, PayloadReader & in, ColumnType binlog_type, UInt16 metadata);
+
+    /// Throws an exception if a column of this type cannot be written to the binary log in this way.
+    void checkBinlogType(ColumnType binlog_type, UInt16 metadata) const;
+
+    /// The character set of the values in the binary log, if it differs from what the definition says.
+    void setBinlogCharset(const String & charset);
+
+    /// The expression which returns the value of the column in a query without a loss of precision.
+    String getSelectExpression() const;
+
+private:
+    void insertString(IColumn & column, std::string_view value, bool convert_charset);
+    void insertTemporalFromText(IColumn & column, std::string_view text) const;
+
+    ColumnDefinition definition;
+    DataTypePtr type;
+    /// Without `Nullable`.
+    DataTypePtr nested_type;
+    SerializationPtr nested_serialization;
+    bool column_is_nullable = false;
+
+    std::unique_ptr<CharsetConverter> charset_converter;
+    String buffer;
+};
+
+/** Decodes the images of the rows of one table from the events of the binary log.
+  *
+  * It is created from the structure of the table which is tracked and from the table map event which precedes
+  * the events with the rows. The table map event describes how the values are written, but not what they mean,
+  * so the two have to agree: if they do not, the tracked structure is not the structure which the table had
+  * when the rows were written, and the rows cannot be decoded.
+  */
+class RowDecoder
+{
+public:
+    RowDecoder(const TableSchema & schema, const TableMapEvent & table_map_, const CollationCharsets & collations);
+
+    /// Whether the table map event describes the columns in the same way as the one which this decoder was created from.
+    bool matches(const TableMapEvent & other) const;
+
+    /// Reads one image of a row and appends its values to the first columns, which correspond to the columns of the table.
+    void decodeRow(PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, MutableColumns & columns);
+
+    /// Passes over one image of a row without decoding it. The values of the columns with the given positions
+    /// (in the ascending order), as they are written, are appended to `identity`: two images give the same
+    /// string if these columns have the same values in them.
+    void skipRow(PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, const VectorWithMemoryTracking<size_t> & positions, String & identity) const;
+
+    size_t getColumnCount() const { return converters.size(); }
+
+private:
+    VectorWithMemoryTracking<ColumnType> column_types;
+    VectorWithMemoryTracking<UInt16> column_metadata;
+    VectorWithMemoryTracking<bool> column_nullable;
+    VectorWithMemoryTracking<ValueConverter> converters;
+};
+
+}

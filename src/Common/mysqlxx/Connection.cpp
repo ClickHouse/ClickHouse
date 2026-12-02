@@ -76,8 +76,10 @@ int cancellationAwareIoWait(my_socket handle, my_bool is_read, int timeout) noex
 struct ScopedCancellationAwareIoWait
 {
     MYSQL * driver;
+    /// The connection is interruptible as a whole (see `Connection::setInterruptible`): the callback stays installed.
+    bool keep;
 
-    explicit ScopedCancellationAwareIoWait(MYSQL * driver_) : driver(driver_)
+    explicit ScopedCancellationAwareIoWait(MYSQL * driver_, bool keep_) : driver(driver_), keep(keep_)
     {
         mysql_options(driver, MARIADB_OPT_IO_WAIT, reinterpret_cast<const void *>(&cancellationAwareIoWait));
     }
@@ -86,7 +88,7 @@ struct ScopedCancellationAwareIoWait
     /// connector dereferences it unconditionally.
     ~ScopedCancellationAwareIoWait()
     {
-        if (driver->options.extension)
+        if (!keep && driver->options.extension)
             mysql_options(driver, MARIADB_OPT_IO_WAIT, nullptr);
     }
 };
@@ -238,7 +240,7 @@ void Connection::connect(const char* db,
     }
 
     {
-        ScopedCancellationAwareIoWait io_wait_guard(driver.get());
+        ScopedCancellationAwareIoWait io_wait_guard(driver.get(), is_interruptible);
 
         if (!mysql_real_connect(driver.get(), server, user, password, db, port, ifNotEmpty(socket), driver->client_flag))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
@@ -277,7 +279,7 @@ bool Connection::ping()
 
     /// With MYSQL_OPT_RECONNECT set, a dropped link makes ma_simple_command reconnect via
     /// mariadb_reconnect -> mysql_real_connect, so a ping can block like a connect.
-    ScopedCancellationAwareIoWait io_wait_guard(driver.get());
+    ScopedCancellationAwareIoWait io_wait_guard(driver.get(), is_interruptible);
     return !mysql_ping(driver.get());
 }
 
@@ -294,6 +296,55 @@ MYSQL * Connection::getDriver()
 uint64_t Connection::getDriverThreadID()
 {
     return mysql_thread_id(driver.get());
+}
+
+void Connection::sendCommand(unsigned char command, std::string_view payload)
+{
+    if (!is_connected)
+        throw ConnectionLost("Cannot send a command: not connected to the MySQL server");
+
+    ScopedCancellationAwareIoWait io_wait_guard(driver.get(), is_interruptible);
+
+    /// The response, if there is one, is read by the caller with `readPacket`.
+    if (ma_simple_command(driver.get(), static_cast<enum_server_command>(command), payload.data(), payload.size(), /*skipp_check=*/ 1, nullptr))
+    {
+        const unsigned error_number = mysql_errno(driver.get());
+        const std::string message = errorMessage(driver.get());
+        /// The library has closed the socket already.
+        is_connected = driver->net.pvio != nullptr;
+        if (!is_connected)
+            throw ConnectionLost(message, error_number);
+        throw Exception(message, error_number);
+    }
+}
+
+std::string_view Connection::readPacket()
+{
+    if (!is_connected)
+        throw ConnectionLost("Cannot read a packet: not connected to the MySQL server");
+
+    ScopedCancellationAwareIoWait io_wait_guard(driver.get(), is_interruptible);
+
+    const unsigned long length = ma_net_safe_read(driver.get());
+    if (length == packet_error)
+    {
+        const unsigned error_number = mysql_errno(driver.get());
+        const std::string message = errorMessage(driver.get());
+        /// On a network error the library closes the socket; after an error packet the connection stays usable.
+        is_connected = driver->net.pvio != nullptr;
+        if (!is_connected)
+            throw ConnectionLost(message, error_number);
+        throw Exception(message, error_number);
+    }
+
+    return {reinterpret_cast<const char *>(driver->net.read_pos), length};
+}
+
+void Connection::setInterruptible()
+{
+    is_interruptible = true;
+    if (is_initialized)
+        mysql_options(driver.get(), MARIADB_OPT_IO_WAIT, reinterpret_cast<const void *>(&cancellationAwareIoWait));
 }
 
 }

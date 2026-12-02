@@ -140,6 +140,7 @@ namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
+    extern const SettingsBool enable_database_materialized_mysql;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -392,7 +393,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     if (create.storage->engine->name == "Atomic"
         || create.storage->engine->name == "Replicated"
-        || create.storage->engine->name == "MaterializedPostgreSQL")
+        || create.storage->engine->name == "MaterializedPostgreSQL"
+        || create.storage->engine->name == "MaterializedMySQL"
+        || create.storage->engine->name == "MaterializeMySQL")
     {
         if (create.attach && create.uuid == UUIDHelpers::Nil)
             throw Exception(ErrorCodes::INCORRECT_QUERY, "UUID must be specified for ATTACH. "
@@ -424,6 +427,15 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedPostgreSQL is an experimental database engine. "
                         "Enable setting `enable_database_materialized_postgresql` to use it");
+    }
+
+    if ((create.storage->engine->name == "MaterializedMySQL" || create.storage->engine->name == "MaterializeMySQL")
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && !create.attach)
+    {
+        throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
+                        "MaterializedMySQL is an experimental database engine. "
+                        "Enable setting `enable_database_materialized_mysql` to use it "
+                        "(it is a setting of a query, of a session or of a user profile)");
     }
 
     bool need_write_metadata = !create.attach || !default_db_disk->existsFile(metadata_file_path);

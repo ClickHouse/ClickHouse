@@ -1,0 +1,1279 @@
+#include <Storages/MySQL/MySQLReplicationHandler.h>
+
+#if USE_MYSQL
+
+#include <Columns/ColumnsNumber.h>
+#include <Common/SipHash.h>
+#include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <Core/MySQL/MySQLCharset.h>
+#include <Core/MySQL/MySQLReplicationReader.h>
+#include <Core/UUID.h>
+#include <Databases/IDatabase.h>
+#include <IO/WriteHelpers.h>
+#include <Storages/MySQL/MaterializedMySQLSettings.h>
+
+#include <Poco/String.h>
+
+#include <base/scope_guard.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int MYSQL_REPLICATION_ERROR;
+}
+
+namespace MaterializedMySQLSetting
+{
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_server_id;
+}
+
+using namespace MySQLReplication;
+
+namespace
+{
+
+/// The server ends a connection which reads the binary log if it is silent for longer than this.
+constexpr UInt64 binlog_read_timeout_seconds = 60;
+
+/// The bits of `sql_mode` which make MySQL refuse a statement instead of changing the values to fit.
+constexpr UInt64 sql_mode_strict = 0x400000 | 0x800000;
+
+/// The identifier of a table in an event with rows which means that there is no table: the event only ends a statement.
+constexpr UInt64 dummy_table_id = 0xFFFFFF;
+
+using Kind = ColumnDataType::Kind;
+
+bool isInteger(Kind kind)
+{
+    return kind == Kind::TinyInt || kind == Kind::SmallInt || kind == Kind::MediumInt || kind == Kind::Int || kind == Kind::BigInt;
+}
+
+/// The number of bits of the type of ClickHouse which holds the integers of the type of MySQL.
+size_t getIntegerWidth(Kind kind)
+{
+    switch (kind)
+    {
+        case Kind::TinyInt: return 8;
+        case Kind::SmallInt: return 16;
+        case Kind::MediumInt: return 32;
+        case Kind::Int: return 32;
+        case Kind::BigInt: return 64;
+        default: return 0;
+    }
+}
+
+bool isCharacterKind(Kind kind)
+{
+    return kind == Kind::Char || kind == Kind::VarChar || kind == Kind::Text || kind == Kind::Enum || kind == Kind::Set;
+}
+
+bool isBinaryStringKind(Kind kind)
+{
+    return kind == Kind::VarBinary || kind == Kind::Blob;
+}
+
+/** Whether a column which is redefined in MySQL keeps the values which it has in ClickHouse.
+  *
+  * MySQL converts the values of a column when its type is changed, by its own rules, and there are no events
+  * about that in the binary log. The values in ClickHouse stay correct only if the conversion does not change them:
+  * a wider type of the same kind. In the other cases the table has to be read from MySQL again.
+  */
+bool isSafeColumnChange(const ColumnDefinition & from, const ColumnDefinition & to, bool strict_mode)
+{
+    /// The nulls of a column which becomes not nullable are turned into something by MySQL, unless it works
+    /// in the strict mode: then the statement fails if there are nulls.
+    if (from.nullable && !to.nullable && !strict_mode)
+        return false;
+
+    const auto & old_type = from.type;
+    const auto & new_type = to.type;
+
+    if (isInteger(old_type.kind) && isInteger(new_type.kind))
+    {
+        const size_t old_width = getIntegerWidth(old_type.kind);
+        const size_t new_width = getIntegerWidth(new_type.kind);
+        if (old_type.is_unsigned == new_type.is_unsigned)
+            return new_width >= old_width;
+        /// Every unsigned number fits into a wider signed type.
+        return old_type.is_unsigned && new_width > old_width;
+    }
+
+    if (old_type.kind == Kind::Float && (new_type.kind == Kind::Float || new_type.kind == Kind::Double))
+        return true;
+
+    if (isCharacterKind(old_type.kind) && isCharacterKind(new_type.kind))
+        return true;
+
+    if (isBinaryStringKind(old_type.kind) && isBinaryStringKind(new_type.kind))
+        return true;
+
+    if (old_type.kind != new_type.kind)
+        return false;
+
+    switch (old_type.kind)
+    {
+        case Kind::Double:
+        case Kind::Date:
+        case Kind::Year:
+        case Kind::Bit:
+        case Kind::JSON:
+        case Kind::Geometry:
+        case Kind::Vector:
+            return true;
+        case Kind::Decimal:
+            return new_type.scale == old_type.scale && new_type.precision >= old_type.precision;
+        case Kind::DateTime:
+        case Kind::Timestamp:
+            return new_type.scale >= old_type.scale;
+        case Kind::Time:
+            return new_type.scale == old_type.scale;
+        case Kind::Binary:
+            return new_type.length == old_type.length;
+        default:
+            return false;
+    }
+}
+
+}
+
+void MySQLReplicationHandler::streamEvents()
+{
+    setStatus("Replicating");
+
+    UInt32 server_id = static_cast<UInt32>((*settings)[MaterializedMySQLSetting::materialized_mysql_server_id]);
+    if (!server_id)
+    {
+        /// Derived from the UUID of the database: stable and different for every database. The highest bit is set
+        /// not to coincide with the identifiers which people give to their servers.
+        const UUID uuid = database.getUUID();
+        server_id = static_cast<UInt32>(sipHash64(uuid) & 0x7FFFFFFF) | 0x80000000;
+    }
+
+    /// When there are no events, the server sends an event about that: for the connection to be known as alive
+    /// and for the collected rows to be written in time.
+    const UInt64 heartbeat_interval_ms = std::clamp<UInt64>(flush_interval_ms.load(), 100, 1000);
+
+    Connection connection(connection_parameters, binlog_read_timeout_seconds);
+
+    parser = EventParser();
+    parser.setChecksumAlgorithm(server_info.binlog_checksum);
+
+    stream_file = state.position.file;
+    stream_offset = state.position.offset;
+    event_begin_offset = stream_offset;
+    group_is_started = false;
+    restart_stream = false;
+
+    LOG_INFO(log, "Reading the binary log of MySQL from the position {}", state.position.toString(state.use_gtid));
+
+    connection.startBinlogDump(
+        server_info, state.position, state.use_gtid, server_id, toString(database.getUUID()), heartbeat_interval_ms);
+
+    while (!stop_requested && !restart_stream)
+    {
+        std::string_view data = connection.readBinlogEvent();
+        if (data.empty())
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "The MySQL server has ended the stream of the binary log");
+
+        ++events_read;
+        bytes_read += data.size();
+
+        const Event event = parser.parse(data);
+
+        /// Where the event is in the binary log. The events which are made for this connection are not in it;
+        /// the position in the header has 32 bits.
+        event_begin_offset = stream_offset;
+        const auto type = static_cast<EventType>(event.header.type);
+        if (!event.header.isArtificial() && event.header.next_position != 0 && type != EventType::Heartbeat
+            && type != EventType::HeartbeatV2 && type != EventType::Rotate)
+        {
+            UInt64 offset = (stream_offset & ~0xFFFFFFFFULL) | event.header.next_position;
+            if (offset < stream_offset)
+                offset += 1ULL << 32;
+            stream_offset = offset;
+        }
+
+        processEvent(event);
+
+        if (!in_transaction && !group_is_started)
+        {
+            /// The events between the transactions (the rotation of the files and so on) move the position too.
+            finished_position.file = stream_file;
+            finished_position.offset = stream_offset;
+
+            processCommands();
+        }
+
+        flushIfNeeded();
+    }
+}
+
+void MySQLReplicationHandler::processEvent(const Event & event)
+{
+    if (event.header.timestamp)
+        last_event_time = event.header.timestamp;
+
+    if (const auto * rotate = std::get_if<RotateEvent>(&event.body))
+    {
+        processRotate(*rotate);
+    }
+    else if (std::holds_alternative<FormatDescriptionEvent>(event.body))
+    {
+        /// The beginning of a file of the binary log: a transaction does not go on from the previous one.
+        table_maps.clear();
+        if (in_transaction)
+            rollbackTransaction();
+    }
+    else if (const auto * gtid = std::get_if<GTIDEvent>(&event.body))
+    {
+        processGTID(*gtid);
+    }
+    else if (const auto * query = std::get_if<QueryEvent>(&event.body))
+    {
+        processQuery(*query, event.header);
+    }
+    else if (std::holds_alternative<XidEvent>(event.body))
+    {
+        commitTransaction();
+    }
+    else if (const auto * table_map = std::get_if<TableMapEvent>(&event.body))
+    {
+        processTableMap(*table_map);
+    }
+    else if (const auto * rows = std::get_if<RowsEvent>(&event.body))
+    {
+        processRows(*rows);
+    }
+    else if (const auto * xa_prepare = std::get_if<XAPrepareEvent>(&event.body))
+    {
+        processXAPrepare(*xa_prepare);
+    }
+    else if (const auto * payload = std::get_if<TransactionPayloadEvent>(&event.body))
+    {
+        processTransactionPayload(*payload);
+    }
+    else if (const auto * incident = std::get_if<IncidentEvent>(&event.body))
+    {
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The MySQL server tells that some events are lost from its binary log ({}). The data in ClickHouse cannot be trusted "
+            "to correspond to the data in MySQL anymore: the database has to be created again", incident->message);
+    }
+}
+
+void MySQLReplicationHandler::processRotate(const RotateEvent & event)
+{
+    stream_file = event.next_file;
+    stream_offset = event.position;
+    event_begin_offset = stream_offset;
+    table_maps.clear();
+
+    if (!in_transaction && !group_is_started)
+    {
+        finished_position.file = stream_file;
+        finished_position.offset = stream_offset;
+    }
+}
+
+void MySQLReplicationHandler::beginGroup()
+{
+    if (group_is_started)
+        return;
+    group_is_started = true;
+    group_begin_file = stream_file;
+    group_begin_offset = event_begin_offset;
+}
+
+void MySQLReplicationHandler::processGTID(const GTIDEvent & event)
+{
+    /// The previous group was not finished properly: nothing of it is kept.
+    if (in_transaction)
+        rollbackTransaction();
+
+    group_is_started = false;
+    beginGroup();
+    current_gtid = event.gtid;
+    current_xid.clear();
+
+    /// In MariaDB this event is the beginning of a transaction, unless the group is a single statement.
+    if (event.is_mariadb && !event.mariadb_standalone)
+        beginTransaction();
+}
+
+void MySQLReplicationHandler::beginTransaction()
+{
+    beginGroup();
+    in_transaction = true;
+    savepoints.clear();
+    for (auto & [table, buffer] : buffers)
+    {
+        buffer.transaction_rows = 0;
+        buffer.transaction_is_partially_written = false;
+    }
+}
+
+void MySQLReplicationHandler::finishGroup(bool keep_gtid_pending)
+{
+    if (current_gtid && !keep_gtid_pending)
+        finished_position.gtid_set.add(*current_gtid);
+
+    finished_position.file = stream_file;
+    finished_position.offset = stream_offset;
+
+    current_gtid.reset();
+    current_xid.clear();
+    group_is_started = false;
+    in_transaction = false;
+    savepoints.clear();
+}
+
+void MySQLReplicationHandler::commitTransaction()
+{
+    for (auto & [table, buffer] : buffers)
+    {
+        buffer.transaction_rows = 0;
+        buffer.transaction_is_partially_written = false;
+    }
+
+    ++transactions;
+    finishGroup();
+}
+
+void MySQLReplicationHandler::rollbackTransaction()
+{
+    Names broken;
+    for (auto & [table, buffer] : buffers)
+    {
+        if (buffer.transaction_is_partially_written)
+        {
+            broken.push_back(table);
+            continue;
+        }
+
+        if (const size_t rows = buffer.transaction_rows)
+        {
+            for (auto & column : buffer.columns)
+                column->popBack(rows);
+            buffered_rows -= std::min(buffered_rows, rows);
+            buffer.transaction_rows = 0;
+        }
+    }
+
+    for (const auto & table : broken)
+        markTableBroken(table,
+            "a transaction was rolled back after a part of it had been written to the table, "
+            "because the transaction was larger than `materialized_mysql_max_bytes_in_buffer`");
+
+    finishGroup();
+}
+
+void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
+{
+    auto it = savepoints.find(savepoint);
+    if (it == savepoints.end())
+    {
+        /// The savepoint was set before a part of the transaction was written to the tables.
+        Names broken;
+        for (auto & [table, buffer] : buffers)
+            if (buffer.transaction_is_partially_written)
+                broken.push_back(table);
+        for (const auto & table : broken)
+            markTableBroken(table,
+                "a part of a transaction was rolled back after it had been written to the table, "
+                "because the transaction was larger than `materialized_mysql_max_bytes_in_buffer`");
+        return;
+    }
+
+    for (auto & [table, buffer] : buffers)
+    {
+        auto saved = it->second.find(table);
+        const size_t rows_at_savepoint = saved == it->second.end() ? 0 : saved->second;
+        if (buffer.transaction_rows > rows_at_savepoint)
+        {
+            const size_t rows = buffer.transaction_rows - rows_at_savepoint;
+            for (auto & column : buffer.columns)
+                column->popBack(rows);
+            buffered_rows -= std::min(buffered_rows, rows);
+            buffer.transaction_rows = rows_at_savepoint;
+        }
+    }
+}
+
+bool MySQLReplicationHandler::isCoveredBySnapshot(const TableState & table) const
+{
+    if (!table.snapshot_begin)
+        return false;
+
+    if (state.use_gtid)
+        return current_gtid && table.snapshot_begin->gtid_set.contains(*current_gtid);
+
+    return compareFilePositions(stream_file, event_begin_offset, table.snapshot_begin->file, table.snapshot_begin->offset) < 0;
+}
+
+bool MySQLReplicationHandler::isInSnapshotWindow(const TableState & table) const
+{
+    if (!table.snapshot_end || isCoveredBySnapshot(table))
+        return false;
+
+    if (state.use_gtid)
+        return current_gtid && table.snapshot_end->gtid_set.contains(*current_gtid);
+
+    return compareFilePositions(stream_file, event_begin_offset, table.snapshot_end->file, table.snapshot_end->offset) < 0;
+}
+
+void MySQLReplicationHandler::processQuery(const QueryEvent & event, const EventHeader & header)
+{
+    /// The text of the statement is in the character set of the client which has sent it.
+    String converted_query;
+    std::string_view query = event.query;
+    if (event.client_charset)
+    {
+        auto it = server_info.collations.find(event.client_charset);
+        if (it != server_info.collations.end() && !CharsetConverter::isCompatibleWithUTF8(it->second))
+        {
+            CharsetConverter converter(it->second);
+            converter.convert(query, converted_query);
+            query = converted_query;
+        }
+    }
+
+    Statement statement;
+    try
+    {
+        statement = parseStatement(query, event.sql_mode);
+    }
+    catch (const Exception & e)
+    {
+        /// It is not known what the statement is about. If it has changed a table which is replicated,
+        /// this will be found when the rows of the table come in a form which is not expected.
+        ++ignored_statements;
+        LOG_WARNING(log, "Cannot interpret a statement from the binary log of MySQL: {}. The statement: {}", e.message(), query);
+        if (!in_transaction)
+            finishGroup();
+        return;
+    }
+
+    processStatement(statement, event, header.timestamp);
+}
+
+void MySQLReplicationHandler::processStatement(const Statement & statement, const QueryEvent & event, UInt32 statement_time)
+{
+    const String our_database = server_info.lower_case_table_names ? Poco::toLower(connection_parameters.database) : connection_parameters.database;
+
+    /// Whether the name is of a table of the database which is replicated, and the name of the table.
+    auto resolve = [&](const TableName & name) -> std::pair<bool, String>
+    {
+        String database_name = name.database.empty() ? event.schema : name.database;
+        if (server_info.lower_case_table_names)
+            database_name = Poco::toLower(database_name);
+        return {database_name == our_database, normalizeTableName(name.table)};
+    };
+
+    switch (statement.kind)
+    {
+        case Statement::Kind::Begin:
+            beginTransaction();
+            return;
+        case Statement::Kind::Commit:
+            commitTransaction();
+            return;
+        case Statement::Kind::Rollback:
+            rollbackTransaction();
+            return;
+        case Statement::Kind::Savepoint:
+        {
+            auto & savepoint = savepoints[statement.savepoint];
+            savepoint.clear();
+            for (const auto & [table, buffer] : buffers)
+                savepoint[table] = buffer.transaction_rows;
+            return;
+        }
+        case Statement::Kind::RollbackToSavepoint:
+            rollbackToSavepoint(statement.savepoint);
+            return;
+        case Statement::Kind::ReleaseSavepoint:
+            savepoints.erase(statement.savepoint);
+            return;
+        case Statement::Kind::XAStart:
+            beginTransaction();
+            current_xid = statement.xid;
+            return;
+        case Statement::Kind::XAEnd:
+            return;
+        case Statement::Kind::XAPrepare:
+        {
+            XAPrepareEvent prepare;
+            prepare.xid = statement.xid;
+            processXAPrepare(prepare);
+            return;
+        }
+        case Statement::Kind::XACommit:
+            if (statement.xa_one_phase && in_transaction && current_xid == statement.xid)
+            {
+                commitTransaction();
+            }
+            else
+            {
+                commitPreparedTransaction(statement.xid);
+                finishGroup();
+            }
+            return;
+        case Statement::Kind::XARollback:
+            rollbackPreparedTransaction(statement.xid);
+            finishGroup();
+            return;
+        default:
+            break;
+    }
+
+    /// The other statements are groups by themselves: MySQL commits a transaction before them.
+    const bool was_in_transaction = in_transaction;
+    const String query(event.query);
+
+    switch (statement.kind)
+    {
+        case Statement::Kind::CreateTable:
+        {
+            const auto [is_ours, table] = resolve(statement.table);
+            if (is_ours && !statement.temporary && isTableWanted(table))
+            {
+                flush();
+                applyCreateTable(statement, table);
+            }
+            break;
+        }
+        case Statement::Kind::AlterTable:
+        {
+            const auto [is_ours, table] = resolve(statement.table);
+
+            /// `ALTER TABLE ... RENAME TO` can bring a table to the database from another one.
+            const AlterAction * rename = nullptr;
+            for (const auto & action : statement.actions)
+                if (action.kind == AlterAction::Kind::RenameTable)
+                    rename = &action;
+
+            if (is_ours && state.tables.contains(table))
+            {
+                flush();
+                applyAlterTable(statement, table, query, statement_time, (event.sql_mode & sql_mode_strict) != 0);
+
+                if (rename && state.tables.contains(table))
+                {
+                    const auto [new_is_ours, new_table] = resolve(rename->new_table);
+                    applyRenameTable(table, true, new_table, new_is_ours);
+                }
+
+                /// The exchange of a partition changes the rows of the other table too.
+                for (const auto & action : statement.actions)
+                {
+                    if (action.kind != AlterAction::Kind::ChangeData || action.new_table.table.empty())
+                        continue;
+                    const auto [other_is_ours, other_table] = resolve(action.new_table);
+                    auto other = state.tables.find(other_table);
+                    if (other_is_ours && other != state.tables.end() && other->second.status == TableState::Status::Replicating
+                        && !isCoveredBySnapshot(other->second))
+                        scheduleSnapshot(other_table, "the rows of the table are changed by " + action.description);
+                }
+            }
+            else if (rename)
+            {
+                const auto [new_is_ours, new_table] = resolve(rename->new_table);
+                if (new_is_ours && isTableWanted(new_table))
+                {
+                    flush();
+                    applyRenameTable(table, false, new_table, true);
+                }
+            }
+            break;
+        }
+        case Statement::Kind::DropTable:
+        {
+            if (statement.temporary)
+                break;
+            for (const auto & name : statement.tables)
+            {
+                const auto [is_ours, table] = resolve(name);
+                if (is_ours && state.tables.contains(table))
+                {
+                    flush();
+                    applyDropTable(table);
+                }
+            }
+            break;
+        }
+        case Statement::Kind::RenameTable:
+        {
+            for (const auto & [from, to] : statement.renames)
+            {
+                const auto [from_is_ours, from_table] = resolve(from);
+                const auto [to_is_ours, to_table] = resolve(to);
+                const bool from_is_tracked = from_is_ours && state.tables.contains(from_table);
+                if (from_is_tracked || (to_is_ours && isTableWanted(to_table)))
+                {
+                    flush();
+                    applyRenameTable(from_table, from_is_tracked, to_table, to_is_ours);
+                }
+            }
+            break;
+        }
+        case Statement::Kind::TruncateTable:
+        {
+            const auto [is_ours, table] = resolve(statement.table);
+            if (is_ours && state.tables.contains(table))
+            {
+                flush();
+                applyTruncateTable(table);
+            }
+            break;
+        }
+        case Statement::Kind::DropDatabase:
+        {
+            String database_name = statement.database;
+            if (server_info.lower_case_table_names)
+                database_name = Poco::toLower(database_name);
+            if (database_name == our_database && !state.tables.empty())
+            {
+                flush();
+                LOG_INFO(log, "The database {} is dropped in MySQL: all its tables are dropped", connection_parameters.database);
+                Names tables;
+                for (const auto & [table, _] : state.tables)
+                    tables.push_back(table);
+                for (const auto & table : tables)
+                {
+                    dropNestedTable(table);
+                    forgetTable(table);
+                }
+            }
+            break;
+        }
+        case Statement::Kind::AlterDatabase:
+        {
+            String database_name = statement.database.empty() ? event.schema : statement.database;
+            if (server_info.lower_case_table_names)
+                database_name = Poco::toLower(database_name);
+            if (database_name == our_database && !statement.charset.empty() && statement.charset != state.database_charset)
+            {
+                state.database_charset = statement.charset;
+                state_is_changed = true;
+            }
+            break;
+        }
+        case Statement::Kind::ChangeData:
+        {
+            String database_name = event.schema;
+            if (server_info.lower_case_table_names)
+                database_name = Poco::toLower(database_name);
+            if (database_name == our_database)
+            {
+                /// The statement has changed some rows, and it is not known which ones.
+                ++ignored_statements;
+                if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
+                    LOG_WARNING(log,
+                        "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
+                        "its session did not have `binlog_format = ROW`. The changes which it has made are not replicated. "
+                        "The statement: {}", query);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+
+    if (!was_in_transaction)
+    {
+        finishGroup();
+
+        /// The changes of the structure of the tables are saved together with the position after the statement.
+        if (state_is_changed)
+        {
+            flush();
+            /// The tables which have to be read from MySQL are read now, before the events which follow.
+            snapshotPendingTables();
+        }
+    }
+}
+
+void MySQLReplicationHandler::applyCreateTable(const Statement & statement, const String & table)
+{
+    auto it = state.tables.find(table);
+    if (it != state.tables.end())
+    {
+        if (isCoveredBySnapshot(it->second))
+            return;
+
+        if (isInSnapshotWindow(it->second))
+        {
+            scheduleSnapshot(table, "the table was created in MySQL while it was read");
+            return;
+        }
+
+        if (statement.if_not_exists)
+            return;
+
+        if (!statement.or_replace)
+        {
+            /// MySQL has created the table, so it did not exist there: what is known about the table is wrong.
+            scheduleSnapshot(table, "the table was created in MySQL while it was known as existing");
+            return;
+        }
+
+        dropNestedTable(table);
+        forgetTable(table);
+    }
+
+    if (!statement.parse_error.empty())
+    {
+        scheduleSnapshot(table, "the table is created by a statement which cannot be interpreted: " + statement.parse_error);
+        return;
+    }
+
+    if (statement.as_select)
+    {
+        scheduleSnapshot(table, "the table is created from the result of a query");
+        return;
+    }
+
+    TableSchema schema;
+    if (statement.like_table)
+    {
+        String like_database = statement.like_table->database;
+        const String like_table = normalizeTableName(statement.like_table->table);
+        auto like = state.tables.find(like_table);
+        const bool like_is_known = like_database.empty() && like != state.tables.end() && like->second.status == TableState::Status::Replicating;
+        if (!like_is_known)
+        {
+            scheduleSnapshot(table, "the table is created like a table whose structure is not tracked");
+            return;
+        }
+        schema = like->second.schema;
+    }
+    else
+    {
+        try
+        {
+            schema = createTableSchema(statement, state.database_charset);
+        }
+        catch (const Exception & e)
+        {
+            scheduleSnapshot(table, "the table is created by a statement which cannot be interpreted: " + e.message());
+            return;
+        }
+    }
+
+    if (schema.key_columns.empty())
+    {
+        markTableSkipped(table, "the table has neither a primary key nor a unique key whose columns are not nullable");
+        return;
+    }
+
+    try
+    {
+        for (const auto & column : schema.columns)
+            ValueConverter converter(column);
+    }
+    catch (const Exception & e)
+    {
+        markTableSkipped(table, e.message());
+        return;
+    }
+
+    /// The table can be there if the statement is applied again after a failure.
+    dropNestedTable(table);
+    createNestedTable(table, table, schema);
+
+    auto & table_state = state.tables[table];
+    table_state = TableState();
+    table_state.status = TableState::Status::Replicating;
+    table_state.schema = std::move(schema);
+    resetBuffer(table);
+    state_is_changed = true;
+
+    LOG_INFO(log, "The table {} is created", table);
+}
+
+void MySQLReplicationHandler::applyAlterTable(
+    const Statement & statement, const String & table, const String & query, UInt32 statement_time, bool strict_mode)
+{
+    auto & table_state = state.tables.at(table);
+
+    if (isCoveredBySnapshot(table_state) || table_state.status == TableState::Status::Broken
+        || table_state.status == TableState::Status::Snapshot)
+        return;
+
+    if (table_state.status == TableState::Status::Skipped)
+    {
+        /// The reason for which the table is not replicated can be gone.
+        scheduleSnapshot(table, "the structure of the table is changed");
+        return;
+    }
+
+    if (isInSnapshotWindow(table_state))
+    {
+        scheduleSnapshot(table, "the structure of the table was changed while the table was read");
+        return;
+    }
+
+    if (!statement.parse_error.empty())
+    {
+        markTableBroken(table, fmt::format(
+            "the statement which changes the table cannot be interpreted: {}. The statement: {}", statement.parse_error, query));
+        return;
+    }
+
+    const TableSchema old_schema = table_state.schema;
+    TableSchema new_schema = old_schema;
+    AlterResult result;
+    try
+    {
+        result = applyAlterActions(new_schema, statement.actions);
+    }
+    catch (const Exception & e)
+    {
+        markTableBroken(table, fmt::format(
+            "the statement which changes the table cannot be applied to its tracked structure: {}. The statement: {}", e.message(), query));
+        return;
+    }
+
+    if (!result.resync_reason.empty())
+    {
+        scheduleSnapshot(table, result.resync_reason);
+        return;
+    }
+
+    auto get_old_name = [&](const String & new_name)
+    {
+        for (const auto & [from, to] : result.renamed_columns)
+            if (to == new_name)
+                return from;
+        return new_name;
+    };
+
+    for (const auto & column : new_schema.columns)
+    {
+        const auto * old_column = old_schema.tryGetColumn(get_old_name(column.name));
+        if (!old_column)
+            continue;
+
+        if (!isSafeColumnChange(*old_column, column, strict_mode))
+        {
+            scheduleSnapshot(table, fmt::format(
+                "the column {} is changed from {}{} to {}{}: MySQL has converted its values", column.name,
+                old_column->type.toString(), old_column->nullable ? "" : " NOT NULL", column.type.toString(), column.nullable ? "" : " NOT NULL"));
+            return;
+        }
+    }
+
+    for (const auto & action : statement.actions)
+    {
+        if (action.kind == AlterAction::Kind::AddColumn && action.column_default.kind == ColumnDefaultValue::Kind::Expression)
+        {
+            scheduleSnapshot(table, fmt::format(
+                "the column {} is added with values which are calculated by MySQL", action.column.name));
+            return;
+        }
+    }
+
+    if (new_schema != old_schema)
+    {
+        try
+        {
+            for (const auto & column : new_schema.columns)
+                ValueConverter converter(column);
+
+            alterNestedTable(table, old_schema, new_schema, result.renamed_columns, statement.actions, statement_time);
+        }
+        catch (const Exception & e)
+        {
+            markTableBroken(table, fmt::format(
+                "the change of the table cannot be applied to the table in ClickHouse: {}. The statement: {}", e.message(), query));
+            return;
+        }
+
+        table_state.schema = new_schema;
+        resetBuffer(table);
+        state_is_changed = true;
+        LOG_INFO(log, "The structure of the table {} is changed", table);
+    }
+}
+
+void MySQLReplicationHandler::applyDropTable(const String & table)
+{
+    auto & table_state = state.tables.at(table);
+    if (isCoveredBySnapshot(table_state))
+        return;
+
+    if (isInSnapshotWindow(table_state))
+    {
+        scheduleSnapshot(table, "the table was dropped in MySQL while it was read");
+        return;
+    }
+
+    dropNestedTable(table);
+    forgetTable(table);
+    LOG_INFO(log, "The table {} is dropped", table);
+}
+
+void MySQLReplicationHandler::applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours)
+{
+    const bool to_is_wanted = to_is_ours && isTableWanted(to);
+
+    if (from_is_tracked && state.tables.contains(from))
+    {
+        auto & from_state = state.tables.at(from);
+        if (isCoveredBySnapshot(from_state))
+            return;
+
+        if (isInSnapshotWindow(from_state))
+        {
+            /// It is not known which of the two tables was read.
+            scheduleSnapshot(from, "the table was renamed in MySQL while it was read");
+            if (to_is_wanted)
+                scheduleSnapshot(to, "the table was renamed in MySQL while it was read");
+            return;
+        }
+
+        if (!to_is_wanted)
+        {
+            dropNestedTable(from);
+            forgetTable(from);
+            LOG_INFO(log, "The table {} is renamed to {} in MySQL, which is not replicated: the table is dropped", from, to);
+            return;
+        }
+
+        TableState moved = from_state;
+
+        /// The table with the new name can be there if the statement is applied again after a failure
+        /// (then there is no table with the old name), or if what is known about it is outdated.
+        if (tryGetNestedTable(from))
+        {
+            dropNestedTable(to);
+            renameNestedTable(from, to);
+        }
+
+        forgetTable(from);
+        resetBuffer(to);
+        state.tables[to] = std::move(moved);
+        state_is_changed = true;
+        LOG_INFO(log, "The table {} is renamed to {}", from, to);
+        return;
+    }
+
+    if (to_is_wanted)
+    {
+        auto it = state.tables.find(to);
+        if (it != state.tables.end() && isCoveredBySnapshot(it->second))
+            return;
+
+        /// A table which was not replicated gets a name under which it is: its rows have to be read.
+        dropNestedTable(to);
+        scheduleSnapshot(to, "a table which was not replicated is renamed to it");
+    }
+}
+
+void MySQLReplicationHandler::applyTruncateTable(const String & table)
+{
+    auto & table_state = state.tables.at(table);
+    if (isCoveredBySnapshot(table_state) || table_state.status != TableState::Status::Replicating)
+        return;
+
+    if (isInSnapshotWindow(table_state))
+    {
+        scheduleSnapshot(table, "the table was truncated in MySQL while it was read");
+        return;
+    }
+
+    executeInternalQuery(fmt::format("TRUNCATE TABLE {}.{}", backQuote(getDatabaseName()), backQuote(table)));
+    resetBuffer(table);
+    state_is_changed = true;
+    LOG_INFO(log, "The table {} is truncated", table);
+}
+
+void MySQLReplicationHandler::processTableMap(TableMapEvent event)
+{
+    String & mapped_table = table_maps[event.table_id];
+    mapped_table.clear();
+
+    /// The tables which are not replicated are filtered out before anything of them is looked into.
+    const bool lower_case = server_info.lower_case_table_names;
+    const String our_database = lower_case ? Poco::toLower(connection_parameters.database) : connection_parameters.database;
+    if ((lower_case ? Poco::toLower(event.schema) : event.schema) != our_database)
+        return;
+
+    const String table = normalizeTableName(event.table);
+    auto it = state.tables.find(table);
+    if (it == state.tables.end() || it->second.status != TableState::Status::Replicating || isCoveredBySnapshot(it->second))
+        return;
+
+    try
+    {
+        EventParser::parseTableMapColumns(event);
+
+        auto & buffer = getBuffer(table);
+        if (!buffer.decoder || !buffer.decoder->matches(event))
+            buffer.decoder.emplace(it->second.schema, event, server_info.collations);
+
+        mapped_table = table;
+    }
+    catch (const Exception & e)
+    {
+        markTableBroken(table, fmt::format(
+            "the rows of the table in the binary log do not correspond to the structure of the table which is tracked: {}", e.message()));
+    }
+}
+
+void MySQLReplicationHandler::processRows(const RowsEvent & event)
+{
+    /// The identifiers of the tables are valid until the end of the statement.
+    SCOPE_EXIT({
+        if (event.end_of_statement)
+            table_maps.clear();
+    });
+
+    auto mapped = table_maps.find(event.table_id);
+    if (mapped == table_maps.end())
+    {
+        if (event.table_id == dummy_table_id)
+            return;
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "An event with rows refers to the table with the identifier {}, which was not described before it", event.table_id);
+    }
+
+    const String table = mapped->second;
+    if (table.empty())
+        return;
+
+    auto it = state.tables.find(table);
+    if (it == state.tables.end() || it->second.status != TableState::Status::Replicating)
+        return;
+
+    if (!in_transaction)
+        beginTransaction();
+
+    auto & buffer = getBuffer(table);
+    if (!buffer.decoder)
+        return;
+
+    if (event.partial_json)
+    {
+        markTableBroken(table,
+            "the binary log has partial updates of JSON values (`binlog_row_value_options = PARTIAL_JSON`), which are not supported");
+        return;
+    }
+
+    const size_t rows_before = buffer.rows();
+    const size_t columns = buffer.columns.size();
+
+    try
+    {
+        auto & is_deleted = assert_cast<ColumnUInt8 &>(*buffer.columns[columns - 2]).getData();
+        auto & versions = assert_cast<ColumnUInt64 &>(*buffer.columns[columns - 1]).getData();
+        auto & decoder = *buffer.decoder;
+
+        PayloadReader in(event.rows);
+        while (!in.eof())
+        {
+            switch (event.kind)
+            {
+                case RowsEvent::Kind::Write:
+                    decoder.decodeRow(in, event.columns_present, buffer.columns);
+                    is_deleted.push_back(static_cast<UInt8>(0));
+                    versions.push_back(next_version++);
+                    break;
+
+                case RowsEvent::Kind::Delete:
+                    decoder.decodeRow(in, event.columns_present, buffer.columns);
+                    is_deleted.push_back(static_cast<UInt8>(1));
+                    versions.push_back(next_version++);
+                    break;
+
+                case RowsEvent::Kind::Update:
+                {
+                    /// The row before the update and the row after it. If the update has changed what identifies the row
+                    /// in the table in ClickHouse, the old row is another row there and has to be deleted.
+                    PayloadReader before = in;
+                    identity_before.clear();
+                    decoder.skipRow(in, event.columns_present, buffer.identity_columns, identity_before);
+
+                    PayloadReader after = in;
+                    identity_after.clear();
+                    decoder.skipRow(in, event.columns_present_after, buffer.identity_columns, identity_after);
+
+                    if (identity_before != identity_after)
+                    {
+                        decoder.decodeRow(before, event.columns_present, buffer.columns);
+                        is_deleted.push_back(static_cast<UInt8>(1));
+                        versions.push_back(next_version++);
+                    }
+
+                    decoder.decodeRow(after, event.columns_present_after, buffer.columns);
+                    is_deleted.push_back(static_cast<UInt8>(0));
+                    versions.push_back(next_version++);
+                    break;
+                }
+            }
+        }
+    }
+    catch (const Exception & e)
+    {
+        for (auto & column : buffer.columns)
+            if (column->size() > rows_before)
+                column->popBack(column->size() - rows_before);
+
+        markTableBroken(table, fmt::format("the rows of the table cannot be read from the binary log: {}", e.message()));
+        return;
+    }
+
+    const size_t rows = buffer.rows() - rows_before;
+    buffer.transaction_rows += rows;
+    buffered_rows += rows;
+    buffered_bytes += event.rows.size();
+}
+
+void MySQLReplicationHandler::processXAPrepare(const XAPrepareEvent & event)
+{
+    if (event.one_phase)
+    {
+        commitTransaction();
+        return;
+    }
+
+    /// The rows of the transaction are put aside until it is committed or rolled back.
+    PreparedTransaction prepared;
+    prepared.gtid = current_gtid;
+    prepared.file = group_begin_file;
+    prepared.offset = group_begin_offset;
+
+    Names broken;
+    for (auto & [table, buffer] : buffers)
+    {
+        if (buffer.transaction_is_partially_written)
+        {
+            broken.push_back(table);
+            continue;
+        }
+
+        const size_t rows = buffer.transaction_rows;
+        if (!rows)
+            continue;
+
+        const size_t total = buffer.rows();
+        MutableColumns tail;
+        tail.reserve(buffer.columns.size());
+        for (auto & column : buffer.columns)
+        {
+            tail.push_back(IColumn::mutate(column->cut(total - rows, rows)));
+            column->popBack(rows);
+        }
+
+        buffered_rows -= std::min(buffered_rows, rows);
+        buffer.transaction_rows = 0;
+        prepared.rows.emplace(table, std::move(tail));
+    }
+
+    for (const auto & table : broken)
+        markTableBroken(table,
+            "a part of an XA transaction was written to the table before the transaction was prepared, "
+            "because the transaction was larger than `materialized_mysql_max_bytes_in_buffer`");
+
+    prepared_transactions[event.xid] = std::move(prepared);
+
+    /// The transaction is not finished: it is not in the set of the applied transactions yet.
+    finishGroup(/*keep_gtid_pending=*/ true);
+}
+
+void MySQLReplicationHandler::commitPreparedTransaction(const String & xid)
+{
+    auto it = prepared_transactions.find(xid);
+    if (it == prepared_transactions.end())
+    {
+        /// The transaction was prepared before the replication has started, so its rows were neither in the tables
+        /// when they were read nor in the binary log after that. It is not known which tables it has changed.
+        LOG_WARNING(log,
+            "The XA transaction {} is committed, while it was prepared before the replication has started: "
+            "its changes are not known. All the tables will be read from MySQL again", xid);
+
+        Names tables;
+        for (const auto & [table, table_state] : state.tables)
+            if (table_state.status == TableState::Status::Replicating)
+                tables.push_back(table);
+        for (const auto & table : tables)
+            scheduleSnapshot(table, fmt::format("the XA transaction {} was prepared before the replication has started", xid));
+        return;
+    }
+
+    for (auto & [table, rows] : it->second.rows)
+    {
+        auto table_state = state.tables.find(table);
+        if (table_state == state.tables.end() || table_state->second.status != TableState::Status::Replicating)
+            continue;
+
+        auto & buffer = getBuffer(table);
+
+        bool same_structure = rows.size() == buffer.columns.size();
+        for (size_t i = 0; same_structure && i < rows.size(); ++i)
+            same_structure = rows[i]->getName() == buffer.columns[i]->getName();
+
+        if (!same_structure)
+        {
+            markTableBroken(table, fmt::format(
+                "the structure of the table was changed between the preparation and the commit of the XA transaction {}", xid));
+            continue;
+        }
+
+        /// The changes take effect now: they get the versions of this moment.
+        const size_t count = rows.front()->size();
+        auto & versions = assert_cast<ColumnUInt64 &>(*rows.back()).getData();
+        for (auto & version : versions)
+            version = next_version++;
+
+        for (size_t i = 0; i < rows.size(); ++i)
+            buffer.columns[i]->insertRangeFrom(*rows[i], 0, count);
+        buffered_rows += count;
+    }
+
+    if (it->second.gtid)
+        finished_position.gtid_set.add(*it->second.gtid);
+    prepared_transactions.erase(it);
+    ++transactions;
+}
+
+void MySQLReplicationHandler::rollbackPreparedTransaction(const String & xid)
+{
+    auto it = prepared_transactions.find(xid);
+    if (it == prepared_transactions.end())
+        return;
+
+    if (it->second.gtid)
+        finished_position.gtid_set.add(*it->second.gtid);
+    prepared_transactions.erase(it);
+}
+
+void MySQLReplicationHandler::processTransactionPayload(const TransactionPayloadEvent & event)
+{
+    /// The events of a transaction which are written to the binary log as one compressed event.
+    TransactionPayloadReader reader(event);
+    while (true)
+    {
+        std::string_view data = reader.next();
+        if (data.empty())
+            break;
+
+        const Event inner = parser.parseEmbedded(data);
+        if (std::holds_alternative<TransactionPayloadEvent>(inner.body))
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "A TRANSACTION_PAYLOAD_EVENT inside of another one");
+
+        processEvent(inner);
+
+        /// A large transaction is written to the tables in parts.
+        if (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer)
+            flush();
+    }
+}
+
+}
+
+#endif

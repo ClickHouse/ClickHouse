@@ -1,0 +1,499 @@
+#include <Core/MySQL/MySQLBinaryJSON.h>
+
+#include <Core/MySQL/MySQLBinaryDecimal.h>
+#include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Common/Base64.h>
+#include <Common/Exception.h>
+#include <Common/Hex.h>
+#include <Core/Types.h>
+#include <IO/DoubleConverter.h>
+#include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
+
+#include <cmath>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int MYSQL_REPLICATION_ERROR;
+}
+
+namespace MySQLReplication
+{
+
+namespace
+{
+
+/// The types of the values in the binary form of JSON.
+enum class JSONType : UInt8
+{
+    SmallObject = 0x00,
+    LargeObject = 0x01,
+    SmallArray = 0x02,
+    LargeArray = 0x03,
+    Literal = 0x04,
+    Int16 = 0x05,
+    UInt16 = 0x06,
+    Int32 = 0x07,
+    UInt32 = 0x08,
+    Int64 = 0x09,
+    UInt64 = 0x0A,
+    Double = 0x0B,
+    String = 0x0C,
+    Opaque = 0x0F,
+};
+
+constexpr size_t max_depth = 100;
+
+[[noreturn]] void throwInvalid(const char * what)
+{
+    throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Invalid value of the JSON type of MySQL in the binary form: {}", what);
+}
+
+/// Reads from a piece of a document by offsets, with checks of the bounds.
+struct Fragment
+{
+    std::string_view data;
+
+    void check(size_t offset, size_t size) const
+    {
+        if (offset > data.size() || size > data.size() - offset)
+            throwInvalid("an offset is out of bounds");
+    }
+
+    UInt64 readUInt(size_t offset, size_t size) const
+    {
+        check(offset, size);
+        UInt64 res = 0;
+        for (size_t i = 0; i < size; ++i)
+            res |= static_cast<UInt64>(static_cast<UInt8>(data[offset + i])) << (8 * i);
+        return res;
+    }
+
+    std::string_view readBytes(size_t offset, size_t size) const
+    {
+        check(offset, size);
+        return data.substr(offset, size);
+    }
+
+    Fragment sub(size_t offset) const
+    {
+        check(offset, 0);
+        return Fragment{data.substr(offset)};
+    }
+
+    /// The length of a string or of an opaque value: seven bits in a byte, the highest bit means that there are more bytes.
+    UInt64 readVariableLength(size_t & offset) const
+    {
+        UInt64 res = 0;
+        for (size_t i = 0; i < 5; ++i)
+        {
+            check(offset, 1);
+            const UInt8 byte = static_cast<UInt8>(data[offset++]);
+            res |= static_cast<UInt64>(byte & 0x7F) << (7 * i);
+            if (!(byte & 0x80))
+                return res;
+        }
+        throwInvalid("a length is too long");
+    }
+};
+
+void writeQuotedAsMySQL(std::string_view value, WriteBuffer & out)
+{
+    out.write('"');
+    for (char c : value)
+    {
+        const UInt8 byte = static_cast<UInt8>(c);
+        if (byte > 0x1F && c != '"' && c != '\\')
+        {
+            out.write(c);
+            continue;
+        }
+
+        out.write('\\');
+        switch (c)
+        {
+            case '\b': out.write('b'); break;
+            case '\t': out.write('t'); break;
+            case '\n': out.write('n'); break;
+            case '\f': out.write('f'); break;
+            case '\r': out.write('r'); break;
+            case '"':
+            case '\\':
+                out.write(c);
+                break;
+            default:
+                out.write("u00", 3);
+                out.write(hexDigitLowercase(byte >> 4));
+                out.write(hexDigitLowercase(byte & 0xF));
+                break;
+        }
+    }
+    out.write('"');
+}
+
+void writePadded(UInt64 value, size_t width, WriteBuffer & out)
+{
+    char digits[20];
+    size_t size = 0;
+    do
+    {
+        digits[size++] = static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value);
+
+    for (size_t i = size; i < width; ++i)
+        out.write('0');
+    while (size)
+        out.write(digits[--size]);
+}
+
+/// A value of a temporal type inside of JSON: eight bytes of the packed form.
+void writeTemporal(ColumnType type, std::string_view data, WriteBuffer & out)
+{
+    if (data.size() != 8)
+        throwInvalid("a temporal value is not of 8 bytes");
+
+    Int64 packed = 0;
+    for (size_t i = 0; i < 8; ++i)
+        packed |= static_cast<Int64>(static_cast<UInt64>(static_cast<UInt8>(data[i])) << (8 * i));
+
+    const bool negative = packed < 0;
+    const UInt64 value = negative ? static_cast<UInt64>(-packed) : static_cast<UInt64>(packed);
+    const UInt64 microseconds = value % (1ULL << 24);
+    const UInt64 integer_part = value >> 24;
+
+    out.write('"');
+    if (type == ColumnType::Time)
+    {
+        const UInt64 hour = (integer_part >> 12) % (1 << 10);
+        const UInt64 minute = (integer_part >> 6) % (1 << 6);
+        const UInt64 second = integer_part % (1 << 6);
+
+        if (negative)
+            out.write('-');
+        writePadded(hour, 2, out);
+        out.write(':');
+        writePadded(minute, 2, out);
+        out.write(':');
+        writePadded(second, 2, out);
+        out.write('.');
+        writePadded(microseconds, 6, out);
+    }
+    else
+    {
+        const UInt64 year_month_day = integer_part >> 17;
+        const UInt64 year_month = year_month_day >> 5;
+        const UInt64 time = integer_part % (1 << 17);
+
+        writePadded(year_month / 13, 4, out);
+        out.write('-');
+        writePadded(year_month % 13, 2, out);
+        out.write('-');
+        writePadded(year_month_day % (1 << 5), 2, out);
+
+        if (type != ColumnType::Date)
+        {
+            out.write(' ');
+            writePadded(time >> 12, 2, out);
+            out.write(':');
+            writePadded((time >> 6) % (1 << 6), 2, out);
+            out.write(':');
+            writePadded(time % (1 << 6), 2, out);
+            out.write('.');
+            writePadded(microseconds, 6, out);
+        }
+    }
+    out.write('"');
+}
+
+void writeOpaque(UInt8 type, std::string_view data, WriteBuffer & out)
+{
+    const auto column_type = static_cast<ColumnType>(type);
+    switch (column_type)
+    {
+        case ColumnType::NewDecimal:
+        {
+            /// The precision, the scale and the value.
+            if (data.size() < 2)
+                throwInvalid("a decimal value is too short");
+            const UInt32 precision = static_cast<UInt8>(data[0]);
+            const UInt32 scale = static_cast<UInt8>(data[1]);
+            writeBinaryDecimalAsText(data.substr(2), precision, scale, out);
+            return;
+        }
+        case ColumnType::Date:
+        case ColumnType::Time:
+        case ColumnType::DateTime:
+        case ColumnType::Timestamp:
+            writeTemporal(column_type, data, out);
+            return;
+        default:
+            break;
+    }
+
+    /// The values of the other types are shown as their bytes.
+    out.write('"');
+    writeString(fmt::format("base64:type{}:", static_cast<UInt32>(type)), out);
+    writeString(base64Encode(String(data)), out);
+    out.write('"');
+}
+
+void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth);
+
+void writeScalar(JSONType type, Fragment fragment, WriteBuffer & out)
+{
+    switch (type)
+    {
+        case JSONType::Literal:
+        {
+            const UInt64 literal = fragment.readUInt(0, 1);
+            if (literal == 0)
+                writeString("null", out);
+            else if (literal == 1)
+                writeString("true", out);
+            else if (literal == 2)
+                writeString("false", out);
+            else
+                throwInvalid("an unknown literal");
+            return;
+        }
+        case JSONType::Int16:
+            writeIntText(static_cast<Int16>(fragment.readUInt(0, 2)), out);
+            return;
+        case JSONType::UInt16:
+            writeIntText(static_cast<UInt16>(fragment.readUInt(0, 2)), out);
+            return;
+        case JSONType::Int32:
+            writeIntText(static_cast<Int32>(fragment.readUInt(0, 4)), out);
+            return;
+        case JSONType::UInt32:
+            writeIntText(static_cast<UInt32>(fragment.readUInt(0, 4)), out);
+            return;
+        case JSONType::Int64:
+            writeIntText(static_cast<Int64>(fragment.readUInt(0, 8)), out);
+            return;
+        case JSONType::UInt64:
+            writeIntText(fragment.readUInt(0, 8), out);
+            return;
+        case JSONType::Double:
+        {
+            const UInt64 bits = fragment.readUInt(0, 8);
+            Float64 value;
+            memcpy(&value, &bits, sizeof(value));
+            writeDoubleAsMySQL(value, out);
+            return;
+        }
+        case JSONType::String:
+        {
+            size_t offset = 0;
+            const UInt64 length = fragment.readVariableLength(offset);
+            writeQuotedAsMySQL(fragment.readBytes(offset, length), out);
+            return;
+        }
+        case JSONType::Opaque:
+        {
+            const UInt8 opaque_type = static_cast<UInt8>(fragment.readUInt(0, 1));
+            size_t offset = 1;
+            const UInt64 length = fragment.readVariableLength(offset);
+            writeOpaque(opaque_type, fragment.readBytes(offset, length), out);
+            return;
+        }
+        default:
+            throwInvalid("an unknown type of a value");
+    }
+}
+
+/// Whether a value of the type is kept in the place of the offset in the list of the values of an object or of an array.
+bool isInlined(JSONType type, bool large)
+{
+    switch (type)
+    {
+        case JSONType::Literal:
+        case JSONType::Int16:
+        case JSONType::UInt16:
+            return true;
+        case JSONType::Int32:
+        case JSONType::UInt32:
+            return large;
+        default:
+            return false;
+    }
+}
+
+void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer & out, size_t depth)
+{
+    if (depth > max_depth)
+        throwInvalid("the document is too deep");
+
+    const size_t offset_size = large ? 4 : 2;
+    const UInt64 count = fragment.readUInt(0, offset_size);
+    const UInt64 size = fragment.readUInt(offset_size, offset_size);
+
+    /// Everything of this container is within its size.
+    if (size > fragment.data.size())
+        throwInvalid("the size of an object or of an array is out of bounds");
+    fragment.data = fragment.data.substr(0, size);
+
+    const size_t key_entry_size = offset_size + 2;
+    const size_t value_entry_size = 1 + offset_size;
+    const size_t key_entries = 2 * offset_size;
+
+    /// The count is checked before it is used in the arithmetic of the offsets.
+    if (count > size / value_entry_size)
+        throwInvalid("the number of the elements is out of bounds");
+
+    const size_t value_entries = key_entries + (is_object ? count * key_entry_size : 0);
+
+    out.write(is_object ? '{' : '[');
+    for (UInt64 i = 0; i < count; ++i)
+    {
+        if (i)
+            writeString(", ", out);
+
+        if (is_object)
+        {
+            const size_t entry = key_entries + i * key_entry_size;
+            const UInt64 key_offset = fragment.readUInt(entry, offset_size);
+            const UInt64 key_length = fragment.readUInt(entry + offset_size, 2);
+            writeQuotedAsMySQL(fragment.readBytes(key_offset, key_length), out);
+            writeString(": ", out);
+        }
+
+        const size_t entry = value_entries + i * value_entry_size;
+        const auto type = static_cast<JSONType>(fragment.readUInt(entry, 1));
+        if (isInlined(type, large))
+        {
+            writeScalar(type, Fragment{fragment.readBytes(entry + 1, offset_size)}, out);
+        }
+        else
+        {
+            const UInt64 value_offset = fragment.readUInt(entry + 1, offset_size);
+            /// A value is after the lists of the keys and of the values, so that a document cannot refer to itself.
+            if (value_offset < value_entries + count * value_entry_size)
+                throwInvalid("an offset of a value points to the header");
+            writeValue(type, fragment.sub(value_offset), out, depth + 1);
+        }
+    }
+    out.write(is_object ? '}' : ']');
+}
+
+void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth)
+{
+    switch (type)
+    {
+        case JSONType::SmallObject:
+            writeContainer(fragment, true, false, out, depth);
+            return;
+        case JSONType::LargeObject:
+            writeContainer(fragment, true, true, out, depth);
+            return;
+        case JSONType::SmallArray:
+            writeContainer(fragment, false, false, out, depth);
+            return;
+        case JSONType::LargeArray:
+            writeContainer(fragment, false, true, out, depth);
+            return;
+        default:
+            writeScalar(type, fragment, out);
+            return;
+    }
+}
+
+}
+
+void convertBinaryJSONToText(std::string_view data, WriteBuffer & out)
+{
+    /// An empty value is the `null` of JSON.
+    if (data.empty())
+    {
+        writeString("null", out);
+        return;
+    }
+
+    const auto type = static_cast<JSONType>(data[0]);
+    writeValue(type, Fragment{data.substr(1)}, out, 1);
+}
+
+void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)
+{
+    /// MySQL does not have infinities and NaN in the values, but it must not be a reason to fail.
+    if (!std::isfinite(value))
+    {
+        out.write('0');
+        return;
+    }
+
+    /// The shortest sequence of digits which is read back as the same number.
+    char digits[32];
+    bool negative = false;
+    int length = 0;
+    int point = 0;
+    double_conversion::DoubleToStringConverter::DoubleToAscii(
+        value, double_conversion::DoubleToStringConverter::SHORTEST, 0, digits, sizeof(digits), &negative, &length, &point);
+
+    if (negative && value != 0)
+        out.write('-');
+
+    /// The same choice between the notations as in `my_gcvt` of MySQL with the widest field:
+    /// without an exponent while the decimal point is not farther than 15 places from the digits.
+    constexpr int max_point_for_fixed = 15;
+    const bool fixed = point >= -max_point_for_fixed + 1 && (point <= max_point_for_fixed || length > point);
+
+    if (fixed)
+    {
+        if (point <= 0)
+        {
+            writeString("0.", out);
+            for (int i = point; i < 0; ++i)
+                out.write('0');
+            out.write(digits, length);
+        }
+        else
+        {
+            out.write(digits, std::min(length, point));
+            for (int i = length; i < point; ++i)
+                out.write('0');
+            if (length > point)
+            {
+                out.write('.');
+                out.write(digits + point, length - point);
+            }
+        }
+    }
+    else
+    {
+        out.write(digits[0]);
+        if (length > 1)
+        {
+            out.write('.');
+            out.write(digits + 1, length - 1);
+        }
+        out.write('e');
+        const int exponent = point - 1;
+        if (exponent < 0)
+            out.write('-');
+        writeIntText(static_cast<UInt32>(exponent < 0 ? -exponent : exponent), out);
+    }
+}
+
+size_t writeBinaryDecimalAsText(std::string_view data, UInt32 precision, UInt32 scale, WriteBuffer & out)
+{
+    if (scale > precision || precision > 65)
+        throwInvalid("the parameters of a decimal value are out of range");
+
+    const size_t size = getBinaryDecimalSize(precision, scale);
+    if (data.size() < size)
+        throwInvalid("a decimal value is too short");
+
+    const Int256 value = readBinaryDecimal<Int256>(data.substr(0, size), precision, scale);
+    writeText(Decimal256(value), scale, out, /*trailing_zeros=*/ true);
+    return size;
+}
+
+}
+
+}

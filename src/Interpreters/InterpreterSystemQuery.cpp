@@ -113,6 +113,10 @@
 
 #include "config.h"
 
+#if USE_MYSQL
+#include <Databases/MySQL/DatabaseMaterializedMySQL.h>
+#endif
+
 #if USE_PROTOBUF
 #include <Formats/ProtobufSchemas.h>
 #endif
@@ -1730,6 +1734,19 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 void InterpreterSystemQuery::restartReplica(const StorageID & replica, ContextMutablePtr system_context)
 {
     getContext()->checkAccess(AccessType::SYSTEM_RESTART_REPLICA, replica);
+
+#if USE_MYSQL
+    /// A table of a `MaterializedMySQL` database is a replica of a table of MySQL: it is read from MySQL again.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(replica.getDatabaseName()))
+    {
+        if (auto * materialized_mysql = typeid_cast<DatabaseMaterializedMySQL *>(database.get()))
+        {
+            getContext()->onQueryExecutionStarted();
+            materialized_mysql->restartTable(replica.getTableName());
+            return;
+        }
+    }
+#endif
     doRestartReplica(replica, system_context, /*throw_on_error=*/ true);
 }
 
@@ -2802,6 +2819,14 @@ void InterpreterSystemQuery::syncReplicatedDatabase(ASTSystemQuery & query)
         }
         LOG_TRACE(log, "SYNC DATABASE REPLICA {}: OK", database_name);
     }
+#if USE_MYSQL
+    else if (auto * materialized_mysql = typeid_cast<DatabaseMaterializedMySQL *>(database.get()))
+    {
+        /// Waits until what is committed in MySQL by now is in the tables.
+        getContext()->onQueryExecutionStarted();
+        materialized_mysql->waitUntilSynchronized(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds());
+    }
+#endif
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "SYSTEM SYNC DATABASE REPLICA query is intended to work only with Replicated engine");
 }

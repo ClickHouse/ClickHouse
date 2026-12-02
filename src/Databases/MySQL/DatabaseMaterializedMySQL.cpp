@@ -1,0 +1,740 @@
+#include <Databases/MySQL/DatabaseMaterializedMySQL.h>
+
+#if USE_MYSQL
+
+#include <Common/AsyncLoader.h>
+#include <Common/PoolId.h>
+#include <Common/RemoteHostFilter.h>
+#include <Common/logger_useful.h>
+#include <Common/parseAddress.h>
+#include <Common/parseRemoteDescription.h>
+#include <Core/Settings.h>
+#include <Databases/DatabaseFactory.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/evaluateConstantExpression.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTableOverrides.h>
+#include <Storages/MySQL/MaterializedMySQLSettings.h>
+#include <Storages/MySQL/MySQLSettings.h>
+#include <Storages/MySQL/StorageMaterializedMySQL.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/StorageMySQL.h>
+
+#include <Poco/String.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
+    extern const int QUERY_NOT_ALLOWED;
+}
+
+namespace Setting
+{
+    extern const SettingsSeconds lock_acquire_timeout;
+}
+
+namespace MaterializedMySQLSetting
+{
+    extern const MaterializedMySQLSettingsString materialized_mysql_tables_list;
+    extern const MaterializedMySQLSettingsString materialized_mysql_exclude_tables_list;
+}
+
+namespace
+{
+
+/// The prefix of the tables into which the tables of MySQL are read before they take their places:
+/// such tables are not shown to the queries.
+constexpr std::string_view temporary_table_prefix = ".tmp_mysql_snapshot.";
+
+}
+
+DatabaseMaterializedMySQL::DatabaseMaterializedMySQL(
+    ContextPtr context_,
+    const String & database_name_,
+    const String & metadata_path_,
+    UUID uuid_,
+    const MySQLReplication::ConnectionParameters & connection_parameters_,
+    std::unique_ptr<MaterializedMySQLSettings> settings_,
+    ASTPtr table_overrides_)
+    : DatabaseAtomic(database_name_, metadata_path_, uuid_, "DatabaseMaterializedMySQL (" + database_name_ + ")", context_)
+    , connection_parameters(connection_parameters_)
+    , settings(std::move(settings_))
+    , table_overrides(std::move(table_overrides_))
+{
+}
+
+DatabaseMaterializedMySQL::~DatabaseMaterializedMySQL() = default;
+
+std::shared_ptr<MySQLReplicationHandler> DatabaseMaterializedMySQL::getHandler() const
+{
+    std::lock_guard lock(handler_mutex);
+    return handler;
+}
+
+LoadTaskPtr DatabaseMaterializedMySQL::startupDatabaseAsync(AsyncLoader & async_loader, LoadJobSet startup_after, LoadingStrictnessLevel mode)
+{
+    auto base = DatabaseAtomic::startupDatabaseAsync(async_loader, std::move(startup_after), mode);
+    auto job = makeLoadJob(
+        base->goals(),
+        TablesLoaderBackgroundStartupPoolId,
+        fmt::format("startup MaterializedMySQL database {}", getDatabaseName()),
+        [this] (AsyncLoader &, const LoadJobPtr &)
+        {
+            std::lock_guard lock(handler_mutex);
+            if (replication_stopped || handler)
+                return;
+            handler = std::make_shared<MySQLReplicationHandler>(*this, connection_parameters, *settings, table_overrides, getContext());
+            handler->startup();
+        });
+
+    std::lock_guard lock(handler_mutex);
+    startup_replication_task = makeLoadTask(async_loader, {job});
+    return startup_replication_task;
+}
+
+void DatabaseMaterializedMySQL::waitDatabaseStarted() const
+{
+    LoadTaskPtr task;
+    {
+        std::lock_guard lock(handler_mutex);
+        task = startup_replication_task;
+    }
+    if (task)
+        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
+}
+
+void DatabaseMaterializedMySQL::stopLoading()
+{
+    LoadTaskPtr task;
+    {
+        std::lock_guard lock(handler_mutex);
+        task.swap(startup_replication_task);
+    }
+    task.reset();
+    DatabaseAtomic::stopLoading();
+}
+
+StoragePtr DatabaseMaterializedMySQL::tryGetTable(const String & name, ContextPtr local_context) const
+{
+    auto table = DatabaseAtomic::tryGetTable(name, local_context);
+    return getTableForRead(name, table, local_context);
+}
+
+StoragePtr DatabaseMaterializedMySQL::getTableForRead(const String & table_name, const StoragePtr & table, ContextPtr local_context) const
+{
+    /// The replication, the merges, the backups and so on work with the tables themselves.
+    if (!table || local_context->isInternalQuery())
+        return table;
+
+    if (table_name.starts_with(temporary_table_prefix))
+        return nullptr;
+
+    return std::make_shared<StorageMaterializedMySQL>(table);
+}
+
+void DatabaseMaterializedMySQL::createTable(ContextPtr local_context, const String & table_name, const StoragePtr & table, const ASTPtr & query)
+{
+    if (!local_context->isInternalQuery())
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+            "The tables of the database {} are the tables of the database {} of MySQL: a table appears when it is created there",
+            getDatabaseName(), connection_parameters.database);
+
+    DatabaseAtomic::createTable(local_context, table_name, table, query);
+}
+
+void DatabaseMaterializedMySQL::dropTable(ContextPtr local_context, const String & table_name, bool sync)
+{
+    bool allowed = local_context->isInternalQuery();
+    if (!allowed)
+    {
+        /// When the database is dropped, the replication is stopped first, and then the tables are dropped.
+        std::lock_guard lock(handler_mutex);
+        allowed = replication_stopped;
+    }
+
+    if (!allowed)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+            "The table {}.{} is a replica of a table of MySQL: it is dropped when the table of MySQL is. "
+            "To stop the replication of the table and to remove it, run `DETACH TABLE {}.{} PERMANENTLY`",
+            backQuote(getDatabaseName()), backQuote(table_name), backQuote(getDatabaseName()), backQuote(table_name));
+
+    DatabaseAtomic::dropTable(local_context, table_name, sync);
+}
+
+StoragePtr DatabaseMaterializedMySQL::detachTable(ContextPtr local_context, const String & table_name)
+{
+    if (!local_context->isInternalQuery())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A table of the database {} cannot be detached for a while. "
+            "To stop the replication of the table and to remove it, run `DETACH TABLE {}.{} PERMANENTLY`",
+            getDatabaseName(), backQuote(getDatabaseName()), backQuote(table_name));
+
+    return DatabaseAtomic::detachTable(local_context, table_name);
+}
+
+void DatabaseMaterializedMySQL::detachTablePermanently(ContextPtr local_context, const String & table_name)
+{
+    auto current_handler = getHandler();
+    if (!current_handler)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+
+    /// The list is saved first: if the server stops in the middle, the table is removed when the replication starts.
+    const String old_list = (*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list];
+    NameSet exclude = parseMaterializedMySQLTablesList(old_list);
+    exclude.insert(table_name);
+
+    auto save_list = [&](const String & list)
+    {
+        SettingsChanges changes;
+        changes.emplace_back("materialized_mysql_exclude_tables_list", list);
+        settings->applyChange(changes.front());
+        DatabaseOnDisk::modifySettingsMetadata(changes, local_context);
+    };
+
+    save_list(formatMaterializedMySQLTablesList(exclude));
+
+    try
+    {
+        current_handler->removeTable(
+            table_name, local_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
+    }
+    catch (...)
+    {
+        /// The table is replicated as before.
+        save_list(old_list);
+        throw;
+    }
+
+    /// The table is dropped by this query and not by the thread of the replication: this query holds the lock
+    /// of the name of the table.
+    current_handler->dropRemovedTable(table_name);
+}
+
+void DatabaseMaterializedMySQL::renameTable(
+    ContextPtr local_context, const String & table_name, IDatabase & to_database, const String & to_table_name, bool exchange, bool dictionary)
+{
+    if (!local_context->isInternalQuery())
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+            "The table {}.{} is a replica of a table of MySQL: it is renamed when the table of MySQL is",
+            backQuote(getDatabaseName()), backQuote(table_name));
+
+    DatabaseAtomic::renameTable(local_context, table_name, to_database, to_table_name, exchange, dictionary);
+}
+
+void DatabaseMaterializedMySQL::createTableRestoredFromBackup(
+    const ASTPtr &, ContextMutablePtr, std::shared_ptr<IRestoreCoordination>, UInt64)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "A table cannot be restored into the database {}: its tables are replicas of the tables of MySQL and are filled "
+        "by the replication. Restore the table into a database with another engine: "
+        "`RESTORE TABLE {}.table AS other_database.table FROM ...`",
+        getDatabaseName(), backQuote(getDatabaseName()));
+}
+
+void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context)
+{
+    static const NameSet changeable_settings
+    {
+        "materialized_mysql_tables_list",
+        "materialized_mysql_exclude_tables_list",
+        "materialized_mysql_max_rows_in_buffer",
+        "materialized_mysql_max_bytes_in_buffer",
+        "materialized_mysql_flush_interval_ms",
+    };
+
+    /// Everything is checked before anything is changed.
+    for (const auto & change : settings_changes)
+    {
+        if (!settings->has(change.name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database engine {} does not support setting `{}`", getEngineName(), change.name);
+
+        if (!changeable_settings.contains(change.name))
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                "The setting `{}` cannot be changed for a database which exists: it is used when the database is created", change.name);
+    }
+
+    MaterializedMySQLSettings new_settings(*settings);
+    for (const auto & change : settings_changes)
+        new_settings.applyChange(change);
+
+    const String & old_include = (*settings)[MaterializedMySQLSetting::materialized_mysql_tables_list];
+    const String & old_exclude = (*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list];
+    const String & new_include = new_settings[MaterializedMySQLSetting::materialized_mysql_tables_list];
+    const String & new_exclude = new_settings[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list];
+    const bool lists_are_changed = old_include != new_include || old_exclude != new_exclude;
+
+    /// The lists are parsed here, so that a wrong one is rejected before it is saved.
+    const NameSet include = parseMaterializedMySQLTablesList(new_include);
+    const NameSet exclude = parseMaterializedMySQLTablesList(new_exclude);
+
+    auto current_handler = getHandler();
+    if (lists_are_changed && !current_handler)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+
+    /// The list is saved first: the tables which do not correspond to it are removed when the replication starts.
+    for (const auto & change : settings_changes)
+        settings->applyChange(change);
+    DatabaseOnDisk::modifySettingsMetadata(settings_changes, query_context);
+
+    if (current_handler)
+    {
+        current_handler->applySettings(new_settings);
+        if (lists_are_changed)
+            current_handler->setTablesLists(include, exclude);
+    }
+}
+
+void DatabaseMaterializedMySQL::stopReplication()
+{
+    std::shared_ptr<MySQLReplicationHandler> current_handler;
+    {
+        std::lock_guard lock(handler_mutex);
+        replication_stopped = true;
+        current_handler = handler;
+    }
+
+    if (current_handler)
+        current_handler->shutdown();
+}
+
+void DatabaseMaterializedMySQL::shutdown()
+{
+    stopReplication();
+    DatabaseAtomic::shutdown();
+}
+
+void DatabaseMaterializedMySQL::drop(ContextPtr local_context)
+{
+    stopReplication();
+
+    auto current_handler = getHandler();
+    if (!current_handler)
+        current_handler = std::make_shared<MySQLReplicationHandler>(*this, connection_parameters, *settings, table_overrides, getContext());
+    current_handler->removeState();
+
+    DatabaseAtomic::drop(local_context);
+}
+
+void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms)
+{
+    auto current_handler = getHandler();
+    if (!current_handler)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    current_handler->waitUntilSynchronized(timeout_ms);
+}
+
+void DatabaseMaterializedMySQL::restartTable(const String & table_name)
+{
+    auto current_handler = getHandler();
+    if (!current_handler)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    current_handler->restartTable(table_name);
+}
+
+MaterializedMySQLDatabaseInfo DatabaseMaterializedMySQL::getReplicationInfo() const
+{
+    if (auto current_handler = getHandler())
+        return current_handler->getInfo();
+
+    MaterializedMySQLDatabaseInfo info;
+    info.status = "Stopped";
+    info.mysql_host = connection_parameters.host;
+    info.mysql_port = connection_parameters.port;
+    info.mysql_database = connection_parameters.database;
+    return info;
+}
+
+void registerDatabaseMaterializedMySQL(DatabaseFactory & factory);
+void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
+{
+    auto create_fn = [](const DatabaseFactory::Arguments & args)
+    {
+        auto * engine_define = args.create_query.storage;
+        const ASTFunction * engine = engine_define->engine;
+        const String & engine_name = engine_define->engine->name;
+
+        if (!engine->arguments)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
+
+        ASTs & arguments = engine->arguments->children;
+        StorageMySQL::Configuration configuration;
+
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(arguments, args.context))
+        {
+            /// The settings of the connection pool of the `MySQL` engine are not used: there is no pool.
+            MySQLSettings unused_settings;
+            configuration = StorageMySQL::processNamedCollectionResult(
+                *named_collection, unused_settings, args.context,
+                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table_or_query=*/ false);
+        }
+        else
+        {
+            /// The TLS credentials are trailing `key = value` arguments; the copy keeps them in the stored
+            /// `CREATE DATABASE` query, where they are masked when it is formatted.
+            ASTs positional_arguments = arguments;
+            configuration.ssl_params = StorageMySQL::extractSSLParamsFromArguments(positional_arguments, args.context);
+
+            if (positional_arguments.size() != 4)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The database engine {} requires the arguments: 'host:port', 'database', 'user', 'password' "
+                    "(optionally followed by ssl_ca_pem = '...', ssl_cert_pem = '...', ssl_key_pem = '...', ssl_key_passphrase = '...')",
+                    engine_name);
+
+            for (auto & argument : positional_arguments)
+                argument = evaluateConstantExpressionOrIdentifierAsLiteral(argument, args.context);
+
+            const auto & [host, port] = parseAddress(safeGetLiteralValue<String>(positional_arguments[0], engine_name), 3306);
+            configuration.host = host;
+            configuration.port = port;
+            configuration.addresses = {std::make_pair(host, port)};
+            configuration.database = safeGetLiteralValue<String>(positional_arguments[1], engine_name);
+            configuration.username = safeGetLiteralValue<String>(positional_arguments[2], engine_name);
+            configuration.password = safeGetLiteralValue<String>(positional_arguments[3], engine_name);
+        }
+
+        /// The server's own replay of the stored definition must keep loading it: see the `MySQL` database engine.
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+
+        /// The binary log is read from one server.
+        if (configuration.host.empty())
+        {
+            if (configuration.addresses.size() == 1)
+            {
+                configuration.host = configuration.addresses.front().first;
+                configuration.port = configuration.addresses.front().second;
+            }
+            else if (!is_internal_metadata_replay)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The database engine {} requires one address of a MySQL server, but {} addresses are specified",
+                    engine_name, configuration.addresses.size());
+            }
+        }
+
+        if (!is_internal_metadata_replay)
+        {
+            for (const auto & address : configuration.addresses)
+                args.context->getRemoteHostFilter().checkHostAndPort(address.first, toString(address.second));
+        }
+
+        auto materialized_settings = std::make_unique<MaterializedMySQLSettings>();
+        if (engine_define->settings)
+            materialized_settings->loadFromQuery(*engine_define);
+
+        /// The lists are checked here, so that the database is not created with a wrong one.
+        parseMaterializedMySQLTablesList((*materialized_settings)[MaterializedMySQLSetting::materialized_mysql_tables_list]);
+        parseMaterializedMySQLTablesList((*materialized_settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list]);
+
+        MySQLReplication::ConnectionParameters connection_parameters;
+        connection_parameters.host = configuration.host;
+        connection_parameters.port = configuration.port;
+        connection_parameters.user = configuration.username;
+        connection_parameters.password = configuration.password;
+        connection_parameters.database = configuration.database;
+        connection_parameters.ssl_params = configuration.ssl_params;
+
+        ASTPtr table_overrides;
+        if (args.create_query.table_overrides)
+            table_overrides = args.create_query.table_overrides->clone();
+
+        return std::make_shared<DatabaseMaterializedMySQL>(
+            args.context, args.database_name, args.metadata_path, args.uuid,
+            connection_parameters, std::move(materialized_settings), std::move(table_overrides));
+    };
+
+    const DatabaseFactory::EngineFeatures features
+    {
+        .supports_arguments = true,
+        .supports_settings = true,
+        .supports_table_overrides = true,
+        .is_external = true,
+        .source_access_type = AccessTypeObjects::Source::MYSQL,
+        .has_builtin_setting_fn = MaterializedMySQLSettings::hasBuiltin,
+    };
+
+    factory.registerDatabase("MaterializedMySQL", create_fn, mysqlPostgreSQLSecretArguments(3), features, Documentation{
+        .description = R"DOCS_MD(
+# MaterializedMySQL
+
+<ExperimentalBadge/>
+<CloudNotSupportedBadge/>
+
+<Note>
+ClickHouse Cloud users are recommended to use [ClickPipes](/integrations/clickpipes/home) for MySQL replication to ClickHouse. This natively supports high-performance Change Data Capture (CDC) for MySQL.
+</Note>
+
+Creates a ClickHouse database which is a replica of a MySQL database: it has the tables of the MySQL database with their data, and it follows the changes of the data and of the structure of the tables.
+
+ClickHouse connects to MySQL as a replica. First it reads the tables of the database in a transaction with a consistent snapshot, then it reads the binary log of MySQL from the position of the snapshot and applies the changes. The replication is asynchronous: the changes appear in ClickHouse with a delay, which is normally about a second.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_materialized_mysql` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_materialized_mysql = 1
+```
+</Note>
+
+## Creating a database {#creating-a-database}
+
+```sql
+CREATE DATABASE [IF NOT EXISTS] db_name [ON CLUSTER cluster]
+ENGINE = MaterializedMySQL('host:port', 'database', 'user', 'password') [SETTINGS ...]
+[TABLE OVERRIDE table1 (...), TABLE OVERRIDE table2 (...)]
+```
+
+**Engine Parameters**
+
+- `host:port` — MySQL server endpoint.
+- `database` — MySQL database name.
+- `user` — MySQL user.
+- `password` — User password.
+
+The connection parameters can also be specified with a [named collection](/concepts/features/configuration/server-config/named-collections).
+
+`MaterializeMySQL` is accepted as another name of the engine.
+
+## Example of use {#example-of-use}
+
+In MySQL:
+
+```sql
+mysql> CREATE DATABASE db;
+mysql> CREATE TABLE db.test (a INT PRIMARY KEY, b INT);
+mysql> INSERT INTO db.test VALUES (1, 11), (2, 22);
+mysql> DELETE FROM db.test WHERE a = 1;
+mysql> ALTER TABLE db.test ADD COLUMN c VARCHAR(16);
+mysql> UPDATE db.test SET c = 'Wow!', b = 222;
+```
+
+In ClickHouse:
+
+```sql
+CREATE DATABASE mysql ENGINE = MaterializedMySQL('localhost:3306', 'db', 'user', '***');
+
+SELECT * FROM mysql.test;
+```
+
+```text
+┌─a─┬───b─┬─c────┐
+│ 2 │ 222 │ Wow! │
+└───┴─────┴──────┘
+```
+
+## Requirements {#requirements}
+
+MySQL 5.6 and newer (including 8.0, 8.4 and 9.x) and MariaDB 10.2 and newer are supported.
+
+1. The binary log has to be enabled and has to have the changes of the rows in full: `log_bin = ON`, `binlog_format = ROW`, `binlog_row_image = FULL` (these are the default values in MySQL 8.0 and newer). `binlog_row_value_options` must not contain `PARTIAL_JSON`. The settings of the checksums, of the version of the row events and of the compression of the transactions in the binary log can be any.
+
+2. The user needs the privileges `REPLICATION SLAVE` and `REPLICATION CLIENT` (`BINLOG MONITOR` in MariaDB) on `*.*` and `SELECT` on the database:
+
+    ```sql
+    CREATE USER 'clickhouse'@'%' IDENTIFIED BY '***';
+    GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'clickhouse'@'%';
+    GRANT SELECT ON db.* TO 'clickhouse'@'%';
+    ```
+
+    The privileges `RELOAD` and `SUPER` are not needed, and `FLUSH TABLES WITH READ LOCK` is never executed, so the engine works with the managed MySQL services.
+
+3. It is recommended to enable the global transaction identifiers in MySQL (`gtid_mode = ON`, `enforce_gtid_consistency = ON`). Then the tables are read without any locks in MySQL, and the replication can go on from another MySQL server which has the same transactions (after a failover, for example). Without GTIDs, the position of the replication is a position in the binary log files of one server, and in MySQL (but not in MariaDB and not in Percona Server, which tell the position of a snapshot) the tables are locked for writes with `LOCK TABLES ... READ` for the moment in which the snapshot is taken, which needs the `LOCK TABLES` privilege on the database.
+
+4. Every table needs a primary key, or a unique key whose columns are all `NOT NULL`. A table without one is not replicated.
+
+5. The binary log files have to be kept by MySQL for longer than ClickHouse can be unavailable (`binlog_expire_logs_seconds`).
+
+## Tables {#tables}
+
+A table of MySQL is kept in a [`ReplacingMergeTree`](/reference/engines/table-engines/mergetree-family/replacingmergetree) table with the same columns, whose sorting key is the primary key of the MySQL table, and with two more columns:
+
+- `_version` — `UInt64`, a number which grows with every change.
+- `_is_deleted` — `UInt8`, `1` for a row which is deleted in MySQL.
+
+An `INSERT` and an `UPDATE` in MySQL write the new state of the row to the table; a `DELETE` writes the row with `_is_deleted = 1`. If an `UPDATE` changes the primary key, the row with the old key is written as deleted.
+
+A `SELECT` from a table of the database reads it with [`FINAL`](/reference/statements/select/from#final-modifier) automatically, so the result is what the table has in MySQL: the last version of every row and no deleted rows. If a query refers to the `_version` column, `FINAL` is not applied: this is the way to see the history of the changes which are not merged yet, with the deleted rows (`SELECT *, _version, _is_deleted FROM table`).
+
+The old versions of the rows are removed by the merges. The deleted rows stay in the table until they are removed by `OPTIMIZE TABLE ... FINAL CLEANUP` or by the automatic merges of this kind: see the setting [`allow_experimental_replacing_merge_with_cleanup`](/reference/settings/merge-tree-settings#allow_experimental_replacing_merge_with_cleanup) of `MergeTree` tables, which can be specified in a table override.
+
+The tables cannot be written to and cannot be created, dropped or renamed in ClickHouse: they follow the tables of MySQL. The data skipping indexes, the projections, the statistics, the TTL and the settings of a table can be changed with `ALTER TABLE`.
+
+## Data types {#data-types}
+
+| MySQL | ClickHouse |
+|---|---|
+| `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`, `BIGINT` | `Int8`, `Int16`, `Int32`, `Int32`, `Int64` |
+| The same with `UNSIGNED` | `UInt8`, `UInt16`, `UInt32`, `UInt32`, `UInt64` |
+| `FLOAT`, `DOUBLE` | `Float32`, `Float64` |
+| `DECIMAL(P, S)` | `Decimal(P, S)` |
+| `DATE` | `Date32` |
+| `DATETIME(N)` | `DateTime64(N, 'UTC')` |
+| `TIMESTAMP`, `TIMESTAMP(N)` | `DateTime`, `DateTime64(N)` |
+| `TIME`, `TIME(N)` | `Time`, `Time64(N)` |
+| `YEAR` | `UInt16` |
+| `CHAR`, `VARCHAR`, `TEXT` and its variants | `String` |
+| `BINARY(N)` | `FixedString(N)` |
+| `VARBINARY`, `BLOB` and its variants | `String` |
+| `BIT(N)` | `UInt64` |
+| `ENUM` | `LowCardinality(String)` |
+| `SET` | `String` (the values separated by commas) |
+| `JSON` | `String` (the text of the document, formatted as MySQL formats it) |
+| `GEOMETRY` and the other spatial types | `String` (the internal format of MySQL: SRID and WKB) |
+| `VECTOR` | `Array(Float32)` |
+
+A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/nullable).
+
+- The strings are converted from the character set of the column to UTF-8.
+- A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is: the `UTC` time zone of the type means that the text of the value is the same as in MySQL whatever the time zone of the ClickHouse server is. A value of `TIMESTAMP` is a point in time and is shown in the time zone of the ClickHouse server or session.
+- The dates out of the range of the ClickHouse types (from `1900-01-01` to `2299-12-31`) are saturated to the bounds of the range; the "zero" dates of MySQL (`0000-00-00`) become `1900-01-01`.
+- An invalid value of `ENUM` (which MySQL keeps as an empty string) is an empty string.
+- The types `UUID`, `INET4` and `INET6` of MariaDB are not supported: a table with such columns is not replicated.
+
+The type of a column in ClickHouse can be changed with a table override, if the values can be converted to it.
+
+## Changes of the structure of the tables {#ddl}
+
+The statements which change the structure of the tables in MySQL are applied to the tables in ClickHouse:
+
+- `CREATE TABLE` (including `CREATE TABLE ... LIKE` and `CREATE TABLE ... SELECT`), `DROP TABLE`, `RENAME TABLE`, `TRUNCATE TABLE`;
+- `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN`, `MODIFY COLUMN`, `CHANGE COLUMN`, `RENAME COLUMN`, `RENAME TO`, with any number of such clauses in a statement.
+
+The statements which do not change the columns and the rows of the tables (about the secondary indexes, the foreign keys, the options of the tables, the views, the triggers, the users and so on) are ignored.
+
+The table is read from MySQL again, automatically, if a statement changes it in a way which cannot be repeated on the table in ClickHouse:
+
+- the primary key is changed, or a column of it is changed;
+- the type of a column is changed to a type which is not a wider type of the same kind (MySQL converts the values of the column by its own rules);
+- a column is added with a default value which is an expression, or a generated column is added;
+- the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION`, `IMPORT TABLESPACE`;
+- a table which is not replicated is renamed to a table which is.
+
+If a statement which changes a table cannot be interpreted, or the changes of a table in the binary log do not correspond to its structure, the replication of this table stops, while the other tables go on. The table keeps the data which it has. The reason is in the `system.materialized_mysql_tables` table and in the log of the server. To read the table from MySQL again and to continue its replication, run:
+
+```sql
+SYSTEM RESTART REPLICA db.table
+```
+
+## Transactions {#transactions}
+
+The changes of a transaction of MySQL are applied when the transaction is committed, in the order of the commits. Several transactions are written to the tables together, so a transaction can be visible in ClickHouse in part for a short time. A transaction which is larger than `materialized_mysql_max_bytes_in_buffer` is written to the tables in parts before it is read to its end.
+
+The XA transactions are supported: the changes are applied when the transaction is committed.
+
+The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) are not replicated: they are counted in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
+
+## Settings {#settings}
+
+### `materialized_mysql_tables_list` {#materialized-mysql-tables-list}
+
+A comma-separated list of the tables of the MySQL database which are replicated. If it is empty (the default), all the tables are replicated, including the tables which are created in MySQL later.
+
+### `materialized_mysql_exclude_tables_list` {#materialized-mysql-exclude-tables-list}
+
+A comma-separated list of the tables of the MySQL database which are not replicated.
+
+Both lists can be changed for an existing database. The tables which are not in the lists anymore are removed, and the tables which are added are read from MySQL:
+
+```sql
+ALTER DATABASE mysql MODIFY SETTING materialized_mysql_tables_list = 'table1,table2';
+```
+
+`DETACH TABLE mysql.table PERMANENTLY` stops the replication of a table, removes it and adds it to `materialized_mysql_exclude_tables_list`.
+
+### `materialized_mysql_max_rows_in_buffer` {#materialized-mysql-max-rows-in-buffer}
+
+The number of the rows from the binary log which are collected in memory for all the tables of the database before they are written to the tables. Default value: `1048576`.
+
+### `materialized_mysql_max_bytes_in_buffer` {#materialized-mysql-max-bytes-in-buffer}
+
+The size of the rows from the binary log which are collected in memory before they are written to the tables. Default value: `268435456`.
+
+### `materialized_mysql_flush_interval_ms` {#materialized-mysql-flush-interval-ms}
+
+The time for which the rows from the binary log are collected in memory before they are written to the tables. Default value: `1000`.
+
+These three settings can be changed for an existing database with `ALTER DATABASE ... MODIFY SETTING`.
+
+### `materialized_mysql_server_id` {#materialized-mysql-server-id}
+
+The identifier of a server (`server_id`) under which ClickHouse connects to MySQL as a replica. It has to differ from the identifiers of MySQL and of all its other replicas. By default it is derived from the UUID of the database.
+
+### `materialized_mysql_connect_timeout` {#materialized-mysql-connect-timeout}
+
+The timeout of a connection to MySQL, in seconds. Default value: `10`.
+
+### `materialized_mysql_read_write_timeout` {#materialized-mysql-read-write-timeout}
+
+The timeout of the reads and of the writes of the connections to MySQL which run queries, in seconds. Default value: `300`.
+
+### `materialized_mysql_backoff_min_ms`, `materialized_mysql_backoff_max_ms` {#materialized-mysql-backoff}
+
+The pause before ClickHouse connects to MySQL again after an error: it starts from the first value and is doubled after every failed attempt up to the second value. Default values: `200` and `10000`.
+
+### `materialized_mysql_enable_compression` {#materialized-mysql-enable-compression}
+
+Use the compression of the MySQL protocol in the connections to MySQL. Default value: `0`.
+
+## Table overrides {#table-overrides}
+
+A table override changes how a table is kept in ClickHouse. It can specify:
+
+- the types of some columns, and `ALIAS` columns in addition to the columns of the table;
+- data skipping indexes, projections and constraints;
+- `PARTITION BY`, `ORDER BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL` and `SETTINGS`.
+
+```sql
+CREATE DATABASE mysql ENGINE = MaterializedMySQL('localhost:3306', 'db', 'user', '***')
+TABLE OVERRIDE events (
+    COLUMNS (
+        payload JSON,
+        INDEX user_index user_id TYPE bloom_filter
+    )
+    PARTITION BY toYYYYMM(created)
+);
+```
+
+If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
+
+## Connection and failures {#failures}
+
+If the connection to MySQL is lost, or MySQL is restarted, or anything else goes wrong, ClickHouse connects again and continues from the position which it has saved, with growing pauses between the attempts. The tables can be queried all the time: they have the data as of the last change which was applied.
+
+The position is saved after the changes are written to the tables. After a failure of ClickHouse some changes are read and applied again, which does not change the result.
+
+If MySQL has removed the binary log files which are needed to continue, the replication cannot go on: the database has to be dropped and created again.
+
+TLS is used if the MySQL server offers it. The certificates and the key can be specified with the `ssl_ca_pem`, `ssl_cert_pem`, `ssl_key_pem` and `ssl_key_passphrase` arguments after the password, or in a named collection.
+
+## Monitoring {#monitoring}
+
+- The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error.
+- The `system.materialized_mysql_tables` table shows the status of every table.
+- `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables.
+
+## Backup and restore {#backup-and-restore}
+
+The tables of a `MaterializedMySQL` database can be backed up as `ReplacingMergeTree` tables. A table cannot be restored into a `MaterializedMySQL` database, which is filled by the replication; restore it into another database:
+
+```sql
+RESTORE TABLE mysql.table AS other_database.table FROM Disk('backups', 'backup.zip');
+```
+)DOCS_MD",
+        .syntax = "ENGINE = MaterializedMySQL('host:port', 'database', 'user', 'password')",
+        .related = {"MySQL", "MaterializedPostgreSQL"}});
+
+    /// The name which the engine had at first.
+    factory.registerDatabase("MaterializeMySQL", create_fn, mysqlPostgreSQLSecretArguments(3), features, Documentation{
+        .description = "An alias of the [`MaterializedMySQL`](/reference/engines/database-engines/materialized-mysql) database engine.",
+        .syntax = "ENGINE = MaterializeMySQL('host:port', 'database', 'user', 'password')",
+        .related = {"MaterializedMySQL"}});
+}
+
+}
+
+#endif

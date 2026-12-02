@@ -1,0 +1,299 @@
+#include <Databases/MySQL/MySQLTableSchema.h>
+
+#include <Databases/MySQL/MySQLDDLParser.h>
+
+#include <Common/Exception.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime.h>
+#include <DataTypes/DataTypeTime64.h>
+#include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
+
+#include <Poco/JSON/Array.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
+#include <Poco/JSON/Stringifier.h>
+
+#include <sstream>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int MYSQL_REPLICATION_ERROR;
+}
+
+namespace MySQLReplication
+{
+
+String ColumnDataType::toString() const
+{
+    auto with_sign = [&](String name)
+    {
+        if (is_unsigned)
+            name += " unsigned";
+        return name;
+    };
+
+    auto with_scale = [&](const char * name)
+    {
+        return scale ? fmt::format("{}({})", name, scale) : String(name);
+    };
+
+    auto with_values = [&](const char * name)
+    {
+        String res = name;
+        res += '(';
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (i)
+                res += ',';
+            res += '\'';
+            for (char c : values[i])
+            {
+                if (c == '\'' || c == '\\')
+                    res += c;
+                res += c;
+            }
+            res += '\'';
+        }
+        res += ')';
+        return res;
+    };
+
+    switch (kind)
+    {
+        case Kind::TinyInt: return with_sign("tinyint");
+        case Kind::SmallInt: return with_sign("smallint");
+        case Kind::MediumInt: return with_sign("mediumint");
+        case Kind::Int: return with_sign("int");
+        case Kind::BigInt: return with_sign("bigint");
+        case Kind::Float: return with_sign("float");
+        case Kind::Double: return with_sign("double");
+        case Kind::Decimal: return with_sign(fmt::format("decimal({},{})", precision, scale));
+        case Kind::Date: return "date";
+        case Kind::DateTime: return with_scale("datetime");
+        case Kind::Timestamp: return with_scale("timestamp");
+        case Kind::Time: return with_scale("time");
+        case Kind::Year: return "year";
+        case Kind::Char: return fmt::format("char({})", length);
+        case Kind::VarChar: return fmt::format("varchar({})", length);
+        case Kind::Text: return "text";
+        case Kind::Binary: return fmt::format("binary({})", length);
+        case Kind::VarBinary: return fmt::format("varbinary({})", length);
+        case Kind::Blob: return "blob";
+        case Kind::Bit: return fmt::format("bit({})", length);
+        case Kind::Enum: return with_values("enum");
+        case Kind::Set: return with_values("set");
+        case Kind::JSON: return "json";
+        case Kind::Geometry: return "geometry";
+        case Kind::Vector: return fmt::format("vector({})", length);
+        case Kind::UUID: return "uuid";
+        case Kind::Inet4: return "inet4";
+        case Kind::Inet6: return "inet6";
+    }
+    UNREACHABLE();
+}
+
+std::optional<size_t> TableSchema::tryGetColumnPosition(std::string_view name) const
+{
+    for (size_t i = 0; i < columns.size(); ++i)
+        if (equalsCaseInsensitive(columns[i].name, name))
+            return i;
+    return {};
+}
+
+const ColumnDefinition * TableSchema::tryGetColumn(std::string_view name) const
+{
+    if (auto position = tryGetColumnPosition(name))
+        return &columns[*position];
+    return nullptr;
+}
+
+bool TableSchema::isKeyColumn(std::string_view name) const
+{
+    return std::ranges::any_of(key_columns, [&](const String & key_column) { return equalsCaseInsensitive(key_column, name); });
+}
+
+String TableSchema::toJSON() const
+{
+    Poco::JSON::Object object;
+
+    Poco::JSON::Array columns_array;
+    for (const auto & column : columns)
+    {
+        Poco::JSON::Object column_object;
+        column_object.set("name", column.name);
+        column_object.set("type", column.type.toString());
+        column_object.set("nullable", column.nullable);
+        if (!column.charset.empty())
+            column_object.set("charset", column.charset);
+        columns_array.add(column_object);
+    }
+    object.set("columns", columns_array);
+
+    Poco::JSON::Array key_array;
+    for (const auto & name : key_columns)
+        key_array.add(name);
+    object.set("key_columns", key_array);
+    object.set("key_name", key_name);
+    object.set("default_charset", default_charset);
+
+    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    out.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(object, out);
+    return out.str();
+}
+
+TableSchema TableSchema::fromJSON(const String & json)
+{
+    TableSchema res;
+
+    try
+    {
+        Poco::JSON::Parser parser;
+        auto object = parser.parse(json).extract<Poco::JSON::Object::Ptr>();
+
+        auto columns_array = object->getArray("columns");
+        if (!columns_array)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "no columns");
+
+        for (size_t i = 0; i < columns_array->size(); ++i)
+        {
+            auto column_object = columns_array->getObject(static_cast<unsigned>(i));
+            ColumnDefinition column;
+            column.name = column_object->getValue<String>("name");
+            column.type = parseColumnDataType(column_object->getValue<String>("type"));
+            column.nullable = column_object->getValue<bool>("nullable");
+            if (column_object->has("charset"))
+                column.charset = column_object->getValue<String>("charset");
+            res.columns.push_back(std::move(column));
+        }
+
+        if (auto key_array = object->getArray("key_columns"))
+            for (size_t i = 0; i < key_array->size(); ++i)
+                res.key_columns.push_back(key_array->getElement<String>(static_cast<unsigned>(i)));
+
+        res.key_name = object->optValue<String>("key_name", "");
+        res.default_charset = object->optValue<String>("default_charset", "");
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "Cannot read the structure of a MySQL table from its saved form: {}", e.displayText());
+    }
+
+    return res;
+}
+
+DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable)
+{
+    using Kind = ColumnDataType::Kind;
+
+    DataTypePtr res;
+    switch (type.kind)
+    {
+        case Kind::TinyInt:
+            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt8>()) : DataTypePtr(std::make_shared<DataTypeInt8>());
+            break;
+        case Kind::SmallInt:
+            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt16>()) : DataTypePtr(std::make_shared<DataTypeInt16>());
+            break;
+        case Kind::MediumInt:
+        case Kind::Int:
+            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt32>()) : DataTypePtr(std::make_shared<DataTypeInt32>());
+            break;
+        case Kind::BigInt:
+            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt64>()) : DataTypePtr(std::make_shared<DataTypeInt64>());
+            break;
+        case Kind::Float:
+            res = std::make_shared<DataTypeFloat32>();
+            break;
+        case Kind::Double:
+            res = std::make_shared<DataTypeFloat64>();
+            break;
+        case Kind::Decimal:
+            res = createDecimal<DataTypeDecimal>(type.precision, type.scale);
+            break;
+        case Kind::Date:
+            res = std::make_shared<DataTypeDate32>();
+            break;
+        case Kind::DateTime:
+            /// A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is written:
+            /// with the UTC time zone the text of the value in ClickHouse is the same as in MySQL
+            /// whatever the time zone of the server and of the session is.
+            res = std::make_shared<DataTypeDateTime64>(type.scale, "UTC");
+            break;
+        case Kind::Timestamp:
+            /// A value of `TIMESTAMP` is a point in time.
+            if (type.scale == 0)
+                res = std::make_shared<DataTypeDateTime>();
+            else
+                res = std::make_shared<DataTypeDateTime64>(type.scale);
+            break;
+        case Kind::Time:
+            if (type.scale == 0)
+                res = std::make_shared<DataTypeTime>();
+            else
+                res = std::make_shared<DataTypeTime64>(type.scale);
+            break;
+        case Kind::Year:
+            res = std::make_shared<DataTypeUInt16>();
+            break;
+        case Kind::Binary:
+            if (type.length > 0)
+                res = std::make_shared<DataTypeFixedString>(type.length);
+            else
+                res = std::make_shared<DataTypeString>();
+            break;
+        case Kind::Bit:
+            res = std::make_shared<DataTypeUInt64>();
+            break;
+        case Kind::Enum:
+            /// The values of `ENUM` are kept as strings: the list of the values can be changed in MySQL at any time.
+            if (nullable)
+                return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+            return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        case Kind::Vector:
+            /// An array cannot be nullable: `NULL` is an empty array.
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+        case Kind::UUID:
+            res = std::make_shared<DataTypeUUID>();
+            break;
+        case Kind::Inet4:
+            res = std::make_shared<DataTypeIPv4>();
+            break;
+        case Kind::Inet6:
+            res = std::make_shared<DataTypeIPv6>();
+            break;
+        case Kind::Char:
+        case Kind::VarChar:
+        case Kind::Text:
+        case Kind::VarBinary:
+        case Kind::Blob:
+        case Kind::Set:
+        case Kind::JSON:
+        case Kind::Geometry:
+            res = std::make_shared<DataTypeString>();
+            break;
+    }
+
+    if (nullable)
+        res = std::make_shared<DataTypeNullable>(res);
+    return res;
+}
+
+}
+
+}

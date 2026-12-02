@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 #include <boost/noncopyable.hpp>
 
 #include <Poco/Util/Application.h>
@@ -171,10 +172,29 @@ public:
 
     uint64_t getDriverThreadID();
 
+    /** Low-level access to the protocol, for commands which are not queries, such as `COM_REGISTER_SLAVE` and
+      * `COM_BINLOG_DUMP_GTID` of the replication protocol.
+      *
+      * `sendCommand` sends a command packet and does not read the response.
+      * `readPacket` reads the next packet of the response and returns its payload, which stays valid until the next
+      * operation on the connection. A payload which was split into several packets (16 MiB and more) is returned as a whole.
+      * An error packet from the server and a network error are thrown as exceptions (`ConnectionLost` for the latter).
+      *
+      * The waits are interrupted when the query of the current thread is cancelled (see `ThreadStatus::isQueryCanceled`),
+      * so that a thread which waits for the next event of a stream can be stopped.
+      */
+    void sendCommand(unsigned char command, std::string_view payload);
+    std::string_view readPacket();
+
+    /// Makes all waits of this connection interruptible in the same way, including the ones inside queries.
+    /// Without it only connecting, `ping`, `sendCommand` and `readPacket` are.
+    void setInterruptible();
+
 private:
     std::unique_ptr<MYSQL> driver;
     bool is_initialized = false;
     bool is_connected = false;
+    bool is_interruptible = false;
 };
 
 

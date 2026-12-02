@@ -1,0 +1,1584 @@
+#include <Storages/MySQL/MySQLReplicationHandler.h>
+
+#if USE_MYSQL
+
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/CurrentThread.h>
+#include <Common/DateLUT.h>
+#include <Common/FieldVisitorToString.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadPool.h>
+#include <Common/ThreadStatus.h>
+#include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <Common/setThreadName.h>
+#include <Core/Settings.h>
+#include <Core/UUID.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/dataTypeToAST.h>
+#include <Databases/DatabasesCommon.h>
+#include <Databases/IDatabase.h>
+#include <Disks/IDisk.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterDropQuery.h>
+#include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/applyTableOverride.h>
+#include <Interpreters/executeQuery.h>
+#include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTableOverrides.h>
+#include <Processors/Executors/CompletedPipelineExecutor.h>
+#include <Processors/Sources/SourceFromSingleChunk.h>
+#include <QueryPipeline/Pipe.h>
+#include <Storages/IStorage.h>
+#include <Storages/MySQL/MaterializedMySQLSettings.h>
+#include <Storages/StorageInMemoryMetadata.h>
+
+#include <mysqlxx/Row.h>
+
+#include <Poco/String.h>
+
+#include <fmt/ranges.h>
+
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ABORTED;
+    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_CREATE_CHARSET_CONVERTER;
+    extern const int MYSQL_REPLICATION_ERROR;
+    extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
+    extern const int TIMEOUT_EXCEEDED;
+}
+
+namespace MaterializedMySQLSetting
+{
+    extern const MaterializedMySQLSettingsString materialized_mysql_tables_list;
+    extern const MaterializedMySQLSettingsString materialized_mysql_exclude_tables_list;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_max_rows_in_buffer;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_max_bytes_in_buffer;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_flush_interval_ms;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_connect_timeout;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_read_write_timeout;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_backoff_min_ms;
+    extern const MaterializedMySQLSettingsUInt64 materialized_mysql_backoff_max_ms;
+    extern const MaterializedMySQLSettingsBool materialized_mysql_enable_compression;
+}
+
+using namespace MySQLReplication;
+
+namespace
+{
+
+/// The versions of the rows are given out from a range which is saved before it is used.
+constexpr UInt64 version_reservation = 1 << 20;
+
+/// The size of a block which is written to a table when it is read from MySQL.
+constexpr size_t snapshot_block_rows = 65536;
+constexpr size_t snapshot_block_bytes = 64 << 20;
+
+/// A table is read from MySQL into a table with this prefix, which then takes the place of the table.
+constexpr auto temporary_table_prefix = ".tmp_mysql_snapshot.";
+
+/// How many times the snapshot is taken again for the tables which were changed while they were read.
+constexpr size_t max_snapshot_rounds = 5;
+
+/// The position is saved at least this often even if nothing is written to the tables.
+constexpr auto idle_save_interval = std::chrono::seconds(10);
+
+const char * state_file_name = "replication_state.json";
+
+}
+
+MySQLReplicationHandler::MySQLReplicationHandler(
+    IDatabase & database_,
+    const ConnectionParameters & connection_parameters_,
+    const MaterializedMySQLSettings & settings_,
+    ASTPtr table_overrides_,
+    ContextPtr context_)
+    : WithContext(context_->getGlobalContext())
+    , database(database_)
+    , connection_parameters(connection_parameters_)
+    , settings(std::make_unique<MaterializedMySQLSettings>(settings_))
+    , table_overrides(std::move(table_overrides_))
+    , log(getLogger("MySQLReplicationHandler(" + database_.getDatabaseName() + ")"))
+{
+    connection_parameters.connect_timeout = (*settings)[MaterializedMySQLSetting::materialized_mysql_connect_timeout];
+    connection_parameters.read_write_timeout = (*settings)[MaterializedMySQLSetting::materialized_mysql_read_write_timeout];
+    connection_parameters.enable_compression = (*settings)[MaterializedMySQLSetting::materialized_mysql_enable_compression];
+
+    include_tables = parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_tables_list]);
+    exclude_tables = parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list]);
+
+    max_rows_in_buffer = (*settings)[MaterializedMySQLSetting::materialized_mysql_max_rows_in_buffer];
+    max_bytes_in_buffer = (*settings)[MaterializedMySQLSetting::materialized_mysql_max_bytes_in_buffer];
+    flush_interval_ms = (*settings)[MaterializedMySQLSetting::materialized_mysql_flush_interval_ms];
+
+    info.status = "Starting";
+    info.mysql_host = connection_parameters.host;
+    info.mysql_port = connection_parameters.port;
+    info.mysql_database = connection_parameters.database;
+}
+
+MySQLReplicationHandler::~MySQLReplicationHandler()
+{
+    shutdown();
+}
+
+void MySQLReplicationHandler::startup()
+{
+    if (thread)
+        return;
+    stop_requested = false;
+    thread = std::make_unique<ThreadFromGlobalPool>([this] { run(); });
+}
+
+void MySQLReplicationHandler::shutdown()
+{
+    stop_requested = true;
+    {
+        std::lock_guard lock(wakeup_mutex);
+        wakeup_condition.notify_all();
+    }
+
+    if (thread && thread->joinable())
+        thread->join();
+    thread.reset();
+
+    /// The queries which wait for the thread must not wait forever.
+    DequeWithMemoryTracking<Command> pending;
+    {
+        std::lock_guard lock(commands_mutex);
+        pending.swap(commands);
+    }
+    for (auto & command : pending)
+        command.promise.set_exception(std::make_exception_ptr(
+            Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName())));
+
+    {
+        std::lock_guard lock(info_mutex);
+        info_condition.notify_all();
+    }
+}
+
+void MySQLReplicationHandler::throwIfStopped() const
+{
+    if (stop_requested)
+        throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
+}
+
+bool MySQLReplicationHandler::sleepInterruptibly(UInt64 milliseconds)
+{
+    /// A request of a query does not end the wait: the requests are taken when the replication works,
+    /// and a wait which they could end would not be a wait while there is one.
+    std::unique_lock lock(wakeup_mutex);
+    wakeup_condition.wait_for(lock, std::chrono::milliseconds(milliseconds), [this] { return stop_requested.load(); });
+    return !stop_requested;
+}
+
+void MySQLReplicationHandler::setStatus(const String & status)
+{
+    std::lock_guard lock(info_mutex);
+    info.status = status;
+}
+
+void MySQLReplicationHandler::setError(const String & message)
+{
+    std::lock_guard lock(info_mutex);
+    info.status = "Failed";
+    info.last_error = message;
+    info.last_error_time = time(nullptr);
+    info_condition.notify_all();
+}
+
+void MySQLReplicationHandler::updateInfo()
+{
+    std::lock_guard lock(info_mutex);
+
+    info.mysql_version = server_info.version;
+    info.use_gtid = state.use_gtid;
+    info.position = state.position.toString(state.use_gtid);
+    info.events_read = events_read;
+    info.bytes_read = bytes_read;
+    info.transactions = transactions;
+    info.ignored_statements = ignored_statements;
+
+    info.tables.clear();
+    info.rows_written = 0;
+    for (const auto & [name, table] : state.tables)
+    {
+        MaterializedMySQLTableInfo table_info;
+        table_info.name = name;
+        table_info.status = TableState::statusToString(table.status);
+        table_info.message = table.message;
+        if (auto it = rows_written.find(name); it != rows_written.end())
+            table_info.rows_written = it->second;
+        if (auto it = rows_read.find(name); it != rows_read.end())
+            table_info.rows_read = it->second;
+        info.rows_written += table_info.rows_written;
+        info.tables.push_back(std::move(table_info));
+    }
+
+    info_condition.notify_all();
+}
+
+MaterializedMySQLDatabaseInfo MySQLReplicationHandler::getInfo() const
+{
+    std::lock_guard lock(info_mutex);
+    return info;
+}
+
+void MySQLReplicationHandler::run()
+{
+    auto thread_group = ThreadGroup::createWithoutQueryContext(getContext());
+    /// A wait for MySQL ends when the replication is asked to stop.
+    thread_group->setQueryCancellationPredicates([this] { return stop_requested.load(); }, [this] { throwIfStopped(); });
+    ThreadGroupSwitcher switcher(thread_group, ThreadName::MYSQL_REPLICATION);
+
+    const UInt64 backoff_min = std::max<UInt64>(1, (*settings)[MaterializedMySQLSetting::materialized_mysql_backoff_min_ms]);
+    const UInt64 backoff_max = std::max<UInt64>(backoff_min, (*settings)[MaterializedMySQLSetting::materialized_mysql_backoff_max_ms]);
+    UInt64 backoff = backoff_min;
+
+    while (!stop_requested)
+    {
+        try
+        {
+            runAttempt();
+            backoff = backoff_min;
+        }
+        catch (...)
+        {
+            if (stop_requested)
+                break;
+
+            setError(getCurrentExceptionMessage(false));
+            tryLogCurrentException(log, "The replication from MySQL has failed and will be started again");
+
+            if (!sleepInterruptibly(backoff))
+                break;
+            backoff = std::min(backoff * 2, backoff_max);
+        }
+    }
+
+    setStatus("Stopped");
+}
+
+void MySQLReplicationHandler::runAttempt()
+{
+    /// Whatever was read and was not saved is read again.
+    buffers.clear();
+    buffered_rows = 0;
+    buffered_bytes = 0;
+    table_maps.clear();
+    savepoints.clear();
+    prepared_transactions.clear();
+    current_gtid.reset();
+    current_xid.clear();
+    in_transaction = false;
+    restart_stream = false;
+    parser = EventParser();
+
+    setStatus("Connecting");
+
+    {
+        Connection connection(connection_parameters);
+        server_info = connection.getServerInfo();
+        connection.checkPrerequisites(server_info);
+
+        if (!loadState())
+            initializeState(connection);
+    }
+
+    if (state.use_gtid && !server_info.gtid_mode)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The position of the replication is a set of GTIDs, but the MySQL server {}:{} does not have GTIDs enabled anymore. "
+            "The database has to be created again", connection_parameters.host, connection_parameters.port);
+
+    if (!state.use_gtid && state.server_identity != server_info.identity)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The position of the replication is a position in the binary log of the MySQL server {}, but the server {}:{} is {}. "
+            "A position in a binary log is not valid for another server: enable GTIDs in MySQL to be able to switch the servers. "
+            "The database has to be created again",
+            state.server_identity, connection_parameters.host, connection_parameters.port, server_info.identity);
+
+    next_version = state.next_version;
+    finished_position = state.position;
+    last_flush_time = std::chrono::steady_clock::now();
+    last_save_time = last_flush_time;
+
+    dropTemporaryTables();
+
+    /// The lists of the tables could be changed while the replication did not work.
+    {
+        Names unwanted;
+        for (const auto & [name, _] : state.tables)
+            if (!isTableWanted(name))
+                unwanted.push_back(name);
+        for (const auto & name : unwanted)
+        {
+            dropNestedTable(name);
+            forgetTable(name);
+        }
+
+        /// A table whose replication was stopped by a query is dropped by that query. If the query did not get that far,
+        /// the table is still here: it is not replicated, and it must not be left with the data which gets old.
+        Names left;
+        for (auto iterator = database.getTablesIterator(createQueryContext()); iterator->isValid(); iterator->next())
+            if (!state.tables.contains(iterator->name()) && !isTableWanted(iterator->name()))
+                left.push_back(iterator->name());
+        for (const auto & name : left)
+            dropNestedTable(name);
+        if (!unwanted.empty())
+            saveState();
+    }
+
+    updateInfo();
+
+    processCommands();
+    snapshotPendingTables();
+
+    {
+        std::lock_guard lock(info_mutex);
+        synchronized_position = state.position;
+        info.last_synchronized_time = time(nullptr);
+        info_condition.notify_all();
+    }
+
+    streamEvents();
+}
+
+String MySQLReplicationHandler::getDatabaseName() const
+{
+    return database.getDatabaseName();
+}
+
+String MySQLReplicationHandler::getStateDirectory() const
+{
+    return fs::path("materialized_mysql") / toString(database.getUUID()) / "";
+}
+
+bool MySQLReplicationHandler::loadState()
+{
+    auto disk = getContext()->getDatabaseDisk();
+    const String path = getStateDirectory() + state_file_name;
+    if (!disk->existsFile(path))
+        return false;
+
+    state = ReplicationState::fromJSON(readMetadataFile(disk, path));
+    state_is_changed = false;
+    return true;
+}
+
+void MySQLReplicationHandler::saveState()
+{
+    auto disk = getContext()->getDatabaseDisk();
+    const String directory = getStateDirectory();
+    const String path = directory + state_file_name;
+    const String temporary_path = path + ".tmp";
+
+    disk->createDirectories(directory);
+    /// A file which is left from a failure is written over.
+    writeMetadataFile(disk, temporary_path, state.toJSON(), /*fsync_metadata=*/ true);
+    disk->replaceFile(temporary_path, path);
+
+    state_is_changed = false;
+    last_save_time = std::chrono::steady_clock::now();
+}
+
+void MySQLReplicationHandler::removeState()
+{
+    auto disk = getContext()->getDatabaseDisk();
+    const String directory = getStateDirectory();
+    if (disk->existsDirectory(directory))
+        disk->removeRecursive(directory);
+}
+
+void MySQLReplicationHandler::initializeState(Connection & connection)
+{
+    /// The tables without the state mean that the state is lost: what is in the tables is not known.
+    if (auto iterator = database.getTablesIterator(createQueryContext()); iterator->isValid())
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The database {} has tables (such as {}), but what is saved about its replication from MySQL is lost. "
+            "It is not known what the tables have, so the replication cannot go on. The database has to be dropped and created again",
+            getDatabaseName(), iterator->name());
+
+    state = ReplicationState();
+    state.use_gtid = server_info.gtid_mode;
+    state.server_identity = server_info.identity;
+    state.database_charset = connection.getDatabaseCharset();
+
+    /// The binary log is read from the position which is taken before the tables are read. The tables are read later,
+    /// each at a position which is not earlier, and the changes up to that position are skipped for the table.
+    state.position = connection.getPosition(server_info);
+
+    for (const auto & table : connection.getTables())
+    {
+        const String name = normalizeTableName(table);
+        if (!isTableWanted(name))
+            continue;
+        TableState table_state;
+        table_state.status = TableState::Status::Snapshot;
+        state.tables.emplace(name, std::move(table_state));
+    }
+
+    /// A table of the list which does not exist yet appears when it is created in MySQL.
+    LOG_INFO(log, "Starting the replication of the database {} of MySQL {} ({}) from the position {}: {} tables",
+        connection_parameters.database, server_info.version, state.use_gtid ? "with GTIDs" : "without GTIDs",
+        state.position.toString(state.use_gtid), state.tables.size());
+
+    saveState();
+}
+
+ContextMutablePtr MySQLReplicationHandler::createQueryContext() const
+{
+    auto query_context = Context::createCopy(getContext());
+    query_context->makeQueryContext();
+    query_context->setInternalQuery(true);
+    /// A random identifier: the queries are registered in the list of the processes.
+    query_context->setCurrentQueryId({});
+    /// The settings of the internal queries must not depend on the default profile of the server.
+    query_context->setSetting("enable_time_time64_type", true);
+    query_context->setSetting("allow_suspicious_low_cardinality_types", true);
+    query_context->setSetting("allow_nullable_key", true);
+    query_context->setSetting("alter_sync", UInt64(2));
+    query_context->setSetting("mutations_sync", UInt64(2));
+    query_context->setSetting("insert_deduplicate", false);
+    return query_context;
+}
+
+StoragePtr MySQLReplicationHandler::tryGetNestedTable(const String & table) const
+{
+    return database.tryGetTable(table, createQueryContext());
+}
+
+void MySQLReplicationHandler::executeInternalQuery(const String & query) const
+{
+    LOG_DEBUG(log, "Executing: {}", query);
+    auto query_context = createQueryContext();
+    auto io = executeQuery(query, query_context, QueryFlags{.internal = true}).second;
+    io.executeWithCallbacks([&]
+    {
+        if (io.pipeline.initialized())
+        {
+            CompletedPipelineExecutor executor(io.pipeline);
+            executor.execute();
+        }
+    });
+}
+
+const ASTTableOverride * MySQLReplicationHandler::tryGetTableOverride(const String & table) const
+{
+    if (!table_overrides)
+        return nullptr;
+
+    const auto * list = table_overrides->as<ASTTableOverrideList>();
+    if (!list)
+        return nullptr;
+
+    auto override_ast = list->tryGetTableOverride(table);
+    return override_ast ? override_ast->as<ASTTableOverride>() : nullptr;
+}
+
+DataTypePtr MySQLReplicationHandler::getColumnType(const String & table, const ColumnDefinition & column) const
+{
+    /// A type which is given in the definition of the database wins: the values are converted to it.
+    if (const auto * table_override = tryGetTableOverride(table); table_override && table_override->columns && table_override->columns->columns)
+    {
+        for (const auto & child : table_override->columns->columns->children)
+        {
+            const auto * declaration = child->as<ASTColumnDeclaration>();
+            if (declaration && declaration->name == column.name && declaration->getType())
+                return DataTypeFactory::instance().get(declaration->getType());
+        }
+    }
+
+    return getClickHouseType(column.type, column.nullable);
+}
+
+void MySQLReplicationHandler::createNestedTable(const String & nested_name, const String & table, const TableSchema & schema)
+{
+    auto create = make_intrusive<ASTCreateQuery>();
+    create->setDatabase(getDatabaseName());
+    create->setTable(nested_name);
+
+    auto columns_list = make_intrusive<ASTExpressionList>();
+    for (const auto & column : schema.columns)
+    {
+        auto declaration = make_intrusive<ASTColumnDeclaration>();
+        declaration->name = column.name;
+        declaration->setType(dataTypeToAST(getClickHouseType(column.type, column.nullable)));
+        columns_list->children.push_back(declaration);
+    }
+
+    auto columns = make_intrusive<ASTColumns>();
+    columns->set(columns->columns, columns_list);
+    create->set(create->columns_list, columns);
+
+    auto order_by = make_intrusive<ASTFunction>();
+    order_by->name = "tuple";
+    order_by->arguments = make_intrusive<ASTExpressionList>();
+    order_by->children.push_back(order_by->arguments);
+    for (const auto & key_column : schema.key_columns)
+        order_by->arguments->children.push_back(make_intrusive<ASTIdentifier>(key_column));
+
+    auto storage = make_intrusive<ASTStorage>();
+    storage->set(storage->engine, makeASTFunction("ReplacingMergeTree",
+        make_intrusive<ASTIdentifier>(version_column_name), make_intrusive<ASTIdentifier>(is_deleted_column_name)));
+    storage->set(storage->order_by, order_by);
+    create->set(create->storage, storage);
+
+    if (const auto * table_override = tryGetTableOverride(table))
+    {
+        if (table_override->columns && table_override->columns->columns)
+        {
+            for (const auto & child : table_override->columns->columns->children)
+            {
+                const auto * declaration = child->as<ASTColumnDeclaration>();
+                if (declaration && (declaration->name == version_column_name || declaration->name == is_deleted_column_name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The columns {} and {} cannot be overridden", version_column_name, is_deleted_column_name);
+            }
+        }
+        applyTableOverrideToCreateQuery(*table_override, create.get());
+    }
+
+    /// The technical columns are not shown by `SELECT *`.
+    auto add_technical_column = [&](const char * name, const char * type, UInt64 default_value)
+    {
+        auto declaration = make_intrusive<ASTColumnDeclaration>();
+        declaration->name = name;
+        declaration->setType(makeASTDataType(type));
+        declaration->default_specifier = ColumnDefaultSpecifier::Materialized;
+        declaration->setDefaultExpression(make_intrusive<ASTLiteral>(default_value));
+        create->columns_list->columns->children.push_back(declaration);
+    };
+    add_technical_column(is_deleted_column_name, "UInt8", 0);
+    add_technical_column(version_column_name, "UInt64", 1);
+
+    LOG_DEBUG(log, "Creating the table: {}", create->formatForLogging());
+
+    auto query_context = createQueryContext();
+    InterpreterCreateQuery interpreter(create, query_context);
+    interpreter.setInternal(true);
+    interpreter.execute();
+}
+
+void MySQLReplicationHandler::dropNestedTable(const String & nested_name)
+{
+    if (!tryGetNestedTable(nested_name))
+        return;
+    executeInternalQuery(fmt::format("DROP TABLE IF EXISTS {}.{} SYNC", backQuote(getDatabaseName()), backQuote(nested_name)));
+}
+
+void MySQLReplicationHandler::dropRemovedTable(const String & table) const
+{
+    auto drop_query = make_intrusive<ASTDropQuery>();
+    drop_query->setDatabase(getDatabaseName());
+    drop_query->setTable(table);
+    drop_query->kind = ASTDropQuery::Kind::Drop;
+    drop_query->if_exists = true;
+    drop_query->sync = true;
+    /// The lock of the name of the table is held by the query which calls this method.
+    drop_query->no_ddl_lock = true;
+
+    LOG_DEBUG(log, "Dropping the table {} which is not replicated anymore", table);
+    InterpreterDropQuery(drop_query, createQueryContext()).execute();
+}
+
+void MySQLReplicationHandler::renameNestedTable(const String & from, const String & to)
+{
+    executeInternalQuery(fmt::format("RENAME TABLE {}.{} TO {}.{}",
+        backQuote(getDatabaseName()), backQuote(from), backQuote(getDatabaseName()), backQuote(to)));
+}
+
+void MySQLReplicationHandler::dropTemporaryTables()
+{
+    Names names;
+    for (auto iterator = database.getTablesIterator(createQueryContext()); iterator->isValid(); iterator->next())
+        if (iterator->name().starts_with(temporary_table_prefix))
+            names.push_back(iterator->name());
+
+    for (const auto & name : names)
+        dropNestedTable(name);
+}
+
+void MySQLReplicationHandler::insertIntoNestedTable(const String & nested_name, Block block)
+{
+    auto nested = tryGetNestedTable(nested_name);
+    if (!nested)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The table {}.{} does not exist, while it has to receive the rows of the table {} of MySQL",
+            getDatabaseName(), nested_name, nested_name);
+
+    auto insert_context = createQueryContext();
+
+    auto insert = make_intrusive<ASTInsertQuery>();
+    insert->table_id = nested->getStorageID();
+    auto insert_columns = make_intrusive<ASTExpressionList>();
+    for (const auto & column : block)
+        insert_columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+    insert->columns = insert_columns;
+
+    InterpreterInsertQuery interpreter(
+        insert, insert_context, /*allow_materialized_=*/ true, /*no_squash_=*/ false, /*no_destination=*/ false, /*async_insert_=*/ false);
+    auto io = interpreter.execute();
+
+    /// The types of the columns of the table can differ from the types which the values of MySQL have by default:
+    /// they can be chosen in the definition of the database.
+    const auto & target_header = io.pipeline.getHeader();
+    auto converting_actions = ActionsDAG::makeConvertingActions(
+        block.getColumnsWithTypeAndName(), target_header.getColumnsWithTypeAndName(), ActionsDAG::MatchColumnsMode::Name, insert_context);
+    ExpressionActions(std::move(converting_actions)).execute(block);
+
+    const size_t rows = block.rows();
+    auto source = std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), Chunk(block.getColumns(), rows));
+    io.pipeline.complete(Pipe(std::move(source)));
+
+    CompletedPipelineExecutor executor(io.pipeline);
+    executor.execute();
+}
+
+String MySQLReplicationHandler::normalizeTableName(const String & name) const
+{
+    return server_info.lower_case_table_names ? Poco::toLower(name) : name;
+}
+
+bool MySQLReplicationHandler::isTableWanted(const String & table) const
+{
+    if (exclude_tables.contains(table))
+        return false;
+    return include_tables.empty() || include_tables.contains(table);
+}
+
+MySQLReplicationHandler::TableBuffer & MySQLReplicationHandler::getBuffer(const String & table)
+{
+    auto it = buffers.find(table);
+    if (it != buffers.end() && !it->second.columns.empty())
+        return it->second;
+
+    auto & buffer = buffers[table];
+    const auto & schema = state.tables.at(table).schema;
+
+    ColumnsWithTypeAndName header_columns;
+    for (const auto & column : schema.columns)
+        header_columns.emplace_back(getClickHouseType(column.type, column.nullable), column.name);
+    header_columns.emplace_back(std::make_shared<DataTypeUInt8>(), is_deleted_column_name);
+    header_columns.emplace_back(std::make_shared<DataTypeUInt64>(), version_column_name);
+    buffer.header = Block(std::move(header_columns));
+    buffer.columns = buffer.header.cloneEmptyColumns();
+
+    /// A change of a column which the place of the row in the table depends on makes another row,
+    /// so the old one has to be marked as deleted.
+    NameSet identity_names(schema.key_columns.begin(), schema.key_columns.end());
+    if (auto nested = tryGetNestedTable(table))
+    {
+        auto metadata = nested->getInMemoryMetadataPtr(getContext(), false);
+        for (const auto & name : metadata->getColumnsRequiredForSortingKey())
+            identity_names.insert(name);
+        for (const auto & name : metadata->getColumnsRequiredForPartitionKey())
+            identity_names.insert(name);
+    }
+
+    buffer.identity_columns.clear();
+    for (size_t i = 0; i < schema.columns.size(); ++i)
+        if (identity_names.contains(schema.columns[i].name))
+            buffer.identity_columns.push_back(i);
+
+    return buffer;
+}
+
+void MySQLReplicationHandler::resetBuffer(const String & table)
+{
+    auto it = buffers.find(table);
+    if (it == buffers.end())
+        return;
+
+    buffered_rows -= std::min(buffered_rows, it->second.rows());
+    it->second.columns.clear();
+    it->second.decoder.reset();
+    it->second.transaction_rows = 0;
+    it->second.transaction_is_partially_written = false;
+}
+
+void MySQLReplicationHandler::markTableBroken(const String & table, const String & message)
+{
+    auto it = state.tables.find(table);
+    if (it == state.tables.end())
+        return;
+
+    LOG_ERROR(log, "The replication of the table {} is stopped: {}. The other tables are not affected. "
+        "To read the table from MySQL again, run `SYSTEM RESTART REPLICA {}.{}`",
+        table, message, backQuote(getDatabaseName()), backQuote(table));
+
+    it->second.status = TableState::Status::Broken;
+    it->second.message = message;
+    resetBuffer(table);
+    state_is_changed = true;
+}
+
+void MySQLReplicationHandler::markTableSkipped(const String & table, const String & message)
+{
+    LOG_WARNING(log, "The table {} is not replicated: {}", table, message);
+
+    auto & table_state = state.tables[table];
+    table_state.status = TableState::Status::Skipped;
+    table_state.message = message;
+    table_state.schema = TableSchema();
+    table_state.snapshot_begin.reset();
+    table_state.snapshot_end.reset();
+    resetBuffer(table);
+    state_is_changed = true;
+}
+
+void MySQLReplicationHandler::scheduleSnapshot(const String & table, const String & reason)
+{
+    LOG_INFO(log, "The table {} will be read from MySQL: {}", table, reason);
+
+    auto & table_state = state.tables[table];
+    table_state.status = TableState::Status::Snapshot;
+    table_state.message = reason;
+    resetBuffer(table);
+    state_is_changed = true;
+}
+
+void MySQLReplicationHandler::forgetTable(const String & table)
+{
+    resetBuffer(table);
+    state.tables.erase(table);
+    state_is_changed = true;
+}
+
+void MySQLReplicationHandler::snapshotPendingTables()
+{
+    auto get_pending = [&]
+    {
+        Names pending;
+        for (const auto & [name, table] : state.tables)
+            if (table.status == TableState::Status::Snapshot)
+                pending.push_back(name);
+        return pending;
+    };
+
+    Names pending = get_pending();
+    if (pending.empty())
+        return;
+
+    /// The rows which are collected are of the positions before this one.
+    flush();
+
+    {
+        std::lock_guard lock(info_mutex);
+        info.status = "Snapshot";
+        has_pending_snapshots = true;
+    }
+
+    for (size_t round = 0; !pending.empty(); ++round)
+    {
+        if (round == max_snapshot_rounds)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Cannot read the tables {} from MySQL: their structure is changed again and again while they are read",
+                fmt::join(pending, ", "));
+
+        throwIfStopped();
+        Connection connection(connection_parameters);
+        snapshotTables(connection, pending);
+        pending = get_pending();
+    }
+
+    saveState();
+    updateInfo();
+
+    {
+        std::lock_guard lock(info_mutex);
+        has_pending_snapshots = false;
+        info_condition.notify_all();
+    }
+
+    /// The server may have closed the connection which reads the binary log while it was not read.
+    restart_stream = true;
+}
+
+void MySQLReplicationHandler::snapshotTables(Connection & connection, const Names & tables)
+{
+    const String mysql_database = backQuoteMySQL(connection_parameters.database);
+
+    connection.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+
+    /// The tables are read in a transaction with a snapshot, and the position of the binary log which corresponds
+    /// to the snapshot has to be known. There are three ways.
+    Position begin;
+    Position end;
+    MapWithMemoryTracking<String, FetchedTableSchema> schemas;
+
+    if (state.use_gtid)
+    {
+        /// With GTIDs nothing is locked. The set of the transactions which are executed is read before the snapshot is taken
+        /// and after it: the snapshot has all the transactions of the first set and may have the ones which are only
+        /// in the second set. The changes of the latter are applied again, which does no harm.
+        begin = connection.getPosition(server_info);
+        connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+        schemas = connection.getTableSchemas(tables);
+        end = connection.getPosition(server_info);
+    }
+    else
+    {
+        connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+        if (auto snapshot_position = connection.tryGetSnapshotPosition())
+        {
+            /// MariaDB and Percona Server tell the position of the snapshot.
+            begin = *snapshot_position;
+            schemas = connection.getTableSchemas(tables);
+            end = connection.getPosition(server_info);
+        }
+        else
+        {
+            /// Otherwise the writes to the tables are blocked for the moment in which the snapshot is taken
+            /// and the position is read. This is the only case in which something is locked in MySQL.
+            connection.execute("ROLLBACK");
+
+            Connection lock_connection(connection_parameters);
+            /// Not to wait for a long transaction forever, with the other writers waiting behind.
+            lock_connection.execute("SET SESSION lock_wait_timeout = 30");
+
+            Names existing;
+            for (const auto & [name, _] : lock_connection.getTableSchemas(tables))
+                existing.push_back(name);
+
+            if (!existing.empty())
+            {
+                String lock_query = "LOCK TABLES ";
+                for (size_t i = 0; i < existing.size(); ++i)
+                {
+                    if (i)
+                        lock_query += ", ";
+                    lock_query += mysql_database + "." + backQuoteMySQL(existing[i]) + " READ";
+                }
+                lock_connection.execute(lock_query);
+            }
+
+            connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+            begin = lock_connection.getPosition(server_info);
+            end = begin;
+            schemas = connection.getTableSchemas(existing);
+
+            if (!existing.empty())
+                lock_connection.execute("UNLOCK TABLES");
+        }
+    }
+
+    for (const auto & original_name : tables)
+    {
+        throwIfStopped();
+
+        /// The names are compared as MySQL has them.
+        auto it = schemas.find(original_name);
+        if (it == schemas.end())
+        {
+            for (auto candidate = schemas.begin(); candidate != schemas.end(); ++candidate)
+            {
+                if (normalizeTableName(candidate->first) == original_name)
+                {
+                    it = candidate;
+                    break;
+                }
+            }
+        }
+
+        const String & table = original_name;
+
+        if (it == schemas.end())
+        {
+            /// The table is not in MySQL (anymore): if it is created, the statement will be in the binary log.
+            LOG_INFO(log, "The table {} does not exist in MySQL", table);
+            dropNestedTable(table);
+            forgetTable(table);
+            continue;
+        }
+
+        const String mysql_table = it->first;
+        const auto & fetched = it->second;
+
+        if (!fetched.error.empty())
+        {
+            dropNestedTable(table);
+            markTableSkipped(table, fetched.error);
+            continue;
+        }
+
+        const TableSchema & schema = fetched.schema;
+        const String temporary_name = temporary_table_prefix + table;
+
+        dropNestedTable(temporary_name);
+        createNestedTable(temporary_name, table, schema);
+
+        try
+        {
+            dumpTable(connection, mysql_table, schema, temporary_name);
+        }
+        catch (const Exception & e)
+        {
+            /// A type or a character set which cannot be converted.
+            if (e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::SUPPORT_IS_DISABLED
+                && e.code() != ErrorCodes::CANNOT_CREATE_CHARSET_CONVERTER)
+                throw;
+
+            dropNestedTable(temporary_name);
+            dropNestedTable(table);
+            markTableSkipped(table, e.message());
+            continue;
+        }
+
+        /// A change of the structure while the table was read makes what was read useless:
+        /// the snapshot does not protect from it.
+        auto schemas_after = connection.getTableSchemas({mysql_table});
+        auto after = schemas_after.find(mysql_table);
+        if (after == schemas_after.end() || after->second.schema != schema)
+        {
+            LOG_INFO(log, "The structure of the table {} was changed while the table was read from MySQL, it will be read again", table);
+            dropNestedTable(temporary_name);
+            continue;
+        }
+
+        if (tryGetNestedTable(table))
+        {
+            executeInternalQuery(fmt::format("EXCHANGE TABLES {}.{} AND {}.{}",
+                backQuote(getDatabaseName()), backQuote(temporary_name), backQuote(getDatabaseName()), backQuote(table)));
+            dropNestedTable(temporary_name);
+        }
+        else
+        {
+            renameNestedTable(temporary_name, table);
+        }
+
+        auto & table_state = state.tables[table];
+        table_state.status = TableState::Status::Replicating;
+        table_state.message.clear();
+        table_state.schema = schema;
+        table_state.snapshot_begin = begin;
+        table_state.snapshot_end = end;
+        resetBuffer(table);
+
+        saveState();
+        updateInfo();
+
+        LOG_INFO(log, "The table {} is read from MySQL at the position {}", table, begin.toString(state.use_gtid));
+    }
+
+    connection.execute("COMMIT");
+}
+
+void MySQLReplicationHandler::dumpTable(Connection & connection, const String & table, const TableSchema & schema, const String & nested_name)
+{
+    VectorWithMemoryTracking<ValueConverter> converters;
+    converters.reserve(schema.columns.size());
+
+    ColumnsWithTypeAndName header_columns;
+    String select_list;
+    for (const auto & column : schema.columns)
+    {
+        auto & converter = converters.emplace_back(column);
+        header_columns.emplace_back(converter.getType(), column.name);
+        if (!select_list.empty())
+            select_list += ", ";
+        select_list += converter.getSelectExpression();
+    }
+    header_columns.emplace_back(std::make_shared<DataTypeUInt8>(), is_deleted_column_name);
+    header_columns.emplace_back(std::make_shared<DataTypeUInt64>(), version_column_name);
+    const Block header(std::move(header_columns));
+
+    /// All the rows which are read have one version: the changes from the binary log have larger ones.
+    const UInt64 version = next_version++;
+    if (next_version > state.next_version)
+    {
+        state.next_version = next_version + version_reservation;
+        saveState();
+    }
+
+    const size_t data_columns = converters.size();
+    MutableColumns columns = header.cloneEmptyColumns();
+    size_t bytes = 0;
+    size_t total_rows = 0;
+
+    /// How far the reading of a large table has got is seen in the system table.
+    Stopwatch info_watch;
+    rows_read[table] = 0;
+
+    auto write_block = [&]
+    {
+        const size_t rows = columns[0]->size();
+        assert_cast<ColumnUInt8 &>(*columns[data_columns]).getData().resize_fill(rows, 0);
+        assert_cast<ColumnUInt64 &>(*columns[data_columns + 1]).getData().resize_fill(rows, version);
+
+        insertIntoNestedTable(nested_name, header.cloneWithColumns(std::move(columns)));
+        columns = header.cloneEmptyColumns();
+        bytes = 0;
+        total_rows += rows;
+
+        rows_read[table] = total_rows;
+        if (info_watch.elapsedSeconds() >= 1)
+        {
+            updateInfo();
+            info_watch.restart();
+        }
+    };
+
+    const String query = fmt::format("SELECT {} FROM {}.{}", select_list, backQuoteMySQL(connection_parameters.database), backQuoteMySQL(table));
+    LOG_DEBUG(log, "Reading the table {} from MySQL: {}", table, query);
+
+    connection.query(query, [&](const mysqlxx::Row & row)
+    {
+        if (row.size() != data_columns)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "MySQL has returned {} columns of the table {} instead of {}", row.size(), table, data_columns);
+
+        for (size_t i = 0; i < data_columns; ++i)
+        {
+            auto value = row[i];
+            if (value.isNull())
+            {
+                converters[i].insertNull(*columns[i]);
+            }
+            else
+            {
+                converters[i].insertFromText(*columns[i], std::string_view(value.data(), value.size()));
+                bytes += value.size();
+            }
+        }
+
+        if (columns[0]->size() >= snapshot_block_rows || bytes >= snapshot_block_bytes)
+        {
+            throwIfStopped();
+            write_block();
+        }
+    });
+
+    if (columns[0]->size())
+        write_block();
+
+    LOG_DEBUG(log, "Read {} rows of the table {} from MySQL", total_rows, table);
+}
+
+void MySQLReplicationHandler::alterNestedTable(
+    const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
+    const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<AlterAction> & actions, UInt32 statement_time)
+{
+    auto nested = tryGetNestedTable(table);
+    if (!nested)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "The table {}.{} does not exist", getDatabaseName(), table);
+
+    const String quoted_table = backQuote(getDatabaseName()) + "." + backQuote(table);
+
+    /// What the table has by now. The statement could have been applied before a failure, in whole or in part:
+    /// every step is done only if it is not done yet.
+    auto get_columns = [&]
+    {
+        auto current_table = tryGetNestedTable(table);
+        auto metadata = current_table->getInMemoryMetadataPtr(getContext(), false);
+        return metadata->getColumns();
+    };
+
+    for (const auto & [old_name, new_name] : renamed_columns)
+    {
+        auto columns = get_columns();
+        if (columns.has(old_name) && !columns.has(new_name))
+            executeInternalQuery(fmt::format("ALTER TABLE {} RENAME COLUMN {} TO {}", quoted_table, backQuote(old_name), backQuote(new_name)));
+    }
+
+    auto get_new_name = [&](const String & old_name)
+    {
+        for (const auto & [from, to] : renamed_columns)
+            if (from == old_name)
+                return to;
+        return old_name;
+    };
+
+    for (const auto & old_column : old_schema.columns)
+    {
+        const String name = get_new_name(old_column.name);
+        if (!new_schema.tryGetColumn(name) && get_columns().has(name))
+            executeInternalQuery(fmt::format("ALTER TABLE {} DROP COLUMN {}", quoted_table, backQuote(name)));
+    }
+
+    for (size_t i = 0; i < new_schema.columns.size(); ++i)
+    {
+        const auto & column = new_schema.columns[i];
+        const DataTypePtr type = getColumnType(table, column);
+        auto columns = get_columns();
+
+        if (!columns.has(column.name))
+        {
+            /// The rows which the table has get the default value of the new column, as they do in MySQL.
+            String default_clause;
+            for (const auto & action : actions)
+            {
+                if (action.kind != AlterAction::Kind::AddColumn || !equalsCaseInsensitive(action.column.name, column.name))
+                    continue;
+
+                String default_text;
+                bool has_default = false;
+                switch (action.column_default.kind)
+                {
+                    case ColumnDefaultValue::Kind::Literal:
+                        default_text = action.column_default.value;
+                        has_default = true;
+                        break;
+                    case ColumnDefaultValue::Kind::CurrentTimestamp:
+                    {
+                        WriteBufferFromOwnString out;
+                        writeDateTimeText(statement_time, out, DateLUT::instance("UTC"));
+                        default_text = out.str();
+                        has_default = true;
+                        break;
+                    }
+                    case ColumnDefaultValue::Kind::None:
+                        /// The implicit default values which differ from the default values of the types of ClickHouse.
+                        if (!column.nullable && column.type.kind == ColumnDataType::Kind::Enum && !column.type.values.empty())
+                        {
+                            default_text = column.type.values.front();
+                            has_default = true;
+                        }
+                        else if (!column.nullable && column.type.kind == ColumnDataType::Kind::Date)
+                        {
+                            default_text = "0000-00-00";
+                            has_default = true;
+                        }
+                        else if (!column.nullable && column.type.kind == ColumnDataType::Kind::DateTime)
+                        {
+                            default_text = "0000-00-00 00:00:00";
+                            has_default = true;
+                        }
+                        break;
+                    case ColumnDefaultValue::Kind::Null:
+                    case ColumnDefaultValue::Kind::Expression:
+                        break;
+                }
+
+                if (has_default && column.type.kind == ColumnDataType::Kind::Bit)
+                {
+                    /// A value of `BIT` is read from MySQL as bytes, but its default value is written as a number.
+                    default_clause = " DEFAULT " + toString(parse<UInt64>(default_text));
+                }
+                else if (has_default)
+                {
+                    /// The same conversion as for the values which are read from MySQL as text.
+                    ValueConverter converter(column);
+                    auto default_column = converter.getType()->createColumn();
+                    converter.insertFromText(*default_column, default_text);
+                    default_clause = " DEFAULT " + applyVisitor(FieldVisitorToString(), (*default_column)[0]);
+                }
+            }
+
+            const String position = i == 0 ? " FIRST" : " AFTER " + backQuote(new_schema.columns[i - 1].name);
+            executeInternalQuery(fmt::format("ALTER TABLE {} ADD COLUMN {} {}{}{}",
+                quoted_table, backQuote(column.name), type->getName(), default_clause, position));
+            continue;
+        }
+
+        const auto existing_type = columns.get(column.name).type;
+        if (existing_type->equals(*type))
+            continue;
+
+        /// A column which has become not nullable in MySQL stays nullable here: it is not known what the nulls,
+        /// if there were any, have turned into.
+        if (existing_type->isNullable() && removeNullable(existing_type)->equals(*type))
+            continue;
+
+        executeInternalQuery(fmt::format("ALTER TABLE {} MODIFY COLUMN {} {}", quoted_table, backQuote(column.name), type->getName()));
+    }
+
+    /// The columns are in the order in which they are in MySQL: this is what `SELECT *` shows.
+    for (size_t i = 0; i < new_schema.columns.size(); ++i)
+    {
+        const String & name = new_schema.columns[i].name;
+        const String expected_previous = i == 0 ? String() : new_schema.columns[i - 1].name;
+
+        String actual_previous;
+        DataTypePtr actual_type;
+        for (const auto & existing : get_columns())
+        {
+            if (existing.name == name)
+            {
+                actual_type = existing.type;
+                break;
+            }
+            actual_previous = existing.name;
+        }
+
+        /// The type is the one which the column has: only the place of the column changes.
+        if (actual_type && actual_previous != expected_previous)
+            executeInternalQuery(fmt::format("ALTER TABLE {} MODIFY COLUMN {} {} {}", quoted_table, backQuote(name), actual_type->getName(),
+                i == 0 ? String("FIRST") : "AFTER " + backQuote(expected_previous)));
+    }
+}
+
+void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
+{
+    /// What is committed in MySQL by now.
+    Position target;
+    bool use_gtid = false;
+    {
+        Connection connection(connection_parameters);
+        auto current_server_info = connection.getServerInfo();
+        target = connection.getPosition(current_server_info);
+    }
+
+    std::unique_lock lock(info_mutex);
+    use_gtid = info.use_gtid;
+
+    auto is_reached = [&]
+    {
+        if (has_pending_snapshots)
+            return false;
+        if (use_gtid)
+            return synchronized_position.gtid_set.contains(target.gtid_set);
+        return !synchronized_position.file.empty()
+            && compareFilePositions(synchronized_position.file, synchronized_position.offset, target.file, target.offset) >= 0;
+    };
+
+    const bool reached = info_condition.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]
+    {
+        use_gtid = info.use_gtid;
+        return stop_requested.load() || is_reached();
+    });
+
+    if (stop_requested)
+        throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
+
+    if (!reached)
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "The database {} has not caught up with MySQL in {} ms: the status of the replication is {}, the position is {}, "
+            "the position of MySQL is {}{}",
+            getDatabaseName(), timeout_ms, info.status, synchronized_position.toString(use_gtid), target.toString(use_gtid),
+            info.last_error.empty() ? "" : ", the last error: " + info.last_error);
+}
+
+void MySQLReplicationHandler::applySettings(const MaterializedMySQLSettings & new_settings)
+{
+    max_rows_in_buffer = new_settings[MaterializedMySQLSetting::materialized_mysql_max_rows_in_buffer];
+    max_bytes_in_buffer = new_settings[MaterializedMySQLSetting::materialized_mysql_max_bytes_in_buffer];
+    flush_interval_ms = new_settings[MaterializedMySQLSetting::materialized_mysql_flush_interval_ms];
+}
+
+void MySQLReplicationHandler::restartTable(const String & table)
+{
+    Command command;
+    command.kind = Command::Kind::RestartTable;
+    command.table = table;
+    executeCommand(std::move(command));
+}
+
+void MySQLReplicationHandler::removeTable(const String & table, UInt64 timeout_ms)
+{
+    Command command;
+    command.kind = Command::Kind::RemoveTable;
+    command.table = table;
+    executeCommand(std::move(command), timeout_ms);
+}
+
+void MySQLReplicationHandler::setTablesLists(const NameSet & include, const NameSet & exclude)
+{
+    Command command;
+    command.kind = Command::Kind::SetTablesLists;
+    command.include = include;
+    command.exclude = exclude;
+    executeCommand(std::move(command));
+}
+
+void MySQLReplicationHandler::executeCommand(Command command, UInt64 accept_timeout_ms)
+{
+    std::future<void> future = command.promise.get_future();
+    UInt64 id = 0;
+    {
+        std::lock_guard lock(commands_mutex);
+        id = ++last_command_id;
+        command.id = id;
+        commands.push_back(std::move(command));
+    }
+
+    /// Withdraws the request if the thread has not taken it. A request which is taken is always finished by the thread.
+    auto withdraw = [&]
+    {
+        std::lock_guard lock(commands_mutex);
+        for (auto it = commands.begin(); it != commands.end(); ++it)
+        {
+            if (it->id == id)
+            {
+                commands.erase(it);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /// The thread of the replication takes the request between the events which it reads.
+    Stopwatch watch;
+    while (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+    {
+        const bool is_cancelled = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled();
+        const bool is_late = accept_timeout_ms && watch.elapsedMilliseconds() >= accept_timeout_ms;
+        if (!is_cancelled && !is_late && !stop_requested)
+            continue;
+
+        /// A request with a time limit is a short one, and its caller has to know what has become of it:
+        /// if the thread works on it already, the result is waited for.
+        if (!withdraw() && accept_timeout_ms)
+            break;
+
+        if (is_cancelled)
+            CurrentThread::get().throwIfQueryCanceled();
+        if (stop_requested)
+            throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
+
+        String status;
+        {
+            std::lock_guard lock(info_mutex);
+            status = info.status;
+        }
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "The replication of the database {} is busy (its status is `{}`) and has not taken the request in {} seconds. "
+            "Nothing is changed: repeat the query later", getDatabaseName(), status, accept_timeout_ms / 1000);
+    }
+
+    future.get();
+}
+
+void MySQLReplicationHandler::processCommands()
+{
+    while (true)
+    {
+        Command command;
+        {
+            std::lock_guard lock(commands_mutex);
+            if (commands.empty())
+                return;
+            command = std::move(commands.front());
+            commands.pop_front();
+        }
+
+        try
+        {
+            /// What is collected is of the time before the request.
+            flush();
+
+            const String table = normalizeTableName(command.table);
+            switch (command.kind)
+            {
+                case Command::Kind::RemoveTable:
+                {
+                    /// The table of ClickHouse is dropped by the query which has asked for it, see `dropRemovedTable`:
+                    /// it holds the lock of the name of the table, and a query of this thread would wait for it forever.
+                    exclude_tables.insert(table);
+                    forgetTable(table);
+                    saveState();
+                    updateInfo();
+                    break;
+                }
+                case Command::Kind::RestartTable:
+                {
+                    if (!isTableWanted(table))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The table {} is not among the tables which the database {} replicates: see the settings "
+                            "`materialized_mysql_tables_list` and `materialized_mysql_exclude_tables_list`", table, getDatabaseName());
+
+                    scheduleSnapshot(table, "it is requested by a query");
+                    saveState();
+                    snapshotPendingTables();
+
+                    auto it = state.tables.find(table);
+                    if (it == state.tables.end())
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The table {} does not exist in the database {} of MySQL", table, connection_parameters.database);
+                    if (it->second.status != TableState::Status::Replicating)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The table {} cannot be replicated: {}", table, it->second.message);
+                    break;
+                }
+                case Command::Kind::SetTablesLists:
+                {
+                    include_tables = command.include;
+                    exclude_tables = command.exclude;
+
+                    Names unwanted;
+                    for (const auto & [name, _] : state.tables)
+                        if (!isTableWanted(name))
+                            unwanted.push_back(name);
+                    for (const auto & name : unwanted)
+                    {
+                        dropNestedTable(name);
+                        forgetTable(name);
+                    }
+
+                    {
+                        Connection connection(connection_parameters);
+                        for (const auto & mysql_table : connection.getTables())
+                        {
+                            const String name = normalizeTableName(mysql_table);
+                            if (isTableWanted(name) && !state.tables.contains(name))
+                                scheduleSnapshot(name, "the table is added to the replication");
+                        }
+                    }
+
+                    saveState();
+                    updateInfo();
+                    snapshotPendingTables();
+                    break;
+                }
+            }
+
+            command.promise.set_value();
+        }
+        catch (...)
+        {
+            command.promise.set_exception(std::current_exception());
+            /// A wrong request is not a reason to start the replication over; a failure of the replication is.
+            if (getCurrentExceptionCode() != ErrorCodes::BAD_ARGUMENTS)
+                throw;
+        }
+    }
+}
+
+MySQLReplicationHandler::Position MySQLReplicationHandler::getPositionToSave() const
+{
+    Position position = finished_position;
+
+    /// The events of a prepared XA transaction are needed until it is committed or rolled back.
+    /// With GTIDs the transaction is not in the set, so the server sends it again. Otherwise the binary log is read
+    /// from the place where the earliest such transaction begins.
+    if (!state.use_gtid)
+    {
+        for (const auto & [xid, transaction] : prepared_transactions)
+        {
+            if (compareFilePositions(transaction.file, transaction.offset, position.file, position.offset) < 0)
+            {
+                position.file = transaction.file;
+                position.offset = transaction.offset;
+            }
+        }
+    }
+
+    return position;
+}
+
+void MySQLReplicationHandler::flush()
+{
+    const bool has_rows = buffered_rows > 0;
+
+    if (has_rows)
+    {
+        /// The versions which the rows have must be known as used before the rows are in the tables.
+        if (next_version > state.next_version)
+        {
+            state.next_version = next_version + version_reservation;
+            saveState();
+        }
+
+        for (auto & [table, buffer] : buffers)
+        {
+            const size_t rows = buffer.rows();
+            if (!rows)
+                continue;
+
+            Block block = buffer.header.cloneWithColumns(std::move(buffer.columns));
+            buffer.columns = buffer.header.cloneEmptyColumns();
+
+            /// A part of a transaction which is not finished is written: it is too large to wait for its end.
+            if (buffer.transaction_rows)
+            {
+                buffer.transaction_is_partially_written = true;
+                buffer.transaction_rows = 0;
+            }
+
+            insertIntoNestedTable(table, std::move(block));
+            rows_written[table] += rows;
+        }
+
+        buffered_rows = 0;
+        buffered_bytes = 0;
+        savepoints.clear();
+    }
+
+    const Position position = getPositionToSave();
+    const bool position_is_changed = position != state.position;
+    state.position = position;
+
+    /// The stream of the changes is past the place where a table was read from MySQL.
+    for (auto & [name, table] : state.tables)
+    {
+        if (!table.snapshot_end)
+            continue;
+
+        const bool passed = state.use_gtid
+            ? position.gtid_set.contains(table.snapshot_end->gtid_set)
+            : compareFilePositions(position.file, position.offset, table.snapshot_end->file, table.snapshot_end->offset) >= 0;
+        if (passed)
+        {
+            table.snapshot_begin.reset();
+            table.snapshot_end.reset();
+            state_is_changed = true;
+        }
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (has_rows || state_is_changed || (position_is_changed && now - last_save_time >= idle_save_interval))
+        saveState();
+
+    last_flush_time = now;
+
+    {
+        std::lock_guard lock(info_mutex);
+        synchronized_position = finished_position;
+        /// The transactions which are prepared are seen, they are just not finished.
+        for (const auto & [xid, transaction] : prepared_transactions)
+            if (transaction.gtid)
+                synchronized_position.gtid_set.add(*transaction.gtid);
+        info.last_event_time = last_event_time;
+        info.last_synchronized_time = time(nullptr);
+    }
+    updateInfo();
+}
+
+void MySQLReplicationHandler::flushIfNeeded()
+{
+    const auto now = std::chrono::steady_clock::now();
+    const auto interval = std::chrono::milliseconds(flush_interval_ms.load());
+
+    if (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer)
+    {
+        flush();
+    }
+    else if (!in_transaction && now - last_flush_time >= interval)
+    {
+        /// Also when there is nothing to write: the position moves forward.
+        flush();
+    }
+}
+
+}
+
+#endif
