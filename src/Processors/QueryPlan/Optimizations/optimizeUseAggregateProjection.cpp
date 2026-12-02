@@ -1854,7 +1854,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     }
 
     if (auto * prepared_source = typeid_cast<ReadFromPreparedSource *>(projection_reading.get()))
-        prepared_source->setSourceTable(reading->getMergeTreeData().getStorageID(), reading->getContext());
+        prepared_source->setSourceTable(reading->getMergeTreeData().getStorageID());
 
     /// `reading` is detached below without running initializePipeline(), so announce its empty read
     /// set here instead (issue #110518).

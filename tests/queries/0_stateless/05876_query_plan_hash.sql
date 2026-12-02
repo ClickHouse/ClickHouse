@@ -24,6 +24,13 @@ DROP TABLE IF EXISTS t_plan_hash_buffer_destination_other;
 DROP TABLE IF EXISTS t_plan_hash_prefixed_columns;
 DROP TABLE IF EXISTS t_plan_hash_join;
 DROP TABLE IF EXISTS t_plan_hash_join_other;
+DROP TABLE IF EXISTS t_plan_hash_sets;
+DROP TABLE IF EXISTS t_plan_hash_partitioned;
+DROP VIEW IF EXISTS t_plan_hash_view;
+DROP VIEW IF EXISTS t_plan_hash_view_other;
+DROP TABLE IF EXISTS t_plan_hash_direct;
+DROP TABLE IF EXISTS t_plan_hash_direct_other;
+DROP TABLE IF EXISTS t_plan_hash_join_payload;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -81,6 +88,29 @@ CREATE TABLE t_plan_hash_join (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id)
 INSERT INTO t_plan_hash_join VALUES (0, 10), (1, 15);
 CREATE TABLE t_plan_hash_join_other (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
 INSERT INTO t_plan_hash_join_other VALUES (0, 20), (1, 15);
+
+CREATE TABLE t_plan_hash_sets (a UInt64, b UInt64, c UInt64) ENGINE = Memory;
+INSERT INTO t_plan_hash_sets VALUES (1, 2, 3), (2, 3, 4);
+
+CREATE TABLE t_plan_hash_partitioned (a UInt32, b UInt32) ENGINE = MergeTree PARTITION BY a % 8 ORDER BY tuple();
+INSERT INTO t_plan_hash_partitioned SELECT number % 64, number FROM numbers(400);
+INSERT INTO t_plan_hash_partitioned SELECT number % 64, number FROM numbers(400);
+
+CREATE VIEW t_plan_hash_view SQL SECURITY NONE AS SELECT x FROM t_plan_hash_memory;
+CREATE VIEW t_plan_hash_view_other SQL SECURITY NONE AS SELECT x FROM t_plan_hash_memory_other;
+
+CREATE TABLE t_plan_hash_direct (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_plan_hash_direct VALUES (0, 10), (1, 15);
+CREATE TABLE t_plan_hash_direct_other (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_plan_hash_direct_other VALUES (0, 20), (1, 15);
+
+CREATE TABLE t_plan_hash_join_payload (id UInt64, x UInt64, y UInt64) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO t_plan_hash_join_payload VALUES (0, 10, 20), (1, 15, 25);
+
+CREATE TEMPORARY TABLE t_plan_hash_temporary_join (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO t_plan_hash_temporary_join VALUES (0, 10);
+CREATE TEMPORARY TABLE t_plan_hash_temporary_join_other (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO t_plan_hash_temporary_join_other VALUES (0, 20);
 
 CREATE TEMPORARY TABLE t_plan_hash_temporary_log (n UInt64) ENGINE = Log;
 INSERT INTO t_plan_hash_temporary_log VALUES (1);
@@ -184,6 +214,14 @@ SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternative
 -- The same temporary table of the session, read twice.
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_2' FORMAT Null;
+
+-- The sets of several `IN` subqueries, built in an order that depends on the literals of their subqueries.
+SELECT count() FROM numbers(50)
+WHERE number IN (SELECT a + 1 FROM t_plan_hash_sets) OR number IN (SELECT b FROM t_plan_hash_sets) OR number IN (SELECT c FROM t_plan_hash_sets)
+SETTINGS log_comment = 'same_set_order_1' FORMAT Null;
+SELECT count() FROM numbers(50)
+WHERE number IN (SELECT a + 10 FROM t_plan_hash_sets) OR number IN (SELECT b FROM t_plan_hash_sets) OR number IN (SELECT c FROM t_plan_hash_sets)
+SETTINGS log_comment = 'same_set_order_2' FORMAT Null;
 
 -- A search of a text index read directly adds a column named after a hash of the searched token.
 SELECT max(n) FROM t_plan_hash_text_index WHERE hasToken(s, 'blue')
@@ -303,6 +341,34 @@ SELECT count() FROM t_plan_hash_temporary_count
 SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_temporary_trivial_count_1' FORMAT Null;
 SELECT count() FROM t_plan_hash_temporary_count_other
 SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_temporary_trivial_count_2' FORMAT Null;
+SELECT sum(v) FROM numbers(1) AS l ANY LEFT JOIN t_plan_hash_temporary_join AS r ON l.number = r.id
+SETTINGS log_comment = 'different_temporary_join_table_1' FORMAT Null;
+SELECT sum(v) FROM numbers(1) AS l ANY LEFT JOIN t_plan_hash_temporary_join_other AS r ON l.number = r.id
+SETTINGS log_comment = 'different_temporary_join_table_2' FORMAT Null;
+
+-- `LIMIT BY` and the sets of `IN` computed for each partition on its own, or not.
+SELECT a FROM t_plan_hash_partitioned LIMIT 2 BY a
+SETTINGS max_threads = 4, allow_limit_by_partitions_independently = 0, log_comment = 'different_limit_by_partitions_1' FORMAT Null;
+SELECT a FROM t_plan_hash_partitioned LIMIT 2 BY a
+SETTINGS max_threads = 4, allow_limit_by_partitions_independently = 1, log_comment = 'different_limit_by_partitions_2' FORMAT Null;
+SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM t_plan_hash_partitioned)
+SETTINGS max_threads = 4, allow_creating_set_partitions_independently = 0, log_comment = 'different_set_partitions_1' FORMAT Null;
+SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM t_plan_hash_partitioned)
+SETTINGS max_threads = 4, allow_creating_set_partitions_independently = 1, log_comment = 'different_set_partitions_2' FORMAT Null;
+
+-- Two sealed views with the same columns, whose plans are hidden.
+SELECT sum(x) FROM t_plan_hash_view SETTINGS log_comment = 'different_sealed_view_1' FORMAT Null;
+SELECT sum(x) FROM t_plan_hash_view_other SETTINGS log_comment = 'different_sealed_view_2' FORMAT Null;
+
+-- Direct joins, which look the keys up in a table that is no step of the plan, and two columns of one `Join` table.
+SELECT sum(r.v) FROM numbers(2) AS l LEFT JOIN t_plan_hash_direct AS r ON l.number = r.id
+SETTINGS join_algorithm = 'direct', log_comment = 'different_direct_join_table_1' FORMAT Null;
+SELECT sum(r.v) FROM numbers(2) AS l LEFT JOIN t_plan_hash_direct_other AS r ON l.number = r.id
+SETTINGS join_algorithm = 'direct', log_comment = 'different_direct_join_table_2' FORMAT Null;
+SELECT sum(x) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join_payload AS r ON l.number = r.id
+SETTINGS log_comment = 'different_join_payload_1' FORMAT Null;
+SELECT sum(y) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join_payload AS r ON l.number = r.id
+SETTINGS log_comment = 'different_join_payload_2' FORMAT Null;
 
 -- The final `DISTINCT` run over hash partitions of the streams, or over the merged stream.
 SELECT DISTINCT number % 10000 AS k FROM numbers_mt(1000000)
@@ -377,3 +443,10 @@ DROP TABLE t_plan_hash_buffer_destination_other;
 DROP TABLE t_plan_hash_prefixed_columns;
 DROP TABLE t_plan_hash_join;
 DROP TABLE t_plan_hash_join_other;
+DROP TABLE t_plan_hash_sets;
+DROP TABLE t_plan_hash_partitioned;
+DROP VIEW t_plan_hash_view;
+DROP VIEW t_plan_hash_view_other;
+DROP TABLE t_plan_hash_direct;
+DROP TABLE t_plan_hash_direct_other;
+DROP TABLE t_plan_hash_join_payload;

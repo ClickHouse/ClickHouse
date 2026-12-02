@@ -215,7 +215,6 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
     [[nodiscard]] const StorageSnapshotPtr & getStorageSnapshot() const { return storage_snapshot; }
-    [[nodiscard]] const ContextPtr & getContext() const { return local_context; }
 
 private:
     const Names column_names;

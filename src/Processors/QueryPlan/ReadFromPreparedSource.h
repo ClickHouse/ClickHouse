@@ -22,20 +22,13 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     /// The table the prepared data was computed from without reading it, such as a trivial count or
-    /// the aggregates of a projection taken from the metadata of the parts, and the context it was
-    /// resolved in, which knows a temporary table by the name it was given.
-    void setSourceTable(StorageID source_table_, ContextPtr source_context_)
-    {
-        source_table = std::move(source_table_);
-        source_context = std::move(source_context_);
-    }
+    /// the aggregates of a projection taken from the metadata of the parts.
+    void setSourceTable(StorageID source_table_) { source_table = std::move(source_table_); }
     [[nodiscard]] const std::optional<StorageID> & getSourceTable() const { return source_table; }
-    [[nodiscard]] const ContextPtr & getSourceContext() const { return source_context; }
 
 protected:
     Pipe pipe;
     std::optional<StorageID> source_table;
-    ContextPtr source_context;
 };
 
 class ReadFromStorageStep final : public ReadFromPreparedSource

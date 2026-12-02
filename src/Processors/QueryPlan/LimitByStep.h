@@ -40,6 +40,7 @@ public:
     /// Set by `optimizeLimitByPerPartition`; assumes upstream streams carry disjoint
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
+    [[nodiscard]] bool isStreamMergingSkipped() const { return skip_stream_merging; }
 
 private:
     void updateOutputHeader() override

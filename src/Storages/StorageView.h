@@ -9,6 +9,8 @@
 namespace DB
 {
 
+class IQueryPlanStep;
+
 class StorageView final : public StorageWithCommonVirtualColumns
 {
     static VirtualColumnsDescription createVirtuals();
@@ -69,6 +71,9 @@ public:
         size_t num_streams) override;
 
     void drop() override;
+
+    /// The view a step reads, if it is the step that reads a sealed view (see `isSealed`), whose plan it hides.
+    static const StorageID * tryGetSealedViewID(const IQueryPlanStep & step);
     void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     static void replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const NameToNameMap & parameter_values);
