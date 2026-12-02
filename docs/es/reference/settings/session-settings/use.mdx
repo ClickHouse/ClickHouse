@@ -225,6 +225,18 @@ Utiliza la biblioteca upstream `LZ4` para descomprimir los bloques nativos de Cl
 Deshabilitado de forma predeterminada: se utiliza el decodificador `LZ4` adaptativo de ClickHouse. Ambos decodificadores leen los mismos datos almacenados, por lo que cambiar este parámetro de configuración no requiere reescribir las partes de datos.
 El parámetro de configuración se aplica a la descompresión que se realiza en el contexto de la consulta. Fuera de una consulta, se usa el valor del parámetro en el contexto global o, si no existe ningún contexto, el decodificador de ClickHouse.
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para usar el SDK nativo de Google Cloud (google-cloud-cpp) en la función de tabla `gcs` y en los discos GCS dinámicos, en lugar de la ruta de compatibilidad con S3. El valor predeterminado `false` mantiene el comportamiento actual compatible con S3."}]}]} />
+
+Experimental. Utiliza el cliente nativo de Google Cloud Storage (google-cloud-cpp, la API JSON de GCS) en la función de tabla `gcs` y en los discos dinámicos con `object_storage_type = gcs`, en lugar de la ruta predeterminada de compatibilidad con S3 (la API XML de GCS mediante el SDK de AWS). El motor de tabla `GCS` siempre utiliza la ruta de compatibilidad con S3.
+
+En la función de tabla `gcs`, el cliente nativo se autentica con Application Default Credentials, credenciales de token de actualización `google_adc_*`, `NOSIGN` o `use_environment_credentials = 0`, en lugar de con pares de clave de acceso y secreto HMAC de S3. Las claves de cuentas de servicio están disponibles para los discos GCS configurados en el Servidor. Actívelo para comunicarse con GCS de forma nativa; déjelo deshabilitado (valor predeterminado) para mantener el comportamiento actual compatible con S3, incluidas las credenciales HMAC posicionales.
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

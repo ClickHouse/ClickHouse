@@ -220,6 +220,18 @@ JOIN 条件のうち OR で結合された部分を、対応する入力側に�
 デフォルトでは無効で、その場合は ClickHouse のアダプティブ `LZ4` デコーダが使用されます。どちらのデコーダも同じ保存済みデータを読み取れるため、この設定を変更してもデータパーツを書き直す必要はありません。
 この設定は、クエリのコンテキスト内で行われる解凍に適用されます。クエリ外ではグローバルコンテキストの設定が使用され、コンテキストが存在しない場合は ClickHouse のデコーダが使用されます。
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "`gcs` テーブル関数および動的 GCS ディスクで、S3 互換パスの代わりにネイティブの Google Cloud SDK (google-cloud-cpp) を使用するための新しい設定です。デフォルトの `false` では、既存の S3 互換の動作が維持されます。"}]}]} />
+
+実験的機能です。`gcs` テーブル関数および `object_storage_type = gcs` を指定した動的ディスクで、デフォルトの S3 互換パス (AWS SDK 経由の GCS XML API) の代わりに、ネイティブの Google Cloud ストレージクライアント (google-cloud-cpp、GCS JSON API) を使用します。`GCS` テーブルエンジンでは常に S3 互換パスが使用されます。
+
+`gcs` テーブル関数では、ネイティブクライアントは S3 の HMAC アクセスキー/シークレットのペアではなく、Application Default Credentials、`google_adc_*` リフレッシュトークンによる認証情報、`NOSIGN`、または `use_environment_credentials = 0` を使用して認証します。サービスアカウントキーは、サーバー側で設定された GCS ディスクで使用できます。GCS とネイティブに通信する場合は有効化してください。位置依存の HMAC 認証情報を含め、既存の S3 互換の動作を維持する場合は、無効 (デフォルト) のままにしてください。
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

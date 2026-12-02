@@ -222,6 +222,18 @@ JOIN 조건에서 OR로 연결된 부분을 해당 입력 측으로 pushdown하�
 기본값은 비활성화이며, 이때는 ClickHouse의 적응형 `LZ4` 디코더가 사용됩니다. 두 디코더는 동일한 저장 데이터를 읽으므로 이 설정을 변경해도 데이터 파트를 다시 쓸 필요가 없습니다.
 이 설정은 쿼리의 Context에서 수행되는 압축 해제에 적용됩니다. 쿼리 외부에서는 전역 Context의 설정이 사용되며, Context가 없으면 ClickHouse의 디코더가 사용됩니다.
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "`gcs` 테이블 함수와 동적 GCS 디스크에서 S3 호환 경로 대신 네이티브 Google Cloud SDK(google-cloud-cpp)를 사용하도록 하는 새로운 설정입니다. 기본값 `false`는 기존 S3 호환 동작을 그대로 유지합니다."}]}]} />
+
+실험적 기능입니다. `gcs` 테이블 함수와 `object_storage_type = gcs`로 설정된 동적 디스크에서 기본 S3 호환 경로(AWS SDK를 통한 GCS XML API) 대신 네이티브 Google Cloud Storage 클라이언트(google-cloud-cpp, GCS JSON API)를 사용합니다. `GCS` 테이블 엔진은 항상 S3 호환 경로를 사용합니다.
+
+`gcs` 테이블 함수에서 네이티브 클라이언트는 S3 HMAC 액세스 키/시크릿 쌍 대신 Application Default Credentials, `google_adc_*` 갱신 토큰 자격 증명, `NOSIGN` 또는 `use_environment_credentials = 0`을 사용하여 인증합니다. 서비스 계정 키는 서버에 구성된 GCS 디스크에서 사용할 수 있습니다. GCS와 네이티브 방식으로 통신하려면 이 설정을 활성화하십시오. 위치 기반 HMAC 자격 증명을 포함한 기존 S3 호환 동작을 유지하려면 비활성화 상태(기본값)로 두십시오.
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

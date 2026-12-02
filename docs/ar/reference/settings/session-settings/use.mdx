@@ -225,6 +225,18 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 معطّل افتراضيًا، وفي هذه الحالة تُستخدم أداة فك ترميز `LZ4` التكيفية الخاصة بـ ClickHouse. تقرأ كلتا الأداتين البيانات المخزَّنة نفسها، لذا لا يتطلب تغيير هذا الإعداد إعادة كتابة أجزاء البيانات.
 ينطبق هذا الإعداد على عمليات فك الضغط المنفَّذة ضمن سياق الاستعلام. أما خارج الاستعلام، فيُستخدم إعداد السياق العام، أو أداة فك الترميز الخاصة بـ ClickHouse إن لم يكن هناك سياق.
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لاستخدام Google Cloud SDK الأصلية (google-cloud-cpp) مع دالة الجدول `gcs` وأقراص GCS الديناميكية بدلًا من مسار التوافق مع S3. تُبقي القيمة الافتراضية `false` على السلوك الحالي S3-compatible."}]}]} />
+
+تجريبي. يستخدم هذا الإعداد عميل Google Cloud Storage الأصلي (google-cloud-cpp، أي واجهة GCS JSON API) مع دالة الجدول `gcs` والأقراص الديناميكية التي تحمل `object_storage_type = gcs`، بدلًا من مسار التوافق مع S3 الافتراضي (أي واجهة GCS XML API عبر AWS SDK). أما محرك الجدول `GCS` فيستخدم دائمًا مسار التوافق مع S3.
+
+في دالة الجدول `gcs`، يتحقق العميل الأصلي من الهوية باستخدام Application Default Credentials، أو بيانات اعتماد رمز التحديث `google_adc_*`، أو `NOSIGN`، أو `use_environment_credentials = 0`، بدلًا من أزواج مفتاح الوصول/السر الخاصة بـ HMAC في S3. أما مفاتيح حسابات الخدمة فمتاحة لأقراص GCS المهيأة على الخادم. فعّل هذا الإعداد للتواصل مع GCS بشكل أصلي، أو اتركه معطّلًا (وهي القيمة الافتراضية) للإبقاء على السلوك الحالي S3-compatible، بما في ذلك بيانات اعتماد HMAC الموضعية.
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

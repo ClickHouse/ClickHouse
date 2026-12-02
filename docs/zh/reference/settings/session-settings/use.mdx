@@ -225,6 +225,18 @@ Cloud 默认值：`0`。
 默认禁用，即使用 ClickHouse 的自适应 `LZ4` 解码器。两种解码器读取的已存储数据完全相同，因此更改此设置无需重写数据分区片段。
 该设置作用于在查询上下文中执行的解压缩。在查询之外，将使用全局上下文中的该设置值；如果不存在上下文，则使用 ClickHouse 自身的解码器。
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于让 `gcs` 表函数和动态 GCS 磁盘改用原生 Google Cloud SDK（google-cloud-cpp），而非 S3 兼容路径。默认值 `false` 保留现有的兼容 S3 行为。"}]}]} />
+
+实验性。对于 `gcs` 表函数以及 `object_storage_type = gcs` 的动态磁盘，改用原生 Google Cloud Storage 客户端 (google-cloud-cpp，即 GCS JSON API) ，而非默认的 S3 兼容路径 (通过 AWS SDK 调用 GCS XML API) 。`GCS` 表引擎始终使用 S3 兼容路径。
+
+对于 `gcs` 表函数，原生客户端通过 Application Default Credentials、`google_adc_*` 刷新令牌凭证、`NOSIGN` 或 `use_environment_credentials = 0` 进行身份验证，而不使用 S3 HMAC 访问密钥/私密密钥对。服务账号私钥可用于在服务器端配置的 GCS 磁盘。启用此设置即可原生访问 GCS；保持禁用 (默认) 则保留现有的兼容 S3 行为，包括按位置传递的 HMAC 凭证。
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

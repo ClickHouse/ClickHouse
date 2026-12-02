@@ -33,19 +33,19 @@ ClickHouse에서 처리되는 데이터는 일반적으로 ClickHouse 서버가 
 계열 테이블 엔진은 각각 `s3`, `azure_blob_storage`, `hdfs`(지원되지 않음) 유형의 디스크를 사용해 데이터를 `S3`, `AzureBlobStorage`, `HDFS`(지원되지 않음)에 저장할 수 있습니다.
 
 <Note>
-  `s3` 디스크 유형은 Alibaba Cloud Object Storage Service와 같은 S3-compatible 객체 스토리지 제공업체와도 사용할 수 있습니다. `endpoint`는 해당 제공업체의 S3-compatible 엔드포인트로 구성하고, 제공업체별 compatibility 요구 사항도 고려하십시오.
+  `s3` 디스크 유형은 Alibaba Cloud Object Storage Service와 같은 S3 호환 객체 스토리지 제공업체와도 사용할 수 있습니다. `endpoint`는 해당 제공업체의 S3 호환 엔드포인트로 구성하고, 제공업체별 compatibility 요구 사항도 고려하십시오.
 </Note>
 
 디스크를 구성하려면 다음이 필요합니다.
 
-1. `type` 섹션: 값은 `s3`, `azure_blob_storage`, `hdfs`(지원되지 않음), `local_blob_storage`, `web` 중 하나여야 합니다.
+1. `type` 섹션: 값은 `s3`, `azure_blob_storage`, `hdfs`(지원되지 않음), `local_blob_storage`, `web`, `gcs`(Experimental, `26.11`부터) 중 하나여야 합니다.
 2. 특정 외부 스토리지 타입에 대한 구성.
 
 ClickHouse 24.1 버전부터는 새로운 구성 옵션을 사용할 수 있습니다.
 이 경우 다음을 지정해야 합니다.
 
 1. `object_storage`로 설정한 `type`
-2. `s3`, `azure_blob_storage`(`24.3`부터는 `azure`도 가능), `hdfs`(지원되지 않음), `local_blob_storage`(`24.3`부터는 `local`도 가능), `web` 중 하나인 `object_storage_type`
+2. `s3`, `azure_blob_storage`(`24.3`부터는 `azure`도 가능), `hdfs`(지원되지 않음), `local_blob_storage`(`24.3`부터는 `local`도 가능), `web`, `gcs`(Experimental, `26.11`부터, [네이티브 Google Cloud Storage](/ko/operations/storing-data#native-gcs-storage) 참조) 중 하나인 `object_storage_type`
 
 <br />
 
@@ -639,6 +639,97 @@ writer만 스냅샷을 지원하지 않는 버전으로 다운그레이드하는
 
   ClickHouse 버전 22.8 이상에서는 zero-copy 복제가 기본적으로 비활성화되어 있습니다. 이 기능은 프로덕션 환경에서 사용하도록 권장되지 않습니다.
 </Info>
+
+### 네이티브 Google Cloud Storage 사용 (실험적) {#native-gcs-storage}
+
+`26.11`부터 `MergeTree` 계열 테이블 엔진은 GCS JSON API(`google-cloud-cpp`) 기반의 네이티브 클라이언트를 통해 [Google Cloud Storage](https://cloud.google.com/storage)에 데이터를 저장할 수 있습니다. 이를 위해서는 `gcs` 유형의 디스크(또는 `object_storage_type = gcs`가 지정된 `type = object_storage`)를 사용합니다. 이 백엔드는 실험적 기능입니다. 운영 환경에서 GCS를 사용할 때는 여전히 [위에서](/ko/operations/storing-data#s3-storage) 설명한 S3 호환 방식을 권장합니다.
+
+구성 마크업:
+
+```xml
+<storage_configuration>
+    ...
+    <disks>
+        <gcs_disk>
+            <type>object_storage</type>
+            <object_storage_type>gcs</object_storage_type>
+            <metadata_type>local</metadata_type>
+            <endpoint>https://storage.googleapis.com/bucket-name/data/</endpoint>
+            <service_account_key_file>/etc/clickhouse-server/gcs-key.json</service_account_key_file>
+        </gcs_disk>
+    </disks>
+    ...
+</storage_configuration>
+```
+
+동일한 디스크를 동적으로 생성할 수도 있습니다. 동적 디스크는 사용자 SQL로 생성되므로 Experimental 세션 설정 [`use_native_gcs`](/ko/reference/settings/session-settings/use#use_native_gcs)이 활성화되어 있어야 하며, 이 설정이 없으면 거부됩니다(위의 서버 구성에서 정의한 디스크에는 세션 설정이 필요하지 않습니다):
+
+```sql
+SET use_native_gcs = 1;
+
+CREATE TABLE table_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS disk = disk(
+    name = 'gcs_disk',
+    type = object_storage,
+    object_storage_type = gcs,
+    metadata_type = local,
+    endpoint = 'https://storage.googleapis.com/bucket-name/data/',
+    no_sign_request = true
+);
+```
+
+#### 매개변수 {#native-gcs-storage-parameters}
+
+다음은 서버 구성에서 정의하는 디스크의 매개변수입니다. 사용자 SQL로 생성한 동적 `disk(...)` 정의에서도 동일한 매개변수를 사용할 수 있지만, 서버가 로컬 파일을 읽거나 서버 자신의 권한으로 동작하게 만드는 인증 정보 매개변수는 예외입니다. `service_account_key_file`은 무조건 거부되며(개인 키를 인라인으로 전달하려면 `service_account_key`를 사용하십시오), `from_env` 또는 `from_zk`를 통해 제공되는 인증 정보 매개변수도 마찬가지로 거부됩니다. 리터럴(Literal)로 지정한 `service_account_key`, 리터럴로 지정한 `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`, 그리고 `no_sign_request` 및 `use_environment_credentials = 0`은 허용됩니다. 이 중 어느 것도 포함하지 않는 정의는 Application Default Credentials로 폴백하며, 이 경우 서버의 아이덴티티가 사용될 수 있으므로 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 설정의 적용을 받습니다.
+
+| 매개변수                                                                           | 설명                                                                                                                                                                                                   | 기본값                                   |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `endpoint` (필수)                                                                | `https://storage.googleapis.com/bucket-name/root-path/` 형식의 GCS 엔드포인트입니다. Google이 아닌 호스트는 엔드포인트 재정의(에뮬레이터용)로 처리됩니다.                                                                                  | -                                     |
+| `service_account_key`                                                          | 인증에 사용할 서비스 계정 JSON 키의 내용입니다.                                                                                                                                                                        | -                                     |
+| `service_account_key_file`                                                     | 서비스 계정 JSON 키 파일의 경로입니다. 서버 구성에서만 사용할 수 있습니다. 사용자 SQL로 생성한 동적 디스크에서 지정하면 쿼리가 선택한 로컬 파일을 서버가 열게 되므로 `ACCESS_DENIED`로 거부됩니다.                                                                           | -                                     |
+| `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token` | Google &quot;authorized user&quot; 갱신 토큰 3종 세트입니다. 세 값을 모두 함께 지정해야 합니다. 이를 통해 발급된 액세스 토큰은 만료가 가까워지면 자동으로 갱신되므로 장기간 사용하는 디스크에서도 사용할 수 있습니다.                                                           | -                                     |
+| `google_adc_token_uri`                                                         | 갱신 토큰을 교환하는 주소입니다. 위의 3종 세트와 함께 사용할 때만 적용되며, `remote_url_allow_hosts`를 기준으로 검증됩니다.                                                                                                                   | `https://oauth2.googleapis.com/token` |
+| `no_sign_request`                                                              | `true`이면 익명(서명되지 않은) 요청을 보냅니다.                                                                                                                                                                       | `false`                               |
+| `use_environment_credentials`                                                  | `0`이면 Application Default Credentials를 조회하지 않습니다. 이 경우 명시적 인증 정보가 없는 디스크는 익명 요청을 보냅니다.                                                                                                               | `1`                                   |
+| `header`                                                                       | 모든 요청과 함께 보낼 추가 HTTP 헤더입니다. 여러 번 지정할 수 있습니다.                                                                                                                                                         | -                                     |
+| `connect_timeout_ms`                                                           | 연결 타임아웃(밀리초)입니다.                                                                                                                                                                                     | `1000`                                |
+| `request_timeout_ms`                                                           | 요청(전송 정체) 타임아웃(밀리초)입니다.                                                                                                                                                                              | `30000`                               |
+| `list_object_keys_size`                                                        | 목록 조회 시 페이지당 요청하는 최대 객체 수입니다.                                                                                                                                                                        | `1000`                                |
+| `max_connections`                                                              | 엔드포인트당 유지되는 keep-alive 연결 수의 상한입니다.                                                                                                                                                                  | `1024`                                |
+| `http_keep_alive_timeout`                                                      | 풀링된 연결(Pooled Connection)을 다시 연결하기 전까지 재사용하는 시간(초)입니다. `0`이면 제한이 없습니다.                                                                                                                               | `5`                                   |
+| `http_keep_alive_max_requests`                                                 | 풀링된 연결이 다시 연결되기 전까지 처리하는 요청 수입니다. `0`이면 제한이 없습니다.                                                                                                                                                    | `100`                                 |
+| `retry_attempts`                                                               | 실패한 요청을 오류로 보고하기 전에 재시도하는 횟수입니다. `0`이면 재시도하지 않습니다.                                                                                                                                                   | `10`                                  |
+| `max_single_part_upload_size`                                                  | 단일 요청으로 업로드할 수 있는 객체의 최대 크기입니다. 이보다 큰 객체는 재개 가능한 업로드(resumable upload)로 기록되며, 업로드 세션을 여는 데 요청이 1개 더 필요합니다. `s3` 디스크 유형과 마찬가지로 쿼리 수준 설정(query-level setting) `s3_max_single_part_upload_size`로 폴백합니다. | `33554432` (32 MiB)                   |
+| `s3_max_get_rps`, `s3_max_get_burst`                                           | GET 요청(다운로드, 메타데이터 요청, 목록 조회)의 요청 속도 제한으로, 각각 초당 요청 수와 제한이 적용되기 전까지 한 번에 보낼 수 있는 요청 수입니다. 키, 기본값, 쿼리 수준 설정으로의 폴백은 `s3` 디스크 유형과 동일합니다.                                                                | `0` (무제한); burst: rate 값              |
+| `s3_max_put_rps`, `s3_max_put_burst`                                           | PUT, POST, PATCH 요청(업로드, 서버 측 복사)의 요청 속도 제한입니다. DELETE 요청은 제한되지 않습니다.                                                                                                                                | `0` (무제한); burst: rate 값              |
+| `readonly`                                                                     | 디스크에서 읽기만 허용합니다.                                                                                                                                                                                     | `false`                               |
+| `proxy`                                                                        | `s3` 디스크 유형과 동일한 형식의 프록시 구성입니다. 서버 전체의 `<proxy>` 섹션과 프록시 환경 변수도 적용됩니다. 프록시는 각 대상의 URL 스킴(scheme)에 따라 선택되므로, `google_adc_token_uri`에 대한 요청은 해당 스킴용 프록시를 사용합니다.                                        | -                                     |
+
+명시적 인증 정보 매개변수가 하나도 설정되지 않았고 `use_environment_credentials`가 `0`이 아니면, 클라이언트는 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)(`GOOGLE_APPLICATION_CREDENTIALS` 환경 변수가 참조하는 키 파일 또는 GCE/GKE의 메타데이터 서버)로 폴백합니다.
+
+클라이언트는 메타데이터 서버에 요청하기 전에 먼저 `$HOME/.config/gcloud/`에서 `gcloud` 자격 증명 파일을 찾습니다. 이 디렉터리가 존재하지만 서버 프로세스가 읽을 수 없으면(예: 서버는 `clickhouse` 사용자로 실행되는데 `HOME`이 `/root`인 경우), 클라이언트는 메타데이터 서버로 폴백하지 않고 `Cannot open credentials file` 오류를 보고합니다. 이때는 `HOME`이 서버가 읽을 수 있는 디렉터리(예: `/var/lib/clickhouse`)를 가리키도록 설정하거나, `GOOGLE_APPLICATION_CREDENTIALS`를 명시적으로 설정하십시오.
+
+#### 네이티브 GCS 디스크에서 Apache Iceberg 사용하기 {#native-gcs-storage-iceberg}
+
+`disk` 설정에 디스크 이름을 지정하면 네이티브 GCS 디스크에 있는 [`Iceberg`](/ko/reference/engines/table-engines/integrations/iceberg) 테이블을 읽고 쓸 수 있습니다. `Iceberg` 엔진과 `iceberg` 테이블 함수는 이 설정에 따라 백엔드를 선택합니다.
+
+```sql
+CREATE TABLE iceberg_on_gcs (a UInt64, b String)
+ENGINE = Iceberg(path = 'table1/', format = Parquet)
+SETTINGS disk = 'gcs_disk';
+
+SELECT count() FROM iceberg(path = 'table1/', SETTINGS disk = 'gcs_disk');
+```
+
+백엔드 이름이 붙은 `icebergS3` 엔진과 테이블 함수는 계속해서 S3 호환 XML API를 사용하며, 이는 동일한 버킷에 접근하는 또 다른 경로입니다.
+
+#### 제한 사항 {#native-gcs-storage-limitations}
+
+* 이 백엔드는 실험적 기능입니다. 동적 GCS 디스크와 `gcs` 테이블 함수를 사용하려면 실험적 설정 [`use_native_gcs`](/ko/reference/settings/session-settings/use#use_native_gcs)가 필요하며, 서버 구성으로 정의된 디스크는 `object_storage_type: gcs`로 활성화됩니다. `GCS` 테이블 엔진은 S3 호환 백엔드를 사용합니다.
+* `plain_rewritable` 메타데이터 타입은 네이티브 `gcs` 객체 스토리지 유형에서 지원되지 않습니다.
+* 네이티브 GCS 디스크는 정적 `access_token`(장기 실행 클라이언트에서는 Bearer 토큰을 갱신할 수 없음)과 `access_header`를 지원하지 않습니다. 대신 `google_adc_*` 갱신 토큰 자격 증명, Application Default Credentials 또는 서비스 계정 키를 사용하십시오.
+* S3 호환 경로에서만 인식되는 인증 설정(`access_key_id`, `secret_access_key`, `session_token`, `role_arn`, `http_client`, `service_account`, `metadata_service`, `request_token_path`, `server_side_encryption_*` 키)은 무시되지 않고 거부됩니다. 따라서 디스크가 구성된 것과 다른 주체로 인증되는 일은 발생하지 않습니다.
+* 서버는 `google-cloud-cpp` 지원(`USE_GOOGLE_CLOUD`, 공식 빌드에서는 활성화되어 있음)을 포함하여 빌드되어야 합니다.
 
 ## HDFS 스토리지 사용(지원되지 않음) {#using-hdfs-storage-unsupported}
 

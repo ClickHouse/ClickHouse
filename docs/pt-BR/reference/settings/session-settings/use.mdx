@@ -225,6 +225,18 @@ Usa a biblioteca upstream `LZ4` para descomprimir blocos nativos do ClickHouse, 
 Desabilitado por padrão: nesse caso, é usado o decodificador adaptativo `LZ4` do ClickHouse. Ambos os decodificadores leem os mesmos dados armazenados; alterar esta configuração não exige regravar as partes de dados.
 A configuração se aplica à descompressão realizada no contexto da consulta. Fora de uma consulta, é usada a configuração do contexto global ou, se não houver contexto, o decodificador do ClickHouse.
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para usar o SDK nativo do Google Cloud (google-cloud-cpp) na função de tabela `gcs` e em discos GCS dinâmicos, em vez do caminho de compatibilidade com S3. O padrão `false` mantém o comportamento atual compatível com S3."}]}]} />
+
+Experimental. Usa o cliente nativo do Google Cloud Storage (google-cloud-cpp, a API JSON do GCS) na função de tabela `gcs` e em discos dinâmicos com `object_storage_type = gcs`, em vez do caminho padrão de compatibilidade com S3 (a API XML do GCS via AWS SDK). O motor de tabela `GCS` sempre usa o caminho de compatibilidade com S3.
+
+Na função de tabela `gcs`, o cliente nativo se autentica com Application Default Credentials, credenciais de refresh token `google_adc_*`, `NOSIGN` ou `use_environment_credentials = 0`, em vez de pares de access key/secret HMAC do S3. Chaves de conta de serviço estão disponíveis para discos GCS configurados no servidor. Habilite esta configuração para se comunicar com o GCS de forma nativa; mantenha-a desabilitada (o padrão) para preservar o comportamento atual compatível com S3, incluindo as credenciais HMAC posicionais.
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

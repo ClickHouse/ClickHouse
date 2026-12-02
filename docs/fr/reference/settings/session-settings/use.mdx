@@ -225,6 +225,18 @@ Utilise la bibliothèque amont `LZ4` pour décompresser les blocs natifs ClickHo
 Désactivé par défaut : c’est alors le décodeur `LZ4` adaptatif de ClickHouse qui est utilisé. Les deux décodeurs lisent les mêmes données stockées ; modifier ce paramètre ne nécessite donc pas de réécrire les parts.
 Le paramètre s’applique à la décompression effectuée dans le contexte de la requête. En dehors d’une requête, c’est le paramètre du contexte global qui s’applique ou, en l’absence de contexte, le décodeur de ClickHouse.
 
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’utiliser le SDK Google Cloud natif (google-cloud-cpp) pour la fonction de table `gcs` et les disques GCS dynamiques, au lieu du mode de compatibilité S3. La valeur par défaut `false` conserve le comportement compatible S3 existant."}]}]} />
+
+Expérimental. Utilise le client Google Cloud Storage natif (google-cloud-cpp, l’API JSON de GCS) pour la fonction de table `gcs` et les disques dynamiques définis avec `object_storage_type = gcs`, au lieu du mode de compatibilité S3 utilisé par défaut (l’API XML de GCS via le SDK AWS). Le table engine `GCS` utilise toujours le mode de compatibilité S3.
+
+Pour la fonction de table `gcs`, le client natif s’authentifie au moyen des Application Default Credentials, des identifiants de jeton de rafraîchissement `google_adc_*`, de `NOSIGN` ou de `use_environment_credentials = 0`, et non au moyen de paires clé d’accès/secret HMAC S3. Les clés de compte de service sont disponibles pour les disques GCS configurés côté serveur. Activez ce paramètre pour communiquer nativement avec GCS ; laissez-le désactivé (valeur par défaut) pour conserver le comportement compatible S3 existant, y compris les identifiants HMAC positionnels.
+
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

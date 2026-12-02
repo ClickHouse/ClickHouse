@@ -39,14 +39,14 @@ peuvent stocker les données dans `S3`, `AzureBlobStorage`, `HDFS` (non pris en 
 
 La configuration du disque nécessite :
 
-1. Une section `type`, égale à l&#39;une des valeurs `s3`, `azure_blob_storage`, `hdfs` (non pris en charge), `local_blob_storage`, `web`.
+1. Une section `type`, égale à l&#39;une des valeurs `s3`, `azure_blob_storage`, `hdfs` (non pris en charge), `local_blob_storage`, `web`, `gcs` (expérimental, à partir de `26.11`).
 2. La configuration d&#39;un type spécifique de stockage externe.
 
 À partir de la version 24.1 de ClickHouse, il est possible d&#39;utiliser une nouvelle option de configuration.
 Elle nécessite de spécifier :
 
 1. Un `type` égal à `object_storage`
-2. `object_storage_type`, égal à l&#39;une des valeurs `s3`, `azure_blob_storage` (ou simplement `azure` à partir de `24.3`), `hdfs` (non pris en charge), `local_blob_storage` (ou simplement `local` à partir de `24.3`), `web`.
+2. `object_storage_type`, égal à l&#39;une des valeurs `s3`, `azure_blob_storage` (ou simplement `azure` à partir de `24.3`), `hdfs` (non pris en charge), `local_blob_storage` (ou simplement `local` à partir de `24.3`), `web`, `gcs` (expérimental, à partir de `26.11`, voir [Google Cloud Storage natif](/fr/operations/storing-data#native-gcs-storage)).
 
 <br />
 
@@ -569,6 +569,97 @@ Vous trouverez des exemples de configurations fonctionnelles dans le répertoire
 
   La réplication zero-copy est désactivée par défaut dans ClickHouse version 22.8 et ultérieure. Cette fonctionnalité n’est pas recommandée pour une utilisation en production.
 </Info>
+
+### Utilisation native de Google Cloud Storage (Expérimental)
+
+À partir de la version `26.11`, les moteurs de table de la famille `MergeTree` peuvent stocker des données dans [Google Cloud Storage](https://cloud.google.com/storage) via un client natif basé sur l&#39;API JSON de GCS (`google-cloud-cpp`), au moyen d&#39;un disque de type `gcs` (ou `type = object_storage` avec `object_storage_type = gcs`). Ce backend est expérimental. L&#39;acheminement compatible S3 décrit [ci-dessus](/fr/operations/storing-data#s3-storage) reste la méthode recommandée pour utiliser GCS en production.
+
+Balisage de configuration :
+
+```xml
+<storage_configuration>
+    ...
+    <disks>
+        <gcs_disk>
+            <type>object_storage</type>
+            <object_storage_type>gcs</object_storage_type>
+            <metadata_type>local</metadata_type>
+            <endpoint>https://storage.googleapis.com/bucket-name/data/</endpoint>
+            <service_account_key_file>/etc/clickhouse-server/gcs-key.json</service_account_key_file>
+        </gcs_disk>
+    </disks>
+    ...
+</storage_configuration>
+```
+
+Le même disque peut être créé dynamiquement. Comme un disque dynamique est défini par une requête SQL de l’utilisateur, sa création est conditionnée par le paramètre de session expérimental [`use_native_gcs`](/fr/reference/settings/session-settings/use#use_native_gcs) et elle est rejetée si celui-ci n’est pas activé (un disque défini dans la configuration du serveur ci-dessus ne nécessite aucun paramètre de session) :
+
+```sql
+SET use_native_gcs = 1;
+
+CREATE TABLE table_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS disk = disk(
+    name = 'gcs_disk',
+    type = object_storage,
+    object_storage_type = gcs,
+    metadata_type = local,
+    endpoint = 'https://storage.googleapis.com/bucket-name/data/',
+    no_sign_request = true
+);
+```
+
+#### Paramètres
+
+Voici les paramètres d’un disque défini dans la configuration du serveur. Une définition dynamique `disk(...)` issue d’une requête SQL utilisateur accepte les mêmes paramètres, à l’exception des paramètres d’authentification qui amèneraient le serveur à lire un fichier local ou à agir en son propre nom : `service_account_key_file` est rejeté d’emblée (utilisez `service_account_key` pour transmettre la clé de manière intégrée), de même que tout paramètre d’authentification fourni via `from_env` ou `from_zk`. Sont en revanche acceptés : un `service_account_key` littéral, des valeurs littérales pour `google_adc_client_id`, `google_adc_client_secret` et `google_adc_refresh_token`, ainsi que `no_sign_request` et `use_environment_credentials = 0`. Une définition qui ne contient aucun de ces paramètres se rabat sur les Application Default Credentials, susceptibles de résoudre l’identity du serveur ; elle est donc soumise à [`s3_allow_server_credentials_in_user_queries`](/fr/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+
+| Paramètre                                                                      | Description                                                                                                                                                                                                                                                                                                                                       | Valeur par défaut                     |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `endpoint` (obligatoire)                                                       | Endpoint GCS au format `https://storage.googleapis.com/bucket-name/root-path/`. Un hôte autre que Google est traité comme une substitution d’endpoint (pour les émulateurs).                                                                                                                                                                      | -                                     |
+| `service_account_key`                                                          | Contenu d’une clé JSON de compte de service utilisée pour l’authentification.                                                                                                                                                                                                                                                                     | -                                     |
+| `service_account_key_file`                                                     | Chemin vers un fichier de clé JSON de compte de service. Uniquement dans la configuration du serveur : un disque dynamique créé à partir d’une requête SQL utilisateur est rejeté avec `ACCESS_DENIED`, car le serveur serait alors amené à ouvrir un fichier local choisi par la requête.                                                        | -                                     |
+| `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token` | Triplet de jeton d’actualisation Google de type « authorized user ». Les trois valeurs doivent être fournies ensemble. Le jeton d’accès généré à partir de ce triplet est renouvelé à l’approche de son expiration, ce qui permet de l’utiliser pour un disque de longue durée.                                                                   | -                                     |
+| `google_adc_token_uri`                                                         | Adresse à laquelle le jeton d’actualisation est échangé. S’applique uniquement avec le triplet ci-dessus ; validé par rapport à `remote_url_allow_hosts`.                                                                                                                                                                                         | `https://oauth2.googleapis.com/token` |
+| `no_sign_request`                                                              | Si `true`, envoie des requêtes anonymes (non signées).                                                                                                                                                                                                                                                                                            | `false`                               |
+| `use_environment_credentials`                                                  | Si `0`, les Application Default Credentials ne sont pas résolues ; un disque sans informations d’authentification explicites envoie alors des requêtes anonymes.                                                                                                                                                                                    | `1`                                   |
+| `header`                                                                       | En-tête HTTP supplémentaire à envoyer avec chaque requête ; peut être spécifié plusieurs fois.                                                                                                                                                                                                                                                    | -                                     |
+| `connect_timeout_ms`                                                           | Délai d’attente de connexion, en millisecondes.                                                                                                                                                                                                                                                                                                   | `1000`                                |
+| `request_timeout_ms`                                                           | Délai d’attente de requête (blocage du transfert), en millisecondes.                                                                                                                                                                                                                                                                              | `30000`                               |
+| `list_object_keys_size`                                                        | Nombre maximal d’objets demandés par page d’énumération.                                                                                                                                                                                                                                                                                          | `1000`                                |
+| `max_connections`                                                              | Nombre maximal de connexions keep-alive conservées par endpoint.                                                                                                                                                                                                                                                                                  | `1024`                                |
+| `http_keep_alive_timeout`                                                      | Durée, en secondes, pendant laquelle une connexion issue d’un pool est réutilisée avant d’être rétablie. `0` supprime cette limite.                                                                                                                                                                                                               | `5`                                   |
+| `http_keep_alive_max_requests`                                                 | Nombre de requêtes traitées par une connexion issue d’un pool avant d’être rétablie. `0` supprime cette limite.                                                                                                                                                                                                                                   | `100`                                 |
+| `retry_attempts`                                                               | Nombre de réessais d’une requête ayant échoué avant que l’erreur ne soit signalée. `0` désactive les réessais.                                                                                                                                                                                                            | `10`                                  |
+| `max_single_part_upload_size`                                                  | Taille maximale d’un objet téléversé en une seule requête. Un objet plus volumineux est écrit au moyen d’un téléversement avec reprise, qui nécessite une requête supplémentaire pour ouvrir la session de téléversement. Se rabat sur le paramètre au niveau de la requête `s3_max_single_part_upload_size`, comme pour le type de disque `s3`.  | `33554432` (32 MiB)                   |
+| `s3_max_get_rps`, `s3_max_get_burst`                                           | Limite de débit des requêtes GET (téléchargements, requêtes de métadonnées, énumérations) : nombre de requêtes par seconde et nombre de requêtes pouvant être émises simultanément avant que la limite ne s’applique. Mêmes clés, valeurs par défaut et repli sur les paramètres au niveau de la requête que pour le type de disque `s3`.         | `0` (illimité) ; burst : le débit     |
+| `s3_max_put_rps`, `s3_max_put_burst`                                           | Limite de débit des requêtes PUT, POST et PATCH (téléversements, copies côté serveur). Les requêtes DELETE ne sont pas limitées.                                                                                                                                                                                                                  | `0` (illimité) ; burst : le débit     |
+| `readonly`                                                                     | Autorise uniquement la lecture depuis le disque.                                                                                                                                                                                                                                                                                                  | `false`                               |
+| `proxy`                                                                        | Configuration du proxy, au même format que pour le type de disque `s3` ; la section `<proxy>` globale du serveur et les variables d’environnement de proxy s’appliquent également. Le proxy est choisi en fonction du schéma de chaque destination ; les requêtes vers `google_adc_token_uri` utilisent donc le proxy correspondant à son schéma. | -                                     |
+
+Si aucun des paramètres d’informations d’authentification explicites n’est défini et que `use_environment_credentials` est différent de `0`, le client se rabat sur les [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (un fichier de clé référencé par la variable d’environnement `GOOGLE_APPLICATION_CREDENTIALS`, ou le serveur de métadonnées sur GCE/GKE).
+
+Avant d’interroger le serveur de métadonnées, le client recherche le fichier d’identifiants `gcloud` dans `$HOME/.config/gcloud/`. Si ce répertoire existe mais que le processus serveur ne peut pas le lire, par exemple parce que `HOME` vaut `/root` alors que le serveur s’exécute sous l’utilisateur `clickhouse`, le client renvoie l’erreur `Cannot open credentials file` au lieu de se rabattre sur le serveur de métadonnées. Dans ce cas, faites pointer `HOME` vers un répertoire accessible en lecture par le serveur (par exemple `/var/lib/clickhouse`), ou définissez explicitement `GOOGLE_APPLICATION_CREDENTIALS`.
+
+#### Apache Iceberg sur un disque GCS natif {#native-gcs-storage-parameters}
+
+Il est possible de lire et d&#39;écrire une table [`Iceberg`](/fr/reference/engines/table-engines/integrations/iceberg) sur un disque GCS natif en indiquant le nom du disque dans le paramètre `disk`, c&#39;est-à-dire celui à partir duquel le moteur `Iceberg` et la fonction de table `iceberg` déterminent leur backend :
+
+```sql
+CREATE TABLE iceberg_on_gcs (a UInt64, b String)
+ENGINE = Iceberg(path = 'table1/', format = Parquet)
+SETTINGS disk = 'gcs_disk';
+
+SELECT count() FROM iceberg(path = 'table1/', SETTINGS disk = 'gcs_disk');
+```
+
+Le moteur et la fonction de table `icebergS3`, dont le nom reprend celui de leur backend, continuent d&#39;utiliser l&#39;API XML compatible S3, qui constitue une voie d&#39;accès différente vers le même bucket.
+
+#### Limitations {#native-gcs-storage-iceberg}
+
+* Ce backend est expérimental. Les disques GCS dynamiques et la fonction de table `gcs` nécessitent le paramètre expérimental [`use_native_gcs`](/fr/reference/settings/session-settings/use#use_native_gcs) ; les disques configurés côté serveur sont activés via `object_storage_type: gcs`. Le table engine `GCS` utilise le backend compatible S3.
+* Le type de métadonnées `plain_rewritable` n’est pas pris en charge avec le type de stockage d’objet natif `gcs`.
+* Les disques GCS natifs ne prennent en charge ni un `access_token` statique (un jeton bearer ne peut pas être renouvelé pour un client de longue durée), ni `access_header` ; utilisez plutôt des identifiants de type refresh token `google_adc_*`, les Application Default Credentials ou une clé de compte de service.
+* Les paramètres d’authentification qui ne sont reconnus que par le chemin de compatibilité S3 (`access_key_id`, `secret_access_key`, `session_token`, `role_arn`, `http_client`, `service_account`, `metadata_service`, `request_token_path`, les clés `server_side_encryption_*`) sont rejetés plutôt qu’ignorés, afin d’éviter qu’un disque ne s’authentifie sous une autre identité que celle configurée.
+* Le serveur doit être compilé avec la prise en charge de `google-cloud-cpp` (`USE_GOOGLE_CLOUD`, activée dans les versions compilées officielles).
 
 ## Utilisation du stockage HDFS (non pris en charge) {#using-hdfs-storage-unsupported}
 

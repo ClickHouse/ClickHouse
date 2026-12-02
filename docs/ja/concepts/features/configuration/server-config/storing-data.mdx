@@ -40,14 +40,14 @@ ClickHouse で処理されるデータは通常、ClickHouse server が稼働し
 
 ディスクの設定には、次のものが必要です。
 
-1. `type` セクション。値は `s3`、`azure_blob_storage`、`hdfs` (非サポート) 、`local_blob_storage`、`web` のいずれかです。
+1. `type` セクション。値は `s3`、`azure_blob_storage`、`hdfs` (非サポート) 、`local_blob_storage`、`web`、`gcs` (実験的、`26.11` 以降) のいずれかです。
 2. 対応する外部ストレージタイプの設定。
 
 ClickHouse バージョン 24.1 以降では、新しい設定オプションを使用できます。
 これには、次の指定が必要です。
 
 1. `type` を `object_storage` にする
-2. `object_storage_type` を `s3`、`azure_blob_storage` (`24.3` 以降では単に `azure` も可) 、`hdfs` (非サポート) 、`local_blob_storage` (`24.3` 以降では単に `local` も可) 、`web` のいずれかにする
+2. `object_storage_type` を `s3`、`azure_blob_storage` (`24.3` 以降では単に `azure` も可) 、`hdfs` (非サポート) 、`local_blob_storage` (`24.3` 以降では単に `local` も可) 、`web`、`gcs` (実験的、`26.11` 以降。[ネイティブ Google Cloud ストレージ](/ja/operations/storing-data#native-gcs-storage) を参照) のいずれかにする
 
 <br />
 
@@ -557,6 +557,97 @@ Web アイデンティティ (環境変数 `AWS_ROLE_ARN` および `AWS_WEB_IDE
 
   ゼロコピーレプリケーションは、ClickHouse バージョン 22.8 以降ではデフォルトで無効化されています。この機能は本番環境での使用は推奨されません。
 </Info>
+
+### ネイティブ Google Cloud ストレージの使用 (実験的)
+
+`26.11` 以降、`MergeTree`ファミリーのテーブルエンジンでは、GCS JSON API (`google-cloud-cpp`) ベースのネイティブクライアントを介して、[Google Cloud ストレージ](https://cloud.google.com/storage)にデータを保存できます。その場合は、type が `gcs` のディスク (または `type = object_storage` と `object_storage_type = gcs` を指定したディスク) を使用します。このバックエンドは実験的な機能です。本番環境で GCS を使用する場合は、引き続き[前述](/ja/operations/storing-data#s3-storage)の S3 互換の方法を推奨します。
+
+設定マークアップ：
+
+```xml
+<storage_configuration>
+    ...
+    <disks>
+        <gcs_disk>
+            <type>object_storage</type>
+            <object_storage_type>gcs</object_storage_type>
+            <metadata_type>local</metadata_type>
+            <endpoint>https://storage.googleapis.com/bucket-name/data/</endpoint>
+            <service_account_key_file>/etc/clickhouse-server/gcs-key.json</service_account_key_file>
+        </gcs_disk>
+    </disks>
+    ...
+</storage_configuration>
+```
+
+同じディスクは動的に作成することもできます。動的ディスクはユーザーの SQL から作成されるため、実験的なセッション設定 [`use_native_gcs`](/ja/reference/settings/session-settings/use#use_native_gcs) による制御の対象となり、この設定がない場合は拒否されます (前述のサーバー構成で定義したディスクでは、セッション設定は不要です) ：
+
+```sql
+SET use_native_gcs = 1;
+
+CREATE TABLE table_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS disk = disk(
+    name = 'gcs_disk',
+    type = object_storage,
+    object_storage_type = gcs,
+    metadata_type = local,
+    endpoint = 'https://storage.googleapis.com/bucket-name/data/',
+    no_sign_request = true
+);
+```
+
+#### パラメータ
+
+以下は、サーバー構成で定義するディスクのパラメータです。ユーザーの SQL から作成される動的な `disk(...)` 定義でも同じパラメータを使用できますが、サーバーにローカルファイルを読み取らせたり、サーバー自身の権限で動作させたりする認証情報パラメータは使用できません。`service_account_key_file` は常に拒否されます (秘密鍵をインラインで渡すには `service_account_key` を使用してください)。`from_env` または `from_zk` 経由で指定された認証情報パラメータも同様に拒否されます。リテラルで指定した `service_account_key`、リテラルで指定した `google_adc_client_id`、`google_adc_client_secret`、`google_adc_refresh_token`、および `no_sign_request` と `use_environment_credentials = 0` は使用できます。これらをいずれも含まない定義は Application Default Credentials にフォールバックし、サーバーのアイデンティティが解決される可能性があるため、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) による制限を受けます。
+
+| パラメーター                                                                         | 説明                                                                                                                                                                              | デフォルト値                                |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `endpoint` (必須)                                                                | `https://storage.googleapis.com/bucket-name/root-path/` 形式の GCS エンドポイント。Google 以外のホストを指定すると、エンドポイントのオーバーライドとして扱われます (エミュレーター向け)。                                                | -                                     |
+| `service_account_key`                                                          | 認証に使用する service account の JSON キーの内容。                                                                                                                                           | -                                     |
+| `service_account_key_file`                                                     | service account の JSON キーファイルへのパス。サーバー構成でのみ指定できます。ユーザーの SQL から作成された動的ディスクでは `ACCESS_DENIED` で拒否されます。クエリ側が任意に指定したローカルファイルをサーバーに開かせることになるためです。                                    | -                                     |
+| `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token` | Google の「authorized user」リフレッシュトークンの 3 つ組。3 つすべてを同時に指定する必要があります。これを基に発行されたアクセストークンは有効期限が近づくと更新されるため、長期間使用するディスクでも利用できます。                                                        | -                                     |
+| `google_adc_token_uri`                                                         | リフレッシュトークンの交換先。上記の 3 つ組と併用する場合にのみ有効で、`remote_url_allow_hosts` に照らして検証されます。                                                                                                      | `https://oauth2.googleapis.com/token` |
+| `no_sign_request`                                                              | `true` の場合、匿名 (署名なし) のリクエストを送信します。                                                                                                                                              | `false`                               |
+| `use_environment_credentials`                                                  | `0` の場合、Application Default Credentials を解決しません。このとき、明示的な認証情報が設定されていないディスクは匿名リクエストを送信します。                                                                                       | `1`                                   |
+| `header`                                                                       | すべてのリクエストに付加する追加の HTTP ヘッダー。複数回指定できます。                                                                                                                                          | -                                     |
+| `connect_timeout_ms`                                                           | 接続タイムアウト (ミリ秒)。                                                                                                                                                                 | `1000`                                |
+| `request_timeout_ms`                                                           | リクエスト (転送停止) のタイムアウト (ミリ秒)。                                                                                                                                                     | `30000`                               |
+| `list_object_keys_size`                                                        | 一覧表示の 1 ページあたりに要求するオブジェクトの最大数。                                                                                                                                                  | `1000`                                |
+| `max_connections`                                                              | エンドポイントごとに保持する keep-alive 接続数の上限。                                                                                                                                               | `1024`                                |
+| `http_keep_alive_timeout`                                                      | プールされた接続を再接続するまでに再利用する秒数。`0` を指定すると上限がなくなります。                                                                                                                                   | `5`                                   |
+| `http_keep_alive_max_requests`                                                 | プールされた接続を再接続するまでに処理するリクエスト数。`0` を指定すると上限がなくなります。                                                                                                                                | `100`                                 |
+| `retry_attempts`                                                               | 失敗したリクエストについて、エラーを報告するまでに再試行する回数。`0` を指定すると再試行が無効になります。                                                                                                                         | `10`                                  |
+| `max_single_part_upload_size`                                                  | 1 回のリクエストでアップロードするオブジェクトの最大サイズ。これより大きいオブジェクトは再開可能なアップロードで書き込まれ、アップロードセッションを開始するためにリクエストが 1 回余分に必要になります。`s3` ディスクタイプと同様に、クエリレベルの設定 `s3_max_single_part_upload_size` にフォールバックします。 | `33554432` (32 MiB)                   |
+| `s3_max_get_rps`, `s3_max_get_burst`                                           | GET リクエスト (ダウンロード、メタデータリクエスト、一覧表示) のリクエストレート制限。1 秒あたりのリクエスト数と、制限がかかる前に一度に発行できるリクエスト数を指定します。キー、デフォルト値、クエリレベルの設定へのフォールバックは `s3` ディスクタイプと同じです。                                     | `0` (無制限)、burst: レートと同じ値              |
+| `s3_max_put_rps`, `s3_max_put_burst`                                           | PUT、POST、PATCH リクエスト (アップロード、サーバー側コピー) のリクエストレート制限。DELETE リクエストは制限されません。                                                                                                        | `0` (無制限)、burst: レートと同じ値              |
+| `readonly`                                                                     | ディスクからの読み取りのみを許可します。                                                                                                                                                            | `false`                               |
+| `proxy`                                                                        | `s3` ディスクタイプと同じ形式のプロキシ設定。サーバー全体の `<proxy>` セクションおよびプロキシ関連の環境変数も適用されます。プロキシは各宛先のスキームに応じて選択されるため、`google_adc_token_uri` へのリクエストにはそのスキームに対応するプロキシが使用されます。                          | -                                     |
+
+明示的な認証情報のパラメーターがいずれも設定されておらず、かつ `use_environment_credentials` が `0` 以外の場合、クライアントは [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (`GOOGLE_APPLICATION_CREDENTIALS` 環境変数で参照されるキーファイル、または GCE/GKE 上のメタデータサーバー) にフォールバックします。
+
+クライアントは、メタデータサーバーに問い合わせる前に、`$HOME/.config/gcloud/` 配下にある `gcloud` の認証情報ファイルを探します。このディレクトリが存在していても、サーバープロセスから読み取れない場合 (たとえば、`HOME` が `/root` なのにサーバーが `clickhouse` ユーザーとして実行されている場合など) 、クライアントはメタデータサーバーにフォールバックせず、`Cannot open credentials file` というエラーを報告します。その場合は、`HOME` をサーバーが読み取れるディレクトリ (`/var/lib/clickhouse` など) に設定するか、`GOOGLE_APPLICATION_CREDENTIALS` を明示的に設定してください。
+
+#### ネイティブ GCS ディスク上の Apache Iceberg {#native-gcs-storage-parameters}
+
+[`Iceberg`](/ja/reference/engines/table-engines/integrations/iceberg) テーブルは、`disk` 設定でディスクを指定することで、ネイティブ GCS ディスク上で読み書きできます。`Iceberg` エンジンと `iceberg` テーブル関数は、この設定に基づいてバックエンドを選択します。
+
+```sql
+CREATE TABLE iceberg_on_gcs (a UInt64, b String)
+ENGINE = Iceberg(path = 'table1/', format = Parquet)
+SETTINGS disk = 'gcs_disk';
+
+SELECT count() FROM iceberg(path = 'table1/', SETTINGS disk = 'gcs_disk');
+```
+
+バックエンド名を冠した `icebergS3` エンジンおよびテーブル関数は、引き続き S3 互換の XML API を使用します。これは同じバケットに別の経路でアクセスするものです。
+
+#### 制限事項 {#native-gcs-storage-iceberg}
+
+* このバックエンドは実験的機能です。動的な GCS ディスクおよび `gcs` テーブル関数を使用するには、実験的な設定 [`use_native_gcs`](/ja/reference/settings/session-settings/use#use_native_gcs) を有効にする必要があります。サーバー設定で定義したディスクは `object_storage_type: gcs` によって有効になります。`GCS` テーブルエンジンは S3 互換バックエンドを使用します。
+* `plain_rewritable` メタデータタイプは、ネイティブの `gcs` オブジェクトストレージタイプではサポートされていません。
+* ネイティブ GCS ディスクは、静的な `access_token`(長期間稼働するクライアントでは Bearer トークンを更新できないため)および `access_header` をサポートしていません。代わりに、`google_adc_*` のリフレッシュトークン認証情報、Application Default Credentials、またはサービスアカウントキーを使用してください。
+* S3 互換パスでのみ解釈される認証設定(`access_key_id`、`secret_access_key`、`session_token`、`role_arn`、`http_client`、`service_account`、`metadata_service`、`request_token_path`、`server_side_encryption_*` オプション)は、無視されずにエラーとして拒否されます。これにより、ディスクが設定とは異なる ID で認証されてしまうことを防ぎます。
+* サーバーは `google-cloud-cpp` サポート付き(`USE_GOOGLE_CLOUD`、公式ビルドでは有効)でビルドされている必要があります。
 
 ## HDFS ストレージの使用 (未サポート) {#using-hdfs-storage-unsupported}
 

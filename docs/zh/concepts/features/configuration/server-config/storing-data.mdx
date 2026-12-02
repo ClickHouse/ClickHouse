@@ -25,7 +25,7 @@ ClickHouse 处理的数据通常存储在运行 ClickHouse 服务端 的机器�
 ## 配置外部存储 {#configuring-external-storage}
 
 [`MergeTree`](/zh/reference/engines/table-engines/mergetree-family/mergetree) 和 [`Log`](/zh/reference/engines/table-engines/log-family/log)
-家族的表引擎可分别通过类型为 `s3`、`azure_blob_storage`、`hdfs` (不支持) 的磁盘，将数据存储到 `S3`、`AzureBlobStorage`、`HDFS` (不支持) 中。
+同族表引擎可分别通过类型为 `s3`、`azure_blob_storage`、`hdfs` (不支持) 的磁盘，将数据存储到 `S3`、`AzureBlobStorage`、`HDFS` (不支持) 中。
 
 <Note>
   `s3` 磁盘类型也可用于兼容 S3 的对象存储提供商，例如 Alibaba Cloud Object Storage Service。请将 `endpoint` 配置为该提供商兼容 S3 的端点，并留意该提供商特有的兼容性要求。
@@ -33,14 +33,14 @@ ClickHouse 处理的数据通常存储在运行 ClickHouse 服务端 的机器�
 
 磁盘配置需要：
 
-1. 一个 `type` 配置项，其值必须是 `s3`、`azure_blob_storage`、`hdfs` (不支持) 、`local_blob_storage`、`web` 之一。
+1. 一个 `type` 配置项，其值必须是 `s3`、`azure_blob_storage`、`hdfs` (不支持) 、`local_blob_storage`、`web`、`gcs` (实验性，从 `26.11` 起) 之一。
 2. 针对具体外部存储类型的配置。
 
 从 ClickHouse 24.1 版本开始，可以使用新的配置选项。
 这需要指定：
 
 1. 值为 `object_storage` 的 `type`
-2. `object_storage_type`，其值必须是 `s3`、`azure_blob_storage` (或从 `24.3` 起简写为 `azure`) 、`hdfs` (不支持) 、`local_blob_storage` (或从 `24.3` 起简写为 `local`) 、`web` 之一。
+2. `object_storage_type`，其值必须是 `s3`、`azure_blob_storage` (或从 `24.3` 起简写为 `azure`) 、`hdfs` (不支持) 、`local_blob_storage` (或从 `24.3` 起简写为 `local`) 、`web`、`gcs` (实验性，从 `26.11` 起，参见[原生 Google Cloud Storage](/zh/operations/storing-data#native-gcs-storage)) 之一。
 
 <br />
 
@@ -629,6 +629,97 @@ Gen2 端点 (如 OneLake) 上，快照既不会被写入也不会被读取，
 
   在 ClickHouse 22.8 及更高版本中，零拷贝复制默认处于禁用状态。不建议在生产环境中使用此功能。
 </Info>
+
+### 使用原生 Google Cloud Storage(Experimental) {#native-gcs-storage}
+
+从 `26.11` 版本开始,`MergeTree` 同族表引擎可以通过基于 GCS JSON API(`google-cloud-cpp`)的原生客户端,将数据存储到 [Google Cloud Storage](https://cloud.google.com/storage) 中,只需使用类型为 `gcs` 的磁盘(或使用 `type = object_storage` 并设置 `object_storage_type = gcs`)。该后端目前仍处于实验性阶段。在生产环境中使用 GCS 时,仍推荐采用[上文](/zh/operations/storing-data#s3-storage)所述的兼容 S3 的方式。
+
+配置标记:
+
+```xml
+<storage_configuration>
+    ...
+    <disks>
+        <gcs_disk>
+            <type>object_storage</type>
+            <object_storage_type>gcs</object_storage_type>
+            <metadata_type>local</metadata_type>
+            <endpoint>https://storage.googleapis.com/bucket-name/data/</endpoint>
+            <service_account_key_file>/etc/clickhouse-server/gcs-key.json</service_account_key_file>
+        </gcs_disk>
+    </disks>
+    ...
+</storage_configuration>
+```
+
+同一个磁盘也可以动态创建。动态磁盘由用户通过 SQL 创建，因此受实验性会话设置 [`use_native_gcs`](/zh/reference/settings/session-settings/use#use_native_gcs) 控制，未启用该设置时会被拒绝 (而上文在服务端配置中定义的磁盘则无需任何会话设置) ：
+
+```sql
+SET use_native_gcs = 1;
+
+CREATE TABLE table_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS disk = disk(
+    name = 'gcs_disk',
+    type = object_storage,
+    object_storage_type = gcs,
+    metadata_type = local,
+    endpoint = 'https://storage.googleapis.com/bucket-name/data/',
+    no_sign_request = true
+);
+```
+
+#### 参数 {#native-gcs-storage-parameters}
+
+以下是在服务端配置中定义的磁盘参数。由用户 SQL 创建的动态 `disk(...)` 定义同样支持这些参数，但会导致服务端读取本地文件或以自身身份执行操作的凭证参数除外：`service_account_key_file` 会被直接拒绝 (请改用 `service_account_key` 以内联方式传递私钥) ，通过 `from_env` 或 `from_zk` 提供的凭证参数同样会被拒绝。以下参数可以使用：字面量形式的 `service_account_key`，字面量形式的 `google_adc_client_id`、`google_adc_client_secret` 和 `google_adc_refresh_token`，以及 `no_sign_request` 和 `use_environment_credentials = 0`。如果定义中未包含上述任何参数，则会回退到 Application Default Credentials，而它可能解析出服务端的身份，因此该行为受 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 设置的约束。
+
+| 参数                                                                             | 描述                                                                                                                 | 默认值                                   |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| `endpoint` (必填)                                                                | GCS 端点，格式为 `https://storage.googleapis.com/bucket-name/root-path/`。非 Google 主机会被视为端点覆盖 (用于模拟器) 。                   | -                                     |
+| `service_account_key`                                                          | 用于身份验证的服务账号 JSON 密钥内容。                                                                                             | -                                     |
+| `service_account_key_file`                                                     | 服务账号 JSON 密钥文件的路径。仅限在服务端配置中使用：通过用户 SQL 创建的动态磁盘会被拒绝并返回 `ACCESS_DENIED`，因为这会导致服务端打开由查询任意指定的本地文件。                     | -                                     |
+| `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token` | Google “authorized user” 刷新令牌三元组，三者必须同时提供。由其生成的访问令牌会在即将过期时自动续期，因此适用于长期存在的磁盘。                                       | -                                     |
+| `google_adc_token_uri`                                                         | 用于交换刷新令牌的地址。仅在与上述三元组一同使用时生效；会根据 `remote_url_allow_hosts` 进行校验。                                                     | `https://oauth2.googleapis.com/token` |
+| `no_sign_request`                                                              | 若为 `true`，则发送匿名 (未签名) 请求。                                                                                          | `false`                               |
+| `use_environment_credentials`                                                  | 若为 `0`，则不解析 Application Default Credentials；此时未显式配置凭证的磁盘将发送匿名请求。                                                   | `1`                                   |
+| `header`                                                                       | 随每个请求发送的附加 HTTP 请求头；可多次指定。                                                                                         | -                                     |
+| `connect_timeout_ms`                                                           | 连接超时，单位为毫秒。                                                                                                        | `1000`                                |
+| `request_timeout_ms`                                                           | 请求 (传输停滞) 超时，单位为毫秒。                                                                                                | `30000`                               |
+| `list_object_keys_size`                                                        | 列出对象时每页请求的最大对象数。                                                                                                   | `1000`                                |
+| `max_connections`                                                              | 每个端点保留的 keep-alive 连接数上限。                                                                                          | `1024`                                |
+| `http_keep_alive_timeout`                                                      | 池化连接在重新建立连接前可被复用的秒数。`0` 表示不设上限。                                                                                    | `5`                                   |
+| `http_keep_alive_max_requests`                                                 | 池化连接在重新建立连接前可处理的请求数。`0` 表示不设上限。                                                                                    | `100`                                 |
+| `retry_attempts`                                                               | 失败请求在报告错误前的重试次数。`0` 表示禁用重试。                                                                                        | `10`                                  |
+| `max_single_part_upload_size`                                                  | 单个请求可上传的最大对象大小。超过该大小的对象将通过可恢复上传写入，需额外发送一个请求来打开上传会话。与 `s3` 磁盘类型相同，未设置时回退到查询级设置 `s3_max_single_part_upload_size`。    | `33554432` (32 MiB)                   |
+| `s3_max_get_rps`, `s3_max_get_burst`                                           | GET 请求 (下载、元数据请求、列出操作) 的请求速率限制：每秒请求数，以及在限制生效前可一次性发出的请求数。键名、默认值以及对查询级设置的回退方式均与 `s3` 磁盘类型相同。                         | `0` (不限制) ；burst：等于速率                 |
+| `s3_max_put_rps`, `s3_max_put_burst`                                           | PUT、POST 和 PATCH 请求 (上传、服务端复制) 的请求速率限制。DELETE 请求不受限制。                                                              | `0` (不限制) ；burst：等于速率                 |
+| `readonly`                                                                     | 仅允许从该磁盘读取。                                                                                                         | `false`                               |
+| `proxy`                                                                        | 代理配置，格式与 `s3` 磁盘类型相同；服务端级的 `<proxy>` 部分以及代理相关环境变量同样适用。代理根据每个目标地址的协议选择，因此发往 `google_adc_token_uri` 的请求会使用与其协议对应的代理。 | -                                     |
+
+如果未设置任何显式凭证参数，且 `use_environment_credentials` 不为 `0`，客户端将回退到 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (即由 `GOOGLE_APPLICATION_CREDENTIALS` 环境变量引用的密钥文件，或 GCE/GKE 上的元数据服务端) 。
+
+在查询元数据服务端之前，客户端会先在 `$HOME/.config/gcloud/` 下查找 `gcloud` 凭证文件。如果该目录存在但服务端进程无法读取 (例如 `HOME` 为 `/root`，而服务端以 `clickhouse` 用户身份运行) ，客户端会报错 `Cannot open credentials file`，而不会回退到元数据服务端。此时，请将 `HOME` 指向服务端可读取的目录 (例如 `/var/lib/clickhouse`) ，或显式设置 `GOOGLE_APPLICATION_CREDENTIALS`。
+
+#### 原生 GCS 磁盘上的 Apache Iceberg {#native-gcs-storage-iceberg}
+
+只需在 `disk` 设置中指定磁盘名称，即可在原生 GCS 磁盘上读写 [`Iceberg`](/zh/reference/engines/table-engines/integrations/iceberg) 表。`Iceberg` 引擎和 `iceberg` 表函数正是根据该设置来选择后端的：
+
+```sql
+CREATE TABLE iceberg_on_gcs (a UInt64, b String)
+ENGINE = Iceberg(path = 'table1/', format = Parquet)
+SETTINGS disk = 'gcs_disk';
+
+SELECT count() FROM iceberg(path = 'table1/', SETTINGS disk = 'gcs_disk');
+```
+
+以后端命名的 `icebergS3` 引擎和表函数仍使用兼容 S3 的 XML API，这是访问同一个桶的另一条路径。
+
+#### 限制 {#native-gcs-storage-limitations}
+
+* 该后端目前处于实验性阶段。动态 GCS 磁盘和 `gcs` 表函数需要启用实验性设置 [`use_native_gcs`](/zh/reference/settings/session-settings/use#use_native_gcs)；在服务端配置中定义的磁盘则通过 `object_storage_type: gcs` 启用。`GCS` 表引擎使用的是兼容 S3 的后端。
+* 原生 `gcs` 对象存储类型不支持 `plain_rewritable` 元数据类型。
+* 原生 GCS 磁盘不支持静态 `access_token` (长期运行的客户端无法续期 Bearer 令牌) 或 `access_header`；请改用 `google_adc_*` 刷新令牌凭证、Application Default Credentials 或服务账号私钥。
+* 仅 S3 兼容路径能够识别的身份验证设置 (`access_key_id`、`secret_access_key`、`session_token`、`role_arn`、`http_client`、`service_account`、`metadata_service`、`request_token_path` 以及 `server_side_encryption_*` 系列键) 会被直接拒绝，而不是被忽略，以免磁盘最终以与配置不符的身份完成身份验证。
+* 服务端在构建时必须启用 `google-cloud-cpp` 支持 (`USE_GOOGLE_CLOUD`，官方构建默认已启用) 。
 
 ## 使用 HDFS 存储 (不支持) {#using-hdfs-storage-unsupported}
 
