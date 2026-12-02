@@ -7,6 +7,8 @@ one-granule probe	1	1
 one-granule probe, smaller blocks	4	1
 statistics estimate, estimated	1
 statistics estimate	4	1
+statistics estimate of no rows, estimated	1
+statistics estimate of no rows	1	1
 array join of a one-row probe	4	1
 grouping sets of a one-granule probe	4	1
 ties of an index-derived count	4	1
@@ -17,6 +19,8 @@ row policy, Memory	4	1
 empty probe	1	1
 empty right side, INNER	1	1
 empty right side, LEFT	4	1
+right side estimated empty, estimated	1
+right side estimated empty	4	1
 two-stream probe	2	1
 serial layout from cached stats	4	1
 cached size of a grown probe, cache hit	1
