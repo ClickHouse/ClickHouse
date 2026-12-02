@@ -363,9 +363,6 @@ size_t NO_INLINE Aggregator::executeImplUntilAdaptiveFreezeImpl(
     return run_slices(state, [](size_t) {});
 }
 
-namespace
-{
-
 /// The per-row steps of the `GROUP BY ... LIMIT` top-K heap in an aggregation loop: skip the rows that cannot reach
 /// the result, and admit the new keys. With `enabled = false` every step compiles to nothing.
 /// A skipped row does nothing but read the bitmap: no counter, which the compiler may keep in memory (an increment
@@ -432,11 +429,6 @@ private:
     size_t admitted_rows = 0;
 };
 
-}
-
-namespace
-{
-
 /// Feeds the distinct key counter of an adaptive producer from an aggregation loop. The feed keeps its
 /// values in memory, and its call is out of line, cold and takes only a row, so the loop keeps no register
 /// for it. A register held for the feed would cost every row a reload from the stack, even when no keys
@@ -481,8 +473,6 @@ struct DistinctKeyCounterFeed
         keyHolderDiscardKey(key_holder);
     }
 };
-
-}
 
 /// Register each key's presence, without building any aggregate state. This is the whole of the work for a
 /// set method, and it is also the fast path a map method takes when it happens to have no aggregates - there
@@ -1075,6 +1065,8 @@ void Aggregator::BatchLoops<prefetch, top_k, Method, for_sub_range, use_cache>::
     (AGGREGATOR_VARIANT_METHOD(NAME) &, Arena *, size_t, size_t, ColumnRawPtrs &, AggregateFunctionInstruction *, \
      LastElementCacheStats &, bool, bool, AggregateDataPtr, AdaptiveDistinctKeyCounter *) const
 
+/// `PREFIX` is `extern` or empty, so it cannot be parenthesized.
+// NOLINTBEGIN(bugprone-macro-parentheses)
 /// The entry points of the execution path for the variant `NAME` of kind `KIND` (see `Aggregator/VariantGroups.h`),
 /// declared with `PREFIX` `extern` or instantiated with an empty one. A two-level variant is never executed for a
 /// sub-range (see `Aggregator::executeImpl` for `AggregatedDataVariants`), and only a convertible one is executed until
@@ -1111,5 +1103,6 @@ void Aggregator::BatchLoops<prefetch, top_k, Method, for_sub_range, use_cache>::
     AGGREGATOR_BATCH_INSTANTIATIONS(extern, false, true, NAME, KIND) \
     AGGREGATOR_BATCH_INSTANTIATIONS(extern, true, false, NAME, KIND) \
     AGGREGATOR_BATCH_INSTANTIATIONS(extern, true, true, NAME, KIND)
+// NOLINTEND(bugprone-macro-parentheses)
 
 }

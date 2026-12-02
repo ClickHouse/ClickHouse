@@ -2670,6 +2670,8 @@ void NO_INLINE Aggregator::destroyImpl(Table & table) const
     }
 }
 
+/// `PREFIX` is `extern` or empty, so it cannot be parenthesized.
+// NOLINTBEGIN(bugprone-macro-parentheses)
 /// The entry points of the merges for the variant `NAME` of kind `KIND`, as `AGGREGATOR_EXECUTE_INSTANTIATIONS` for the
 /// execution path.
 #define AGGREGATOR_MERGE_INSTANTIATIONS(PREFIX, NAME, KIND) \
@@ -2723,5 +2725,6 @@ void NO_INLINE Aggregator::destroyImpl(Table & table) const
 #define AGGREGATOR_EXTERN_MERGE(NAME, KIND) AGGREGATOR_MERGE_INSTANTIATIONS(extern, NAME, KIND)
 #define AGGREGATOR_INSTANTIATE_CONVERT(NAME, KIND) AGGREGATOR_CONVERT_INSTANTIATIONS(, NAME, KIND)
 #define AGGREGATOR_EXTERN_CONVERT(NAME, KIND) AGGREGATOR_CONVERT_INSTANTIATIONS(extern, NAME, KIND)
+// NOLINTEND(bugprone-macro-parentheses)
 
 }
