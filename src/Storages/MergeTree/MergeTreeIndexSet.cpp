@@ -117,7 +117,9 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     readBinary(rows_to_read, istr);
     if (rows_to_read == 0)
     {
-        block.clear();
+        /// Keep the columns: the reader reuses this object for the next granule of the part.
+        block = block.cloneEmpty();
+        set_hyperrectangle.clear();
         return;
     }
 
