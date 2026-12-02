@@ -19,12 +19,12 @@ namespace DB
   * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
   * it is one row also where no row came.
   *
-  * Keys of integers, at most 8 bytes together, with aggregates `CucoGroupBy` takes, go into one hash table on the device,
-  * which a few lanes add the rows of the chunks they take to at once; it is finalized once they are done.
+  * As `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups of its own,
+  * through `CudfGroupBy`, split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all
+  * of them is merged on its own, as the buckets of a two-level aggregation are.
   *
-  * Otherwise, as `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups
-  * of its own, split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all of them is
-  * merged on its own, as the buckets of a two-level aggregation are.
+  * Or else, with keys of integers, at most 8 bytes together, and aggregates `CucoGroupBy` takes, all the streams add their rows
+  * to one hash table on the device at once, which the first merge finalizes, and each merge emits a slice of its groups.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
