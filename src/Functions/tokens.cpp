@@ -12,6 +12,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
+#include <base/MemorySanitizer.h>
 #include <ranges>
 
 namespace DB
@@ -178,7 +179,21 @@ private:
             {
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
-                    column_result.insertData(token_start, token_len);
+                    if (token_len <= 16)
+                    {
+                        /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
+                        auto & chars = column_result.getChars();
+                        const size_t new_size = chars.size() + token_len;
+                        chars.resize(new_size);
+                        if (token_len)
+                        {
+                            __msan_unpoison_overflow_15(token_start, token_len);
+                            __builtin_memcpy(chars.data() + new_size - token_len, token_start, 16);
+                        }
+                        column_result.getOffsets().push_back(new_size);
+                    }
+                    else
+                        column_result.insertData(token_start, token_len);
                     return false;
                 });
             }
