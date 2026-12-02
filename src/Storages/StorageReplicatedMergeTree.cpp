@@ -266,6 +266,7 @@ namespace FailPoints
     extern const char zero_copy_unlock_zk_fail_before_op[];
     extern const char zero_copy_unlock_zk_fail_after_op[];
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
+    extern const char rmt_lightweight_update_pause_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
     extern const char rmt_merge_selecting_task_max_part_size[];
@@ -9603,6 +9604,20 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperP
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to sync replica with timeout {}", sync_timeout_ms);
 }
 
+bool StorageReplicatedMergeTree::hasLightweightUpdatesInProgress() const
+{
+    /// The block numbers of the updates of all replicas are in Keeper.
+    auto zookeeper = getZooKeeper();
+    std::optional<PartitionIdsHint> partition_ids_hint;
+    const auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+
+    return std::ranges::any_of(committing_blocks, [](const auto & partition_and_blocks)
+    {
+        return std::ranges::any_of(
+            partition_and_blocks.second, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; });
+    });
+}
+
 QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationCommands & original_commands, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::updateLightweight");
@@ -9621,10 +9636,29 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     update_holder.lock = getLockForLightweightUpdateInKeeper(commands, query_context, zookeeper, zookeeper_path);
     update_holder.partition_block_numbers = allocateBlockNumbersInAffectedPartitions(commands, CommittingBlock::Op::Update, query_context, zookeeper);
 
+    /// The query was checked against the keys that the table has on this replica (see `supportsLightweightUpdate`)
+    /// before the update has got its block numbers, and `ALTER` that changes the keys is refused only while an update
+    /// has them (see `hasLightweightUpdatesInProgress`). So if another replica has changed the keys in the meantime
+    /// and this one has not applied the change yet, the update is refused, like a mutation in `mutate`.
+    /// A change that this replica has applied is found by `updateLightweightImpl`.
+    {
+        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(fs::path(zookeeper_path) / "metadata"));
+        const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        if (shared_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot execute a lightweight update: the sorting key of the table has been changed on another replica "
+                "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
+                "Try again later",
+                shared_metadata.getSortingKeyVersion(), current_metadata->getSortingKeyVersion());
+    }
+
     fiu_do_on(FailPoints::rmt_lightweight_update_sleep_after_block_allocation,
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));
     });
+
+    /// Here the block numbers of the update are in Keeper, but its patch part is not committed yet.
+    FailPointInjection::pauseFailPoint(FailPoints::rmt_lightweight_update_pause_after_block_allocation);
 
     const auto & block_numbers = update_holder.partition_block_numbers.getBlockNumbers();
     auto partitions = std::make_shared<PartitionIdToMaxBlock>(block_numbers.begin(), block_numbers.end());

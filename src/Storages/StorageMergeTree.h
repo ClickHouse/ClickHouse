@@ -68,6 +68,7 @@ public:
     bool supportsTransactions() const override { return support_transaction; }
 
     bool supportsSortingKeyVersions() const override { return true; }
+    bool hasLightweightUpdatesInProgress() const override;
 
     void read(
         QueryPlan & query_plan,

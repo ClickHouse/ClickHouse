@@ -122,6 +122,7 @@ namespace FailPoints
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
     extern const char mt_alter_throw_in_durable_rollback[];
+    extern const char mt_lightweight_update_pause_before_block_allocation[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
 }
 
@@ -1621,6 +1622,9 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
     auto context_copy = Context::createCopy(query_context);
+
+    /// Here the query has been checked against the table, but the update has no block number yet.
+    FailPointInjection::pauseFailPoint(FailPoints::mt_lightweight_update_pause_before_block_allocation);
 
     /// Unlike `StorageReplicatedMergeTree::updateLightweight`, the partitions of the scoped commands are
     /// not resolved here: a single global block number is allocated (not one per affected partition),
@@ -5265,5 +5269,11 @@ CommittingBlocksSet StorageMergeTree::getCommittingBlocks() const
 {
     std::lock_guard lock(committing_blocks_mutex);
     return committing_blocks;
+}
+
+bool StorageMergeTree::hasLightweightUpdatesInProgress() const
+{
+    std::lock_guard lock(committing_blocks_mutex);
+    return std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; });
 }
 }

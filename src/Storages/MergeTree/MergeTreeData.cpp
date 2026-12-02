@@ -7833,6 +7833,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         /// A patch part of a lightweight update finds the rows to update by the sorting key that the data parts
         /// had when it was written, so the unapplied patches have to be applied or dropped first, as for `DETACH PARTITION`.
+        /// An update that has got its block number but has not written its patch part yet is looked for first:
+        /// if it commits its patch part after that, the patch part is found below. And an update that gets
+        /// its block number later finds that the keys were changed, see `updateLightweightImpl`.
+        if (hasLightweightUpdatesInProgress())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
+                "Try again later");
+
         std::map<String, DataPartsVector> parts_by_partition;
         for (const auto & part : getVisibleDataPartsVector(local_context))
             parts_by_partition[part->info.getPartitionId()].push_back(part);
@@ -15995,6 +16003,22 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     MutationCommands commands_to_run;
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
+
+    /// The query was checked (see `supportsLightweightUpdate`) before the update has got its block number,
+    /// and `ALTER` that changes the keys is refused only while an update has one (see `hasLightweightUpdatesInProgress`).
+    /// So the keys could have been changed since then: the query could have cached the metadata with the keys
+    /// that the table had before, and the data parts could have got a previous sorting key.
+    if (const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        current_metadata->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+    {
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot execute a lightweight update: the sorting key of the table has been changed since the query started. Try again");
+    }
+    else if (current_metadata->hasPreviousSortingKeys())
+    {
+        if (auto supports = supportsLightweightUpdate(); !supports)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Lightweight updates are not supported. {}", supports.error().text);
+    }
 
     switch (patch_parts_version)
     {

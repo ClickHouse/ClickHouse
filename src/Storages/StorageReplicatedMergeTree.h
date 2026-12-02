@@ -152,6 +152,7 @@ public:
 
     bool supportsReplication() const override { return true; }
     bool supportsSortingKeyVersions() const override { return true; }
+    bool hasLightweightUpdatesInProgress() const override;
     bool supportsDeduplication() const override { return true; }
     bool supportsStreaming() const override { return true; }
 

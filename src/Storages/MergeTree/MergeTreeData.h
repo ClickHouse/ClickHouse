@@ -1300,6 +1300,11 @@ public:
     /// to wherever the other replicas take the metadata from.
     virtual bool supportsSortingKeyVersions() const { return false; }
 
+    /// Whether a lightweight update has got its block number and has not committed its patch part yet.
+    /// A patch part finds the rows to update by the sorting key that the table has when the update starts,
+    /// so the keys are not changed in the meantime.
+    virtual bool hasLightweightUpdatesInProgress() const { return false; }
+
     /// Versions of the sorting key (see `StorageInMemoryMetadata::previous_sorting_keys`) that the regular data parts
     /// of the table in the states PreActive and Active have.
     std::set<UInt32> getSortingKeyVersionsOfParts() const;
