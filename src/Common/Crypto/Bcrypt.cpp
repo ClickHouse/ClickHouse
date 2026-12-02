@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
+#include <base/sanitizer_defs.h>
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -273,7 +274,8 @@ void storeBigEndian(uint32_t value, uint8_t * dst)
     dst[3] = static_cast<uint8_t>(value);
 }
 
-inline uint32_t feistel(const BlowfishState & state, uint32_t x)
+/// The additions of the Blowfish round function are modulo 2^32 and wrap by design.
+NO_SANITIZE_UNDEFINED inline uint32_t feistel(const BlowfishState & state, uint32_t x)
 {
     return ((state.s[0][x >> 24] + state.s[1][(x >> 16) & 0xFF]) ^ state.s[2][(x >> 8) & 0xFF]) + state.s[3][x & 0xFF];
 }
