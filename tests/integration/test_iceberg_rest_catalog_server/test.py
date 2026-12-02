@@ -2263,6 +2263,8 @@ def test_commit_schema_evolution(started_cluster):
     assert_schema_rejected(schema_of(id_column, name_column, age | {"name": "height"}))
     # Existing rows have no value for a new column, so it cannot be required.
     assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 4, "required": True}))
+    # Existing rows can have null in `name`, so it cannot become required.
+    assert_schema_rejected(schema_of(id_column, name_column | {"required": True}))
 
     # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
     for schema_id in [-1, 5]:

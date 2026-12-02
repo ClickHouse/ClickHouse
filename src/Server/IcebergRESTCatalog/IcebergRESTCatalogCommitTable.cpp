@@ -323,6 +323,9 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Cannot change type of column with field id {} from '{}' to '{}'", id, current_column.type, new_column.type);
+
+    if (new_column.required && !current_column.required)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change column with field id {} from optional to required", id);
 }
 
 /// Validates that data files written with current schema stay readable with new schema.
