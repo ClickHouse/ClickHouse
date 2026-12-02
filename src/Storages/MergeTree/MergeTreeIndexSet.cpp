@@ -507,8 +507,9 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     {
         const size_t num_index_columns = block.columns() - 1;
         Columns index_columns(num_index_columns);
+        /// Also inside a `Tuple`, because `ColumnLowCardinality::getExtremes` materializes the whole column on each call.
         for (size_t i = 0; i < num_index_columns; ++i)
-            index_columns[i] = block.getByPosition(i).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+            index_columns[i] = recursiveRemoveLowCardinality(block.getByPosition(i).column->convertToFullColumnIfConst());
 
         const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByPosition(num_index_columns).column).getData();
         IColumn::Filter filter(block_size, 1);
