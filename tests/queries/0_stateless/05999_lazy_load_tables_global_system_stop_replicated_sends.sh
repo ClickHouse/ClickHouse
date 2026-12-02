@@ -16,7 +16,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DB="${CLICKHOUSE_DATABASE}_lazy"
 USER="user_${CLICKHOUSE_DATABASE}"
-ZK_PATH="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$DB/t"
 
 cleanup() {
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS \`$DB\` SYNC" 2>/dev/null
@@ -29,8 +28,8 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE USER \`$USER\` IDENTIFIED WITH no_password;
     GRANT SYSTEM REPLICATED SENDS ON \`$DB\`.* TO \`$USER\`;
     CREATE DATABASE \`$DB\` ENGINE = Atomic SETTINGS lazy_load_tables = 1;
-    CREATE TABLE \`$DB\`.r1 (x UInt64) ENGINE = ReplicatedMergeTree('$ZK_PATH', 'r1') ORDER BY x;
-    CREATE TABLE \`$DB\`.r2 (x UInt64) ENGINE = ReplicatedMergeTree('$ZK_PATH', 'r2') ORDER BY x;
+    CREATE TABLE \`$DB\`.r1 (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$DB/t', 'r1') ORDER BY x;
+    CREATE TABLE \`$DB\`.r2 (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$DB/t', 'r2') ORDER BY x;
 "
 $CLICKHOUSE_CLIENT -q "DETACH DATABASE \`$DB\` SYNC"
 $CLICKHOUSE_CLIENT -q "ATTACH DATABASE \`$DB\`"
