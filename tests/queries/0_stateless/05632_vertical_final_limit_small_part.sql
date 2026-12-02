@@ -85,9 +85,12 @@ SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 1024, pref
 -- `s` is read lazily, so the main read is narrower and its chunks are longer.
 SELECT k, s FROM t_vf_many FINAL WHERE m = 1 LIMIT 1
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 1024, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 1, log_comment = 'vf_limit_many_parts_lazy';
+-- The correlated subquery reads a copy of its input's plan, made after the LIMIT reached the read. Both reads count.
+SELECT k, (SELECT max(number) FROM numbers(10) WHERE number < k) FROM (SELECT k FROM t_vf_many FINAL WHERE m = 1 LIMIT 1)
+SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 1024, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 0, correlated_subqueries_use_in_memory_buffer = 0, log_comment = 'vf_limit_many_parts_copy';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, read_rows < 100000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('vf_limit_many_parts', 'vf_limit_many_parts_lazy')
+SELECT log_comment, read_rows < if(log_comment = 'vf_limit_many_parts_copy', 155000, 100000) FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('vf_limit_many_parts', 'vf_limit_many_parts_lazy', 'vf_limit_many_parts_copy')
 ORDER BY log_comment;
 SELECT count() FROM (EXPLAIN SELECT k, s FROM t_vf_many FINAL WHERE m = 1 LIMIT 1
 SETTINGS enable_vertical_final = 1, max_threads = 1, max_block_size = 1024, preferred_block_size_bytes = 1000000, query_plan_optimize_lazy_final = 0, enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 1)
