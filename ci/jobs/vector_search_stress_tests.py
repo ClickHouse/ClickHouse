@@ -335,7 +335,7 @@ test_params_laion_5b_10m_quantized_rabitq = {
     CONCURRENCY_TEST: False,
     USE_RAW_BYTES_FOR_QUERY_VECTOR: False,
     SEARCH_METHOD: SEARCH_METHOD_QUANTIZED_CODEC,
-    SESSION_SETTINGS: "enable_quantized_codec = 1, vector_search_quantized_codes_with_rescoring = 0",
+    SESSION_SETTINGS: "enable_quantized_codec = 1",
     FETCH_MULTIPLIERS: [1, 5, 10],
 }
 
@@ -357,7 +357,7 @@ test_params_laion_5b_10m_quantized_turboquant = {
     CONCURRENCY_TEST: False,
     USE_RAW_BYTES_FOR_QUERY_VECTOR: False,
     SEARCH_METHOD: SEARCH_METHOD_QUANTIZED_CODEC,
-    SESSION_SETTINGS: "enable_quantized_codec = 1, vector_search_quantized_codes_with_rescoring = 0",
+    SESSION_SETTINGS: "enable_quantized_codec = 1",
     FETCH_MULTIPLIERS: [1, 5, 10],
 }
 
