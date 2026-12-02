@@ -289,7 +289,23 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
     static constexpr size_t HASH_TABLES_COUNT = (1U << HASH3_ORDER) + (1U << HASH4_ORDER);
     static constexpr size_t ALL_TABLES_COUNT = HASH_TABLES_COUNT + links * MATCHFINDER_WINDOW_SIZE;
 
-    void init() { initMatchFinderTables(hash3_tab, HASH_TABLES_COUNT); }
+    void init()
+    {
+        initMatchFinderTables(hash3_tab, HASH_TABLES_COUNT);
+
+        /// `link` reads the row of the head of the list, and the head of an empty list is `MATCHFINDER_INITVAL`,
+        /// whose row is the row of the position 0. Make it defined until the position 0 is inserted: the links
+        /// after an empty head are never used, but they must not be indeterminate. The rest of `next_tab` is read
+        /// only after its position is inserted, so it is not initialized: it is large.
+        if constexpr (links > 1)
+        {
+            Row empty_row = 0;
+            for (UInt32 i = 0; i < links; ++i)
+                empty_row |= static_cast<Row>(static_cast<UInt16>(MATCHFINDER_INITVAL)) << (16 * i);
+            next_tab[MATCHFINDER_INITVAL & (MATCHFINDER_WINDOW_SIZE - 1)] = empty_row;
+        }
+    }
+
     void slideWindow() { rebaseMatchFinderTables(hash3_tab, ALL_TABLES_COUNT); }
 
     /// Prepend the position to the list that begins with `head`.
