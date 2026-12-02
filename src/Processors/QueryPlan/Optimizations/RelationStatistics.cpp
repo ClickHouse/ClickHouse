@@ -60,10 +60,12 @@ void updateJoinKeyDistinctCounts(
             || kind == JoinKind::Cross || kind == JoinKind::Comma;
     }
 
+    /// A guess bounds nothing, so it lowers no other key: the lowered key would keep its own origin, and a measured count
+    /// would pass the guess on as measured, e.g. to the join order of a parent query (see `getColumnStats`).
     const UInt64 minimum = std::min(left_stats.num_distinct_values, right_stats.num_distinct_values);
-    if (update_left)
+    if (update_left && right_stats.ndv_provenance.origin != ColumnStatsOrigin::SyntheticFallback)
         left_stats.num_distinct_values = minimum;
-    if (update_right)
+    if (update_right && left_stats.ndv_provenance.origin != ColumnStatsOrigin::SyntheticFallback)
         right_stats.num_distinct_values = minimum;
 }
 

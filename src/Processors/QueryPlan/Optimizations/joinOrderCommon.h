@@ -53,7 +53,14 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
     return stats.num_distinct_values;
 }
 
-/// Number of distinct values of a join-key column.
+/// Number of distinct values of a join-key column. Only a measured count (`ColumnStats::hasMeasuredDistinctCount`) is
+/// taken. The guess of 10% of the rows without a distinct-count statistic (`SyntheticFallback`) would make the selectivity
+/// of the join look measured, as the larger count of the two keys it would replace a measured count of the other key, and
+/// clamped to the rows of a filtered relation it would make the key look unique. A key without a measured count is costed
+/// like one without statistics: by the measured count of the other key, if any, or else by the rules for an unreliable
+/// selectivity in `estimateJoinedRows`. The transformations of a measured count are not checked, unlike in
+/// `ColumnStats::distinctCount`: after a filter, a clamp to the estimated rows, a sub-join or with the statistic missing in
+/// some parts the count is less accurate, but still the best there is.
 inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
@@ -68,7 +75,7 @@ inline ColumnDistinctValues getColumnStats(
         if (auto it = dp_table.find(rels); it != dp_table.end())
         {
             auto col_it = it->second->column_stats.find(column_name);
-            if (col_it != it->second->column_stats.end())
+            if (col_it != it->second->column_stats.end() && col_it->second.hasMeasuredDistinctCount())
             {
                 const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
                 return {ndv, ndv};
@@ -79,7 +86,8 @@ inline ColumnDistinctValues getColumnStats(
     }
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
-    if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
+    if (auto it = relation_stat.column_stats.find(column_name);
+        it != relation_stat.column_stats.end() && it->second.hasMeasuredDistinctCount())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
         return {ndv, ndv};
