@@ -54,6 +54,9 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <fmt/format.h>
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace DB::ErrorCodes
 {
@@ -1247,14 +1250,14 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 /// does not see them, but a set operation matches values stored differently in its branches as equal.
 static bool readsDynamicStorageLayout(const ActionsDAG & dag)
 {
-    static const std::unordered_set<std::string_view> layout_readers{
+    static constexpr std::array<std::string_view, 5> layout_readers{
         "isDynamicElementInSharedData",
         "JSONDynamicPaths",
         "JSONDynamicPathsWithTypes",
         "JSONSharedDataPaths",
         "JSONSharedDataPathsWithTypes",
     };
-    auto is_layout_reader = [](const IFunctionBase & function) { return layout_readers.contains(function.getName()); };
+    auto is_layout_reader = [](const IFunctionBase & function) { return std::ranges::find(layout_readers, function.getName()) != layout_readers.end(); };
 
     for (const auto & node : dag.getNodes())
     {
