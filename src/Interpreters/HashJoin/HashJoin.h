@@ -883,7 +883,7 @@ public:
     Halving estimateHalvingHashTables() const;
 
     /// Rebuilds in the Robin Hood mode, in half their cells, the buckets whose keys fit there. It takes buckets from
-    /// `next_bucket` until none are left, so the threads that call it with the same counter share the work. A halved bucket
+    /// `next_bucket` until none are left, so the threads that call it with the same `next_bucket` share the work. A halved bucket
     /// doubles at its next growth, and every other bucket switches in place. Call it while no build thread inserts.
     void halveHashTables(std::atomic<size_t> & next_bucket);
 

@@ -5,10 +5,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A hash join built by 8 threads halves its hash tables instead of spilling, and returns the same result.
-# The hash tables stop growing at the 1.5 million keys, before the join reaches half of the spill threshold, so the join
-# halves them instead of switching them to the Robin Hood mode at a growth step. The other rows have a NULL key: the join
-# stores them but leaves them out of the hash tables, so its bytes grow evenly and end the same in every run. Small
-# blocks leave many blocks after the join reaches half of the threshold, and a build thread checks it before each of them.
+# The 1.5 million keys come first, so the hash tables stop growing before the join reaches half of the spill threshold.
+# The join then halves them instead of switching them to the Robin Hood mode at a growth step. The other rows have a
+# NULL key: the join stores them but leaves them out of the hash tables, so its bytes grow evenly and end nearly the
+# same in every run. Small blocks leave many more blocks after the join reaches half of the threshold than the 8 that
+# the build threads insert at once.
 QUERY="SELECT count(), sum(r.v) FROM (SELECT intHash64(number) AS k FROM numbers(100000)) AS l
     INNER JOIN (SELECT if(number < 1500000, intHash64(number), NULL) AS k, number AS v FROM numbers(4000000)) AS r ON l.k = r.k"
 SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', parallel_hash_join_threshold = 0,

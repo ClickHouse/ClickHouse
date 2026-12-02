@@ -408,9 +408,9 @@ public:
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
 
-    /// What `halveBucket` on every bucket would do now: the bytes it would free, and the size of the largest new bucket buffer,
-    /// which `halveBucket` allocates before it frees the old one. Only the buckets of a two-level map with the Robin Hood grower
-    /// are halved, see `HashTable::halveInRobinHoodMode`.
+    /// What `halveBucket` on every bucket would do now: the bytes it would free, and the size of the largest new bucket buffer.
+    /// `halveBucket` allocates that buffer before it frees the old one. Only the buckets of a two-level map with the Robin Hood
+    /// grower are halved, see `HashTable::halveInRobinHoodMode`.
     struct Halving
     {
         size_t freed_bytes = 0;

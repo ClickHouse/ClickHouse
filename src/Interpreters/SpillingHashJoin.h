@@ -149,7 +149,7 @@ private:
     /// If the hash tables of `hash_join` switch to the Robin Hood mode under memory pressure, halves them when that fits in memory
     /// and makes `too_many_bytes` false for the bytes of the join. Returns whether the join can go on in memory.
     bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes);
-    /// If another thread is in `stayInMemoryByHalving`, halves buckets with it if it decides to halve, and waits until it returns.
+    /// If another thread has opened a halving round, halves buckets with it if it halves, and waits until the round closes.
     /// Must be called without `switch_mutex`, which that thread holds exclusively until then.
     void takePartInHalving();
     /// Lets no more threads take part in the halving, and waits until those taking part are done with their buckets.
