@@ -19,6 +19,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -56,12 +57,15 @@ namespace Setting
 namespace
 {
 
-bool callsFunctionNotBuiltIn(const IAST & ast)
+bool usesFunctionNotBuiltIn(const IAST & ast)
 {
     if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function)
         && (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name)))
         return true;
-    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return callsFunctionNotBuiltIn(*child); });
+    /// A higher-order function can take a SQL UDF by its bare name: `arrayMap(f, arr)`.
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+        return true;
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child); });
 }
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
@@ -583,7 +587,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         };
         const auto & expression = *column.default_desc.expression;
         /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
-        if (callsFunctionNotBuiltIn(expression))
+        if (usesFunctionNotBuiltIn(expression))
         {
             for (const auto & physical_column : physical_columns)
                 add(physical_column);

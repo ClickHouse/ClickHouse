@@ -105,3 +105,11 @@ diff \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}")") \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
     && echo "OK"
+
+echo "-- file, a default that names a SQL UDF in a higher-order function"
+CREATE="CREATE FUNCTION f_bare_05871 AS x -> x + v % 7; CREATE TABLE t AS file('${DIR}/t.parquet', Parquet, 'k UInt64, v UInt64, g UInt64 DEFAULT arraySum(arrayMap(f_bare_05871, [0]))');"
+${CLICKHOUSE_LOCAL} --format JSON --query "${CREATE} ${ROWS_READ_QUERY}" | skipped
+diff \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}")") \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
+    && echo "OK"
