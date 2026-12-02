@@ -198,6 +198,41 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
 }
 
 /// While logs are collected the payload is on every reply, also when the worker has nothing to send.
+TEST(TaskStatusSerialization, ProtocolVersionsPayloadRoundTrip)
+{
+    DistributedQueryTaskStatus in = makeStatus();
+    in.protocol_versions = StatelessWorkerProtocolVersions{
+        .formats = {{"plan", 21}, {"task", 4}},
+        .plan_steps = {{"Expression", {0}}, {"ReadFromMergeTree", {0, 1}}}};
+
+    /// Written without any collector: a tenant probing a worker asks only for the versions.
+    auto out = deserialize(serialize(in, TaskCollectors{}));
+    ASSERT_TRUE(out.protocol_versions.has_value());
+    EXPECT_EQ(*out.protocol_versions, *in.protocol_versions);
+    EXPECT_FALSE(out.logs.has_value());
+}
+
+/// A worker built before it reported its steps writes only the formats.
+TEST(TaskStatusSerialization, ProtocolVersionsPayloadWithoutSteps)
+{
+    WriteBufferFromOwnString payload;
+    writeVarUInt(1, payload);
+    writeStringBinary("plan", payload);
+    writeVarUInt(21, payload);
+    payload.finalize();
+
+    WriteBufferFromOwnString wb;
+    writeFixedBodyAsOldWorker(makeStatus(), wb);
+    writeTaskStatusPayloadFrame(wb, TASK_STATUS_PAYLOAD_PROTOCOL_VERSIONS, payload.stringView());
+    writeVarUInt(TASK_STATUS_PAYLOAD_END, wb);
+    wb.finalize();
+
+    auto out = deserialize(wb.str());
+    ASSERT_TRUE(out.protocol_versions.has_value());
+    EXPECT_EQ(out.protocol_versions->formats.at("plan"), 21u);
+    EXPECT_TRUE(out.protocol_versions->plan_steps.empty());
+}
+
 TEST(TaskStatusSerialization, EmptyLogsPayloadIsStillPresent)
 {
     auto in = makeStatus();

@@ -1,0 +1,13 @@
+same versions
+14286	714278571
+worker reports no versions
+14286	714278571
+worker reports another plan version
+14286	714278571
+worker reads an older distinct step
+14286	714278571
+distributed
+05979_same	1
+05979_none	0
+05979_other	0
+05979_older_distinct	0

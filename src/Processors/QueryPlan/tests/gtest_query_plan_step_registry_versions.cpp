@@ -48,6 +48,38 @@ TEST(QueryPlanStepRegistryVersions, WriteVersionFollowsPlanVersion)
     EXPECT_EQ(registry.versionToWrite("Test", 100), 5u);
 }
 
+/// Per step, the newest version this binary writes at the plan version that every peer reads.
+TEST(QueryPlanStepRegistryVersions, ChooseVersionsToWrite)
+{
+    QueryPlanStepRegistry registry;
+    registry.registerStep("Read", nullCreate, {{0, 0}, {1, 20}, {2, 21}});
+    registry.registerStep("Filter", nullCreate);
+
+    const QueryPlanStepRegistry::ReadableVersions same{{"Read", {0, 1, 2}}, {"Filter", {0}}};
+    const QueryPlanStepRegistry::ReadableVersions older{{"Read", {0, 1}}, {"Filter", {0}}};
+    const QueryPlanStepRegistry::ReadableVersions newer{{"Read", {0, 1, 2, 3}}, {"Filter", {0}}, {"Unknown", {0}}};
+    const QueryPlanStepRegistry::ReadableVersions without_filter{{"Read", {0, 1, 2}}};
+
+    auto chosen = registry.chooseVersionsToWrite(21, {&same});
+    EXPECT_EQ(chosen.versions.at("Read"), 2u);
+    EXPECT_EQ(chosen.versions.at("Filter"), 0u);
+    EXPECT_TRUE(chosen.unreadable.empty());
+
+    /// The lowest common one over all peers; a peer that reads more changes nothing.
+    chosen = registry.chooseVersionsToWrite(21, {&same, &older, &newer});
+    EXPECT_EQ(chosen.versions.at("Read"), 1u);
+    EXPECT_TRUE(chosen.unreadable.empty());
+
+    /// Never a version newer than the plan version allows.
+    chosen = registry.chooseVersionsToWrite(20, {&same});
+    EXPECT_EQ(chosen.versions.at("Read"), 1u);
+
+    chosen = registry.chooseVersionsToWrite(21, {&same, &without_filter});
+    EXPECT_EQ(chosen.versions.count("Filter"), 0u);
+    ASSERT_EQ(chosen.unreadable.size(), 1u);
+    EXPECT_EQ(chosen.unreadable.front(), "Filter");
+}
+
 /// A step version this binary does not know is refused up front, so wrong-code bytes are never
 /// misparsed. This is the protection the per-step version buys on master.
 TEST(QueryPlanStepRegistryVersions, UnknownReadVersionIsRefused)

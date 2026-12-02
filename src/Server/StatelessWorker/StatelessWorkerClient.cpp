@@ -253,4 +253,42 @@ void forgetTask(const String & endpoint_uri, const String & task_id, const Conte
     readStringUntilEOF(s, *in);
 }
 
+StatelessWorkerProtocolVersions getWorkerProtocolVersions(const String & endpoint_uri, const String & auth_token, const ContextPtr & context)
+{
+    auto credentials = context->getInterserverCredentials();
+    Poco::Net::HTTPBasicCredentials creds{};
+    if (!credentials->getUser().empty())
+    {
+        creds.setUsername(credentials->getUser());
+        creds.setPassword(String(credentials->getPassword()));
+    }
+
+    /// Short and without retries: the request does nothing on the worker.
+    ConnectionTimeouts timeouts;
+    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
+    timeouts.send_timeout = Poco::Timespan(2 * 1000 * 1000);
+    timeouts.receive_timeout = Poco::Timespan(2 * 1000 * 1000);
+    ReadSettings read_settings;
+    read_settings.http_settings.max_tries = 1;
+
+    Poco::URI uri(endpoint_uri);
+    uri.addQueryParameter("operation",   "get_status");
+    uri.addQueryParameter("compress",    "false");
+    uri.addQueryParameter("task_id",     "__stateless_worker_accessibility_probe__");
+    uri.addQueryParameter("wait_for_ms", "0");
+    uri.addQueryParameter("protocol_versions", "1");
+
+    auto in = BuilderRWBufferFromHTTP(uri)
+        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withMethod(Poco::Net::HTTPRequest::HTTP_GET)
+        .withTimeouts(timeouts)
+        .withSettings(read_settings)
+        .withDelayInit(false)
+        .createWithBearerToken(auth_token, creds);
+
+    DistributedQueryTaskStatus status;
+    status.read(*in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+    return status.protocol_versions.value_or(StatelessWorkerProtocolVersions{});
+}
+
 }

@@ -84,6 +84,14 @@ static Block deserializeHeader(ReadBuffer & in, size_t max_type_complexity)
 namespace
 {
 
+const UInt64 * findChosenStepVersion(const MapWithMemoryTracking<std::string, UInt64, std::less<>> * step_versions, const std::string & step_name)
+{
+    if (!step_versions)
+        return nullptr;
+    auto it = step_versions->find(step_name);
+    return it == step_versions->end() ? nullptr : &it->second;
+}
+
 void checkSupportedVersion(UInt64 version)
 {
     if (version < DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION)
@@ -113,7 +121,11 @@ void QueryPlan::serialize(WriteBuffer & out, size_t max_supported_version) const
     serialize(out, flags);
 }
 
-void QueryPlan::serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const
+void QueryPlan::serializeForDistributedTask(
+    WriteBuffer & out,
+    size_t max_supported_version,
+    const SizeLimits & sets_transfer_limits,
+    const MapWithMemoryTracking<std::string, UInt64, std::less<>> * step_versions) const
 {
     UInt64 version = std::min<UInt64>(max_supported_version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     checkSupportedVersion(version);
@@ -131,6 +143,7 @@ void QueryPlan::serializeForDistributedTask(WriteBuffer & out, size_t max_suppor
     flags.version = version;
     flags.sets_must_be_ready = true;
     flags.sets_transfer_limits = sets_transfer_limits;
+    flags.step_versions = step_versions;
     serialize(out, flags);
 }
 
@@ -189,7 +202,10 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
         UInt64 step_version = 0;
         if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS)
         {
-            step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, flags.version);
+            if (const auto * chosen = findChosenStepVersion(flags.step_versions, step_name))
+                step_version = *chosen;
+            else
+                step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, flags.version);
             writeVarUInt(step_version, out);
         }
 

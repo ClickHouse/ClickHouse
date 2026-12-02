@@ -1092,8 +1092,6 @@ void AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness(
         evaluation_state.markKeySetDropped();
 }
 
-static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
-
 void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
 {
     state_serialized = true;
@@ -1134,7 +1132,7 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
     auto values = exact_filter->getValuesColumn();
     writeVarUInt(values->size(), out);
     Block block({ColumnWithTypeAndName(values, recursiveRemoveLowCardinality(filter_column_target_type), "values")});
-    NativeWriter writer(out, DBMS_TCP_PROTOCOL_VERSION, std::make_shared<const Block>(block.cloneEmpty()));
+    NativeWriter writer(out, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, std::make_shared<const Block>(block.cloneEmpty()));
     writer.write(block);
 }
 
@@ -1207,7 +1205,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
         Block block;
         {
             LimitReadBuffer limited(in, {.read_no_more = max_state_bytes});
-            block = NativeReader(limited, DBMS_TCP_PROTOCOL_VERSION).read();
+            block = NativeReader(limited, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION).read();
         }
         if (block.columns() != 1 || block.rows() != rows || !block.getByPosition(0).type->equals(*element_type))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Runtime filter values have unexpected structure: {}", block.dumpStructure());

@@ -5446,6 +5446,7 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
+/// A layout change bumps `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`: many steps write a DAG, so no step version covers it.
 void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
 {
     size_t nodes_size = nodes.size();

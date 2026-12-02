@@ -124,7 +124,7 @@ size_t writeDataPacket(
         CompressedWriteBuffer compressed_buf(out, codec);
         try
         {
-            NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header, /*format_settings_=*/ std::nullopt,
+            NativeWriter writer(compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, header, /*format_settings_=*/ std::nullopt,
                 /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
@@ -246,7 +246,7 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
-        NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION, /*format_settings_=*/ std::nullopt,
+        NativeReader reader(compressed_buf, header, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());
