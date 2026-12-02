@@ -8,6 +8,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/CompressTable.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
@@ -890,30 +891,8 @@ ALWAYS_INLINE UInt8x16 shuffleBytes(UInt8x16 source, UInt8x16 control)
 }
 #endif
 
-#if defined(__AVX2__)
-using UInt32x8 = UInt32 __attribute__((vector_size(32)));
-using UInt8x8 = UInt8 __attribute__((vector_size(8)));
-
-/// Returns `source[control[i]]` in lane `i`. Clang lowers this loop to a single `vpermd`.
-ALWAYS_INLINE UInt32x8 permuteDwords(UInt32x8 source, UInt32x8 control)
-{
-    UInt32x8 res{};
-    for (size_t i = 0; i < 8; ++i)
-        res[i] = source[control[i]];
-    return res;
-}
-
-/// 4 and 8-byte elements are permuted as dwords in a 32-byte vector (`vpermd`), which moves twice as many rows per lookup.
-/// It needs AVX2: without it the 32-byte permute is split or scalarized and is slower than two 16-byte shuffles.
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = ELEMENT_WIDTH >= 4;
-#else
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = false;
-#endif
-
-/// `COMPRESS_32_BYTES`: one shuffle reads 32 bytes rather than 16. On ARM, 4 and 8-byte elements are permuted from 32 bytes
-/// with the two-register `tbl`, two of which make the 32 output bytes.
+/// `FILTER_SHUFFLE_BYTES`: the bytes one shuffle reads. On ARM, 4 and 8-byte elements are permuted from 32 bytes with the
+/// two-register `tbl`, two of which make the 32 output bytes.
 /// `COPY_FEW_ROWS`: a block with at most one selected row per shuffle is copied one row at a time. On ARM only for 4 and 8-byte
 /// elements: the shuffles of 1 and 2-byte elements are cheap enough that this branch, mispredicted on random filters, costs
 /// more than it saves.
@@ -921,53 +900,27 @@ constexpr bool COMPRESS_DWORDS = false;
 /// on AArch64 `std::popcount` is a round trip through the SIMD registers.
 #if defined(__aarch64__) && defined(__ARM_NEON)
 template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_32_BYTES = ELEMENT_WIDTH >= 4;
+constexpr size_t FILTER_SHUFFLE_BYTES = ELEMENT_WIDTH >= 4 ? 32 : 16;
 template <size_t ELEMENT_WIDTH>
 constexpr bool COPY_FEW_ROWS = ELEMENT_WIDTH >= 4;
 constexpr bool COUNT_ROWS_NEAR_END_ONLY = true;
 #else
 template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_32_BYTES = COMPRESS_DWORDS<ELEMENT_WIDTH>;
+constexpr size_t FILTER_SHUFFLE_BYTES = COMPRESS_SHUFFLE_BYTES<ELEMENT_WIDTH>;
 template <size_t ELEMENT_WIDTH>
 constexpr bool COPY_FEW_ROWS = true;
 constexpr bool COUNT_ROWS_NEAR_END_ONLY = false;
 #endif
 
-/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
-/// otherwise the rows of a 16-byte vector (32-byte for `COMPRESS_32_BYTES`).
 template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : (COMPRESS_32_BYTES<ELEMENT_WIDTH> ? 32 : 16) / ELEMENT_WIDTH;
+constexpr size_t FILTER_ROWS = COMPRESS_ROWS<ELEMENT_WIDTH, FILTER_SHUFFLE_BYTES<ELEMENT_WIDTH>>;
 
-/// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
 template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
+constexpr const auto & filter_table = compress_table<ELEMENT_WIDTH, FILTER_SHUFFLE_BYTES<ELEMENT_WIDTH>>;
 
-/// Bytes per entry of `compress_table`: byte indices into 32 bytes take 32 (8 KiB for 4-byte elements), otherwise 16.
+/// One shuffle stores a whole vector of `FILTER_ROWS` elements from the current count, which can be past all selected rows.
 template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_CONTROL_BYTES = COMPRESS_32_BYTES<ELEMENT_WIDTH> && !COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16;
-
-/// For each mask of `COMPRESS_ROWS` rows, the control that moves the selected elements to the front: byte indices,
-/// or dword indices for `COMPRESS_DWORDS`. Aligned to the entry size, so that no entry crosses a cache line.
-template <size_t ELEMENT_WIDTH>
-alignas(COMPRESS_CONTROL_BYTES<ELEMENT_WIDTH>) constexpr auto compress_table = []
-{
-    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH>;
-    constexpr size_t units = COMPRESS_DWORDS<ELEMENT_WIDTH> ? ELEMENT_WIDTH / 4 : ELEMENT_WIDTH;
-    std::array<std::array<UInt8, COMPRESS_CONTROL_BYTES<ELEMENT_WIDTH>>, 1 << rows> table{};
-    for (size_t mask = 0; mask < table.size(); ++mask)
-    {
-        size_t out = 0;
-        for (size_t row = 0; row < rows; ++row)
-        {
-            if ((mask >> row) & 1)
-            {
-                for (size_t unit = 0; unit < units; ++unit)
-                    table[mask][out++] = static_cast<UInt8>(row * units + unit);
-            }
-        }
-    }
-    return table;
-}();
+constexpr size_t COMPRESS_MAX_OVERWRITE = FILTER_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
 
 /// The number of selected rows. On AArch64 with the same `cnt` as `groupOffsets`, so that the compiler shares it: `std::popcount`
 /// would be lowered separately.
@@ -1018,16 +971,16 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW GroupOffsets<ROWS> groupOffsets(UInt
     return res;
 }
 
-/// Shuffles group `GROUP` of `COMPRESS_ROWS` rows with `tbl` and stores it at its offset. For 1-byte elements, `GROUP` is a
+/// Shuffles group `GROUP` of `FILTER_ROWS` rows with `tbl` and stores it at its offset. For 1-byte elements, `GROUP` is a
 /// pair of 8-row groups that share one 16-byte load: a second load after a store that may alias it could not be merged.
 template <size_t ELEMENT_WIDTH, size_t GROUP>
-ALWAYS_INLINE void compressGroup(UInt64 mask, const GroupOffsets<COMPRESS_ROWS<ELEMENT_WIDTH>> & offsets, const uint8_t * src, uint8_t * dst)
+ALWAYS_INLINE void compressGroup(UInt64 mask, const GroupOffsets<FILTER_ROWS<ELEMENT_WIDTH>> & offsets, const uint8_t * src, uint8_t * dst)
 {
-    static constexpr size_t ROWS = COMPRESS_ROWS<ELEMENT_WIDTH>;
+    static constexpr size_t ROWS = FILTER_ROWS<ELEMENT_WIDTH>;
     static constexpr size_t BYTES = ROWS * ELEMENT_WIDTH;
     /// `UInt8` is `char8_t`, while the NEON intrinsics take `uint8_t`.
     const auto control = [mask](size_t group)
-    { return reinterpret_cast<const uint8_t *>(compress_table<ELEMENT_WIDTH>[(mask >> (group * ROWS)) & ((1ULL << ROWS) - 1)].data()); };
+    { return reinterpret_cast<const uint8_t *>(filter_table<ELEMENT_WIDTH>[(mask >> (group * ROWS)) & ((1ULL << ROWS) - 1)].data()); };
 
     if constexpr (BYTES == 8)
     {
@@ -1062,7 +1015,7 @@ ALWAYS_INLINE void compressGroup(UInt64 mask, const GroupOffsets<COMPRESS_ROWS<E
 /// rows, so `dst` may alias `src`.
 template <size_t ELEMENT_WIDTH, size_t... GROUPS>
 ALWAYS_INLINE void compressGroups(
-    UInt64 mask, const GroupOffsets<COMPRESS_ROWS<ELEMENT_WIDTH>> & offsets, const uint8_t * src, uint8_t * dst, std::index_sequence<GROUPS...>)
+    UInt64 mask, const GroupOffsets<FILTER_ROWS<ELEMENT_WIDTH>> & offsets, const uint8_t * src, uint8_t * dst, std::index_sequence<GROUPS...>)
 {
     (compressGroup<ELEMENT_WIDTH, GROUPS>(mask, offsets, src, dst), ...);
 }
@@ -1075,7 +1028,7 @@ template <typename T, size_t SIMD_ELEMENTS>
 ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
 {
     static constexpr size_t ELEMENT_WIDTH = sizeof(T);
-    static constexpr size_t ROWS = COMPRESS_ROWS<ELEMENT_WIDTH>;
+    static constexpr size_t ROWS = FILTER_ROWS<ELEMENT_WIDTH>;
 
     if (mask == static_cast<UInt64>(-1))
     {
@@ -1115,8 +1068,8 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
             UInt32x8 source;
             memcpy(&source, data_pos + i, sizeof(source));
             UInt8x8 control_bytes;
-            memcpy(&control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
-            const UInt32x8 compressed = permuteDwords(source, __builtin_convertvector(control_bytes, UInt32x8));
+            memcpy(&control_bytes, filter_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
+            const UInt32x8 compressed = permute(source, __builtin_convertvector(control_bytes, UInt32x8));
             memcpy(res + count, &compressed, sizeof(compressed));
             count += std::popcount(rows_mask);
             continue;
@@ -1125,7 +1078,7 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         UInt8x16 source{};
         memcpy(&source, data_pos + i, BYTES);
         UInt8x16 control;
-        memcpy(&control, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control));
+        memcpy(&control, filter_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control));
         UInt8x16 compressed = shuffleBytes(source, control);
         memcpy(res + count, &compressed, BYTES);
         count += std::popcount(rows_mask);

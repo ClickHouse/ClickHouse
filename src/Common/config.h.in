@@ -54,8 +54,8 @@
 #cmakedefine01 USE_MYSQL
 #cmakedefine01 USE_RDKAFKA
 #cmakedefine01 USE_PULSAR
-#cmakedefine01 USE_AMQPCPP
-#cmakedefine01 USE_NATSIO
+#cmakedefine01 USE_RABBITMQ
+#cmakedefine01 USE_NATS
 #cmakedefine01 USE_EMBEDDED_COMPILER
 #cmakedefine01 USE_DWARF_PARSER
 #cmakedefine01 USE_LDAP
@@ -93,9 +93,7 @@
 #cmakedefine01 USE_XRAY
 #cmakedefine01 USE_YTSAURUS
 #cmakedefine01 USE_CLIENT_AI
-#cmakedefine01 USE_LIBCOTP
 #cmakedefine01 USE_WASMTIME
-#cmakedefine01 USE_IPCRYPT
 #cmakedefine01 USE_OPENSSL_FIPS
 #cmakedefine01 USE_LIBRSEQ
 #cmakedefine01 WITH_COVERAGE

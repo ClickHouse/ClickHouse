@@ -53,6 +53,7 @@
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -119,6 +120,7 @@ namespace Setting
     extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_subquery_depth;
+    extern const SettingsBool optimize_redundant_distinct_in_aggregate_functions;
     extern const SettingsUInt64 recursive_cte_max_steps_in_type_inference;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsBool rewrite_count_distinct_if_with_count_distinct_implementation;
@@ -1333,6 +1335,28 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         /// Replace aggregateFunctionIfDistinct into aggregateFunctionDistinctIf to make execution more optimal
         size_t prefix_length = result_aggregate_function_name.size() - strlen("ifdistinct");
         result_aggregate_function_name = result_aggregate_function_name.substr(0, prefix_length) + "DistinctIf";
+    }
+
+    /// Drop -Distinct when duplicates do not change the result, so there is no need to build a set of distinct values.
+    /// Only -Distinct and -DistinctIf at the end are dropped: `minDistinctState` keeps its state format.
+    /// A `LowCardinality` argument is kept with -Distinct: it adds each used dictionary value once,
+    /// while the function without -Distinct would make a full copy of the column without `LowCardinality`.
+    /// Secondary queries keep the names chosen by the initiator, which can be an older server expecting -Distinct states.
+    bool has_low_cardinality_argument = std::ranges::any_of(argument_types, [](const DataTypePtr & type) { return type->lowCardinality(); });
+    bool is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions] && !has_low_cardinality_argument && !is_secondary_query)
+    {
+        for (std::string_view suffix : {"DistinctIf", "Distinct"})
+        {
+            if (!result_aggregate_function_name.ends_with(suffix))
+                continue;
+
+            size_t nested_name_size = result_aggregate_function_name.size() - suffix.size();
+            auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name.substr(0, nested_name_size), action);
+            if (properties && properties->ignores_identical_values)
+                result_aggregate_function_name.erase(nested_name_size, strlen("Distinct"));
+            break;
+        }
     }
 
     static constexpr std::array<std::string_view, 4> suffixes_to_replace = {"MergeState", "Merge", "State", "If"};
@@ -4051,13 +4075,19 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
             false /*allow_table_expression*/);
 
         const auto * window_frame_begin_constant_node = window_node.getFrameBeginOffsetNode()->as<ConstantNode>();
-        if (!window_frame_begin_constant_node || !isNativeNumber(removeNullable(window_frame_begin_constant_node->getResultType())))
+        const auto window_frame_begin_offset_type = window_frame_begin_constant_node
+            ? removeNullable(window_frame_begin_constant_node->getResultType())
+            : nullptr;
+        if (!window_frame_begin_constant_node
+            || !(isNativeNumber(window_frame_begin_offset_type) || isInterval(window_frame_begin_offset_type)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Window frame begin OFFSET expression must be constant with numeric type. Actual: {}. In scope {}",
+                "Window frame begin OFFSET expression must be constant with numeric or interval type. Actual: {}. In scope {}",
                 window_node.getFrameBeginOffsetNode()->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
 
         window_node.getWindowFrame().begin_offset = window_frame_begin_constant_node->getValue();
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(window_frame_begin_offset_type.get()))
+            window_node.getWindowFrame().begin_offset_interval_kind = interval_type->getKind();
         if (frame_begin_offset_projection_names.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Window FRAME begin offset expected 1 projection name. Actual: {}",
@@ -4072,13 +4102,19 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
             false /*allow_table_expression*/);
 
         const auto * window_frame_end_constant_node = window_node.getFrameEndOffsetNode()->as<ConstantNode>();
-        if (!window_frame_end_constant_node || !isNativeNumber(removeNullable(window_frame_end_constant_node->getResultType())))
+        const auto window_frame_end_offset_type = window_frame_end_constant_node
+            ? removeNullable(window_frame_end_constant_node->getResultType())
+            : nullptr;
+        if (!window_frame_end_constant_node
+            || !(isNativeNumber(window_frame_end_offset_type) || isInterval(window_frame_end_offset_type)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Window frame begin OFFSET expression must be constant with numeric type. Actual: {}. In scope {}",
+                "Window frame end OFFSET expression must be constant with numeric or interval type. Actual: {}. In scope {}",
                 window_node.getFrameEndOffsetNode()->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
 
         window_node.getWindowFrame().end_offset = window_frame_end_constant_node->getValue();
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(window_frame_end_offset_type.get()))
+            window_node.getWindowFrame().end_offset_interval_kind = interval_type->getKind();
         if (frame_end_offset_projection_names.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Window FRAME begin offset expected 1 projection name. Actual: {}",
