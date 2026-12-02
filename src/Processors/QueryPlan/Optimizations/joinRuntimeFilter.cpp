@@ -14,6 +14,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -25,6 +26,7 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
@@ -737,6 +739,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     /// column's name. Unlike that pass, nothing is attached to the step's filter and no
     /// index analysis is redone: only the applied `__applyFilter` conjuncts are registered.
     VectorWithMemoryTracking<const ActionsDAG *> expression_dags;
+    ListWithMemoryTracking<ActionsDAG> array_join_dags;
     for (auto iter = stack.rbegin() + 1; iter != stack.rend(); ++iter)
     {
         if (const auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
@@ -747,6 +750,11 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
 
             for (const auto & descr : findAppliedRuntimeFilters(filter_dag, filter_step->getFilterColumnName()))
                 register_filter(descr);
+
+            /// the filters above read the columns of this step
+            if (filter_step->getExpression().hasArrayJoin())
+                break;
+            expression_dags.push_back(&filter_step->getExpression());
         }
         else if (const auto * expression_step = typeid_cast<ExpressionStep *>(iter->node->step.get()))
         {
@@ -754,6 +762,14 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
             if (expression_step->getExpression().hasArrayJoin())
                 break;
             expression_dags.push_back(&expression_step->getExpression());
+        }
+        else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(iter->node->step.get()))
+        {
+            /// a key above the step is `arrayJoin(column)`
+            auto array_join_dag = array_join_step->toActionsDAG();
+            if (!array_join_dag)
+                break;
+            expression_dags.push_back(&array_join_dags.emplace_back(std::move(*array_join_dag)));
         }
         else
             break;
