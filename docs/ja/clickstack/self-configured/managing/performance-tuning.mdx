@@ -800,15 +800,12 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 より簡潔な WHERE 句を自動的に生成します。アプリケーション側の
 設定変更は不要です。
 
-既存のログテーブルまたはトレーステーブルでこの最適化を有効にするには、次の手順を実行します。
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-これらの設定は、`ALTER` 以降に書き込まれたデータに適用されます。既存のパーツは、マージによって書き換えられるまで、
-引き続き従来の行単位のルックアップを使用します。
+これら 2 つの設定は、テーブルの作成時にしか指定できません。既存のテーブルに対して
+`ALTER TABLE ... MODIFY SETTING` で変更することはできません。既存の
+パーツは書き込まれた時点のカラム構成のままとなるため、それらに含まれる
+`(_block_number, _block_offset)` のペアが一意にならないためです。既存のログテーブルまたはトレーステーブルで
+この最適化を有効にするには、両方の設定を有効にした新しいテーブルを作成し、`INSERT ... SELECT` でデータをコピーしてください。
+既存のテーブルで行える変更は、両方の設定を同時に無効化することだけです。
 
 ## 最適化 5. materialized view の活用 {#exploiting-materialized-views}
 

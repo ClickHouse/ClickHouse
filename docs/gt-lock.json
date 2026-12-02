@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-02T01:09:18.188Z",
+          "updatedAt": "2026-12-02T01:14:04.282Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-02T01:09:18.315Z",
+          "updatedAt": "2026-12-02T01:14:04.395Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-02T01:09:18.435Z",
+          "updatedAt": "2026-12-02T01:14:04.510Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-02T01:09:18.375Z",
+          "updatedAt": "2026-12-02T01:14:04.452Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-02T01:09:18.128Z",
+          "updatedAt": "2026-12-02T01:14:04.222Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-02T01:09:18.254Z",
+          "updatedAt": "2026-12-02T01:14:04.339Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-02T01:09:18.005Z",
+          "updatedAt": "2026-12-02T01:14:04.099Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-02T01:09:18.068Z",
+          "updatedAt": "2026-12-02T01:14:04.157Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -8979,47 +8979,47 @@
     },
     {
       "fileId": "f877e7aa37f941007ec6b905d210298011acb930f2a9ca84453c810b3cd384da",
-      "versionId": "b8b31e6720001df230b373aee9e01f36359327549625a3d1c98dd3c85eda7f07",
+      "versionId": "8eeb0d0b4037f2fc6e38853801bdd97ae23be9e9107d7f3a132bc4bf4430a903",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:38.916Z",
-          "fileName": "fr/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "c44dec011f1a8045cb472b46c8be91b0a0825ae0d076b25388be2391b96b126c"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:38.924Z",
-          "fileName": "ko/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "8d29262b50531a7437df5ae2d9d1e6d02b23105e1d07bf80f71e3e2c7da8fb7f"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:38.937Z",
-          "fileName": "es/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "ee7c424a50de153c03d9c3fcaf8023dc994256c15be66826643d2ec0da4bb5ef"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:38.941Z",
-          "fileName": "ja/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "f96eb96fe6a57b1688812a36a668df1c10a019ce66fcb4a10812ce4db73df9c7"
-        },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:38.943Z",
+          "updatedAt": "2026-12-02T01:14:06.482Z",
           "fileName": "ru/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "bb5103320a5d28e16ea79e2ac91cc2de2d093c62ba39a2d5106f2a9d6e9c5353"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.060Z",
-          "fileName": "zh/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "f7e746eaeffeca42357efb64731775696daebf880df81ae1edcfde30fbb308b5"
+          "postProcessHash": "ab79a8e705db1359ce1a9c2a9c3ce44438ed7f17046d4120d4179ca790e9cf11"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.179Z",
+          "updatedAt": "2026-12-02T01:14:06.484Z",
           "fileName": "ar/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "d8af0ed764f09eb8bd26b63b34fcb6f72bea852d3b9f52f3ff9555b7c20ae7ef"
+          "postProcessHash": "65afc79b8644300b1baadf8aef951a6305dbbac064ac7953b4c129d5a79c7038"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T01:14:06.484Z",
+          "fileName": "ja/clickstack/managing/performance-tuning.mdx",
+          "postProcessHash": "b895980850802848341d9c59bea517d207525f3a591f56c5ea9f37b760fa5c44"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.605Z",
+          "updatedAt": "2026-12-02T01:14:06.484Z",
           "fileName": "pt-BR/clickstack/managing/performance-tuning.mdx",
-          "postProcessHash": "2823a3968f0ffe8cc5c0cf4b0e1f01d473152d9d20fb1f4f94643782fc97e2bc"
+          "postProcessHash": "b5d60b74dc2bf8b307d23fdca18850aa64855c4b9ab5fd93a8c7d501ddf79995"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T01:14:06.485Z",
+          "fileName": "ko/clickstack/managing/performance-tuning.mdx",
+          "postProcessHash": "9ef5dbddaf11770bce9cad223b246293b15f72c1ccaeb253e24f41a027b1ff10"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T01:14:06.486Z",
+          "fileName": "zh/clickstack/managing/performance-tuning.mdx",
+          "postProcessHash": "45dc714a2958f59c22c047dec8110c17027c1b520644d940983f33d2f86a6ee1"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T01:14:06.487Z",
+          "fileName": "es/clickstack/managing/performance-tuning.mdx",
+          "postProcessHash": "0d3c172e1195cc4b4e605d00d0cf8b94be6e92f382ba8d62f0ccfc270416a732"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T01:14:06.487Z",
+          "fileName": "fr/clickstack/managing/performance-tuning.mdx",
+          "postProcessHash": "71b82f418ec8faae4f5e7e227152289ee44329eb0b0a0bd069506a31620de6ab"
         }
       },
       "fileName": "clickstack/managing/performance-tuning.mdx"
@@ -146492,47 +146492,47 @@
     },
     {
       "fileId": "dfd8a68cfe5f10d3d28687e0096ba823391b107d8eec74822d68a42078c86df6",
-      "versionId": "e5240faaf1e033fb53752117a42244fb976f305dcbb59c361c80420fe8a32753",
+      "versionId": "762d2a10e7b5f82177e079ac944c6e2fc3545fe2de33562aaf3e200149662644",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:07.770Z",
+          "updatedAt": "2026-12-02T01:14:06.479Z",
           "fileName": "es/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "4337860d6f2155477257deb9b49e47b0d2df4ee805605a475e42364ff95bbdf3"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.770Z",
-          "fileName": "ko/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "2a4e4c127f9c48bf797a4bec16838a400b6fdbc348b92f0cdcdfacec2d1c01eb"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.771Z",
-          "fileName": "pt-BR/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "b3cc8e7ce59b539b6917a33435c7e51a2516bf183c39ce03b14ea3b2dbd578ae"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:07.771Z",
-          "fileName": "fr/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "e92636c44f4da8ebbcb33c4406e8f6901b500f7fd8ffd1ea294ac98ef5c04630"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.612Z",
-          "fileName": "ru/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "8c7e2d2361cb75d656d57a1a781ca74a117bbc37203ba2ed7298127dd5edc4ee"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:10.686Z",
-          "fileName": "ar/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "19caa4cbe9f1cbbb93dc12679231e793c1744ef4ddcb81c88ec76c8b0ae28d40"
+          "postProcessHash": "de82a58ae21ce9fe0559f520501921d7d0b3ba7b8532a82bf8d8d6a21e2c9313"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:10.705Z",
+          "updatedAt": "2026-12-02T01:14:06.480Z",
           "fileName": "zh/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "071d2900dfa9439dbb5c4d906a07d71c03c48a21076582b32b059cf3608519af"
+          "postProcessHash": "bc3d2c11c0b4b0061a85e09de6c61bad9640aa98d84006fcbf56ec2a0c75addc"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.706Z",
+          "updatedAt": "2026-12-02T01:14:06.483Z",
           "fileName": "ja/clickstack/self-configured/managing/performance-tuning.mdx",
-          "postProcessHash": "11952b6feaf7e2349892ebd339020853999685b35a55c814c29e7d4ff55bb70a"
+          "postProcessHash": "abd20dd1a3e2ff7f0bc0615ff739ec8d884c7706bc66c205d9e80351c5ee801d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T01:14:06.483Z",
+          "fileName": "ko/clickstack/self-configured/managing/performance-tuning.mdx",
+          "postProcessHash": "ac379af7a222420aa5922a055ff8088027f1c8f2444e07b045b13b79e24d1f19"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T01:14:06.483Z",
+          "fileName": "fr/clickstack/self-configured/managing/performance-tuning.mdx",
+          "postProcessHash": "a0c5260fb831002abbdd3f27ac0c4cb29355512d2859811cbc00e94845fb59ac"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T01:14:06.485Z",
+          "fileName": "ru/clickstack/self-configured/managing/performance-tuning.mdx",
+          "postProcessHash": "710ac6fb6e1d5407a5514f7535124691af41907b679d8ccbe61babbb80b09b78"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T01:14:06.486Z",
+          "fileName": "pt-BR/clickstack/self-configured/managing/performance-tuning.mdx",
+          "postProcessHash": "1b9c514754932087e57119576d9acead0446dc60b80e1823a7ffb16aafd32f04"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T01:14:06.486Z",
+          "fileName": "ar/clickstack/self-configured/managing/performance-tuning.mdx",
+          "postProcessHash": "413ae815fe494421d723eb4414f23e368ba8b42bfb908218f19d0df8a63a8056"
         }
       },
       "fileName": "clickstack/self-configured/managing/performance-tuning.mdx"
