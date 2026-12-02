@@ -208,7 +208,7 @@
 /* #undef LG_QUANTUM */
 
 /* One page is 2^LG_PAGE bytes. */
-#define LG_PAGE 16
+#define LG_PAGE @JEMALLOC_LG_PAGE@
 
 /* The minimum dynamic page size is 2^MIN_LG_PAGE bytes. */
 #define MIN_LG_PAGE 12
@@ -447,15 +447,8 @@
 /* Allows sampled junk and stash for checking use-after-free when defined. */
 /* #undef JEMALLOC_UAF_DETECTION */
 
-/*
- * If defined, enable dynamic page size.
- *
- * ClickHouse: aarch64 kernels use 4KiB, 16KiB or 64KiB pages, so the page size
- * is chosen at startup (within [MIN_LG_PAGE, MAX_LG_PAGE]) instead of being
- * fixed at compile time: the larger of the kernel page size and `lg_page`,
- * which defaults to JEMALLOC_AARCH64_PAGE_SIZE_KIB.
- */
-#define DYNAMIC_PAGE_SIZE
+/* If defined, enable dynamic page size. */
+/* #undef DYNAMIC_PAGE_SIZE */
 
 /* Darwin VM_MAKE_TAG support */
 /* #undef JEMALLOC_HAVE_VM_MAKE_TAG */

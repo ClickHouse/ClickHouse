@@ -1161,7 +1161,7 @@ try
     );
 
 #if USE_JEMALLOC
-    /// The two can differ: the jemalloc page size is fixed at build time or, on aarch64, chosen at startup.
+    /// The two can differ: the jemalloc page size is fixed at build time.
     LOG_INFO(
         log,
         "jemalloc page size: {}; OS page size: {}.",
