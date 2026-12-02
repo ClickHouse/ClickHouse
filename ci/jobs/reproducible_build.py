@@ -24,7 +24,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
 
 from ci.defs.defs import TEMP_DIR, BuildTypes
 from ci.jobs.build_clickhouse import (
