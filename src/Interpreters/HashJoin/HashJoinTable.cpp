@@ -532,31 +532,18 @@ HashJoinTable::Halving HashJoinTable::estimateHalving() const
     return halving;
 }
 
-void HashJoinTable::halveInParallel(
-    size_t num_jobs,
-    absl::FunctionRef<void(std::function<void()>)> schedule,
-    std::atomic<size_t> & freed_bytes,
-    std::atomic<size_t> & halved_buckets)
+size_t HashJoinTable::halveBucket(size_t bucket)
 {
+    size_t freed = 0;
     visitMapWithRobinHoodBuckets(
         maps,
         key_type,
         [&]<typename Table>(Table & table)
         {
-            for (size_t first_bucket = 0; first_bucket < num_jobs; ++first_bucket)
-                schedule(
-                    [&table, first_bucket, num_jobs, &freed_bytes, &halved_buckets]
-                    {
-                        for (size_t bucket = first_bucket; bucket < Table::NUM_BUCKETS; bucket += num_jobs)
-                        {
-                            if (const size_t freed = table.impls[bucket].halveInRobinHoodMode())
-                            {
-                                freed_bytes.fetch_add(freed, std::memory_order_relaxed);
-                                halved_buckets.fetch_add(1, std::memory_order_relaxed);
-                            }
-                        }
-                    });
+            static_assert(Table::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS);
+            freed = table.impls[bucket].halveInRobinHoodMode();
         });
+    return freed;
 }
 
 void HashJoinTable::releaseMaps()

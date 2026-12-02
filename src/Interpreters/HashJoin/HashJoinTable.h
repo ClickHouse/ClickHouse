@@ -408,9 +408,9 @@ public:
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
 
-    /// What `halveInParallel` would do now: the bytes it would free, and the size of the largest new bucket buffer, which a job
-    /// allocates before it frees the old one. Only the buckets of a two-level map with the Robin Hood grower are halved, see
-    /// `HashTable::halveInRobinHoodMode`.
+    /// What `halveBucket` on every bucket would do now: the bytes it would free, and the size of the largest new bucket buffer,
+    /// which `halveBucket` allocates before it frees the old one. Only the buckets of a two-level map with the Robin Hood grower
+    /// are halved, see `HashTable::halveInRobinHoodMode`.
     struct Halving
     {
         size_t freed_bytes = 0;
@@ -418,13 +418,8 @@ public:
     };
     Halving estimateHalving() const;
 
-    /// Halves those buckets in `num_jobs` jobs and passes them to `schedule`, which must run them before the table is destroyed.
-    /// The jobs add the bytes they free and the buckets they halve to `freed_bytes` and `halved_buckets`.
-    void halveInParallel(
-        size_t num_jobs,
-        absl::FunctionRef<void(std::function<void()>)> schedule,
-        std::atomic<size_t> & freed_bytes,
-        std::atomic<size_t> & halved_buckets);
+    /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
+    size_t halveBucket(size_t bucket);
 
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();

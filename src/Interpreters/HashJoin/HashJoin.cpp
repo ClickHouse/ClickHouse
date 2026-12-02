@@ -22,7 +22,6 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Common/StackTrace.h>
-#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
 
@@ -71,9 +70,6 @@ namespace CurrentMetrics
 extern const Metric HashJoinDestroyThreads;
 extern const Metric HashJoinDestroyThreadsActive;
 extern const Metric HashJoinDestroyThreadsScheduled;
-extern const Metric HashJoinHalvingThreads;
-extern const Metric HashJoinHalvingThreadsActive;
-extern const Metric HashJoinHalvingThreadsScheduled;
 }
 
 namespace DB
@@ -1393,6 +1389,7 @@ void HashJoin::shrinkBuildStreamBlocks(BuildStreamData & build_stream)
                 data->subBytes(data->allocated_size, old_size - partial_new_size);
             else
                 data->addBytes(data->allocated_size, partial_new_size - old_size);
+            data->growth_budget.resizeStoredBlock(old_size, partial_new_size);
             throw;
         }
 
@@ -1414,6 +1411,7 @@ void HashJoin::shrinkBuildStreamBlocks(BuildStreamData & build_stream)
         else
             /// Sometimes after clone resized block can be bigger than original
             data->addBytes(data->allocated_size, new_size - old_size);
+        data->growth_budget.resizeStoredBlock(old_size, new_size);
 
         doDebugAsserts();
     }
@@ -1697,62 +1695,22 @@ HashJoin::Halving HashJoin::estimateHalvingHashTables() const
         halving.freed_bytes += table_halving.freed_bytes;
         largest_new_bucket_bytes = std::max(largest_new_bucket_bytes, table_halving.largest_new_bucket_bytes);
     }
-    halving.peak_bytes = halvingJobs() * largest_new_bucket_bytes;
+    halving.peak_bytes = getMaxBuildThreads() * largest_new_bucket_bytes;
     return halving;
 }
 
-size_t HashJoin::halvingJobs() const
+void HashJoin::halveHashTables(std::atomic<size_t> & next_bucket)
 {
-    return std::max<size_t>(getMaxBuildThreads(), 1);
-}
-
-void HashJoin::halveHashTables()
-{
-    Stopwatch watch;
-    std::atomic<size_t> freed_bytes = 0;
-    std::atomic<size_t> halved_buckets = 0;
-    /// Also after an exception: the buckets halved before it stay halved.
-    SCOPE_EXIT({
-        data->subBytes(data->bucket_bytes, freed_bytes.load(std::memory_order_relaxed));
-        ProfileEvents::increment(ProfileEvents::JoinRobinHoodHalvedBuckets, halved_buckets.load(std::memory_order_relaxed));
-    });
-
-    const size_t num_jobs = halvingJobs();
-    if (num_jobs == 1)
-    {
-        for (auto & table : data->tables)
-            table->halveInParallel(1, [](std::function<void()> job) { job(); }, freed_bytes, halved_buckets);
-    }
-    else
-    {
-        /// The jobs refer to `freed_bytes` and `halved_buckets`. The pool comes after them, so its destructor waits for the jobs first.
-        ThreadPool pool(
-            CurrentMetrics::HashJoinHalvingThreads,
-            CurrentMetrics::HashJoinHalvingThreadsActive,
-            CurrentMetrics::HashJoinHalvingThreadsScheduled,
-            num_jobs);
-        auto schedule = [&pool, thread_group = CurrentThread::getGroup()](std::function<void()> job)
-        {
-            pool.scheduleOrThrowOnError(
-                [job, thread_group]
-                {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::HASH_JOIN_HALVING);
-                    job();
-                });
-        };
-        for (auto & table : data->tables)
-            table->halveInParallel(num_jobs, schedule, freed_bytes, halved_buckets);
-        pool.wait();
-    }
-
     data->growth_budget.latch();
-    LOG_DEBUG(
-        log,
-        "{}Halved {} buckets of the hash tables in the Robin Hood mode, which freed {}, in {} ms",
-        instance_log_id,
-        halved_buckets.load(std::memory_order_relaxed),
-        ReadableSize(freed_bytes.load(std::memory_order_relaxed)),
-        watch.elapsedMilliseconds());
+    const size_t num_buckets = data->tables.size() * NUM_HASH_TABLE_BUCKETS;
+    for (size_t bucket = next_bucket.fetch_add(1); bucket < num_buckets; bucket = next_bucket.fetch_add(1))
+    {
+        if (const size_t freed = data->tables[bucket / NUM_HASH_TABLE_BUCKETS]->halveBucket(bucket % NUM_HASH_TABLE_BUCKETS))
+        {
+            data->subBytes(data->bucket_bytes, freed);
+            ProfileEvents::increment(ProfileEvents::JoinRobinHoodHalvedBuckets);
+        }
+    }
 }
 
 void HashJoin::RightTableData::spliceBuildStreamLists()

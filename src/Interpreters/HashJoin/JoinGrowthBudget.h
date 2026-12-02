@@ -81,6 +81,8 @@ public:
     /// to come. Both change in one step, so the estimate never sees the bytes of a block without its rows.
     void addStoredBlock(size_t rows, size_t bytes);
     void removeStoredBlock(size_t rows, size_t bytes);
+    /// The same for a stored block that the join rewrites, see `HashJoin::shrinkBuildStreamBlocks`.
+    void resizeStoredBlock(size_t old_bytes, size_t new_bytes);
 
     /// The threshold of `SpillingHashJoin`, 0 if the join cannot spill. Call it before the first insert.
     void setSpillThreshold(size_t max_bytes_before_external_join_) { max_bytes_before_external_join = max_bytes_before_external_join_; }

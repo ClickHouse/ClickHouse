@@ -176,9 +176,6 @@
     M(HashJoinDestroyThreads, "Number of threads in the thread pool for destroying the right table of a hash join.") \
     M(HashJoinDestroyThreadsActive, "Number of threads in the thread pool for destroying the right table of a hash join running a task.") \
     M(HashJoinDestroyThreadsScheduled, "Number of queued or active jobs in the thread pool for destroying the right table of a hash join.") \
-    M(HashJoinHalvingThreads, "Number of threads in the thread pool for halving the hash tables of a hash join in the Robin Hood mode.") \
-    M(HashJoinHalvingThreadsActive, "Number of threads in the thread pool for halving the hash tables of a hash join running a task.") \
-    M(HashJoinHalvingThreadsScheduled, "Number of queued or active jobs in the thread pool for halving the hash tables of a hash join in the Robin Hood mode.") \
     M(GraceHashJoinLoadThreads, "Number of threads in the thread pool that loads a bucket of a grace hash join from disk.") \
     M(GraceHashJoinLoadThreadsActive, "Number of threads in the thread pool that loads a bucket of a grace hash join from disk running a task.") \
     M(GraceHashJoinLoadThreadsScheduled, "Number of queued or active jobs in the thread pool that loads a bucket of a grace hash join from disk.") \

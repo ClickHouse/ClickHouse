@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 
 #include <Core/Block.h>
@@ -148,6 +149,11 @@ private:
     /// If the hash tables of `hash_join` switch to the Robin Hood mode under memory pressure, halves them when that fits in memory
     /// and makes `too_many_bytes` false for the bytes of the join. Returns whether the join can go on in memory.
     bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes);
+    /// If another thread is in `stayInMemoryByHalving`, halves buckets with it if it decides to halve, and waits until it returns.
+    /// Must be called without `switch_mutex`, which that thread holds exclusively until then.
+    void takePartInHalving();
+    /// Lets no more threads take part in the halving, and waits until those taking part are done with their buckets.
+    void waitForHalvingHelpers();
     /// Every insert into the external join funnels through here: MergeJoin inserts are
     /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts
     /// stay concurrent.
@@ -167,6 +173,15 @@ private:
 
     SharedMutex switch_mutex;
     std::atomic<size_t> next_build_stream_to_convert{0};
+
+    /// The halving round of `stayInMemoryByHalving`: open until the thread that opened it returns, and started while other
+    /// threads can take part in it with buckets from `halving_next_bucket`. `halving_helpers` counts those still halving.
+    std::mutex halving_mutex;
+    std::condition_variable halving_cv;
+    std::atomic<bool> halving_open{false};
+    bool halving_started = false;
+    size_t halving_helpers = 0;
+    std::atomic<size_t> halving_next_bucket{0};
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see
     /// `addBlockToExternalJoin`).

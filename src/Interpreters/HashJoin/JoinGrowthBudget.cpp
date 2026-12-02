@@ -43,6 +43,14 @@ void JoinGrowthBudget::removeStoredBlock(size_t rows, size_t bytes)
     stored_bytes -= bytes;
 }
 
+void JoinGrowthBudget::resizeStoredBlock(size_t old_bytes, size_t new_bytes)
+{
+    if (!expected_rows)
+        return;
+    std::lock_guard lock(stored_mutex);
+    stored_bytes = stored_bytes - old_bytes + new_bytes;
+}
+
 size_t JoinGrowthBudget::futureStoredBytes() const
 {
     if (!expected_rows)

@@ -6,9 +6,12 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <base/scope_guard.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
+#include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -143,6 +146,8 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
         return addBlockToExternalJoin(block, num_rows, context);
     }
 
+    takePartInHalving();
+
     /// The hash table buffer grows in power-of-two steps. Doubling from X to 2X allocates the new
     /// buffer while the old one is still alive, transiently using 3X memory. We must trigger the
     /// switch BEFORE the inner `addBlockToJoin` runs (and possibly doubles the buffer); a check
@@ -238,6 +243,23 @@ bool fitsInMemory(size_t bytes)
 
 bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes)
 {
+    {
+        std::unique_lock halving_lock(halving_mutex);
+        if (halving_open)
+        {
+            halving_lock.unlock();
+            takePartInHalving();
+            return state.load(std::memory_order_acquire) == State::COLLECTING && !too_many_bytes(hash_join->getTotalByteCount());
+        }
+        halving_open = true;
+        halving_next_bucket = 0;
+    }
+    SCOPE_EXIT({
+        std::lock_guard halving_lock(halving_mutex);
+        halving_open = false;
+        halving_cv.notify_all();
+    });
+
     std::unique_lock lock(switch_mutex);
     if (state.load(std::memory_order_relaxed) != State::COLLECTING)
         return false;
@@ -251,8 +273,54 @@ bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too
     if (!halving.freed_bytes || too_many_bytes(total_bytes - halving.freed_bytes) || !fitsInMemory(halving.peak_bytes))
         return false;
 
-    hash_join->halveHashTables();
+    Stopwatch watch;
+    {
+        std::lock_guard halving_lock(halving_mutex);
+        halving_started = true;
+    }
+    halving_cv.notify_all();
+    {
+        /// Inserts resume once `lock` is released, so the other threads must be done with their buckets before that.
+        SCOPE_EXIT({ waitForHalvingHelpers(); });
+        hash_join->halveHashTables(halving_next_bucket);
+    }
+    LOG_DEBUG(
+        log,
+        "Halved the hash tables in the Robin Hood mode, which freed {}, in {} ms",
+        ReadableSize(total_bytes - hash_join->getTotalByteCount()),
+        watch.elapsedMilliseconds());
     return true;
+}
+
+void SpillingHashJoin::takePartInHalving()
+{
+    if (!halving_open.load(std::memory_order_acquire))
+        return;
+
+    std::unique_lock halving_lock(halving_mutex);
+    halving_cv.wait(halving_lock, [this] { return !halving_open || halving_started; });
+    if (halving_open && halving_started)
+    {
+        ++halving_helpers;
+        halving_lock.unlock();
+        {
+            SCOPE_EXIT({
+                std::lock_guard helpers_lock(halving_mutex);
+                --halving_helpers;
+                halving_cv.notify_all();
+            });
+            hash_join->halveHashTables(halving_next_bucket);
+        }
+        halving_lock.lock();
+    }
+    halving_cv.wait(halving_lock, [this] { return !halving_open; });
+}
+
+void SpillingHashJoin::waitForHalvingHelpers()
+{
+    std::unique_lock halving_lock(halving_mutex);
+    halving_started = false;
+    halving_cv.wait(halving_lock, [this] { return halving_helpers == 0; });
 }
 
 void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill_immediately)
