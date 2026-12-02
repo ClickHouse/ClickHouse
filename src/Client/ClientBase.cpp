@@ -4021,7 +4021,6 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
                 continue;
             }
         }
-        receive_watch.restart();
 
         Packet packet = connection->receivePacket();
 
@@ -4078,6 +4077,11 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
                     "Unexpected packet from server (expected Exception, EndOfStream, Log, Progress, ProfileEvents, Data, Totals, Extremes or ProfileInfo. Got {})",
                     Protocol::Server::toString(packet.type));
         }
+
+        /// Start the deadline for the next packet only after this one is processed: the time spent
+        /// formatting the result of `INSERT ... RETURNING` or waiting for a slow output consumer is
+        /// not time spent waiting for the server.
+        receive_watch.restart();
     }
 }
 
