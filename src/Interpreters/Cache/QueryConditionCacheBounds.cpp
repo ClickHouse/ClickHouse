@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryConditionCacheBounds.h>
 
 #include <Columns/ColumnConst.h>
+#include <Core/AccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -92,6 +93,50 @@ BoundKind getBoundKind(const DataTypePtr & constant_type, const DataTypePtr & ex
     return BoundKind::None;
 }
 
+template <typename Int>
+bool integerFieldFitsInto(const Field & value)
+{
+    auto fits = [](auto x)
+    {
+        return !accurate::lessOp(x, std::numeric_limits<Int>::lowest()) && !accurate::greaterOp(x, std::numeric_limits<Int>::max());
+    };
+    switch (value.getType())
+    {
+        case Field::Types::UInt64: return fits(value.safeGet<UInt64>());
+        case Field::Types::Int64: return fits(value.safeGet<Int64>());
+        case Field::Types::UInt128: return fits(value.safeGet<UInt128>());
+        case Field::Types::Int128: return fits(value.safeGet<Int128>());
+        case Field::Types::UInt256: return fits(value.safeGet<UInt256>());
+        case Field::Types::Int256: return fits(value.safeGet<Int256>());
+        default: return true;
+    }
+}
+
+/// A comparison of a `Decimal` (or `DateTime64`, `Time64`) expression with an integer constant converts the
+/// constant to the signed integer of the size of the `Decimal`, which throws `DECIMAL_OVERFLOW` if the value
+/// does not fit (with `decimal_check_overflow`). Such a comparison is not a bound: the band of a variant
+/// with it could skip the granules and hide the exception. Comparisons with a `Decimal` or a floating
+/// point constant do not convert the constant this way.
+bool comparisonMayOverflow(const DataTypePtr & constant_type, const Field & value, const DataTypePtr & expression_type)
+{
+    WhichDataType which_constant(constant_type);
+    if (which_constant.isDecimal() || which_constant.isDateTime64() || which_constant.isTime64() || which_constant.isFloat())
+        return false;
+
+    auto expression = removeLowCardinalityAndNullable(expression_type);
+    WhichDataType which_expression(expression);
+    if (!which_expression.isDecimal() && !which_expression.isDateTime64() && !which_expression.isTime64())
+        return false;
+
+    switch (expression->getSizeOfValueInMemory())
+    {
+        case 4: return !integerFieldFitsInto<Int32>(value);
+        case 8: return !integerFieldFitsInto<Int64>(value);
+        case 16: return !integerFieldFitsInto<Int128>(value);
+        default: return !integerFieldFitsInto<Int256>(value);
+    }
+}
+
 String mirrorComparison(const String & name)
 {
     if (name == "less")
@@ -154,6 +199,8 @@ struct BoundsAbstractor
                     /// A comparison with NaN is never true, whatever the value of the expression, so the
                     /// condition is not monotone in such a constant, and NaN cannot be ordered either.
                     if (value.getType() == Field::Types::Float64 && std::isnan(value.safeGet<Float64>()))
+                        kind = BoundKind::None;
+                    if (kind != BoundKind::None && comparisonMayOverflow(constant->result_type, value, expression->result_type))
                         kind = BoundKind::None;
                     /// The value of a non-deterministic constant is all that tells two variants of the
                     /// condition apart, so it has to be ordered: a string is not.
