@@ -3,9 +3,10 @@
 #include <Interpreters/AggregatedDataVariants.h>
 
 /// The variants of `APPLY_FOR_AGGREGATED_VARIANTS`, split into groups by the aggregation method. The per-method code of
-/// `Aggregator` is instantiated for one group per translation unit (`Aggregator/Execute*.cpp` and `Aggregator/Merge*.cpp`),
-/// so the instantiations, which dominate the build time of the aggregator, compile in parallel. The groups are sized by
-/// the time their instantiations take to compile, not by the number of variants.
+/// `Aggregator` is instantiated for one group per translation unit (`Aggregator/Execute*.cpp`, `Aggregator/Merge*.cpp`
+/// and `AdaptiveAggregation/Producer*.cpp`), so the instantiations, which dominate the build time of the aggregator,
+/// compile in parallel. The groups are sized by the time their instantiations take to compile, not by the number of
+/// variants.
 ///
 /// Each variant is listed with its kind: `single` for a single-level variant, `convertible` for a single-level variant
 /// of `APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL`, whose `_two_level` counterpart must be in the same group, and
