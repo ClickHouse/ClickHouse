@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-DB="${CLICKHOUSE_DATABASE}_unity"
+DB="${CLICKHOUSE_DATABASE}_unity_new_table"
 PORT_FIFO="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.port"
 rm -f "$PORT_FIFO"
 mkfifo "$PORT_FIFO"
