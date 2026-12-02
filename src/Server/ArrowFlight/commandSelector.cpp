@@ -498,6 +498,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"NATS", "REMOTE TABLE"},
     {"ODBC", "REMOTE TABLE"},
     {"OSS", "REMOTE TABLE"},
+    {"Oracle", "REMOTE TABLE"},
     {"PostgreSQL", "REMOTE TABLE"},
     {"QueryRunner", "REMOTE TABLE"},
     {"RabbitMQ", "REMOTE TABLE"},

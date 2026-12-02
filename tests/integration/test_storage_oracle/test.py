@@ -265,6 +265,10 @@ def test_pushdown(started_cluster):
         "SELECT number % 7 AS grp, count() FROM numbers(1, 30000) WHERE ('name' || toString(number % 100)) LIKE 'name1%' GROUP BY grp ORDER BY grp"
     )
 
+    # An aggregate that needs no columns still reads one of them.
+    assert node.query(f"SELECT count() FROM {passed_query}") == "7\n"
+    assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990") == "10\n"
+
 
 def test_insert_and_named_collection(started_cluster):
     node.query("DROP TABLE IF EXISTS oracle_insert")

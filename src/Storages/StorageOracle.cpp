@@ -97,6 +97,8 @@ String getQualifiedTableName(const String & schema, const String & table)
 }
 
 /// The query that reads the columns of the result of a query given by the user.
+/// The list of the columns is not empty: at least one column is always asked from a storage,
+/// also by a query like `SELECT count()`, and `StorageSnapshot::check` refuses an empty list.
 String buildQueryOverUserQuery(const String & user_query, const Names & columns)
 {
     WriteBufferFromOwnString out;
@@ -488,17 +490,14 @@ private:
         if (filter.has_invalid_condition_without_columns)
         {
             /// The whole filter is executed by ClickHouse, so there is no limit for Oracle either.
-            Names names = required_source_columns;
-            if (names.empty())
-                names.push_back(physical_columns.front().name);
-
+            /// The list of the columns is not empty: at least one column is always asked from a storage.
             WriteBufferFromOwnString out;
             out << "SELECT ";
-            for (size_t i = 0; i < names.size(); ++i)
+            for (size_t i = 0; i < required_source_columns.size(); ++i)
             {
                 if (i)
                     out << ", ";
-                out << quoteIdentifier(names[i]);
+                out << quoteIdentifier(required_source_columns[i]);
             }
             out << " FROM " << table_name;
             return out.str();
