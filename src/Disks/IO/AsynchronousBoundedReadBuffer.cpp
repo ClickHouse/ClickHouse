@@ -3,12 +3,10 @@
 #include <cstring>
 
 #include <Common/CurrentThread.h>
-#include <Common/Scheduler/CurrentCPULease.h>
 
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
-#include <Common/ThreadStatus.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Disks/IO/ReadBufferFromRemoteFSGather.h>
@@ -17,7 +15,6 @@
 #include <Interpreters/FilesystemReadPrefetchesLog.h>
 #include <Interpreters/Context.h>
 #include <base/getThreadId.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace CurrentMetrics
@@ -56,18 +53,14 @@ namespace ErrorCodes
 AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     ImplPtr impl_,
     IAsynchronousReader & reader_,
+    const ReadSettings & settings_,
     size_t buffer_size_,
     size_t min_bytes_for_seek_,
-    Priority priority_,
-    size_t page_cache_block_size_,
-    bool enable_prefetches_log_,
     AsyncReadCountersPtr async_read_counters_,
     FilesystemReadPrefetchesLogPtr prefetches_log_)
     : ReadBufferFromFileBase(0, nullptr, 0, impl_->getFileSize())
     , impl(std::move(impl_))
-    , base_priority(priority_)
-    , page_cache_block_size(page_cache_block_size_)
-    , enable_prefetches_log(enable_prefetches_log_)
+    , read_settings(settings_)
     , buffer_size(buffer_size_)
     , min_bytes_for_seek(min_bytes_for_seek_)
     /// Avoid calling thread-unsafe impl->getFileName() while prefetch is in progress.
@@ -87,8 +80,8 @@ AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     if (cached_impl)
     {
         use_page_cache = true;
-        buffer_size = page_cache_block_size;
-        clearBufferPadding();
+        buffer_size = read_settings.page_cache_block_size;
+        padded = false;
     }
     LOG_TEST(log, "Using buffer size {} while reading {}", buffer_size, file_name);
 
@@ -136,7 +129,7 @@ std::future<IAsynchronousReader::Result> AsynchronousBoundedReadBuffer::readAsyn
     request.buf = data;
     request.size = size;
     request.offset = file_offset_of_buffer_end;
-    request.priority = Priority{base_priority.value + priority.value};
+    request.priority = Priority{read_settings.priority.value + priority.value};
     request.ignore = bytes_to_ignore;
     return reader.submit(request);
 }
@@ -224,26 +217,23 @@ void AsynchronousBoundedReadBuffer::appendToPrefetchLog(
     int64_t size,
     const std::unique_ptr<Stopwatch> & execution_watch)
 {
-    if (prefetches_log)
+    FilesystemReadPrefetchesLogElement elem
     {
-        prefetches_log->add([&](FilesystemReadPrefetchesLogElement & element)
-        {
-            element = FilesystemReadPrefetchesLogElement
-            {
-                .event_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()),
-                .query_id = query_id,
-                .path = impl->getFileName(),
-                .offset = file_offset_of_buffer_end,
-                .size = size,
-                .prefetch_submit_time = last_prefetch_info.submit_time,
-                .execution_watch = execution_watch ? std::optional<Stopwatch>(*execution_watch) : std::nullopt,
-                .priority = last_prefetch_info.priority,
-                .state = state,
-                .thread_id = getThreadId(),
-                .reader_id = current_reader_id,
-            };
-        });
-    }
+        .event_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()),
+        .query_id = query_id,
+        .path = impl->getFileName(),
+        .offset = file_offset_of_buffer_end,
+        .size = size,
+        .prefetch_submit_time = last_prefetch_info.submit_time,
+        .execution_watch = execution_watch ? std::optional<Stopwatch>(*execution_watch) : std::nullopt,
+        .priority = last_prefetch_info.priority,
+        .state = state,
+        .thread_id = getThreadId(),
+        .reader_id = current_reader_id,
+    };
+
+    if (prefetches_log)
+        prefetches_log->add(std::move(elem));
 }
 
 
@@ -259,8 +249,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (prefetch_future.valid())
     {
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
 
@@ -271,7 +259,7 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
         prefetch_pending.store(false, std::memory_order_relaxed);
         prefetch_buffer.swap(memory);
 
-        if (enable_prefetches_log)
+        if (read_settings.enable_filesystem_read_prefetches_log)
             appendToPrefetchLog(FilesystemPrefetchState::USED, result.size, result.execution_watch);
 
         last_prefetch_info = {};
@@ -286,8 +274,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
             memory.resize(buffer_size);
 
         {
-            /// Park the CPU lease during the remote read
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousRemoteReadWaitMicroseconds);
             result = readSync(memory.data(), buffer_size);
         }
@@ -301,26 +287,11 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
 
     chassert(use_page_cache || !result.page_cache_cell);
 
-    /// Diagnostic asserts for the bounds-corruption class of bug tracked in
-    /// `https://github.com/ClickHouse/ClickHouse/issues/104692`. The
-    /// `working_buffer` we hand back to the caller MUST be a sub-range of the
-    /// `Memory<>` we own (`memory.data()`, `memory.size()`), or, when the page
-    /// cache is in use, a sub-range of the cache cell that backs `result.buf`.
-    /// Anything else means an inner buffer (`ReadBufferFromS3`,
-    /// `ReadBufferFromRemoteFSGather`) returned a corrupt range.
-    chassert(result.offset <= result.size);
-    if (!use_page_cache)
-    {
-        chassert(result.size <= memory.size());
-        chassert(result.size == 0 || result.buf == memory.data());
-    }
-
     size_t bytes_read = result.size - result.offset;
     if (bytes_read)
     {
         page_cache_cell = result.page_cache_cell;
-        working_buffer = use_page_cache ? WorkingBuffer(result.buf + result.offset, result.buf + result.size)
-                                        : WorkingBuffer::fromPaddedStorage(memory, result.offset, bytes_read);
+        working_buffer = Buffer(result.buf + result.offset, result.buf + result.size);
         pos = working_buffer.begin();
     }
 
@@ -349,20 +320,15 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
 {
     ProfileEvents::increment(ProfileEvents::RemoteFSSeeks);
 
-    size_t new_pos = 0;
+    size_t new_pos;
     if (whence == SEEK_SET)
     {
-        if (offset < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
-        new_pos = static_cast<size_t>(offset);
+        chassert(offset >= 0);
+        new_pos = offset;
     }
     else if (whence == SEEK_CUR)
     {
-        /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
-        off_t target = 0;
-        if (common::addOverflow(getPosition(), offset, target) || target < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", getPosition(), offset);
-        new_pos = static_cast<size_t>(target);
+        new_pos = static_cast<size_t>(getPosition()) + offset;
     }
     else
     {
@@ -401,7 +367,7 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
         if (read_from_prefetch)
         {
             ProfileEvents::increment(ProfileEvents::RemoteFSCancelledPrefetches);
-            if (enable_prefetches_log)
+            if (read_settings.enable_filesystem_read_prefetches_log)
                 appendToPrefetchLog(FilesystemPrefetchState::CANCELLED_WITH_SEEK, -1, nullptr);
         }
 
@@ -429,7 +395,7 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
     * Note: we read in range [file_offset_of_buffer_end, read_until_position).
     */
     if (!impl->isSeekCheap() && file_offset_of_buffer_end && read_until_position && new_pos < *read_until_position
-        && new_pos > file_offset_of_buffer_end && new_pos - file_offset_of_buffer_end < min_bytes_for_seek)
+        && new_pos > file_offset_of_buffer_end && new_pos < file_offset_of_buffer_end + min_bytes_for_seek)
     {
         ProfileEvents::increment(ProfileEvents::RemoteFSLazySeeks);
         bytes_to_ignore = new_pos - file_offset_of_buffer_end;
@@ -459,9 +425,7 @@ AsynchronousBoundedReadBuffer::~AsynchronousBoundedReadBuffer()
     }
     catch (...)
     {
-        /// A killed query's prefetch fails with the query's own cancellation, which the query reports itself.
-        const bool query_killed = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled();
-        tryLogCurrentException(log, "", query_killed ? LogsLevel::debug : LogsLevel::error);
+        tryLogCurrentException(log);
     }
 }
 
@@ -553,13 +517,6 @@ size_t AsynchronousBoundedReadBuffer::readBigAt(char * to, size_t n, size_t rang
     }
 
     return impl->readBigAt(to, n, range_begin, progress_callback);
-}
-
-std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & name) const
-{
-    if (auto * provider = dynamic_cast<IReadBufferMetadataProvider *>(impl.get()))
-        return provider->getMetadata(name);
-    return std::nullopt;
 }
 
 }

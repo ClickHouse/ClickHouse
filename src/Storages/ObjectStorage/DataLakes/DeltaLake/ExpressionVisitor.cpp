@@ -27,7 +27,6 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 #include <Common/logger_useful.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 
 #include <Parsers/ASTLiteral.h>
@@ -35,7 +34,6 @@
 #include <Parsers/ASTExpressionList.h>
 
 #include <fmt/ranges.h>
-#include <unordered_set>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include "delta_kernel_ffi.hpp"
 
@@ -103,8 +101,6 @@ private:
     std::shared_ptr<DB::ActionsDAG> dag;
     /// Intermediate parsing result.
     std::map<size_t, DB::ActionsDAG::NodeRawConstPtrs> node_lists;
-    /// Input nodes of the columns of the read schema, see `isReadSchemaNode`.
-    std::unordered_set<const DB::ActionsDAG::Node *> read_schema_nodes;
     /// First exception thrown from visitor functions.
     std::exception_ptr visitor_exception;
 
@@ -122,9 +118,9 @@ public:
     {
     }
 
-    [[nodiscard]] bool enableLogging() const { return enable_logging; }
+    bool enableLogging() const { return enable_logging; }
 
-    [[nodiscard]] DB::ContextPtr getContext() const { return context; }
+    DB::ContextPtr getContext() const { return context; }
 
     /// Get result of a parsed scanCallback expression.
     /// Its result is always a Tuple.
@@ -224,10 +220,10 @@ public:
         return result_dag;
     }
 
-    [[nodiscard]] const LoggerPtr & logger() const { return log; }
+    const LoggerPtr & logger() const { return log; }
 
     /// Get (the first) exception, which happened during parsing.
-    [[nodiscard]] std::exception_ptr getException() const { return visitor_exception; }
+    std::exception_ptr getException() const { return visitor_exception; }
 
     /// Set parsing expression.
     void setException(std::exception_ptr exception)
@@ -251,10 +247,13 @@ public:
     void addLiteral(size_t list_id, DB::Field value, DB::DataTypePtr type)
     {
         chassert(type);
-        auto col = assert_cast<const DB::ColumnConst &>(*type->createColumnConst(0, value)).getPtr();
-        auto name = "const_" + DB::toString(literal_counter++);
+        auto col = type->createColumnConst(1, value);
+        auto column = DB::ColumnWithTypeAndName(
+            col,
+            type,
+            /* name */"const_" + DB::toString(literal_counter++));
 
-        const auto & node = dag->addColumn(std::move(col), std::move(type), std::move(name));
+        const auto & node = dag->addColumn(std::move(column));
 
         node_lists[list_id].push_back(&node);
 
@@ -368,61 +367,6 @@ public:
 
     /// Move a list from `from_list_id` to `to_list_id`.
     /// If prepend = false, moves one list in the end of another.
-    /// A transform expression starts from the columns of the read schema.
-    void fillWithReadSchemaIfEmpty(size_t list_id)
-    {
-        /// `read_schema` is empty when every column of the table is a partition column.
-        if (node_lists[list_id].empty())
-        {
-            for (const auto & elem : read_schema)
-            {
-                addIdentifier(list_id, elem.name);
-                read_schema_nodes.insert(node_lists[list_id].back());
-            }
-        }
-    }
-
-    /// The input columns of the read schema. Field transforms refer to them by name, and an expression of the transform
-    /// can be a column with the same name (e.g. `_change_type`, which is dropped and inserted at another position).
-    [[nodiscard]] bool isReadSchemaNode(const DB::ActionsDAG::Node * node, const std::string & name) const
-    {
-        return node->type == DB::ActionsDAG::ActionType::INPUT && node->result_name == name && read_schema_nodes.contains(node);
-    }
-
-    /// Replaces the input column `field_name` in the list `to_list_id` with the list `from_list_id`,
-    /// or drops it if `from_list_id` is not specified.
-    void replaceField(size_t to_list_id, const std::string & field_name, std::optional<size_t> from_list_id)
-    {
-        auto to_it = node_lists.find(to_list_id);
-        if (to_it == node_lists.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", to_list_id);
-
-        fillWithReadSchemaIfEmpty(to_list_id);
-        auto & to_list = to_it->second;
-
-        auto field_it = std::find_if(to_list.begin(), to_list.end(), [&](const auto * node) { return isReadSchemaNode(node, field_name); });
-        if (field_it == to_list.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Did not find {} in list by id {}", field_name, to_list_id);
-
-        auto insert_pos = to_list.erase(field_it);
-
-        if (from_list_id)
-        {
-            auto from_it = node_lists.find(*from_list_id);
-            if (from_it == node_lists.end())
-                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", *from_list_id);
-
-            auto & from_list = from_it->second;
-            to_list.insert(insert_pos, std::make_move_iterator(from_list.begin()), std::make_move_iterator(from_list.end()));
-            node_lists.erase(from_it);
-        }
-
-        if (enable_logging)
-            LOG_TEST(
-                log, "Replaced field {} in list id {} with list id {}",
-                field_name, to_list_id, from_list_id ? DB::toString(*from_list_id) : "None");
-    }
-
     /// If prepend = true, moves one list in the beginning of another.
     /// If after field name is specified, moves one list after specified field in another list.
     /// If such field does not exists, throws an exception.
@@ -449,7 +393,13 @@ public:
         auto & to_list = to_it->second;
         auto & from_list = from_it->second;
 
-        fillWithReadSchemaIfEmpty(to_list_id);
+        if (to_list.empty())
+        {
+            for (const auto & elem : read_schema)
+                addIdentifier(to_list_id, elem.name);
+
+            chassert(!to_list.empty());
+        }
 
         if (after_field_name)
         {
@@ -459,7 +409,7 @@ public:
             {
                 ++pos;
                 const auto * node = *elem_it;
-                if (isReadSchemaNode(node, *after_field_name))
+                if (node->type == DB::ActionsDAG::ActionType::INPUT && node->result_name == *after_field_name)
                 {
                     result_pos = pos;
                     to_list.insert(
@@ -503,30 +453,30 @@ public:
 class ExpressionVisitor
 {
 public:
-    static void visit(const ::Expression * expression, ExpressionVisitorData & data)
+    static void visit(const ffi::Expression * expression, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_expression_ref(expression, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_expression_ref(expression, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
             std::rethrow_exception(e);
     }
 
-    static void visit(::SharedExpression * expression, ExpressionVisitorData & data)
+    static void visit(ffi::SharedExpression * expression, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_expression(&expression, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_expression(&expression, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
             std::rethrow_exception(e);
     }
 
-    static void visit(::SharedPredicate * predicate, ExpressionVisitorData & data)
+    static void visit(ffi::SharedPredicate * predicate, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_predicate(&predicate, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_predicate(&predicate, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
@@ -555,9 +505,9 @@ private:
         MAP_TO_STRUCT,
         COALESCE,
     };
-    static ::EngineExpressionVisitor createVisitor(ExpressionVisitorData & data)
+    static ffi::EngineExpressionVisitor createVisitor(ExpressionVisitorData & data)
     {
-        return ::EngineExpressionVisitor{
+        return ffi::EngineExpressionVisitor{
             .data = &data,
             .make_field_list = &makeFieldList,
             .visit_literal_int = &visitSimpleLiteral<int32_t, DB::DataTypeInt32>,
@@ -648,11 +598,11 @@ private:
         void * data,
         uintptr_t sibling_list_id,
         uintptr_t child_list_id,
-        ::SharedSchema * output_schema)
+        ffi::SharedSchema * output_schema)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_schema(output_schema);
+        ffi::free_schema(output_schema);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -666,12 +616,12 @@ private:
     static void throwNotImplementedOpaqueExpression(
         void * data,
         uintptr_t sibling_list_id,
-        ::SharedOpaqueExpressionOp * op,
+        ffi::SharedOpaqueExpressionOp * op,
         uintptr_t child_list_id)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_kernel_opaque_expression_op(op);
+        ffi::free_kernel_opaque_expression_op(op);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -685,12 +635,12 @@ private:
     static void throwNotImplementedOpaquePredicate(
         void * data,
         uintptr_t sibling_list_id,
-        ::SharedOpaquePredicateOp * op,
+        ffi::SharedOpaquePredicateOp * op,
         uintptr_t child_list_id)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_kernel_opaque_predicate_op(op);
+        ffi::free_kernel_opaque_predicate_op(op);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -704,7 +654,7 @@ private:
     static void throwNotImplementedUnknown(
         void * data,
         uintptr_t sibling_list_id,
-        ::KernelStringSlice name)
+        ffi::KernelStringSlice name)
     {
         UNUSED(data);
         UNUSED(sibling_list_id);
@@ -739,7 +689,7 @@ private:
         });
     }
 
-    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, ::KernelStringSlice name)
+    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, ffi::KernelStringSlice name)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -789,7 +739,7 @@ private:
         });
     }
 
-    static void visitStringLiteral(void * data, uintptr_t sibling_list_id, ::KernelStringSlice value)
+    static void visitStringLiteral(void * data, uintptr_t sibling_list_id, ffi::KernelStringSlice value)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -828,7 +778,7 @@ private:
             /// "The 128bit integer
             /// is split into the most significant 64 bits in `value_ms`, and the least significant 64
             /// bits in `value_ls`"
-            /// The halves are the numerical high and low parts of the value, independent of the byte order of the machine.
+            /// Also in clickhouse decimal is in little endian, so we switch the order for Decimal128.
 
             DB::Field value;
             if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
@@ -843,8 +793,7 @@ private:
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
             {
-                const auto combined_value = static_cast<DB::Int128>(
-                    (static_cast<DB::UInt128>(static_cast<UInt64>(value_ms)) << 64) | static_cast<DB::UInt128>(value_ls));
+                Int128 combined_value = (static_cast<DB::Int128>(value_ls) << 64) | value_ms;
                 value = DB::DecimalField<DB::Decimal128>(combined_value, scale);
                 state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal128>(precision, scale));
             }
@@ -1073,7 +1022,7 @@ private:
     static void visitFieldTransform(
         void * data,
         uintptr_t sibling_list_id,
-        const ::KernelStringSlice * field_name,
+        const ffi::KernelStringSlice * field_name,
         uintptr_t expr_list_id,
         bool is_replace)
     {
@@ -1100,16 +1049,13 @@ private:
             /// | YES | YES | NO  | Insert a list of expressions after the named input field
             /// | YES | YES | YES | Replace the named input field with a list of expressions
 
-            /// A list id is never 0 here, because 0 is the id of the root list.
-            if (is_replace && field_name)
+            if (is_replace)
             {
-                /// E.g. the `_change_type` column of the change data feed, which is taken from CDC files physically.
-                state->replaceField(
-                    sibling_list_id,
-                    field_name_str,
-                    expr_list_id ? std::optional<size_t>(expr_list_id) : std::nullopt);
+                /// Will be implemented with CDF support.
+                throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Replace action is not implemented");
             }
-            else if (expr_list_id)
+
+            if (expr_list_id)
             {
                 state->moveList(
                     sibling_list_id,
@@ -1117,7 +1063,11 @@ private:
                     field_name ? &field_name_str : nullptr,
                     /* prepend */!field_name);
             }
-            /// Otherwise it is a no-op: an empty list of expressions is inserted.
+            else
+            {
+                /// Will be implemented with CDF support.
+                throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Drop action is not implemented");
+            }
         });
     }
 
@@ -1129,7 +1079,8 @@ std::vector<DB::Field> getConstValuesFromExpression(const DB::Names & columns, c
     std::vector<DB::Field> values;
     for (const auto & node : nodes)
     {
-        if (node->type != DB::ActionsDAG::ActionType::COLUMN)
+        if (node->type != DB::ActionsDAG::ActionType::COLUMN
+            || !DB::isColumnConst(*node->column))
         {
             throw DB::Exception(
                 DB::ErrorCodes::LOGICAL_ERROR,
@@ -1137,14 +1088,15 @@ std::vector<DB::Field> getConstValuesFromExpression(const DB::Names & columns, c
                 magic_enum::enum_name(node->type), node->column->getDataType());
         }
 
-        DB::Field value = node->column->getField();
+        DB::Field value;
+        node->column->get(0, value);
         values.push_back(std::move(value));
     }
     return values;
 }
 
 std::shared_ptr<DB::ActionsDAG> visitScanCallbackExpression(
-    ::SharedExpression * expression,
+    ffi::SharedExpression * expression,
     const DB::NamesAndTypesList & read_schema,
     const DB::NamesAndTypesList & expression_schema,
     bool enable_logging)
@@ -1155,7 +1107,7 @@ std::shared_ptr<DB::ActionsDAG> visitScanCallbackExpression(
 }
 
 std::shared_ptr<DB::ActionsDAG> visitExpression(
-    ::SharedPredicate * expression,
+    ffi::SharedPredicate * expression,
     const DB::NamesAndTypesList & read_schema,
     const DB::NamesAndTypesList & expression_schema)
 {
