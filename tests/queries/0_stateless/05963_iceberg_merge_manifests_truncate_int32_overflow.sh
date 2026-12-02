@@ -2,9 +2,11 @@
 # Tags: no-fasttest
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 
-# `icebergTruncate(10, p)` of an `Int32` column returns an `Int64`: the partition value of `-2147483648` is
-# `-2147483650`, which does not fit the Avro `int` of the Iceberg partition type. The merge of manifests on INSERT
-# must not rewrite such a manifest, otherwise the committed snapshot cannot be read.
+# `truncate[10]` of `-2147483648` of an `Int32` column is `-2147483650`, which does not fit the Avro `int` of the
+# Iceberg partition type: it is stored as the 32-bit wraparound `2147483646`. The merge of manifests on INSERT rewrites
+# the manifests with this value, and the committed snapshot must be readable.
+# A manifest of an older ClickHouse version, which recorded the `long` `-2147483650`, is not rewritten: see
+# `05982_iceberg_merge_manifests_keeps_unrewritable`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

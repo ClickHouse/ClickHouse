@@ -197,7 +197,7 @@ std::optional<Int256> tryGetDecimalUnscaledValue(const Field & value)
 
 /// Whether the partition value `value` can be encoded as the partition type `type` that `getManifestPartitionType`
 /// resolved. The type can be narrower than the carrier of the value, because `truncate` rounds towards negative
-/// infinity: `icebergTruncate(10, p)` of an `Int32` column returns an `Int64`, and `-2147483648` is truncated to
+/// infinity: older ClickHouse versions recorded `truncate[10]` of `-2147483648` of an `int` column as the `long`
 /// `-2147483650`, which does not fit the Avro `int` of the Iceberg partition type; `icebergTruncate(9000000, d)` of a
 /// `Decimal(5, 2)` column truncates `-0.01` to `-90000.00`, which has more digits than the `decimal(5, 2)` of the
 /// partition type, and its Avro `fixed` would keep only the low bytes of the value.
@@ -701,7 +701,23 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
     }
 
     auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-    DataTypes partitioner_types = ChunkPartitioner(spec_fields, schema_fields, context, shared_sample_block).getResultTypes();
+    ChunkPartitioner partitioner(spec_fields, schema_fields, context, shared_sample_block);
+    DataTypes partitioner_types = partitioner.getResultTypes();
+
+    /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema, as in
+    /// `PartitionSpecResolver`: its keys recorded by older ClickHouse versions may not fit an `int`.
+    for (size_t i = 0; i < partitioner_types.size(); ++i)
+    {
+        if (source_types[i] != "int" || !Poco::toLower(transforms[i]).starts_with("truncate"))
+            continue;
+        const auto current_source
+            = persistent_table_components.schema_processor->tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
+        if (current_source && WhichDataType(removeNullable(current_source->type)).isInt64())
+        {
+            partitioner_types[i] = partitioner.getTransformResultTypes()[i];
+            source_types[i] = "long";
+        }
+    }
 
     /// The return types of the transform functions are not the Iceberg partition types: e.g. `icebergBucket` returns
     /// `UInt32` for the Iceberg `int`, and the identity of a `uuid` or a `binary` column is a `UUID` or a `String`,
