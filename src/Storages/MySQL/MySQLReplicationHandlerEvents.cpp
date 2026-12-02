@@ -60,7 +60,7 @@ size_t getIntegerWidth(Kind kind)
     {
         case Kind::TinyInt: return 8;
         case Kind::SmallInt: return 16;
-        case Kind::MediumInt: return 32;
+        case Kind::MediumInt: return 24;
         case Kind::Int: return 32;
         case Kind::BigInt: return 64;
         default: return 0;
@@ -75,6 +75,76 @@ bool isCharacterKind(Kind kind)
 bool isBinaryStringKind(Kind kind)
 {
     return kind == Kind::VarBinary || kind == Kind::Blob;
+}
+
+/// Whether the text of the values stays when the character set of a column is changed:
+/// every character of any character set is in `utf8mb4`.
+bool isSafeCharsetChange(const String & from, const String & to)
+{
+    return from == to || to == "utf8mb4";
+}
+
+/// A change among `CHAR`, `VARCHAR`, `TEXT`, `ENUM` and `SET`. MySQL cuts the values which do not fit into the new type
+/// and replaces the values which are not in a new list, when its mode is not strict, without events in the binary log.
+bool isSafeCharacterChange(const ColumnDefinition & from, const ColumnDefinition & to)
+{
+    const auto & old_type = from.type;
+    const auto & new_type = to.type;
+
+    if (!isSafeCharsetChange(from.charset, to.charset))
+        return false;
+
+    if (old_type.kind == Kind::Enum || old_type.kind == Kind::Set)
+    {
+        /// Every value which the rows can have stays in the list.
+        if (new_type.kind == old_type.kind)
+            return std::ranges::all_of(old_type.values, [&](const String & value)
+            {
+                return std::ranges::find(new_type.values, value) != new_type.values.end();
+            });
+
+        /// Or the string is long enough for the longest value (for all the values of a set at once).
+        /// The lengths of the values are in bytes here, which are not fewer than the characters.
+        UInt64 longest = 0;
+        for (const auto & value : old_type.values)
+            longest = old_type.kind == Kind::Set ? longest + value.size() + 1 : std::max<UInt64>(longest, value.size());
+
+        if (new_type.kind == Kind::Char || new_type.kind == Kind::VarChar)
+            return new_type.length >= longest;
+        if (new_type.kind == Kind::Text)
+            return new_type.length >= longest * 4;
+        return false;
+    }
+
+    /// A string which is not in the list of an `ENUM` becomes an empty one.
+    if (new_type.kind == Kind::Enum || new_type.kind == Kind::Set)
+        return false;
+
+    /// The lengths of `CHAR` and `VARCHAR` are in characters, of 4 bytes at most; the sizes of `TEXT` are in bytes.
+    switch (old_type.kind)
+    {
+        case Kind::Char:
+            if (new_type.kind == Kind::Char || new_type.kind == Kind::VarChar)
+                return new_type.length >= old_type.length;
+            return new_type.length >= static_cast<UInt64>(old_type.length) * 4;
+        case Kind::VarChar:
+            /// `CHAR` removes the spaces at the end of the values.
+            if (new_type.kind == Kind::VarChar)
+                return new_type.length >= old_type.length;
+            return new_type.kind == Kind::Text && new_type.length >= static_cast<UInt64>(old_type.length) * 4;
+        case Kind::Text:
+            return new_type.kind == Kind::Text && new_type.length >= old_type.length;
+        default:
+            return false;
+    }
+}
+
+/// A change among `VARBINARY` and `BLOB`: the new type must not be shorter.
+bool isSafeBinaryStringChange(const ColumnDataType & old_type, const ColumnDataType & new_type)
+{
+    if (old_type.kind == Kind::Blob && new_type.kind == Kind::VarBinary)
+        return false;
+    return new_type.length >= old_type.length;
 }
 
 /** Whether a column which is redefined in MySQL keeps the values which it has in ClickHouse.
@@ -107,10 +177,10 @@ bool isSafeColumnChange(const ColumnDefinition & from, const ColumnDefinition & 
         return true;
 
     if (isCharacterKind(old_type.kind) && isCharacterKind(new_type.kind))
-        return true;
+        return isSafeCharacterChange(from, to);
 
     if (isBinaryStringKind(old_type.kind) && isBinaryStringKind(new_type.kind))
-        return true;
+        return isSafeBinaryStringChange(old_type, new_type);
 
     if (old_type.kind != new_type.kind)
         return false;
@@ -301,7 +371,11 @@ void MySQLReplicationHandler::processGTID(const GTIDEvent & event)
 
     /// In MariaDB this event is the beginning of a transaction, unless the group is a single statement.
     if (event.is_mariadb && !event.mariadb_standalone)
+    {
         beginTransaction();
+        /// An XA transaction: it is known from its beginning, as with the `XA START` statement of MySQL.
+        current_xid = event.mariadb_prepared_xid;
+    }
 }
 
 void MySQLReplicationHandler::beginTransaction()
@@ -559,24 +633,12 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             if (is_ours && state.tables.contains(table))
             {
                 flush();
-                applyAlterTable(statement, table, query, statement_time, (event.sql_mode & sql_mode_strict) != 0);
+                applyAlterTable(statement, table, query, statement_time, event.time_zone, (event.sql_mode & sql_mode_strict) != 0);
 
                 if (rename && state.tables.contains(table))
                 {
                     const auto [new_is_ours, new_table] = resolve(rename->new_table);
                     applyRenameTable(table, true, new_table, new_is_ours);
-                }
-
-                /// The exchange of a partition changes the rows of the other table too.
-                for (const auto & action : statement.actions)
-                {
-                    if (action.kind != AlterAction::Kind::ChangeData || action.new_table.table.empty())
-                        continue;
-                    const auto [other_is_ours, other_table] = resolve(action.new_table);
-                    auto other = state.tables.find(other_table);
-                    if (other_is_ours && other != state.tables.end() && other->second.status == TableState::Status::Replicating
-                        && !isCoveredBySnapshot(other->second))
-                        scheduleSnapshot(other_table, "the rows of the table are changed by " + action.description);
                 }
             }
             else if (rename)
@@ -586,6 +648,22 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
                 {
                     flush();
                     applyRenameTable(table, false, new_table, true);
+                }
+            }
+
+            /// The exchange of a partition changes the rows of the other table too, and that table can be replicated
+            /// when the table of the statement is not (it is in another database, or it is excluded).
+            for (const auto & action : statement.actions)
+            {
+                if (action.kind != AlterAction::Kind::ChangeData || action.new_table.table.empty())
+                    continue;
+                const auto [other_is_ours, other_table] = resolve(action.new_table);
+                auto other = state.tables.find(other_table);
+                if (other_is_ours && other != state.tables.end() && other->second.status == TableState::Status::Replicating
+                    && !isCoveredBySnapshot(other->second))
+                {
+                    flush();
+                    scheduleSnapshot(other_table, "the rows of the table are changed by " + action.description);
                 }
             }
             break;
@@ -862,7 +940,8 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
 }
 
 void MySQLReplicationHandler::applyAlterTable(
-    const Statement & statement, const String & table, const String & query, UInt32 statement_time, bool strict_mode)
+    const Statement & statement, const String & table, const String & query, UInt32 statement_time, const String & session_time_zone,
+    bool strict_mode)
 {
     auto & table_state = state.tables.at(table);
 
@@ -935,10 +1014,22 @@ void MySQLReplicationHandler::applyAlterTable(
 
     for (const auto & action : statement.actions)
     {
-        if (action.kind == AlterAction::Kind::AddColumn && action.column_default.kind == ColumnDefaultValue::Kind::Expression)
+        if (action.column_default.kind != ColumnDefaultValue::Kind::Expression)
+            continue;
+
+        if (action.kind == AlterAction::Kind::AddColumn)
         {
             scheduleSnapshot(table, fmt::format(
                 "the column {} is added with values which are calculated by MySQL", action.column.name));
+            return;
+        }
+
+        /// A new expression of a generated column: MySQL calculates the values of all the rows again,
+        /// and it is not told here whether the expression is the one which the column had.
+        if (action.kind == AlterAction::Kind::ModifyColumn)
+        {
+            scheduleSnapshot(table, fmt::format(
+                "the column {} is redefined with values which are calculated by MySQL", action.column.name));
             return;
         }
     }
@@ -950,7 +1041,7 @@ void MySQLReplicationHandler::applyAlterTable(
             for (const auto & column : new_schema.columns)
                 ValueConverter converter(column);
 
-            alterNestedTable(table, old_schema, new_schema, result.renamed_columns, statement.actions, statement_time);
+            alterNestedTable(table, old_schema, new_schema, result.renamed_columns, statement.actions, statement_time, session_time_zone);
         }
         catch (const Exception & e)
         {

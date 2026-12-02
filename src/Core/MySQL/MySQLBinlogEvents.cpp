@@ -530,6 +530,8 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed) const
                 res.server_collation = variables.readUInt16();
                 break;
             case 5: /// Q_TIME_ZONE_CODE
+                res.time_zone = String(variables.readBytes(variables.readUInt8()));
+                break;
             case 6: /// Q_CATALOG_NZ_CODE
                 variables.skip(variables.readUInt8());
                 break;
@@ -645,6 +647,30 @@ GTIDEvent EventParser::parseMariaDBGTID(std::string_view body) const
     res.mariadb_domain_id = in.readUInt32();
     const UInt8 flags = in.readUInt8();
     res.mariadb_standalone = flags & 1;
+
+    /// The identifier of the group commit, then the identifier of the XA transaction which is prepared or completed
+    /// by the group (MariaDB 10.5 and newer): the format, the lengths of the two parts and the parts.
+    constexpr UInt8 flag_group_commit_id = 2;
+    constexpr UInt8 flag_prepared_xa = 64;
+    constexpr UInt8 flag_completed_xa = 128;
+
+    if ((flags & flag_group_commit_id) && in.available() >= 8)
+        in.skip(8);
+
+    if ((flags & (flag_prepared_xa | flag_completed_xa)) && in.available() >= 6)
+    {
+        const UInt32 format_id = in.readUInt32();
+        const size_t gtrid_length = in.readUInt8();
+        const size_t bqual_length = in.readUInt8();
+        if (in.available() >= gtrid_length + bqual_length)
+        {
+            const std::string_view gtrid = in.readBytes(gtrid_length);
+            const std::string_view bqual = in.readBytes(bqual_length);
+            if (flags & flag_prepared_xa)
+                res.mariadb_prepared_xid = formatXID(gtrid, bqual, format_id);
+        }
+    }
+
     return res;
 }
 

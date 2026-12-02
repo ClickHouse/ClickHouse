@@ -89,10 +89,12 @@ String ColumnDataType::toString() const
         case Kind::Year: return "year";
         case Kind::Char: return fmt::format("char({})", length);
         case Kind::VarChar: return fmt::format("varchar({})", length);
-        case Kind::Text: return "text";
+        case Kind::Text:
+            return length == 255 ? "tinytext" : (length == 16777215 ? "mediumtext" : (length == 4294967295 ? "longtext" : "text"));
         case Kind::Binary: return fmt::format("binary({})", length);
         case Kind::VarBinary: return fmt::format("varbinary({})", length);
-        case Kind::Blob: return "blob";
+        case Kind::Blob:
+            return length == 255 ? "tinyblob" : (length == 16777215 ? "mediumblob" : (length == 4294967295 ? "longblob" : "blob"));
         case Kind::Bit: return fmt::format("bit({})", length);
         case Kind::Enum: return with_values("enum");
         case Kind::Set: return with_values("set");

@@ -135,6 +135,9 @@ struct QueryEvent
     /// a database which is created without a character set gets the one of this collation.
     UInt16 server_collation = 0;
     UInt64 sql_mode = 0;
+    /// The time zone of the session as MySQL names it (`SYSTEM`, `+03:00`, `Europe/Berlin`): it is in the event
+    /// if the statement depends on it. Empty otherwise.
+    String time_zone;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
     std::shared_ptr<const String> query_holder;
@@ -157,6 +160,9 @@ struct GTIDEvent
     UInt64 mariadb_sequence_number = 0;
     /// MariaDB: the group is a single statement without `BEGIN` and `COMMIT`.
     bool mariadb_standalone = false;
+    /// MariaDB: the group is an XA transaction which ends with `XA PREPARE`, not with a commit: its identifier
+    /// in the same form as in `XAPrepareEvent::xid`. MySQL begins such a group with an `XA START` statement instead.
+    String mariadb_prepared_xid;
 };
 
 struct PreviousGTIDsEvent

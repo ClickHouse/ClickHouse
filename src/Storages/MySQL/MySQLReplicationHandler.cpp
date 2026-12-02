@@ -1022,6 +1022,7 @@ void MySQLReplicationHandler::dumpTable(Connection & connection, const String & 
     for (const auto & column : schema.columns)
     {
         auto & converter = converters.emplace_back(column);
+        converter.setKeyColumn(schema.isKeyColumn(column.name));
         header_columns.emplace_back(converter.getType(), column.name);
         if (!select_list.empty())
             select_list += ", ";
@@ -1103,9 +1104,38 @@ void MySQLReplicationHandler::dumpTable(Connection & connection, const String & 
     LOG_DEBUG(log, "Read {} rows of the table {} from MySQL", total_rows, table);
 }
 
+String MySQLReplicationHandler::getTimeOfStatementInSession(UInt32 statement_time, const String & session_time_zone) const
+{
+    /// A fixed offset from UTC, `+03:00`: it is applied here.
+    if (session_time_zone.size() >= 5 && (session_time_zone[0] == '+' || session_time_zone[0] == '-'))
+    {
+        const size_t colon = session_time_zone.find(':');
+        UInt32 hours = 0;
+        UInt32 minutes = 0;
+        if (colon != String::npos && tryParse(hours, session_time_zone.data() + 1, colon - 1)
+            && tryParse(minutes, session_time_zone.data() + colon + 1, session_time_zone.size() - colon - 1))
+        {
+            const Int64 offset = (static_cast<Int64>(hours) * 3600 + minutes * 60) * (session_time_zone[0] == '-' ? -1 : 1);
+            WriteBufferFromOwnString out;
+            writeDateTimeText(static_cast<time_t>(static_cast<Int64>(statement_time) + offset), out, DateLUT::instance("UTC"));
+            return out.str();
+        }
+    }
+
+    /// A named time zone, or the time zone of the system of the server (also when the event does not tell
+    /// the time zone of the session): the server knows what its clock shows at that moment.
+    Connection connection(connection_parameters);
+    connection.execute("SET time_zone = " + quoteMySQLString(session_time_zone.empty() ? "SYSTEM" : session_time_zone));
+    auto value = connection.queryValue(fmt::format("SELECT DATE_FORMAT(FROM_UNIXTIME({}), '%Y-%m-%d %H:%i:%s')", statement_time));
+    if (!value)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "MySQL has not told the time {} in the time zone {}", statement_time, session_time_zone);
+    return *value;
+}
+
 void MySQLReplicationHandler::alterNestedTable(
     const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
-    const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<AlterAction> & actions, UInt32 statement_time)
+    const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<AlterAction> & actions, UInt32 statement_time, const String & session_time_zone)
 {
     auto nested = tryGetNestedTable(table);
     if (!nested)
@@ -1169,9 +1199,18 @@ void MySQLReplicationHandler::alterNestedTable(
                         break;
                     case ColumnDefaultValue::Kind::CurrentTimestamp:
                     {
-                        WriteBufferFromOwnString out;
-                        writeDateTimeText(statement_time, out, DateLUT::instance("UTC"));
-                        default_text = out.str();
+                        /// A `TIMESTAMP` is a point in time, whose text is in UTC here, as when the tables are read.
+                        /// The other types have what the clock of the session of the statement showed.
+                        if (column.type.kind == ColumnDataType::Kind::Timestamp)
+                        {
+                            WriteBufferFromOwnString out;
+                            writeDateTimeText(statement_time, out, DateLUT::instance("UTC"));
+                            default_text = out.str();
+                        }
+                        else
+                        {
+                            default_text = getTimeOfStatementInSession(statement_time, session_time_zone);
+                        }
                         has_default = true;
                         break;
                     }
@@ -1272,7 +1311,8 @@ void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
 
     auto is_reached = [&]
     {
-        if (has_pending_snapshots)
+        /// The tables which are detached by queries are not forgotten yet.
+        if (has_pending_snapshots || has_removed_tables)
             return false;
         if (use_gtid)
             return synchronized_position.gtid_set.contains(target.gtid_set);
@@ -1342,7 +1382,7 @@ bool MySQLReplicationHandler::processRemovedTables()
         std::lock_guard lock(removed_tables_mutex);
         tables.assign(removed_tables.begin(), removed_tables.end());
         removed_tables.clear();
-        has_removed_tables = false;
+        /// The mark stays until the tables are forgotten: `waitUntilSynchronized` waits for that.
     }
 
     /// The rows which are collected for these tables are not needed: the tables are dropped by the queries already.
@@ -1368,6 +1408,15 @@ bool MySQLReplicationHandler::processRemovedTables()
 
     saveState();
     updateInfo();
+
+    {
+        std::lock_guard lock(removed_tables_mutex);
+        has_removed_tables = !removed_tables.empty();
+    }
+    {
+        std::lock_guard lock(info_mutex);
+        info_condition.notify_all();
+    }
     return true;
 }
 
@@ -1603,7 +1652,11 @@ void MySQLReplicationHandler::flushIfNeeded()
     const auto now = std::chrono::steady_clock::now();
     const auto interval = std::chrono::milliseconds(flush_interval_ms.load());
 
-    if (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer)
+    /// The rows of an XA transaction are put aside when it is prepared and are written when it is committed:
+    /// nothing of it is written before that, however large it is. Such a transaction is kept in memory as a whole.
+    const bool in_xa_transaction = in_transaction && !current_xid.empty();
+
+    if (!in_xa_transaction && (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer))
     {
         flush();
     }

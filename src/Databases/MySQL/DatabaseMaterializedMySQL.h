@@ -79,6 +79,9 @@ public:
 
 private:
     MySQLReplication::ConnectionParameters connection_parameters;
+    /// The settings are changed by `ALTER DATABASE ... MODIFY SETTING` and by `DETACH TABLE ... PERMANENTLY`, which hold
+    /// different locks: the mutex is for a change of the settings together with the metadata of the database on disk.
+    mutable std::mutex settings_mutex;
     std::unique_ptr<MaterializedMySQLSettings> settings;
     ASTPtr table_overrides;
 

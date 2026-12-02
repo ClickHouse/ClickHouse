@@ -172,7 +172,12 @@ void StorageMaterializedMySQL::checkAlterPartitionIsPossible(
             case PartitionCommand::FREEZE_ALL_PARTITIONS:
             case PartitionCommand::UNFREEZE_PARTITION:
             case PartitionCommand::UNFREEZE_ALL_PARTITIONS:
+                break;
             case PartitionCommand::MOVE_PARTITION:
+                /// To another disk or volume the data stays in the table; to another table it leaves the table.
+                if (command.move_destination_type != PartitionCommand::MoveDestinationType::DISK
+                    && command.move_destination_type != PartitionCommand::MoveDestinationType::VOLUME)
+                    throwReadOnly();
                 break;
             default:
                 throwReadOnly();

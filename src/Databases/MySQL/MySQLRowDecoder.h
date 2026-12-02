@@ -47,6 +47,11 @@ public:
     /// The character set of the values in the binary log, if it differs from what the definition says.
     void setBinlogCharset(const String & charset);
 
+    /// The column is in the key of the table: its values identify the rows, so a value which cannot be kept exactly
+    /// (a date out of the range of the type in ClickHouse) is refused instead of being replaced by the nearest one,
+    /// which would make different rows the same row.
+    void setKeyColumn(bool value) { is_key_column = value; }
+
     /// How the server writes the floating point numbers which are whole numbers in the text of a `JSON` value:
     /// see `convertBinaryJSONToText`.
     void setJSONWholeDoublesWithFraction(bool value) { json_whole_doubles_with_fraction = value; }
@@ -57,6 +62,7 @@ public:
 private:
     void insertString(IColumn & column, std::string_view value, bool convert_charset);
     void insertTemporalFromText(IColumn & column, std::string_view text) const;
+    void checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const;
 
     ColumnDefinition definition;
     DataTypePtr type;
@@ -67,6 +73,7 @@ private:
 
     std::unique_ptr<CharsetConverter> charset_converter;
     bool json_whole_doubles_with_fraction = false;
+    bool is_key_column = false;
     String buffer;
 };
 

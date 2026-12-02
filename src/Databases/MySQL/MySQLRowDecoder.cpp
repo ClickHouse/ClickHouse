@@ -381,6 +381,22 @@ ValueConverter::ValueConverter(const ColumnDefinition & definition_)
 }
 
 ValueConverter::~ValueConverter() = default;
+
+void ValueConverter::checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const
+{
+    if (!is_key_column)
+        return;
+
+    const bool is_date = month >= 1 && month <= 12 && day >= 1 && day <= 31;
+    const Int64 day_number = is_date ? getDayNumber(year, month, day) : 0;
+    if (is_date && day_number >= min_day && day_number <= max_day)
+        return;
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "The column {} of the key of the table has the value {:04}-{:02}-{:02}, which is not a date from 1900-01-01 to 2299-12-31. "
+        "Such a value is not kept exactly in ClickHouse, and the rows with such values in the key could not be told apart",
+        definition.name, year, month, day);
+}
 ValueConverter::ValueConverter(ValueConverter &&) noexcept = default;
 
 void ValueConverter::setBinlogCharset(const String & charset)
@@ -448,6 +464,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
         case Kind::Date:
             if (!parseDateText(pos, end, value) || pos != end)
                 throwCannotParse(definition, text);
+            checkKeyValueIsExact(value.year, value.month, value.day);
             insertDate(column, value);
             return;
 
@@ -458,6 +475,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
 
             if (definition.type.kind == Kind::DateTime)
             {
+                checkKeyValueIsExact(value.year, value.month, value.day);
                 insertDateTime(column, value, definition.type.scale);
             }
             else
@@ -757,6 +775,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
             date.day = value & 31;
             date.month = (value >> 5) & 15;
             date.year = value >> 9;
+            checkKeyValueIsExact(date.year, date.month, date.day);
             insertDate(*nested, date);
             return;
         }
@@ -783,6 +802,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
                 number /= 100;
                 value.year = static_cast<UInt32>(number);
             }
+            checkKeyValueIsExact(value.year, value.month, value.day);
             insertDateTime(*nested, value, data_type.scale);
             return;
         }
@@ -981,6 +1001,7 @@ RowDecoder::RowDecoder(
         auto & converter = converters.emplace_back(column);
         converter.checkBinlogType(binlog_type, metadata);
         converter.setJSONWholeDoublesWithFraction(json_whole_doubles_with_fraction);
+        converter.setKeyColumn(schema.isKeyColumn(column.name));
 
         if (table_map.column_nullable[i] && !column.nullable && column.type.kind != Kind::Vector)
             throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,

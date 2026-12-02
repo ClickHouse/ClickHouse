@@ -139,6 +139,11 @@ def test_rows_and_queries(started_cluster, mysql):
     assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"INSERT INTO {db}.t VALUES (5, 'five', 5, now())")
     assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"ALTER TABLE {db}.t DELETE WHERE id = 1")
     assert "QUERY_NOT_ALLOWED" in node.query_and_get_error(f"DROP TABLE {db}.t")
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"TRUNCATE ALL TABLES FROM {db}")
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(
+        f"ALTER TABLE {db}.t MOVE PARTITION tuple() TO TABLE {db}.composite"
+    )
+    assert node.query(f"SELECT count() FROM {db}.t") == "4\n"
 
     drop_databases(mysql, db)
 
@@ -162,6 +167,12 @@ def test_schema_changes(started_cluster, mysql):
         f"SELECT name, type FROM system.columns WHERE database = '{db}' AND table = 't' AND default_kind != 'MATERIALIZED' ORDER BY position"
     ) == "id\tInt32\nn\tInt64\ntitle\tNullable(String)\n"
 
+    # MySQL cuts the values of a column which becomes shorter, without events in the binary log:
+    # the table is read again.
+    mysql.query("SET SESSION sql_mode = ''", f"ALTER TABLE {db}.t MODIFY COLUMN title VARCHAR(2)")
+    sync(db)
+    assert node.query(f"SELECT title FROM {db}.t ORDER BY id") == "on\ntw\nth\n"
+
     # A change of the primary key makes ClickHouse read the table again.
     mysql.query(
         f"RENAME TABLE {db}.t TO {db}.renamed",
@@ -176,7 +187,7 @@ def test_schema_changes(started_cluster, mysql):
     )
     sync(db)
     assert node.query(f"SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name") == "renamed\nto_truncate\n"
-    assert node.query(f"SELECT * FROM {db}.renamed ORDER BY id") == "1\t7\tone\n2\t42\ttwo\n3\t42\tthree\n4\t1\tfour\n"
+    assert node.query(f"SELECT * FROM {db}.renamed ORDER BY id") == "1\t7\ton\n2\t42\ttw\n3\t42\tth\n4\t1\tfo\n"
     assert node.query(f"SELECT sorting_key FROM system.tables WHERE database = '{db}' AND name = 'renamed'") == "id, n\n"
     assert node.query(f"SELECT * FROM {db}.to_truncate") == "3\n"
     assert (

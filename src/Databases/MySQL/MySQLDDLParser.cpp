@@ -576,6 +576,23 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
         parseNumericModifiers(tokens, type);
     };
 
+    /// The largest size of a value of a `TEXT` or a `BLOB` type in bytes: this is what tells these types apart.
+    /// `TEXT(n)` and `BLOB(n)` are the smallest types for `n` characters (taken as 4 bytes each) or bytes.
+    auto get_capacity = [](std::string_view type_name, UInt64 requested_bytes) -> UInt32
+    {
+        if (type_name.starts_with("TINY"))
+            return 255;
+        if (type_name.starts_with("MEDIUM"))
+            return 16777215;
+        if (type_name.starts_with("LONG"))
+            return 4294967295;
+        if (requested_bytes == 0 || (requested_bytes > 255 && requested_bytes <= 65535))
+            return 65535;
+        if (requested_bytes <= 255)
+            return 255;
+        return requested_bytes <= 16777215 ? 16777215 : 4294967295;
+    };
+
     auto parse_character = [&](Kind kind, UInt32 default_length)
     {
         type.kind = kind;
@@ -708,7 +725,7 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
     else if (name == "TINYTEXT" || name == "TEXT" || name == "MEDIUMTEXT" || name == "LONGTEXT")
     {
         parse_character(Kind::Text, 0);
-        type.length = 0;
+        type.length = get_capacity(name, static_cast<UInt64>(type.length) * 4);
     }
     else if (name == "LONG")
     {
@@ -716,13 +733,14 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
         if (tokens.accept("VARBINARY"))
         {
             type.kind = Kind::Blob;
+            type.length = get_capacity("MEDIUM", 0);
         }
         else
         {
             if (!tokens.accept("VARCHAR") && !tokens.accept("VARCHARACTER") && (tokens.accept("CHAR") || tokens.accept("CHARACTER")))
                 tokens.accept("VARYING");
             parse_character(Kind::Text, 0);
-            type.length = 0;
+            type.length = get_capacity("MEDIUM", 0);
         }
     }
     else if (name == "BINARY")
@@ -740,7 +758,8 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
     else if (name == "TINYBLOB" || name == "BLOB" || name == "MEDIUMBLOB" || name == "LONGBLOB")
     {
         type.kind = Kind::Blob;
-        parseTypeParameters(tokens);
+        auto parameters = parseTypeParameters(tokens);
+        type.length = get_capacity(name, parameters.empty() ? 0 : parameters[0]);
     }
     else if (name == "BIT")
     {

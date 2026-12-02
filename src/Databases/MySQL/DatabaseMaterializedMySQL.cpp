@@ -181,13 +181,17 @@ void DatabaseMaterializedMySQL::detachTablePermanently(ContextPtr local_context,
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
 
     /// The list is saved first: if the server stops in the middle, the table is removed when the replication starts.
-    NameSet exclude = parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list]);
-    exclude.insert(table_name);
+    {
+        std::lock_guard lock(settings_mutex);
 
-    SettingsChanges changes;
-    changes.emplace_back("materialized_mysql_exclude_tables_list", formatMaterializedMySQLTablesList(exclude));
-    settings->applyChange(changes.front());
-    DatabaseOnDisk::modifySettingsMetadata(changes, local_context);
+        NameSet exclude = parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list]);
+        exclude.insert(table_name);
+
+        SettingsChanges changes;
+        changes.emplace_back("materialized_mysql_exclude_tables_list", formatMaterializedMySQLTablesList(exclude));
+        DatabaseOnDisk::modifySettingsMetadata(changes, local_context);
+        settings->applyChange(changes.front());
+    }
 
     /// This query holds the lock of the name of the table. The thread of the replication can be waiting for that lock
     /// right now, to change the table as MySQL tells, so nothing here waits for the thread: it is told that the table
@@ -239,6 +243,8 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
                 "The setting `{}` cannot be changed for a database which exists: it is used when the database is created", change.name);
     }
 
+    std::unique_lock lock(settings_mutex);
+
     MaterializedMySQLSettings new_settings(*settings);
     for (const auto & change : settings_changes)
         new_settings.applyChange(change);
@@ -258,9 +264,10 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
 
     /// The list is saved first: the tables which do not correspond to it are removed when the replication starts.
+    DatabaseOnDisk::modifySettingsMetadata(settings_changes, query_context);
     for (const auto & change : settings_changes)
         settings->applyChange(change);
-    DatabaseOnDisk::modifySettingsMetadata(settings_changes, query_context);
+    lock.unlock();
 
     if (current_handler)
     {
@@ -541,7 +548,7 @@ A `SELECT` from a table of the database reads it with [`FINAL`](/reference/state
 
 The old versions of the rows are removed by the merges. The deleted rows stay in the table until they are removed by `OPTIMIZE TABLE ... FINAL CLEANUP` or by the automatic merges of this kind: see the setting [`allow_experimental_replacing_merge_with_cleanup`](/reference/settings/merge-tree-settings#allow_experimental_replacing_merge_with_cleanup) of `MergeTree` tables, which can be specified in a table override.
 
-The tables cannot be written to and cannot be created, dropped or renamed in ClickHouse: they follow the tables of MySQL. The data skipping indexes, the projections, the statistics, the TTL and the settings of a table can be changed with `ALTER TABLE`.
+The tables cannot be written to and cannot be created, dropped, truncated or renamed in ClickHouse, and their partitions cannot be moved to other tables: they follow the tables of MySQL. The data skipping indexes, the projections, the statistics, the TTL and the settings of a table can be changed with `ALTER TABLE`, and its partitions can be moved between the disks.
 
 ## Data types {#data-types}
 
@@ -570,7 +577,7 @@ A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/null
 
 - The strings are converted from the character set of the column to UTF-8.
 - A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is: the `UTC` time zone of the type means that the text of the value is the same as in MySQL whatever the time zone of the ClickHouse server is. A value of `TIMESTAMP` is a point in time and is shown in the time zone of the ClickHouse server or session.
-- The dates out of the range of the ClickHouse types (from `1900-01-01` to `2299-12-31`) are saturated to the bounds of the range; the "zero" dates of MySQL (`0000-00-00`) become `1900-01-01`.
+- The dates out of the range of the ClickHouse types (from `1900-01-01` to `2299-12-31`) are saturated to the bounds of the range; the "zero" dates of MySQL (`0000-00-00`) become `1900-01-01`. The columns of the primary key are an exception: a row is identified by them, and two rows whose dates become the same date could not be told apart, so a table which has such a date in its key is not replicated.
 - An invalid value of `ENUM` (which MySQL keeps as an empty string) is an empty string.
 - The types `UUID`, `INET4` and `INET6` of MariaDB are not supported: a table with such columns is not replicated.
 - A generated column is an ordinary column with the values which MySQL has calculated. The newer versions of MariaDB do not write the values of the generated columns of the updated rows to the binary log: a table with generated columns is replicated from them while its rows are only inserted and deleted, and its replication stops when a row is updated.
@@ -589,9 +596,9 @@ The statements which do not change the columns and the rows of the tables (about
 The table is read from MySQL again, automatically, if a statement changes it in a way which cannot be repeated on the table in ClickHouse:
 
 - the primary key is changed, or a column of it is changed;
-- the type of a column is changed to a type which is not a wider type of the same kind (MySQL converts the values of the column by its own rules);
-- a column is added with a default value which is an expression, or a generated column is added;
-- the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION`, `IMPORT TABLESPACE`;
+- the type of a column is changed to a type which is not a wider type of the same kind, for example to a shorter string, to another character set or to an `ENUM` without some of the values (MySQL converts the values of the column by its own rules);
+- a column is added with a default value which is an expression, or a generated column is added or redefined;
+- the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION` (both tables of it), `IMPORT TABLESPACE`;
 - a table which is not replicated is renamed to a table which is.
 
 If a statement which changes a table cannot be interpreted, or the changes of a table in the binary log do not correspond to its structure, the replication of this table stops, while the other tables go on. The table keeps the data which it has. The reason is in the `system.materialized_mysql_tables` table and in the log of the server. To read the table from MySQL again and to continue its replication, run:
@@ -604,7 +611,7 @@ SYSTEM RESTART REPLICA db.table
 
 The changes of a transaction of MySQL are applied when the transaction is committed, in the order of the commits. Several transactions are written to the tables together, so a transaction can be visible in ClickHouse in part for a short time. A transaction which is larger than `materialized_mysql_max_bytes_in_buffer` is written to the tables in parts before it is read to its end.
 
-The XA transactions are supported: the changes are applied when the transaction is committed.
+The XA transactions are supported: the changes are applied when the transaction is committed. An XA transaction is kept in memory as a whole until it is committed or rolled back.
 
 The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement names the table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. The other statements of this kind are only counted, together with the former, in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
 
