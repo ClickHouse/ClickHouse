@@ -15,6 +15,7 @@
 #include <Common/FailPoint.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Settings.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 
 #include <exception>
@@ -35,6 +36,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INSERT_WAS_DEDUPLICATED;
+    extern const int FAULT_INJECTED;
 }
 
 namespace Setting
@@ -52,6 +54,7 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char merge_tree_sink_on_start_random_sleep[];
+    extern const char merge_tree_sink_throw_before_transaction_commit[];
 }
 
 MergeTreeSink::~MergeTreeSink()
@@ -473,6 +476,7 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
         if (block_ids.empty() || !deduplication_log || !deduplication_log->containsAny(block_ids))
             storage.throwIfTemporaryTableSizeLimitsExceededForReplacement(context, lock, {part}, std::nullopt);
 
+        scope_guard drop_deduplication_entries_if_not_committed;
         if (!block_ids.empty())
         {
             chassert(deduplication_log);
@@ -494,6 +498,19 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
 
             if (!conflict_block_ids.empty())
                 return conflict_block_ids;
+
+            /// If the part does not commit, a retry of the block must not be a duplicate of a part that never became visible.
+            drop_deduplication_entries_if_not_committed = [&]
+            {
+                try
+                {
+                    deduplication_log->dropPart(part->info);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(storage.log, fmt::format("while dropping the deduplication entries of part {}", part->name));
+                }
+            };
         }
 
         /// FIXME: renames for MergeTree should be done under the same lock
@@ -507,7 +524,10 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
         ///
         /// Hence, for now rename_in_transaction is false.
         storage.renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
+        fiu_do_on(FailPoints::merge_tree_sink_throw_before_transaction_commit,
+            { throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before committing part {}", part->name); });
         transaction.commit(lock);
+        drop_deduplication_entries_if_not_committed.release();
     }
 
     return {};
