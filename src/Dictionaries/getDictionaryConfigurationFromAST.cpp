@@ -23,7 +23,7 @@
 #include <Common/NetException.h>
 #include <Common/isLocalAddress.h>
 #include <Interpreters/Context.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
 
 namespace DB
@@ -800,7 +800,7 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
 
     /// If the pk size is 1 and pk's DataType is not number, we should convert to complex.
     /// NOTE: the data type of Numeric key(simple layout) is UInt64, so if the type is not under UInt64, type casting will lead to precision loss.
-    DataTypePtr first_key_type = DataTypeFactory::instance().get(all_attr_names_and_types.find(pk_attrs[0])->second.type);
+    DataTypePtr first_key_type = getStoredDataType(all_attr_names_and_types.find(pk_attrs[0])->second.type);
     if ((pk_attrs.size() > 1 || (pk_attrs.size() == 1 && !isNumber(first_key_type)))
         && !complex
         && DictionaryFactory::instance().convertToComplex(dictionary_layout->layout_type))

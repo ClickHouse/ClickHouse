@@ -9,6 +9,7 @@ CREATE TABLE t_n (k UInt32, m SimpleAggregateFunction(max, LowCardinality(String
 CREATE TABLE t_n (k UInt32, m LowCardinality(SimpleAggregateFunction(max, String))) ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 CREATE TABLE t_n (k UInt32, m LowCardinality(SimpleAggregateFunction(max, Nullable(String)))) ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT CAST(1, 'Nullable(SimpleAggregateFunction(sum, UInt64))'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+CREATE DICTIONARY d_n (id UInt64, v Nullable(SimpleAggregateFunction(sum, UInt64))) PRIMARY KEY id SOURCE(NULL()) LIFETIME(0) LAYOUT(HASHED()); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 CREATE TABLE t (k UInt32, m SimpleAggregateFunction(sum, UInt64), n SimpleAggregateFunction(sum, Nullable(UInt64)), s SimpleAggregateFunction(max, LowCardinality(String))) ENGINE = AggregatingMergeTree ORDER BY k;
 SET data_type_default_nullable = 1;

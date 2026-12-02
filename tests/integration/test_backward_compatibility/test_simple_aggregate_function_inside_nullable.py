@@ -12,7 +12,7 @@ node = cluster.add_instance(
     stay_alive=True,
     with_installed_binary=True,
 )
-# Stays on an older version, one that accepts `NULL` after the type in `ALTER` and writes missing-column markers.
+# An older version, one that accepts `NULL` after the type in `ALTER` and writes missing-column markers; upgraded last.
 old = cluster.add_instance(
     "old",
     with_zookeeper=True,
@@ -190,3 +190,15 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         "ENGINE = ReplicatedMergeTree('/clickhouse/tables/f', '3') ORDER BY k"
     )
     assert_eq_with_retry(old, "SELECT k, m FROM f3", "1\t42")
+
+    old.query(
+        "CREATE DICTIONARY dict (k Nullable(SimpleAggregateFunction(any, String)), s Nullable(SimpleAggregateFunction(min, Date)), e Date, "
+        "v Nullable(SimpleAggregateFunction(sum, UInt64))) PRIMARY KEY k SOURCE(NULL()) LIFETIME(0) "
+        "LAYOUT(COMPLEX_KEY_RANGE_HASHED()) RANGE(MIN s MAX e)"
+    )
+    assert old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01'))") == "\\N\n"
+    old.restart_with_latest_version()
+    assert (
+        old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01')) AS x, toTypeName(x)")
+        == "\\N\tSimpleAggregateFunction(sum, Nullable(UInt64))\n"
+    )
