@@ -61,7 +61,7 @@ public:
 
     /// Set by `InsertDependenciesBuilder` for a forwarding sink, which consults them before it writes, see
     /// `runHiddenPreWriteChecks`.
-    void setHiddenPreWriteChecks(std::vector<HiddenPreWriteCheck> checks) { hidden_pre_write_checks = std::move(checks); }
+    void setHiddenPreWriteChecks(VectorWithMemoryTracking<HiddenPreWriteCheck> checks) { hidden_pre_write_checks = std::move(checks); }
 
 protected:
     virtual void consume(Chunk & chunk) = 0;
@@ -90,7 +90,7 @@ private:
     InsertStartGatePtr insert_start_gate;
     std::shared_ptr<InsertStartGate::DeferredOutcome> isolated_pre_write_outcome;
     std::weak_ptr<const void> insert_start_flush_of;
-    std::vector<HiddenPreWriteCheck> hidden_pre_write_checks;
+    VectorWithMemoryTracking<HiddenPreWriteCheck> hidden_pre_write_checks;
 
     void onConsume(Chunk chunk) override;
     GenerateResult onGenerate() override;

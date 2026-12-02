@@ -825,7 +825,7 @@ void registerHiddenPreWriteChecks(
     const InsertStartGatesPtr & gates,
     const HiddenCheckOrigin & origin,
     size_t depth,
-    std::vector<SinkToStorage::HiddenPreWriteCheck> & result,
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result,
     bool follow_dependent_views = true,
     const Names * insert_columns = nullptr,
     std::optional<bool> nested_insert_ignores_view_errors = std::nullopt);
@@ -871,7 +871,7 @@ std::vector<ViewTarget::Kind> getTimeSeriesInsertTargetKinds(
 /// prepared (e.g. the definer of a view behind the forwarding sink cannot be resolved), as the outcome of a
 /// deferred check: the pipeline is still built, and the sink enforcing it rethrows the failure only before it
 /// actually writes through the nested INSERT, which would fail the same way.
-void deferHiddenPreWriteCheckFailure(const HiddenCheckOrigin & origin, std::vector<SinkToStorage::HiddenPreWriteCheck> & result)
+void deferHiddenPreWriteCheckFailure(const HiddenCheckOrigin & origin, VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result)
 {
     auto outcome = std::make_shared<InsertStartGate::DeferredOutcome>();
     outcome->exception = std::current_exception();
@@ -890,7 +890,7 @@ void registerHiddenDependentViewsPreWriteChecks(
     const InsertStartGatesPtr & gates,
     const HiddenCheckOrigin & origin,
     size_t depth,
-    std::vector<SinkToStorage::HiddenPreWriteCheck> & result,
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result,
     bool ignore_errors)
 {
     /// The errors of the views (`Too many parts` included) are ignored by the nested INSERT, so their
@@ -973,7 +973,7 @@ void registerHiddenPreWriteChecksImpl(
     const InsertStartGatesPtr & gates,
     const HiddenCheckOrigin & origin,
     size_t depth,
-    std::vector<SinkToStorage::HiddenPreWriteCheck> & result,
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result,
     bool follow_dependent_views,
     const Names * insert_columns,
     std::optional<bool> nested_insert_ignores_view_errors)
@@ -1092,7 +1092,7 @@ void registerHiddenPreWriteChecks(
     const InsertStartGatesPtr & gates,
     const HiddenCheckOrigin & origin,
     size_t depth,
-    std::vector<SinkToStorage::HiddenPreWriteCheck> & result,
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result,
     bool follow_dependent_views,
     const Names * insert_columns,
     std::optional<bool> nested_insert_ignores_view_errors)
@@ -1118,10 +1118,10 @@ void registerHiddenPreWriteChecks(
 /// the tables behind the forwarding sink are followed as well: their sinks are created by the nested
 /// INSERT too. A `Distributed` sink writes into the local shards through nested INSERTs into the
 /// underlying local table in the same way.
-std::vector<SinkToStorage::HiddenPreWriteCheck> collectHiddenPreWriteChecks(
+VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> collectHiddenPreWriteChecks(
     const StoragePtr & storage, const ContextPtr & context, const InsertStartGatesPtr & gates)
 {
-    std::vector<SinkToStorage::HiddenPreWriteCheck> result;
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> result;
 
     /// `insert_columns`: the columns the nested INSERT lists, see `getForwardedColumns`.
     auto add_forwarded_to = [&](const StoragePtr & target, const ContextPtr & target_context, const Names * insert_columns = nullptr)
