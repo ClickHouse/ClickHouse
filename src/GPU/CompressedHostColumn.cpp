@@ -34,7 +34,7 @@ size_t alignedUp(size_t bytes)
 }
 
 void CompressedHostColumn::append(
-    UInt8 method, std::string_view payload, size_t decompressed_bytes, size_t skipped, size_t kept, size_t reserve_bytes)
+    UInt8 method, std::string_view payload, size_t decompressed_bytes, size_t skipped, size_t kept)
 {
     /// The plan knows the codecs of the table, not those of the blocks of a part: a part written before an `ALTER` of a
     /// codec, or by the adaptive codec, may hold blocks of others.
@@ -52,10 +52,7 @@ void CompressedHostColumn::append(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A block for the GPU that skips {} bytes after the first of a run, or after one cut short", skipped);
 
     if (empty())
-    {
         skipped_bytes = skipped;
-        bytes.reserve(std::max(reserve_bytes, payload.size()));
-    }
     kept_bytes += kept;
     expanded_bytes += decompressed_bytes;
 

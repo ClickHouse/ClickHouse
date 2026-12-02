@@ -206,6 +206,7 @@ endif()
 
 if (USE_PULSAR)
     add_subdirectory(Storages/Pulsar/Client/Proto)
+    add_headers_and_sources(dbms Storages/Pulsar)
     add_headers_and_sources(dbms Storages/Pulsar/Client)
 endif()
 
@@ -241,6 +242,10 @@ add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
+endif()
+
+if (USE_MONGODB)
+    add_headers_and_sources(dbms Core/MongoDB)
 endif()
 
 if (USE_LIBPQXX)
@@ -780,17 +785,6 @@ target_link_libraries(
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
-
-if (TARGET ch_contrib::mongocxx)
-    target_link_libraries(
-        dbms
-        PUBLIC
-            ch_contrib::libbson
-            ch_contrib::libmongoc
-            ch_contrib::bsoncxx
-            ch_contrib::mongocxx
-    )
-endif ()
 
 if (TARGET ch::mysqlxx)
     target_link_libraries(dbms PUBLIC ch::mysqlxx)
