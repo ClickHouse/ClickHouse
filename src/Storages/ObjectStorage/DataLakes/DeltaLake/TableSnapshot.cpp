@@ -1188,11 +1188,38 @@ std::shared_ptr<TableSnapshot::InflightSnapshotLoad> TableSnapshot::startKernelS
     return load;
 }
 
+namespace
+{
+thread_local const SnapshotLoadContextScope * current_snapshot_load_context_scope = nullptr;
+}
+
+SnapshotLoadContextScope::SnapshotLoadContextScope(DB::ContextPtr context_)
+    : context(std::move(context_))
+    , previous(current_snapshot_load_context_scope)
+{
+    current_snapshot_load_context_scope = this;
+}
+
+SnapshotLoadContextScope::~SnapshotLoadContextScope()
+{
+    current_snapshot_load_context_scope = previous;
+}
+
+DB::ContextPtr SnapshotLoadContextScope::current()
+{
+    for (const auto * scope = current_snapshot_load_context_scope; scope; scope = scope->previous)
+        if (scope->context)
+            return scope->context;
+    return nullptr;
+}
+
 void TableSnapshot::waitForSnapshotLoad(InflightSnapshotLoad & load, const IKernelHelper & kernel_helper)
 {
     DB::QueryStatusPtr process_list_element;
     UInt64 timeout_ms = 0;
-    auto context = DB::CurrentThread::tryGetQueryContext();
+    auto context = SnapshotLoadContextScope::current();
+    if (!context)
+        context = DB::CurrentThread::tryGetQueryContext();
     if (!context)
         context = DB::Context::getGlobalContextInstance();
     if (context)

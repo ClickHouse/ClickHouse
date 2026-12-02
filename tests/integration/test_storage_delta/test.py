@@ -6581,6 +6581,28 @@ def test_snapshot_load_timeout(started_cluster, settings, expected_error):
     assert int(instance.query(f"SELECT count() FROM deltaLake({engine_args})")) == 10
 
 
+def test_snapshot_load_timeout_of_subquery(started_cluster):
+    """`delta_lake_snapshot_load_timeout_ms` set in the `SETTINGS` of a subquery bounds the snapshot
+    load of the table function in that subquery, although the outer query has the default timeout."""
+    instance = started_cluster.instances["node1"]
+    TABLE_NAME = randomize_table_name("test_snapshot_load_timeout_of_subquery")
+    engine_args = prepare_paused_snapshot_load(started_cluster, TABLE_NAME)
+    try:
+        error = instance.query_and_get_error(
+            f"SELECT * FROM (SELECT count() FROM deltaLake({engine_args}) "
+            f"SETTINGS delta_lake_snapshot_load_timeout_ms = 1000)",
+            timeout=120,
+        )
+        assert (
+            "TIMEOUT_EXCEEDED" in error
+            and "delta_lake_snapshot_load_timeout_ms" in error
+        ), error
+    finally:
+        release_paused_snapshot_load(instance)
+
+    assert int(instance.query(f"SELECT count() FROM deltaLake({engine_args})")) == 10
+
+
 def test_kill_waiter_on_shared_snapshot_load(started_cluster):
     """Queries waiting for the SAME in-flight snapshot load must be independently killable:
     killing one waiter leaves the build running, and the other waiter succeeds once the
@@ -6937,6 +6959,57 @@ def test_create_table_concurrent_race_attaches(started_cluster):
     assert instance.query(f"SELECT count() FROM {table_b}").strip() == "1"
 
     instance.query(f"DROP TABLE {table_a}")
+    instance.query(f"DROP TABLE {table_b}")
+
+
+def test_create_table_concurrent_race_verification_timeout(started_cluster):
+    # As in `test_create_table_concurrent_race_attaches`, creator A loses the race to write commit 0, but the
+    # snapshot load which verifies the winner's table is stuck. A must report the timeout of that load, not
+    # the conflict of its own commit, because whether a valid table exists is unknown.
+    instance = started_cluster.instances["node1"]
+    failpoint = "delta_lake_create_table_pause"
+    table_path = f"/var/lib/clickhouse/user_files/{randomize_table_name('concurrent_create_timeout')}"
+    table_a = randomize_table_name("t_dl_race_timeout_a")
+    table_b = randomize_table_name("t_dl_race_timeout_b")
+
+    instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+
+    create_result = []
+
+    def run_create_a():
+        try:
+            create_result.append(
+                instance.query_and_get_error(
+                    f"CREATE TABLE {table_a} (id Int32, name String) ENGINE = DeltaLakeLocal('{table_path}')",
+                    settings={"delta_lake_snapshot_load_timeout_ms": 1000},
+                    timeout=120,
+                )
+            )
+        except BaseException as e:  # noqa: BLE001
+            create_result.append(e)
+
+    thread = threading.Thread(target=run_create_a)
+    thread.start()
+    try:
+        instance.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        instance.query(
+            f"CREATE TABLE {table_b} (id Int32, name String) ENGINE = DeltaLakeLocal('{table_path}')"
+        )
+        # The next snapshot load is the verification of the table written by B.
+        instance.query(f"SYSTEM ENABLE FAILPOINT {SNAPSHOT_LOAD_PAUSE_FAILPOINT}")
+        instance.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}")
+        thread.join()
+    finally:
+        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        release_paused_snapshot_load(instance)
+        thread.join()
+
+    error = create_result[0]
+    if isinstance(error, BaseException):
+        raise error
+    assert "TIMEOUT_EXCEEDED" in error and "delta_lake_snapshot_load_timeout_ms" in error, error
+    assert instance.query(f"EXISTS TABLE {table_a}").strip() == "0"
+
     instance.query(f"DROP TABLE {table_b}")
 
 
@@ -7352,12 +7425,15 @@ def test_writes_timestamp_ntz_annotation_partition_column(started_cluster):
     instance.query(f"DROP TABLE {table_name}")
 
 
-@pytest.mark.parametrize("initial_versions", [1, 3])
-def test_table_replaced_at_same_location(started_cluster, initial_versions):
+@pytest.mark.parametrize(
+    "initial_versions, pinned_first", [(1, False), (3, False), (1, True)]
+)
+def test_table_replaced_at_same_location(started_cluster, initial_versions, pinned_first):
     """A Delta table deleted and recreated at the same location starts again at version 0. The
     replacement must be read, although its version is lower than the one the table has cached
     (`initial_versions` = 3) or equal to it (`initial_versions` = 1): then only the Delta table
-    identity tells the tables apart."""
+    identity tells the tables apart. With `pinned_first`, the first read is a time-travel one, so the
+    cache has the old table's version before any latest version is known."""
     instance = started_cluster.instances["node1"]
     bucket = started_cluster.minio_bucket
     minio_client = started_cluster.minio_client
@@ -7377,7 +7453,14 @@ def test_table_replaced_at_same_location(started_cluster, initial_versions):
     instance.query(
         f"CREATE TABLE {TABLE_NAME} (id Int64) ENGINE = DeltaLake('{url}', 'minio', '{minio_secret_key}')"
     )
-    assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 10 * initial_versions
+    if pinned_first:
+        first_read_settings = {"delta_lake_snapshot_version": initial_versions - 1}
+    else:
+        first_read_settings = {}
+    assert (
+        int(instance.query(f"SELECT count() FROM {TABLE_NAME}", settings=first_read_settings))
+        == 10 * initial_versions
+    )
 
     # Replace the table: a new one at the same location starts again at version 0.
     # The listed names are relative to the prefix.

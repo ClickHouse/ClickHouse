@@ -24,6 +24,23 @@
 namespace DeltaLake
 {
 
+/// The context whose settings (`delta_lake_snapshot_load_timeout_ms`, `max_execution_time`) bound the snapshot
+/// loads waited for on this thread while the scope lives. An entrypoint sets it to the context it was given, which
+/// may differ from the query context of the thread, e.g. for a subquery with its own `SETTINGS`. Without a scope,
+/// the query context of the thread is used.
+class SnapshotLoadContextScope : private boost::noncopyable
+{
+public:
+    explicit SnapshotLoadContextScope(DB::ContextPtr context_);
+    ~SnapshotLoadContextScope();
+
+    static DB::ContextPtr current();
+
+private:
+    const DB::ContextPtr context;
+    const SnapshotLoadContextScope * const previous;
+};
+
 /**
  * A class representing DeltaLake table snapshot -
  * a snapshot of table state, its schema, data files, etc.
