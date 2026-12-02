@@ -52,11 +52,15 @@ T readBinaryDecimal(std::string_view data, UInt32 precision, UInt32 scale)
     const bool negative = !(static_cast<UInt8>(data[0]) & 0x80);
     const UInt8 mask = negative ? 0xFF : 0;
 
+    static constexpr UInt32 powers_of_ten[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
+
+    /// A group of up to nine digits. The bytes can hold a larger number than the digits can make: with such groups
+    /// (of a damaged value) the result would not fit into `T`, which is chosen by the number of the digits.
     size_t pos = 0;
-    auto read_group = [&](size_t bytes) -> UInt32
+    auto read_group = [&](size_t digits) -> UInt32
     {
         UInt32 group = 0;
-        for (size_t i = 0; i < bytes; ++i)
+        for (size_t i = 0; i < getBinaryDecimalBytesForDigits(digits); ++i)
         {
             UInt8 byte = static_cast<UInt8>(data[pos]) ^ mask;
             if (pos == 0)
@@ -64,22 +68,23 @@ T readBinaryDecimal(std::string_view data, UInt32 precision, UInt32 scale)
             group = (group << 8) | byte;
             ++pos;
         }
+        if (group >= powers_of_ten[digits])
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Invalid value of DECIMAL({}, {}) in the binary form: a group of {} digits is {}", precision, scale, digits, group);
         return group;
     };
-
-    static constexpr UInt32 powers_of_ten[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
 
     const size_t integer_digits = precision - scale;
     T res = 0;
 
     if (const size_t digits = integer_digits % 9)
-        res = static_cast<T>(read_group(getBinaryDecimalBytesForDigits(digits)));
+        res = static_cast<T>(read_group(digits));
     for (size_t i = 0; i < integer_digits / 9; ++i)
-        res = res * static_cast<T>(powers_of_ten[9]) + static_cast<T>(read_group(4));
+        res = res * static_cast<T>(powers_of_ten[9]) + static_cast<T>(read_group(9));
     for (size_t i = 0; i < scale / 9; ++i)
-        res = res * static_cast<T>(powers_of_ten[9]) + static_cast<T>(read_group(4));
+        res = res * static_cast<T>(powers_of_ten[9]) + static_cast<T>(read_group(9));
     if (const size_t digits = scale % 9)
-        res = res * static_cast<T>(powers_of_ten[digits]) + static_cast<T>(read_group(getBinaryDecimalBytesForDigits(digits)));
+        res = res * static_cast<T>(powers_of_ten[digits]) + static_cast<T>(read_group(digits));
 
     return negative ? -res : res;
 }

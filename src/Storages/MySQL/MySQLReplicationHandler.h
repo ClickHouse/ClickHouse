@@ -59,6 +59,8 @@ struct MaterializedMySQLDatabaseInfo
     time_t last_event_time = 0;
     /// The last time when everything which was read from the binary log was in the tables.
     time_t last_synchronized_time = 0;
+    /// `tables` is what the replication has: false until its state is read at the start.
+    bool tables_are_known = false;
     UInt64 events_read = 0;
     UInt64 bytes_read = 0;
     UInt64 rows_written = 0;
@@ -128,6 +130,10 @@ public:
     void applySettings(const MaterializedMySQLSettings & new_settings);
 
     MaterializedMySQLDatabaseInfo getInfo() const;
+
+    /// Whether a query has detached the table permanently and the thread of the replication has not seen it yet.
+    /// The database asks it under the lock of the name of the table, which the detaching query holds as well.
+    bool isTableRemoved(const String & table) const;
 
     /// Removes what is saved about the replication. For a database which is dropped.
     void removeState();
@@ -216,6 +222,9 @@ private:
     void createNestedTable(const String & nested_name, const String & table, const TableSchema & schema);
     void dropNestedTable(const String & nested_name);
     void renameNestedTable(const String & from, const String & to);
+    /// Puts a table which is read from MySQL in its place. Returns whether there was a table in that place:
+    /// then it is under the name `from` now.
+    bool publishNestedTable(const String & from, const String & to);
     void alterNestedTable(
         const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
         const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<MySQLReplication::AlterAction> & actions,
@@ -372,7 +381,7 @@ private:
     UInt64 last_command_id = 0;
 
     /// The tables whose replication is stopped by queries and which the thread has not forgotten yet.
-    std::mutex removed_tables_mutex;
+    mutable std::mutex removed_tables_mutex;
     NameSet removed_tables;
     std::atomic<bool> has_removed_tables = false;
 

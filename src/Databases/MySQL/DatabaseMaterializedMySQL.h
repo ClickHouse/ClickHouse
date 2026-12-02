@@ -59,6 +59,9 @@ public:
         ContextPtr local_context, const String & table_name, IDatabase & to_database, const String & to_table_name,
         bool exchange, bool dictionary) override;
 
+    /// A backup has the tables as they are in ClickHouse. It is refused if it would not have what MySQL has
+    /// without telling it: while a table is being read from MySQL or its replication has stopped.
+    std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & local_context) const override;
     void createTableRestoredFromBackup(
         const ASTPtr & create_table_query, ContextMutablePtr local_context,
         std::shared_ptr<IRestoreCoordination> restore_coordination, UInt64 timeout_ms) override;
@@ -90,6 +93,8 @@ private:
 
     /// It is made when the database is started and lives until the database is destroyed.
     std::shared_ptr<MySQLReplicationHandler> getHandler() const;
+
+    void checkTableIsNotDetachedPermanently(const String & table_name) const;
 
     mutable std::mutex handler_mutex;
     std::shared_ptr<MySQLReplicationHandler> handler TSA_GUARDED_BY(handler_mutex);

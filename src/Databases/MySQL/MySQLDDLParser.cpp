@@ -1711,7 +1711,8 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
 }
 
 /// The table whose rows a statement changes, if the statement names exactly one such table:
-/// `INSERT` and `REPLACE`, `UPDATE` and `DELETE` of one table. The forms with several tables are left without a table.
+/// `INSERT` and `REPLACE`, `UPDATE` and `DELETE` of one table, `LOAD DATA` and `LOAD XML`.
+/// The forms with several tables are left without a table.
 void parseChangedTable(TokenStream & tokens, Statement & statement)
 {
     auto skip_modifiers = [&](std::initializer_list<std::string_view> modifiers)
@@ -1812,6 +1813,20 @@ void parseChangedTable(TokenStream & tokens, Statement & statement)
         TableName table = tokens.parseTableName();
         if (skip_alias_before({"WHERE", "ORDER", "LIMIT", "PARTITION"}))
             statement.tables.push_back(std::move(table));
+    }
+    else if (tokens.accept("LOAD"))
+    {
+        /// `LOAD DATA [LOW_PRIORITY | CONCURRENT] [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t ...`,
+        /// and the same with `XML`.
+        if (!tokens.accept("DATA") && !tokens.accept("XML"))
+            return;
+        skip_modifiers({"LOW_PRIORITY", "CONCURRENT", "LOCAL"});
+        if (!tokens.accept("INFILE") || tokens.eof())
+            return;
+        tokens.next();
+        skip_modifiers({"REPLACE", "IGNORE"});
+        if (tokens.accept("INTO") && tokens.accept("TABLE"))
+            statement.tables.push_back(tokens.parseTableName());
     }
 }
 

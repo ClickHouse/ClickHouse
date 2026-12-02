@@ -35,6 +35,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/applyTableOverride.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -46,6 +47,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTTableOverrides.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -221,6 +223,7 @@ void MySQLReplicationHandler::updateInfo()
 {
     std::lock_guard lock(info_mutex);
 
+    info.tables_are_known = true;
     info.mysql_version = server_info.version;
     info.use_gtid = state.use_gtid;
     info.position = state.position.toString(state.use_gtid);
@@ -306,12 +309,18 @@ void MySQLReplicationHandler::runAttempt()
 
     setStatus("Connecting");
 
+    /// The state is read before MySQL is asked anything: which tables are replicated, are being read and are stopped
+    /// is known (to the system tables and to the backups) while MySQL cannot be reached as well.
+    const bool has_state = loadState();
+    if (has_state)
+        updateInfo();
+
     {
         Connection connection(connection_parameters);
         server_info = connection.getServerInfo();
         connection.checkPrerequisites(server_info);
 
-        if (!loadState())
+        if (!has_state)
             initializeState(connection);
     }
 
@@ -621,6 +630,27 @@ void MySQLReplicationHandler::renameNestedTable(const String & from, const Strin
         backQuote(getDatabaseName()), backQuote(from), backQuote(getDatabaseName()), backQuote(to)));
 }
 
+bool MySQLReplicationHandler::publishNestedTable(const String & from, const String & to)
+{
+    /// `EXCHANGE TABLES` if the table exists and `RENAME TABLE` if it does not: which one, is decided under the locks
+    /// of the names of the tables.
+    ASTRenameQuery::Element element
+    {
+        ASTRenameQuery::Table{make_intrusive<ASTIdentifier>(getDatabaseName()), make_intrusive<ASTIdentifier>(from)},
+        ASTRenameQuery::Table{make_intrusive<ASTIdentifier>(getDatabaseName()), make_intrusive<ASTIdentifier>(to)}
+    };
+    auto rename_query = make_intrusive<ASTRenameQuery>(ASTRenameQuery::Elements{std::move(element)});
+    rename_query->exchange = false;
+    rename_query->rename_if_cannot_exchange = true;
+
+    LOG_DEBUG(log, "Putting the table {} in the place of the table {}", from, to);
+    /// The interpreter does not own the context.
+    auto query_context = createQueryContext();
+    InterpreterRenameQuery interpreter(rename_query, query_context);
+    interpreter.execute();
+    return !interpreter.renamedInsteadOfExchange();
+}
+
 void MySQLReplicationHandler::dropTemporaryTables()
 {
     Names names;
@@ -685,7 +715,8 @@ bool MySQLReplicationHandler::isTableWanted(const String & table) const
             && std::ranges::any_of(list, [&](const String & name) { return normalizeTableName(name) == table; });
     };
 
-    if (contains(exclude_tables))
+    /// A table which a query has detached permanently is in the list of the excluded tables of the settings already.
+    if (contains(exclude_tables) || isTableRemoved(table))
         return false;
     return include_tables.empty() || contains(include_tables);
 }
@@ -827,7 +858,16 @@ void MySQLReplicationHandler::snapshotPendingTables()
 
     Names pending = get_pending();
     if (pending.empty())
+    {
+        /// The mark could be left by an attempt which has failed, with the tables which are not to be read anymore.
+        std::lock_guard lock(info_mutex);
+        if (has_pending_snapshots)
+        {
+            has_pending_snapshots = false;
+            info_condition.notify_all();
+        }
         return;
+    }
 
     /// The rows which are collected are of the positions before this one.
     flush();
@@ -981,6 +1021,13 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
     {
         throwIfStopped();
 
+        /// A query has detached the table permanently while the other tables were being read.
+        if (isTableRemoved(original_name))
+        {
+            forgetTable(original_name);
+            continue;
+        }
+
         /// The names are compared as MySQL has them.
         auto it = schemas.find(original_name);
         if (it == schemas.end())
@@ -1069,15 +1116,25 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
             continue;
         }
 
-        if (tryGetNestedTable(table))
+        /// The table is put in its place: instead of the table which is there, if there is one. A query could
+        /// detach the table permanently while it was being read. The query and the rename hold the lock of the name
+        /// of the table, and the database refuses the rename if the query was first: the table must not appear
+        /// again after the query has returned.
+        try
         {
-            executeInternalQuery(fmt::format("EXCHANGE TABLES {}.{} AND {}.{}",
-                backQuote(getDatabaseName()), backQuote(temporary_name), backQuote(getDatabaseName()), backQuote(table)));
-            dropNestedTable(temporary_name);
+            if (publishNestedTable(temporary_name, table))
+                dropNestedTable(temporary_name);
         }
-        else
+        catch (...)
         {
-            renameNestedTable(temporary_name, table);
+            if (!isTableRemoved(table))
+                throw;
+
+            /// The table is not to be read again: the rest is done when the request of the query is taken.
+            LOG_INFO(log, "The table {} was detached permanently while it was being read from MySQL", table);
+            dropNestedTable(temporary_name);
+            forgetTable(table);
+            continue;
         }
 
         auto & table_state = state.tables[table];
@@ -1454,6 +1511,14 @@ void MySQLReplicationHandler::restartTable(const String & table)
     executeCommand(std::move(command));
 }
 
+bool MySQLReplicationHandler::isTableRemoved(const String & table) const
+{
+    if (!has_removed_tables)
+        return false;
+    std::lock_guard lock(removed_tables_mutex);
+    return removed_tables.contains(table);
+}
+
 void MySQLReplicationHandler::removeTable(const String & table)
 {
     std::lock_guard lock(removed_tables_mutex);
@@ -1583,6 +1648,9 @@ void MySQLReplicationHandler::processCommands()
                     snapshotPendingTables();
 
                     auto it = state.tables.find(table);
+                    if (it == state.tables.end() && !isTableWanted(table))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The table {} was detached permanently while it was being read from MySQL", table);
                     if (it == state.tables.end())
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "The table {} does not exist in the database {} of MySQL", table, connection_parameters.database);

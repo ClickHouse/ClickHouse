@@ -158,12 +158,14 @@ void writeTemporal(ColumnType type, std::string_view data, WriteBuffer & out)
     if (data.size() != 8)
         throwInvalid("a temporal value is not of 8 bytes");
 
-    Int64 packed = 0;
+    UInt64 packed = 0;
     for (size_t i = 0; i < 8; ++i)
-        packed |= static_cast<Int64>(static_cast<UInt64>(static_cast<UInt8>(data[i])) << (8 * i));
+        packed |= static_cast<UInt64>(static_cast<UInt8>(data[i])) << (8 * i);
 
-    const bool negative = packed < 0;
-    const UInt64 value = negative ? static_cast<UInt64>(-packed) : static_cast<UInt64>(packed);
+    /// The packed form is a signed number. Its magnitude is calculated on the bits: the negation of the smallest
+    /// signed number, which the bytes of a damaged value can be, overflows.
+    const bool negative = (packed >> 63) != 0;
+    const UInt64 value = negative ? ~packed + 1 : packed;
     const UInt64 microseconds = value % (1ULL << 24);
     const UInt64 integer_part = value >> 24;
 

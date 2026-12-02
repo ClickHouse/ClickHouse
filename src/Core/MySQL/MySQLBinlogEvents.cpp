@@ -382,6 +382,11 @@ Event EventParser::parseImpl(std::string_view data, bool has_checksum)
         case EventType::Query:
             event.body = parseQuery(body, false);
             break;
+        case EventType::ExecuteLoadQuery:
+            /// The rows of the file are in the events before it, which are not needed: the statement is not executed,
+            /// it only tells which table is changed.
+            event.body = parseQuery(body, false, EventType::ExecuteLoadQuery);
+            break;
         case EventType::MariaDBQueryCompressed:
             event.body = parseQuery(body, true);
             break;
@@ -518,7 +523,7 @@ RotateEvent EventParser::parseRotate(std::string_view body) const
     return res;
 }
 
-QueryEvent EventParser::parseQuery(std::string_view body, bool compressed) const
+QueryEvent EventParser::parseQuery(std::string_view body, bool compressed, EventType type) const
 {
     PayloadReader in(body);
     QueryEvent res;
@@ -529,8 +534,8 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed) const
     res.error_code = in.readUInt16();
     const size_t status_variables_length = in.readUInt16();
 
-    /// The fixed part can be longer in a newer version.
-    const size_t post_header_length = getPostHeaderLength(static_cast<UInt8>(EventType::Query));
+    /// The fixed part can be longer in a newer version, and it is longer in the event of `LOAD DATA`.
+    const size_t post_header_length = getPostHeaderLength(static_cast<UInt8>(type));
     if (post_header_length > 13)
         in.skip(post_header_length - 13);
 
@@ -1069,6 +1074,7 @@ struct TransactionPayloadReader::Decompressor
 
 TransactionPayloadReader::TransactionPayloadReader(const TransactionPayloadEvent & event)
     : input(event.payload)
+    , declared_size(event.uncompressed_size)
 {
     if (event.compression == TransactionPayloadEvent::Compression::ZSTD)
     {
@@ -1079,20 +1085,14 @@ TransactionPayloadReader::TransactionPayloadReader(const TransactionPayloadEvent
 
 TransactionPayloadReader::~TransactionPayloadReader() = default;
 
-bool TransactionPayloadReader::fill(size_t size)
+size_t TransactionPayloadReader::makeAvailable(size_t size)
 {
+    /// The payload is not compressed: `buffer` is not used, the events are returned from `input`.
     if (!decompressor)
-    {
-        /// The payload is not compressed: `buffer` is not used, the events are returned from `input`.
-        if (input.size() - buffer_pos >= size)
-            return true;
-        if (input.size() == buffer_pos)
-            return false;
-        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "An event in a TRANSACTION_PAYLOAD_EVENT is truncated");
-    }
+        return std::min(size, input.size() - buffer_pos);
 
     if (buffer.size() - buffer_pos >= size)
-        return true;
+        return size;
 
     /// Drop what was returned already.
     buffer.erase(0, buffer_pos);
@@ -1119,27 +1119,47 @@ bool TransactionPayloadReader::fill(size_t size)
             decompressor->finished = true;
     }
 
-    if (buffer.size() >= size)
-        return true;
-    if (buffer.empty())
-        return false;
-    throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "An event in a TRANSACTION_PAYLOAD_EVENT is truncated");
+    return std::min(size, buffer.size());
 }
 
 std::string_view TransactionPayloadReader::next()
 {
-    if (!fill(EventHeader::size))
-        return {};
+    auto throw_wrong_size = [&](UInt64 actual_size)
+    {
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A TRANSACTION_PAYLOAD_EVENT has {}{} bytes of events instead of {}",
+            actual_size > *declared_size ? "more than " : "", std::min(actual_size, *declared_size), *declared_size);
+    };
 
-    std::string_view available = decompressor ? std::string_view(buffer).substr(buffer_pos) : input.substr(buffer_pos);
-    const EventHeader header = EventParser::parseHeader(available);
+    const size_t header_size = makeAvailable(EventHeader::size);
+    if (header_size == 0)
+    {
+        /// The end. If there were events, the size was checked before the last one of them was returned.
+        if (declared_size && returned_size != *declared_size)
+            throw_wrong_size(returned_size);
+        return {};
+    }
+    if (header_size < EventHeader::size)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "An event in a TRANSACTION_PAYLOAD_EVENT is truncated");
+
+    const EventHeader header = EventParser::parseHeader(decompressor ? std::string_view(buffer).substr(buffer_pos) : input.substr(buffer_pos));
     if (header.event_size < EventHeader::size)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Invalid size {} of an event in a TRANSACTION_PAYLOAD_EVENT", header.event_size);
 
-    fill(header.event_size);
+    const UInt64 size_with_event = returned_size + header.event_size;
+    if (declared_size && size_with_event > *declared_size)
+        throw_wrong_size(size_with_event);
+
+    /// One byte more than the event, to know if it is the last one.
+    const size_t available = makeAvailable(static_cast<size_t>(header.event_size) + 1);
+    if (available < header.event_size)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "An event in a TRANSACTION_PAYLOAD_EVENT is truncated");
+    if (available == header.event_size && declared_size && size_with_event != *declared_size)
+        throw_wrong_size(size_with_event);
 
     std::string_view res = (decompressor ? std::string_view(buffer).substr(buffer_pos) : input.substr(buffer_pos)).substr(0, header.event_size);
     buffer_pos += header.event_size;
+    returned_size = size_with_event;
     return res;
 }
 

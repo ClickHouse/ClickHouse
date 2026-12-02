@@ -23,6 +23,8 @@ enum class EventType : UInt8
     Rotate = 4,
     FormatDescription = 15,
     Xid = 16,
+    /// `LOAD DATA` which is written as a statement: a query event with the place of the name of the file in it.
+    ExecuteLoadQuery = 18,
     TableMap = 19,
     WriteRowsV1 = 23,
     UpdateRowsV1 = 24,
@@ -253,7 +255,8 @@ struct TransactionPayloadEvent
     };
 
     Compression compression = Compression::None;
-    UInt64 uncompressed_size = 0;
+    /// The size of the events of the transaction, if the event tells it (MySQL always does).
+    std::optional<UInt64> uncompressed_size;
     /// The events of the transaction, possibly compressed. See `TransactionPayloadReader`.
     std::string_view payload;
 };
@@ -335,7 +338,7 @@ private:
 
     FormatDescriptionEvent parseFormatDescription(std::string_view event_data);
     [[nodiscard]] RotateEvent parseRotate(std::string_view body) const;
-    [[nodiscard]] QueryEvent parseQuery(std::string_view body, bool compressed) const;
+    [[nodiscard]] QueryEvent parseQuery(std::string_view body, bool compressed, EventType type = EventType::Query) const;
     [[nodiscard]] GTIDEvent parseGTID(std::string_view body, bool anonymous) const;
     [[nodiscard]] GTIDEvent parseGTIDTagged(std::string_view body) const;
     [[nodiscard]] GTIDEvent parseMariaDBGTID(std::string_view body) const;
@@ -359,11 +362,15 @@ public:
 
     /// Returns the next event with its header, or an empty string at the end.
     /// The result is valid until the next call.
+    ///
+    /// The events must have the size which the transaction payload event tells, not more and not less. It is checked
+    /// before the last event is returned: the last event is the one which commits the transaction.
     std::string_view next();
 
 private:
-    /// Makes at least `size` bytes available in `buffer` starting from `buffer_pos`. Returns false at the end of the payload.
-    bool fill(size_t size);
+    /// Makes up to `size` bytes available starting from `buffer_pos` (of `buffer`, or of `input` if the payload
+    /// is not compressed). Returns how many bytes are available: less than `size` at the end of the payload.
+    size_t makeAvailable(size_t size);
 
     struct Decompressor;
     std::unique_ptr<Decompressor> decompressor;
@@ -371,6 +378,9 @@ private:
     std::string_view input;
     StringWithMemoryTracking buffer;
     size_t buffer_pos = 0;
+
+    std::optional<UInt64> declared_size;
+    UInt64 returned_size = 0;
 };
 
 }

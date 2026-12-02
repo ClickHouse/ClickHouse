@@ -30,7 +30,9 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_BACKUP_TABLE;
     extern const int NOT_IMPLEMENTED;
     extern const int QUERY_NOT_ALLOWED;
 }
@@ -141,7 +143,20 @@ void DatabaseMaterializedMySQL::createTable(ContextPtr local_context, const Stri
             "The tables of the database {} are the tables of the database {} of MySQL: a table appears when it is created there",
             getDatabaseName(), connection_parameters.database);
 
+    checkTableIsNotDetachedPermanently(table_name);
     DatabaseAtomic::createTable(local_context, table_name, table, query);
+}
+
+void DatabaseMaterializedMySQL::checkTableIsNotDetachedPermanently(const String & table_name) const
+{
+    /// The thread of the replication creates and renames the tables, and it could decide to do it before a query
+    /// has detached the table permanently. This method is called under the lock of the name of the table, which
+    /// the query holds as well: if the query was first, the table does not appear again.
+    auto current_handler = getHandler();
+    if (current_handler && current_handler->isTableRemoved(table_name))
+        throw Exception(ErrorCodes::ABORTED,
+            "The table {}.{} is detached permanently: it is not replicated anymore",
+            backQuote(getDatabaseName()), backQuote(table_name));
 }
 
 void DatabaseMaterializedMySQL::dropTable(ContextPtr local_context, const String & table_name, bool sync)
@@ -208,7 +223,51 @@ void DatabaseMaterializedMySQL::renameTable(
             "The table {}.{} is a replica of a table of MySQL: it is renamed when the table of MySQL is",
             backQuote(getDatabaseName()), backQuote(table_name));
 
+    if (&to_database == this)
+        checkTableIsNotDetachedPermanently(to_table_name);
     DatabaseAtomic::renameTable(local_context, table_name, to_database, to_table_name, exchange, dictionary);
+}
+
+std::vector<std::pair<ASTPtr, StoragePtr>>
+DatabaseMaterializedMySQL::getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & local_context) const
+{
+    /// The tables which are taken are the ones which exist in ClickHouse at the moment. A table which is being read
+    /// from MySQL does not exist yet or has the data of the time before it was started to be read again, and a table
+    /// whose replication has stopped has the data of the time when it has stopped: a backup with them would look
+    /// like a backup of the database of MySQL while it is not one.
+    const auto info = getReplicationInfo();
+    if (!info.tables_are_known)
+        throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+            "Cannot back up the database {}: its replication has not started yet, so it is not known "
+            "whether its tables have what the tables of MySQL have. Repeat the backup later",
+            backQuote(getDatabaseName()));
+
+    for (const auto & table : info.tables)
+    {
+        if (filter && !filter(table.name))
+            continue;
+
+        if (table.status == "snapshot")
+            throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+                "Cannot back up the table {}.{}: it is being read from MySQL, so it does not exist yet or does not have "
+                "what the table of MySQL has. Repeat the backup when it is read (see `system.materialized_mysql_tables`)",
+                backQuote(getDatabaseName()), backQuote(table.name));
+
+        if (table.status == "broken")
+            throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+                "Cannot back up the table {}.{}: its replication has stopped, so it does not have what the table of MySQL "
+                "has ({}). `SYSTEM RESTART REPLICA {}.{}` reads the table from MySQL again; "
+                "to back up the database without the table, add `EXCEPT TABLES {}.{}` to the query",
+                backQuote(getDatabaseName()), backQuote(table.name), table.message,
+                backQuote(getDatabaseName()), backQuote(table.name), backQuote(getDatabaseName()), backQuote(table.name));
+    }
+
+    /// The tables which are being filled are not tables of the database.
+    auto filter_without_temporary_tables = [&](const String & name)
+    {
+        return !name.starts_with(temporary_table_prefix) && (!filter || filter(name));
+    };
+    return DatabaseAtomic::getTablesForBackup(filter_without_temporary_tables, local_context);
 }
 
 void DatabaseMaterializedMySQL::createTableRestoredFromBackup(
@@ -622,7 +681,7 @@ The changes of a transaction of MySQL are applied when the transaction is commit
 
 The XA transactions are supported: the changes are applied when the transaction is committed. An XA transaction is kept in memory as a whole until it is committed or rolled back.
 
-The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement names the table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. The other statements of this kind are only counted, together with the former, in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
+The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement names the table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table, `LOAD DATA`), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. The other statements of this kind are only counted, together with the former, in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
 
 ## Settings {#settings}
 
@@ -717,7 +776,7 @@ TLS is used if the MySQL server offers it. The certificates and the key can be s
 
 ## Backup and restore {#backup-and-restore}
 
-The tables of a `MaterializedMySQL` database can be backed up as `ReplacingMergeTree` tables. A table cannot be restored into a `MaterializedMySQL` database, which is filled by the replication; restore it into another database:
+The tables of a `MaterializedMySQL` database can be backed up as `ReplacingMergeTree` tables. A backup is refused while a table which it has to include is being read from MySQL or while the replication of such a table has stopped (and right after the start of the server, until the state of the replication is read): the backup would not have what MySQL has. `BACKUP DATABASE mysql EXCEPT TABLES mysql.table` backs up the database without a table. A table cannot be restored into a `MaterializedMySQL` database, which is filled by the replication; restore it into another database:
 
 ```sql
 RESTORE TABLE mysql.table AS other_database.table FROM Disk('backups', 'backup.zip');

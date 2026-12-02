@@ -138,7 +138,10 @@ TEST(MySQLDDLParser, ChangedTable)
         "DELETE FROM db.t",
         "DELETE QUICK FROM db.t WHERE a = 1 ORDER BY a LIMIT 5",
         "DELETE FROM db.t AS x WHERE x.a = 1",
-        "DELETE FROM db.t PARTITION (p0) WHERE a = 1"})
+        "DELETE FROM db.t PARTITION (p0) WHERE a = 1",
+        "LOAD DATA INFILE 'file' INTO TABLE db.t",
+        "LOAD DATA LOW_PRIORITY LOCAL INFILE '/tmp/file' REPLACE INTO TABLE `db`.`t` FIELDS TERMINATED BY ',' (a, b)",
+        "load xml concurrent infile 'file' ignore into table db.t rows identified by '<row>'"})
     {
         const auto statement = parseStatement(query);
         EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
@@ -157,7 +160,7 @@ TEST(MySQLDDLParser, ChangedTable)
         "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1 USING t1 JOIN t2 ON t1.id = t2.id",
-        "LOAD DATA INFILE 'file' INTO TABLE t"})
+        "LOAD INDEX INTO CACHE t"})
     {
         const auto statement = parseStatement(query);
         EXPECT_EQ(statement.kind, Kind::ChangeData) << query;

@@ -329,10 +329,14 @@ def test_restarts_and_commands(started_cluster, mysql):
         == "broken\t1\n"
     )
     assert node.query(f"SELECT broken_tables FROM system.materialized_mysql_databases WHERE database = '{db}'") == "['t']\n"
+    # A backup would have the stale table as if it were the table of MySQL: it is refused, unless it is without the table.
+    assert "CANNOT_BACKUP_TABLE" in node.query_and_get_error(f"BACKUP DATABASE {db} TO Null")
+    assert "BACKUP_CREATED" in node.query(f"BACKUP DATABASE {db} EXCEPT TABLES {db}.t TO Null")
     node.query(f"SYSTEM RESTART REPLICA {db}.t")
     sync(db)
     assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t100\n3\t3\n"
     assert node.query(f"SELECT broken_tables FROM system.materialized_mysql_databases WHERE database = '{db}'") == "[]\n"
+    assert "BACKUP_CREATED" in node.query(f"BACKUP DATABASE {db} TO Null")
 
     # A table which is detached permanently is not replicated anymore.
     node.query(f"DETACH TABLE {db}.other PERMANENTLY")
