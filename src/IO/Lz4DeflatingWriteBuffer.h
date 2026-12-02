@@ -34,7 +34,6 @@ public:
 private:
     void initialize(int compression_level);
 
-    void writeFrameHeader();
     void nextImpl() override;
 
     void finalFlushBefore() override;
