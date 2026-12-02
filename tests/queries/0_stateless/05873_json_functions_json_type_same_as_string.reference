@@ -46,6 +46,10 @@ g	10014	0
 d	10014	0
 f	10014	0
 g	10014	0
+-- integers beyond 64 bits
+strings	10233	0
+precise_float_parsing = 1	443880	0
+precise_float_parsing = 0	443880	0
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2
