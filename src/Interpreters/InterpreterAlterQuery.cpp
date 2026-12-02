@@ -444,6 +444,10 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     if (auto supports = table->supportsLightweightUpdate(); !supports)
         return throw_if_needed(supports.error().text);
 
+    const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+    if (auto supports = MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, mutation_commands.getAllUpdatedColumns(), context); !supports)
+        return throw_if_needed(supports.error().text);
+
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     BlockIO res;
