@@ -33,8 +33,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/FunctionProperties.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
-
-#include <map>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -175,13 +175,13 @@ public:
         ContextPtr context;
         size_t max_literal_size;
         /// The aliases of the command outside its subqueries, which a subquery cannot resolve on its own.
-        NameSet aliases;
+        UnorderedSetWithMemoryTracking<String> aliases;
         /// The replacement of each subquery executed so far, nullptr if the subquery is kept.
         /// All occurrences of a subquery in a command share one set, so they must see one result.
-        std::map<std::pair<bool, IASTHash>, ASTPtr> results;
+        MapWithMemoryTracking<std::pair<bool, IASTHash>, ASTPtr> results;
     };
 
-    static void collectAliases(const IAST & ast, NameSet & aliases)
+    static void collectAliases(const IAST & ast, UnorderedSetWithMemoryTracking<String> & aliases)
     {
         if (auto alias = ast.tryGetAlias(); !alias.empty())
             aliases.insert(std::move(alias));
@@ -228,7 +228,7 @@ private:
     /// `ColumnArray::get` refuses to build a larger array.
     static constexpr size_t max_array_size_as_field = 1'000'000;
 
-    static bool usesAlias(const IAST & ast, const NameSet & aliases)
+    static bool usesAlias(const IAST & ast, const UnorderedSetWithMemoryTracking<String> & aliases)
     {
         if (const auto * identifier = ast.as<ASTIdentifier>())
             return aliases.contains(identifier->name_parts.front());
