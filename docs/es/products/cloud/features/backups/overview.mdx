@@ -38,6 +38,12 @@ Actualmente, los servicios incluyen por defecto una copia de seguridad diaria co
 
 Consulta [&quot;Revisar y restaurar copias de seguridad&quot;](/es/products/cloud/guides/backups/review-and-restore-backups) para obtener más detalles.
 
+### Copias de seguridad y eliminación del servicio {#backups-and-service-deletion}
+
+Las copias de seguridad guardadas en el almacenamiento gestionado por ClickHouse Cloud están asociadas a su servicio de origen. Una vez eliminado el servicio, esas copias de seguridad dejan de estar disponibles mediante el flujo de trabajo normal de restauración. El período de retención de copias de seguridad que haya configurado no garantiza la recuperación tras la eliminación del servicio. No confíe en estas copias de seguridad para recuperar un servicio eliminado.
+
+Para conservar copias de seguridad con independencia del servicio, [exporte las copias de seguridad a su propio bucket](#byob) antes de eliminarlo, cuando esta opción sea compatible. Usted es responsable de gestionar el ciclo de vida de los objetos de copia de seguridad en su bucket. Una copia de seguridad completa y accesible puede restaurarse en un nuevo servicio de ClickHouse Cloud compatible.
+
 ## Copias de seguridad configurables {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />

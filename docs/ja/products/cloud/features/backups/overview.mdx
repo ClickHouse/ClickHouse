@@ -38,6 +38,12 @@ ClickHouse Cloud のバックアップは、フルバックアップと増分バ
 
 詳細については、[&quot;バックアップの確認と復元&quot;](/ja/products/cloud/guides/backups/review-and-restore-backups)を参照してください。
 
+### バックアップとサービスの削除 {#backups-and-service-deletion}
+
+ClickHouse Cloud が管理するストレージに保存されたバックアップは、そのソースサービスに紐付いています。サービスを削除すると、これらのバックアップは通常の復元ワークフローでは利用できなくなります。バックアップ保持期間を設定していても、サービス削除後の復旧は保証されません。削除したサービスを復旧する手段として、これらのバックアップに頼らないでください。
+
+サービスとは独立してバックアップを保持するには、サービスを削除する前に[バックアップをご自身のバケットにエクスポート](#byob)してください (サポートされている場合) 。ご自身のバケット内のバックアップオブジェクトのライフサイクルは、お客様ご自身で管理していただく必要があります。完全な状態でアクセス可能なバックアップであれば、互換性のある新しい ClickHouse Cloud サービスに復元できます。
+
 ## 設定可能なバックアップ {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />

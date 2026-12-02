@@ -40,6 +40,12 @@ Actuellement, les services disposent par défaut d’une sauvegarde quotidienne 
 
 Voir [&quot;Consulter et restaurer les sauvegardes&quot;](/fr/products/cloud/guides/backups/review-and-restore-backups) pour plus de détails.
 
+### Sauvegardes et suppression de service {#backups-and-service-deletion}
+
+Les sauvegardes conservées dans le stockage géré par ClickHouse Cloud sont rattachées à leur service source. Une fois le service supprimé, ces sauvegardes ne sont plus accessibles via le processus de restauration habituel. La durée de conservation des sauvegardes que vous avez configurée ne garantit pas la récupération après la suppression du service. Ne comptez pas sur ces sauvegardes pour récupérer un service supprimé.
+
+Pour conserver des sauvegardes indépendamment d&#39;un service, [exportez les sauvegardes vers votre propre compartiment](#byob) avant de supprimer le service, lorsque cette fonctionnalité est prise en charge. La gestion du cycle de vie des objets de sauvegarde dans votre compartiment vous incombe. Une sauvegarde complète et accessible peut être restaurée dans un nouveau service ClickHouse Cloud compatible.
+
 <div id="configurable-backups">
   ## Sauvegardes configurables {#configurable-backups}
 </div>

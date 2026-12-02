@@ -38,6 +38,12 @@ Atualmente, os serviços têm por padrão um backup diário com retenção de 24
 
 Consulte [&quot;Revisar e restaurar backups&quot;](/pt-BR/products/cloud/guides/backups/review-and-restore-backups) para mais detalhes.
 
+### Backups e exclusão de serviço {#backups-and-service-deletion}
+
+Os backups mantidos no armazenamento gerenciado pelo ClickHouse Cloud ficam vinculados ao respectivo serviço de origem. Depois que o serviço é excluído, esses backups deixam de estar disponíveis pelo fluxo de trabalho normal de restauração. O período de retenção de backups configurado não garante a recuperação após a exclusão do serviço. Não conte com esses backups para recuperar um serviço excluído.
+
+Para manter backups independentemente de um serviço, [exporte os backups para o seu próprio bucket](#byob) antes de excluir o serviço, quando houver suporte. O gerenciamento do ciclo de vida dos objetos de backup no seu bucket é de sua responsabilidade. Um backup completo e acessível pode ser restaurado em um novo Serviço do ClickHouse Cloud compatível.
+
 ## Backups configuráveis {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Backups configuráveis" linking_verb_are="True" />

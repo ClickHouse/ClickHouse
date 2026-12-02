@@ -7,42 +7,42 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-02T22:16:01.434Z",
+          "updatedAt": "2026-12-02T22:33:52.365Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "fr": {
-          "updatedAt": "2026-12-02T22:16:01.878Z",
+          "updatedAt": "2026-12-02T22:33:53.104Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "zh": {
-          "updatedAt": "2026-12-02T22:16:01.764Z",
+          "updatedAt": "2026-12-02T22:33:52.902Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-02T22:16:01.645Z",
+          "updatedAt": "2026-12-02T22:33:52.687Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ru": {
-          "updatedAt": "2026-12-02T22:16:01.706Z",
+          "updatedAt": "2026-12-02T22:33:52.795Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ko": {
-          "updatedAt": "2026-12-02T22:16:01.585Z",
+          "updatedAt": "2026-12-02T22:33:52.586Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ar": {
-          "updatedAt": "2026-12-02T22:16:01.821Z",
+          "updatedAt": "2026-12-02T22:33:53.002Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ja": {
-          "updatedAt": "2026-12-02T22:16:01.515Z",
+          "updatedAt": "2026-12-02T22:33:52.471Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         }
@@ -81821,47 +81821,47 @@
     },
     {
       "fileId": "38c124e4c1938ecf46e12f45ed0546188102b751259db71a95a5b09091dca0a6",
-      "versionId": "c554070f67c8caaed27217d9b5d40f5be3d7061ac43e0aa372795d000078b96a",
+      "versionId": "f08e59ff4cdcfdbd3e178a9d7e30220b65e7c38296ff751be1ed68c534e18ee6",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:09.534Z",
+          "updatedAt": "2026-12-02T22:33:58.126Z",
           "fileName": "es/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "50f903d52aeaf0e16a8ee2cf50c6bb847cb138b7f904c5f988688c9e2dc3ae91"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.534Z",
-          "fileName": "ja/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "f6922e8494a274b5f60b45b8e59dfd28495482a2e3353ec6918bfeac97c0d650"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.535Z",
-          "fileName": "ko/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "5b70f4483c63639454ff024822f5da142a0c0238107a516d9e202ad8a8433308"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.535Z",
-          "fileName": "pt-BR/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "df0e359046864265e3d1319259617baf0db7d328cec94580e33881fe2d08f3dd"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.535Z",
-          "fileName": "ru/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "4d9b9ec81cd69194db18b3245eed9a1c002be3b9f956fdcf168f19a12a97cb4b"
+          "postProcessHash": "b9e9709ceec130eb7f85a134cc5f11f2d17388e206e4dccc7fabf0bab24a7dbf"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.535Z",
+          "updatedAt": "2026-12-02T22:33:58.127Z",
           "fileName": "zh/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "06c19edc2fe348434024bfe5f1d1c19d59f0de55730e504402a37b03c37c42ef"
+          "postProcessHash": "e6bd696ac23ec68501cd8aa98cb3549ac4689115491ae8b4dc934d03026ccd17"
         },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.535Z",
-          "fileName": "ar/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "4f5c2bebe7d866ade0f9bd71b32829f3689ec06a9c14f579430085e4ad524129"
+        "ja": {
+          "updatedAt": "2026-12-02T22:33:58.128Z",
+          "fileName": "ja/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "23c3a6b838a10fb33429fe7cbcff15e3e45cb5e976c8826196329a6a9b51af02"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:33:58.128Z",
+          "fileName": "ko/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "94b283aaeec2a73dfbe663614906979967ce7027294906488f3e1b52c546b882"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.536Z",
+          "updatedAt": "2026-12-02T22:33:58.129Z",
           "fileName": "fr/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "c387ea93c971aac68d04e7eea895c2b15417f53d62e30f5ed924908b7f90247f"
+          "postProcessHash": "fc49542bc60ee5e3dc96ff48bdb85495f9a3d2f2bf7cd9dbbf0f24bc8aaeaf19"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:33:58.130Z",
+          "fileName": "ar/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "d095ccf4182b313dc777b6a71cebcda5b30dbf56c45c44c8a0650b81c9b1196e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:33:58.131Z",
+          "fileName": "pt-BR/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "3f746828b1f2494d0a2bdb34ae8d3d80a93f8223a6440a00319aec76920d93bc"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:33:58.132Z",
+          "fileName": "ru/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "02969e036a508cda46054cdae0eed93d08faaeaebe960bbca542546907fe7b37"
         }
       },
       "fileName": "products/cloud/features/backups/overview.mdx"
