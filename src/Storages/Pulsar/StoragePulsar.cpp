@@ -381,7 +381,7 @@ StoragePulsar::StoragePulsar(
             /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
             /// from loading an already existing table when the broker is temporarily unreachable.
             /// The missing consumers are then recreated by `init_task` once the broker is back.
-            if (mode <= LoadingStrictnessLevel::CREATE)
+            if (mode == LoadingStrictnessLevel::CREATE)
                 throw;
             tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
         }
@@ -1002,8 +1002,7 @@ void registerStoragePulsar(StorageFactory & factory)
 {
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         /// Existing tables must load on server startup and short ATTACH must keep working
         /// regardless of the current value of the setting. A full ATTACH supplies a new
