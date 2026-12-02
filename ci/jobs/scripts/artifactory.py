@@ -189,6 +189,24 @@ class DebianArtifactory:
         time.sleep(10)
         Shell.check(f"lsof +D {R2MountPoint.MOUNT_POINT}", verbose=True)
 
+    def _install_rotating_apt_mirrors(self, script):
+        for region in ("us-east-1.ec2.", ""):
+            repoint = (
+                f"sed -i -e 's|//archive.ubuntu.com|//{region}archive.ubuntu.com|' "
+                f"-e 's|//security.ubuntu.com|//{region}archive.ubuntu.com|' "
+                f"-e 's|//ports.ubuntu.com|//{region}ports.ubuntu.com|' "
+                "/etc/apt/sources.list.d/ubuntu.sources; "
+            )
+            cmd = (
+                "docker run --rm ubuntu:latest bash -c "
+                f'"{repoint if region else ""}apt update -y; apt install -y curl gnupg ca-certificates; {script}"'
+            )
+            print("Running test command:")
+            print(f"  {cmd}")
+            if Shell.check(cmd, verbose=True):
+                return True
+        return False
+
     def test_packages(self):
         Shell.check("docker pull ubuntu:latest", strict=True, verbose=True)
         print(f"Test packages installation, version [{self.version}]")
@@ -205,26 +223,18 @@ class DebianArtifactory:
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             f"apt-get install -y clickhouse-common-static={self.version} clickhouse-client={self.version}"
         )
-        cmd = (
-            "docker run --rm ubuntu:latest bash -c "
-            f'"apt update -y; apt install -y curl gnupg ca-certificates; {setup_key}; {debian_command}"'
-        )
-        print("Running test command:")
-        print(f"  {cmd}")
-        assert Shell.check(cmd, verbose=True)
+        assert self._install_rotating_apt_mirrors(
+            f"{setup_key}; {debian_command}"
+        ), "apt install failed on every mirror"
         print("Test packages installation, version [latest]")
         debian_command_2 = (
             f"echo 'deb [signed-by={self._KEYRING_PATH}] {self.repo_url} stable main' | "
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             "apt-get install -y clickhouse-common-static clickhouse-client"
         )
-        cmd = (
-            "docker run --rm ubuntu:latest bash -c "
-            f'"apt update -y; apt install -y curl gnupg ca-certificates; {setup_key}; {debian_command_2}"'
-        )
-        print("Running test command:")
-        print(f"  {cmd}")
-        assert Shell.check(cmd, verbose=True)
+        assert self._install_rotating_apt_mirrors(
+            f"{setup_key}; {debian_command_2}"
+        ), "apt install failed on every mirror"
         self.release_info.debian = debian_command
         self.release_info.dump()
 
