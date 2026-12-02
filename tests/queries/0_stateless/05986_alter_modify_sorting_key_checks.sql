@@ -8,6 +8,8 @@ DROP TABLE IF EXISTS t_modify_key_mutation;
 DROP TABLE IF EXISTS t_modify_key_ttl;
 DROP TABLE IF EXISTS t_modify_key_ttl_group;
 DROP TABLE IF EXISTS t_modify_key_asc;
+DROP TABLE IF EXISTS t_modify_key_offset;
+DROP TABLE IF EXISTS t_modify_key_offset_added;
 
 SELECT '-- the parameters of the engine are checked against the new keys';
 CREATE TABLE t_modify_key_summing (k UInt64, s UInt64, x UInt64) ENGINE = SummingMergeTree(s) ORDER BY k;
@@ -24,7 +26,12 @@ ALTER TABLE t_modify_key_aggregating MODIFY ORDER BY (d, k);
 SHOW CREATE TABLE t_modify_key_aggregating;
 
 SELECT '-- an unfinished mutation of a column cannot be left behind by a sorting key that uses the column';
-CREATE TABLE t_modify_key_mutation (a UInt64, c UInt64, m UInt64 MATERIALIZED c + 1, m2 UInt64 MATERIALIZED m + 1, d UInt64)
+CREATE TABLE t_modify_key_mutation
+(
+    a UInt64, c UInt64, d UInt64,
+    m UInt64 MATERIALIZED c + 1, m2 UInt64 MATERIALIZED m + 1,
+    ac UInt64 ALIAS c + 1, m3 UInt64 MATERIALIZED ac + 1
+)
 ENGINE = MergeTree ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0;
 INSERT INTO t_modify_key_mutation (a, c, d) SELECT number, number, number FROM numbers(1000);
 SYSTEM STOP MERGES t_modify_key_mutation;
@@ -34,6 +41,8 @@ ALTER TABLE t_modify_key_mutation MODIFY ORDER BY (a, c); -- { serverError BAD_A
 -- A materialized column of the key that depends on the column, directly or through another materialized column.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m2; -- { serverError BAD_ARGUMENTS }
+-- Or through an alias.
+ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m3; -- { serverError BAD_ARGUMENTS }
 -- Another column is fine.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY d;
 SYSTEM START MERGES t_modify_key_mutation;
@@ -69,6 +78,17 @@ SYSTEM START TTL MERGES t_modify_key_ttl_group;
 OPTIMIZE TABLE t_modify_key_ttl_group FINAL;
 SELECT a, b FROM t_modify_key_ttl_group ORDER BY b;
 
+SELECT '-- a column of the table cannot hide the virtual column with the offset of a row, which the parts with a previous sorting key are sorted with';
+SET allow_reserved_column_names = 1;
+CREATE TABLE t_modify_key_offset (a UInt64, b UInt64, `_part_offset` UInt64) ENGINE = MergeTree ORDER BY a;
+ALTER TABLE t_modify_key_offset MODIFY ORDER BY b; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE t_modify_key_offset_added (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
+ALTER TABLE t_modify_key_offset_added MODIFY ORDER BY b;
+ALTER TABLE t_modify_key_offset_added ADD COLUMN `_part_offset` UInt64; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_modify_key_offset_added ADD COLUMN c UInt64;
+SHOW CREATE TABLE t_modify_key_offset_added;
+SET allow_reserved_column_names = 0;
+
 SELECT '-- an explicit ASC is accepted, as in CREATE TABLE';
 CREATE TABLE t_modify_key_asc (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS allow_experimental_reverse_key = 1;
 ALTER TABLE t_modify_key_asc MODIFY ORDER BY b ASC;
@@ -86,3 +106,5 @@ DROP TABLE t_modify_key_mutation;
 DROP TABLE t_modify_key_ttl;
 DROP TABLE t_modify_key_ttl_group;
 DROP TABLE t_modify_key_asc;
+DROP TABLE t_modify_key_offset;
+DROP TABLE t_modify_key_offset_added;

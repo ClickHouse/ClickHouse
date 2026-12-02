@@ -82,6 +82,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -7835,47 +7836,39 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// written with the new sorting key and would remain applied to a part of the table only.
         if (!unfinished_mutations.empty())
         {
-            /// The columns that the new sorting key is calculated from, with the columns that the materialized ones
-            /// of them depend on, directly or through other materialized columns: a mutation calculates them again.
+            /// The columns in storage that the new sorting key is calculated from.
             NameSet new_key_columns;
-            Names columns_to_visit = new_metadata.getColumnsRequiredForSortingKey();
-            while (!columns_to_visit.empty())
+            for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
             {
-                const String name = std::move(columns_to_visit.back());
-                columns_to_visit.pop_back();
-
                 const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-                const String name_in_storage = column ? column->getNameInStorage() : name;
-                if (!new_key_columns.insert(name_in_storage).second || !new_metadata.columns.has(name_in_storage))
-                    continue;
-
-                const auto & default_desc = new_metadata.columns.get(name_in_storage).default_desc;
-                if (default_desc.kind == ColumnDefaultKind::Materialized && default_desc.expression)
-                {
-                    IdentifierNameSet identifiers;
-                    default_desc.expression->collectIdentifierNames(identifiers);
-                    columns_to_visit.insert(columns_to_visit.end(), identifiers.begin(), identifiers.end());
-                }
+                new_key_columns.insert(column ? column->getNameInStorage() : name);
             }
+
+            /// A mutation also calculates again the materialized columns that depend on the columns it writes, directly
+            /// or through other columns. This is the analysis that it does itself (see `MutationsInterpreter`).
+            MaterializedColumnDependencies materialized_dependencies(new_metadata.columns, local_context);
 
             for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
             {
                 for (const auto & mutation_command : mutation_commands)
                 {
-                    Names written_columns;
+                    NameSet written_columns;
                     if (mutation_command.type == MutationCommand::UPDATE)
                     {
                         if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
                             for (const auto & child : alter->update_assignments->children)
-                                written_columns.push_back(child->as<ASTAssignment &>().column_name);
+                                written_columns.insert(child->as<ASTAssignment &>().column_name);
                     }
                     else if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
                     {
-                        written_columns.push_back(mutation_command.column_name);
+                        written_columns.insert(mutation_command.column_name);
                     }
 
-                    for (const auto & name : written_columns)
-                        if (new_key_columns.contains(name))
+                    if (written_columns.empty())
+                        continue;
+
+                    for (const auto & name : new_key_columns)
+                        if (written_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, written_columns).empty())
                             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
                                 "which is not finished yet. Wait this mutation, or KILL it with command "
@@ -7885,6 +7878,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
     }
+
+    /// The rows of a data part with a previous sorting key are sorted by merges and by `FINAL` with the offset of a row
+    /// in its part as the last column to sort by, which keeps the rows with equal values of the sorting key in the order
+    /// of the part. It is the virtual column `_part_offset`, and a column of the table with this name hides it.
+    static constexpr auto part_offset_column_name = "_part_offset";
+    if (is_initial_alter && new_metadata.hasPreviousSortingKeys() && new_metadata.columns.has(part_offset_column_name)
+        && !(old_metadata.hasPreviousSortingKeys() && old_metadata.columns.has(part_offset_column_name)))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A table whose sorting key was changed by ALTER so that its data parts had to be sorted again cannot have "
+            "a column named {}: it hides the virtual column with this name, which is needed to sort these data parts",
+            backQuoteIfNeed(part_offset_column_name));
 
     /// The keys that the existing data parts were written with describe these parts, see `StorageInMemoryMetadata::previous_sorting_keys`.
     /// An ALTER of a column that such a key depends on makes it useless, which is fine only when no part needs it anymore.

@@ -4664,16 +4664,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         UInt64 distributed_index_analysis_min_indexes_bytes_to_activate = (*data_settings_)[MergeTreeSetting::distributed_index_analysis_min_indexes_bytes_to_activate];
         bool is_initial_query = context_->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
 
-        /// The replicas' analysis query is not FINAL, so for a part with a previous sorting key they would use its primary
-        /// index even if its primary key is not inside the sorting key of the table, and the skip indexes (see `buildIndexes`).
-        const bool final_with_previous_sorting_keys = query_info_.isFinal() && metadata_snapshot->hasPreviousSortingKeys()
-            && std::ranges::any_of(res_parts, [&](const auto & part)
-            {
-                return part.data_part->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion();
-            });
-
         bool distributed_index_analysis_enabled = !final_second_pass
-            && !final_with_previous_sorting_keys
             /// Projection parts are identified only by the projection name, which is identical in every
             /// parent part, so per-part analysis results cannot be attributed back, and remote replicas
             /// resolve part names against the parent table. Analyze projection parts locally.
@@ -4690,6 +4681,17 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
             && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+
+        /// The replicas' analysis query is not FINAL, so for a part with another version of the sorting key than the table has
+        /// they would use its primary index even if its primary key is not inside the sorting key of the table, and the skip
+        /// indexes (see `buildIndexes`). The version of a part can also be newer than the version of the table, if the part
+        /// was fetched before this replica has applied the ALTER, so the parts are checked whatever keys the table had.
+        if (distributed_index_analysis_enabled && query_info_.isFinal()
+            && std::ranges::any_of(res_parts, [&](const auto & part)
+            {
+                return part.data_part->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion();
+            }))
+            distributed_index_analysis_enabled = false;
 
         if (!distributed_index_analysis_enabled)
         {
