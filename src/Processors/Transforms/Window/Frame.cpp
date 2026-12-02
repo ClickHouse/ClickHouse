@@ -1,5 +1,6 @@
 #include <Processors/Transforms/Window/Frame.h>
 
+#include <Columns/IColumn.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
@@ -81,13 +82,23 @@ bool advanceToPeerGroup(const SlidingBlocks & blocks, const PartitionBounds & pa
     return partition.end_visible;
 }
 
-/// The first row whose ORDER BY key is at the offset from the current row's key, or past it when `past`.
-bool advanceToRangeBound(const WindowTransformParams & params, const SlidingBlocks & blocks, const PartitionBounds & partition, const RowPoint & current, RangeOffsetComparator comparator, const Field & offset, bool frame_preceding, bool past, RowPoint & bound)
+/// The first row whose ORDER BY key is at the bound of the current row, or past it when `past`.
+bool advanceToRangeBound(const WindowTransformParams & params, const SlidingBlocks & blocks, const PartitionBounds & partition, const RowPoint & current, size_t bound_position, bool frame_preceding, bool past, RowPoint & bound)
 {
     const int direction = params.window_description.order_by[0].direction;
-    const bool offset_is_preceding = frame_preceding == (direction > 0);
+    const int nulls_direction = params.window_description.order_by[0].nulls_direction;
     const size_t key_position = params.order_by_indices[0];
-    const IColumn * current_key_column = blocks.blockAt(current.location.block).materialized_columns[key_position].get();
+    const SlidingBlock & current_block = blocks.blockAt(current.location.block);
+    const IColumn * current_key_column = current_block.materialized_columns[key_position].get();
+    const IColumn * current_bound_column = current_block.materialized_columns[bound_position].get();
+
+    /// A bound on the wrong side of its own key has wrapped around the key type, so it lies beyond every row.
+    const int key_against_bound = current_key_column->compareAt(current.location.row, current.location.row, *current_bound_column, nulls_direction) * direction;
+    if (frame_preceding && key_against_bound < 0)
+        return bound.location != partition.end || partition.end_visible;
+    if (!frame_preceding && key_against_bound > 0)
+        return advanceToPartitionEnd(partition, bound);
+
     const RowNumber partition_end = partition.end;
     while (bound.location != partition_end)
     {
@@ -95,7 +106,7 @@ bool advanceToRangeBound(const WindowTransformParams & params, const SlidingBloc
         const IColumn * key_column = block.materialized_columns[key_position].get();
         const int64_t rows_end = partition_end.block == bound.location.block ? partition_end.row : block.rows_count;
         int64_t row = bound.location.row;
-        while (row < rows_end && comparator(key_column, row, current_key_column, current.location.row, offset, offset_is_preceding, params.time_zone) * direction < past)
+        while (row < rows_end && key_column->compareAt(row, current.location.row, *current_bound_column, nulls_direction) * direction < past)
             ++row;
 
         bound.row_index_in_partition += row - bound.location.row;
@@ -135,7 +146,7 @@ bool advanceFrameStart(const WindowTransformParams & params, const SlidingBlocks
                 case WindowFrame::FrameType::ROWS:
                     return advanceToRow(blocks, partition, current.row_index_in_partition + signedOffset(frame.begin_offset, frame.begin_preceding), start);
                 case WindowFrame::FrameType::RANGE:
-                    return advanceToRangeBound(params, blocks, partition, current, params.range_begin_offset_comparator, frame.begin_offset, frame.begin_preceding, false, start);
+                    return advanceToRangeBound(params, blocks, partition, current, params.range_begin_bound_index, frame.begin_preceding, /*past=*/false, start);
                 case WindowFrame::FrameType::GROUPS:
                     return advanceToPeerGroup(blocks, partition, peerGroupAt(blocks, current.location) + signedOffset(frame.begin_offset, frame.begin_preceding), start);
             }
@@ -165,7 +176,7 @@ bool advanceFrameEnd(const WindowTransformParams & params, const SlidingBlocks &
                 case WindowFrame::FrameType::ROWS:
                     return advanceToRow(blocks, partition, current.row_index_in_partition + signedOffset(frame.end_offset, frame.end_preceding) + 1, end);
                 case WindowFrame::FrameType::RANGE:
-                    return advanceToRangeBound(params, blocks, partition, current, params.range_end_offset_comparator, frame.end_offset, frame.end_preceding, true, end);
+                    return advanceToRangeBound(params, blocks, partition, current, params.range_end_bound_index, frame.end_preceding, /*past=*/true, end);
                 case WindowFrame::FrameType::GROUPS:
                     return advanceToPeerGroup(blocks, partition, peerGroupAt(blocks, current.location) + signedOffset(frame.end_offset, frame.end_preceding) + 1, end);
             }
