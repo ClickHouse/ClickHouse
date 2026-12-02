@@ -4,7 +4,6 @@
 
 #cmakedefine01 USE_ARROWFLIGHT
 #cmakedefine01 CLICKHOUSE_CLOUD
-#cmakedefine01 USE_CPUID
 #cmakedefine01 USE_SIMDUTF
 #cmakedefine01 USE_GPU
 #cmakedefine01 USE_SSL
