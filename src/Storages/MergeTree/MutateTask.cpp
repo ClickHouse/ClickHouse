@@ -1558,12 +1558,14 @@ getColumnsForNewDataPart(
     const SerializationInfoByName & serialization_infos,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
+    size_t num_removes_from_commands,
     bool rewrites_all_columns,
     bool changes_storage_type)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
     all_commands.insert(all_commands.end(), commands_for_removes.begin(), commands_for_removes.end());
+    const size_t rename_map_begin = commands_for_interpreter.size() + num_removes_from_commands;
 
     NameSet removed_columns;
     NameToNameMap renamed_columns_to_from;
@@ -1577,8 +1579,9 @@ getColumnsForNewDataPart(
     for (const auto & [name, _] : storage_columns)
         storage_columns_set.insert(name);
 
-    for (const auto & command : all_commands)
+    for (size_t command_index = 0; command_index < all_commands.size(); ++command_index)
     {
+        const auto & command = all_commands[command_index];
         affects_all_columns |= command.affectsAllColumns();
 
         /// If we don't have this column in source part, than we don't need to materialize it
@@ -1590,7 +1593,8 @@ getColumnsForNewDataPart(
             if (command.type == MutationCommand::RENAME_COLUMN)
             {
                 auto it = renamed_columns_to_from.find(command.column_name);
-                if (it != renamed_columns_to_from.end())
+                /// A rename-map entry names a column of the source part, so it never continues an earlier rename.
+                if (it != renamed_columns_to_from.end() && command_index < rename_map_begin)
                 {
                     auto original_name = it->second;
                     renamed_columns_to_from.erase(it);
@@ -1691,6 +1695,16 @@ getColumnsForNewDataPart(
             MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
     }
 
+    const bool rechoose_kinds = commands_for_interpreter.hasRewritePartsCommand()
+        && std::ranges::all_of(commands_for_interpreter, [](const MutationCommand & command)
+        {
+            /// Column reads alone keep the values of the source part, so its counts still describe them.
+            return command.type == MutationCommand::REWRITE_PARTS
+                || (command.type == MutationCommand::READ_COLUMN && !command.read_for_patch);
+        });
+    SerializationInfo::Settings rechoose_settings = settings;
+    rechoose_settings.choose_kind = true;
+
     SerializationInfoByName new_serialization_infos(settings);
     for (const auto & [name, old_info] : serialization_infos)
     {
@@ -1747,6 +1761,14 @@ getColumnsForNewDataPart(
         auto new_info = new_type->createSerializationInfo(settings);
         if (!old_info->structureEquals(*new_info))
         {
+            new_serialization_infos.emplace(new_name, std::move(new_info));
+            continue;
+        }
+
+        if (rechoose_kinds && old_type->equals(*new_type))
+        {
+            new_info = new_type->createSerializationInfo(rechoose_settings);
+            new_info->add(*old_info);
             new_serialization_infos.emplace(new_name, std::move(new_info));
             continue;
         }
@@ -5739,7 +5761,8 @@ bool MutateTask::prepare()
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
-            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())

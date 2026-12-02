@@ -29,3 +29,7 @@ http://xml.org/sax/features/
 http://xml.org/sax/properties/
 http://www.appinf.com/features/
 http://www.appinf.com/properties/
+
+# Not complete links: f-strings in ci/jobs/build_toolchain.py, cut at the version placeholder.
+https://github.com/madler/zlib/releases/download/v
+https://github.com/facebook/zstd/releases/download/v
