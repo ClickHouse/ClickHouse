@@ -1318,6 +1318,16 @@ public:
         const std::map<std::string, MutationCommands> & unfinished_mutations,
         ContextPtr local_context) const;
 
+    /// Throws if the mutation changes a column that the sorting key of `metadata` depends on.
+    /// A mutation is checked against the keys of the table before it is assigned (see `MutationsInterpreter`), and it can
+    /// wait after that (see `delayMutationOrThrowIfNeeded`). If ALTER has changed the sorting key in the meantime,
+    /// the mutation was checked against other keys than the table has, and a mutation of a column of the new sorting key
+    /// would never finish. So it is checked again at the moment when it is assigned, in the order with ALTER.
+    void checkMutationDoesNotAffectSortingKey(
+        const MutationCommands & commands,
+        const StorageInMemoryMetadata & metadata,
+        ContextPtr local_context) const;
+
     /// Throws if the table has previous sorting keys and a column named `_part_offset`.
     static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);
 

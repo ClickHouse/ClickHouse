@@ -174,6 +174,11 @@ private:
 
     std::map<UInt64, MergeTreeMutationEntry> current_mutations_by_version;
 
+    /// The commands of the mutations that have got their versions in `mutate`, in the order with `ALTER`, but are not
+    /// registered in `current_mutations_by_version` yet. `ALTER` has to know about them as well as about the registered
+    /// ones, see `getUnfinishedMutationCommands`. It has to be used with `currently_processing_in_background_mutex`.
+    std::map<std::string, MutationCommands> prepared_mutations_commands;
+
     /// A query that waits for a mutation has to tell a finished mutation from a killed one when the entry
     /// is missing from `current_mutations_by_version`: `clearOldMutations` can remove the entry of a finished
     /// mutation before the query takes a look at it (if `finished_mutations_to_keep` is zero, the next run

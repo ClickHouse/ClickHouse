@@ -477,6 +477,7 @@ namespace ErrorCodes
     extern const int BACKUP_VERSION_NOT_SUPPORTED;
     extern const int BAD_TYPE_OF_FIELD;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_UPDATE_COLUMN;
     extern const int INVALID_PARTITION_VALUE;
     extern const int METADATA_MISMATCH;
     extern const int PART_IS_TEMPORARILY_LOCKED;
@@ -17019,6 +17020,61 @@ void MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(const Sto
             backQuoteIfNeed(part_offset_column_name));
 }
 
+/// The columns in storage that the sorting key of the table is calculated from.
+static NameSet getStorageColumnsRequiredForSortingKey(const StorageInMemoryMetadata & metadata)
+{
+    NameSet res;
+    for (const auto & name : metadata.getColumnsRequiredForSortingKey())
+    {
+        const auto column = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        res.insert(column ? column->getNameInStorage() : name);
+    }
+    return res;
+}
+
+/// Returns a column of `key_columns` that the mutation changes, if there is one. A mutation also calculates again
+/// the materialized columns that depend on the columns it writes, directly or through other columns:
+/// `materialized_dependencies` is the analysis that it does itself (see `MutationsInterpreter`).
+static std::optional<String> findKeyColumnChangedByMutation(
+    const NameSet & key_columns,
+    const MaterializedColumnDependencies & materialized_dependencies,
+    const MutationCommands & mutation_commands)
+{
+    for (const auto & mutation_command : mutation_commands)
+    {
+        NameSet changed_columns;
+        switch (mutation_command.type)
+        {
+            case MutationCommand::UPDATE:
+                if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
+                    for (const auto & child : alter->update_assignments->children)
+                        changed_columns.insert(child->as<ASTAssignment &>().column_name);
+                break;
+            /// `CLEAR COLUMN` is `DROP_COLUMN` too, and `READ_COLUMN` writes the column with another type.
+            case MutationCommand::MATERIALIZE_COLUMN:
+            case MutationCommand::DROP_COLUMN:
+            case MutationCommand::READ_COLUMN:
+                changed_columns.insert(mutation_command.column_name);
+                break;
+            case MutationCommand::RENAME_COLUMN:
+                changed_columns.insert(mutation_command.column_name);
+                changed_columns.insert(mutation_command.rename_to);
+                break;
+            default:
+                break;
+        }
+
+        if (changed_columns.empty())
+            continue;
+
+        for (const auto & name : key_columns)
+            if (changed_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, changed_columns).empty())
+                return name;
+    }
+
+    return {};
+}
+
 void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
     const StorageInMemoryMetadata & new_metadata,
     const std::map<std::string, MutationCommands> & unfinished_mutations,
@@ -17030,56 +17086,38 @@ void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
     if (unfinished_mutations.empty())
         return;
 
-    /// The columns in storage that the new sorting key is calculated from.
-    NameSet new_key_columns;
-    for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
-    {
-        const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-        new_key_columns.insert(column ? column->getNameInStorage() : name);
-    }
-
-    /// A mutation also calculates again the materialized columns that depend on the columns it writes, directly
-    /// or through other columns. This is the analysis that it does itself (see `MutationsInterpreter`).
+    const NameSet new_key_columns = getStorageColumnsRequiredForSortingKey(new_metadata);
     MaterializedColumnDependencies materialized_dependencies(new_metadata.columns, local_context);
 
     for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
     {
-        for (const auto & mutation_command : mutation_commands)
-        {
-            NameSet changed_columns;
-            switch (mutation_command.type)
-            {
-                case MutationCommand::UPDATE:
-                    if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
-                        for (const auto & child : alter->update_assignments->children)
-                            changed_columns.insert(child->as<ASTAssignment &>().column_name);
-                    break;
-                /// `CLEAR COLUMN` is `DROP_COLUMN` too, and `READ_COLUMN` writes the column with another type.
-                case MutationCommand::MATERIALIZE_COLUMN:
-                case MutationCommand::DROP_COLUMN:
-                case MutationCommand::READ_COLUMN:
-                    changed_columns.insert(mutation_command.column_name);
-                    break;
-                case MutationCommand::RENAME_COLUMN:
-                    changed_columns.insert(mutation_command.column_name);
-                    changed_columns.insert(mutation_command.rename_to);
-                    break;
-                default:
-                    break;
-            }
-
-            if (changed_columns.empty())
-                continue;
-
-            for (const auto & name : new_key_columns)
-                if (changed_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, changed_columns).empty())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
-                        "which is not finished yet. Wait this mutation, or KILL it with command "
-                        "\"KILL MUTATION WHERE mutation_id = '{}'\"",
-                        backQuoteIfNeed(name), mutation_name, mutation_name);
-        }
+        if (const auto name = findKeyColumnChangedByMutation(new_key_columns, materialized_dependencies, mutation_commands))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
+                "which is not finished yet. Wait this mutation, or KILL it with command "
+                "\"KILL MUTATION WHERE mutation_id = '{}'\"",
+                backQuoteIfNeed(*name), mutation_name, mutation_name);
     }
+}
+
+void MergeTreeData::checkMutationDoesNotAffectSortingKey(
+    const MutationCommands & commands,
+    const StorageInMemoryMetadata & metadata,
+    ContextPtr local_context) const
+{
+    /// The sorting key of a table is changed this way rarely. Without such a change,
+    /// the check that was made before the mutation was assigned is enough.
+    if (!metadata.hasPreviousSortingKeys())
+        return;
+
+    const NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+    MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
+
+    if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands))
+        throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
+            "Cannot assign a mutation that changes column {}: the sorting key of the table depends on it. "
+            "The sorting key has been changed by ALTER after the mutation was checked",
+            backQuoteIfNeed(*name));
 }
 
 std::set<UInt32> MergeTreeData::getSortingKeyVersionsOfParts() const

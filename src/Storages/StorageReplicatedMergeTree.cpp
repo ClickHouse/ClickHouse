@@ -9362,13 +9362,19 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         const String shared_metadata_path = fs::path(zookeeper_path) / "metadata";
         const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(shared_metadata_path, &shared_metadata_stat));
         {
-            const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
+            /// The metadata that the replica has now, not the one that the query has cached when it started.
+            const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
             if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
                 throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
                     "Cannot assign a mutation: the sorting key of the table has been changed on another replica "
                     "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
                     "Try again later",
                     shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
+
+            /// The check of the mutation against the keys was made before this method was called, and the mutation
+            /// could wait since then (see `delayMutationOrThrowIfNeeded`), so the keys could have been changed.
+            /// These are the keys of the shared metadata, whose version is checked when the mutation is created.
+            checkMutationDoesNotAffectSortingKey(mutation_entry.commands, *metadata_snapshot, query_context);
         }
 
         PartitionBlockNumbersHolder partition_block_numbers_holder =

@@ -1533,6 +1533,7 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
     }
 
     std::optional<PreparedMutationEntry> prepared;
+    String prepared_mutation_file_name;
     {
         /// It's important to serialize order of mutations with alter queries because
         /// they can depend on each other.
@@ -1549,9 +1550,29 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
+
+        /// The mutation was checked against the keys of the table before this method was called, and it could wait
+        /// since then (see `delayMutationOrThrowIfNeeded` above), so ALTER could have changed the sorting key.
+        /// Under the lock, these are the keys that the table has when the mutation gets its version.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
+
         prepared.emplace(prepareMutationEntry(commands, query_context));
+
+        /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
+        prepared_mutation_file_name = prepared->entry.file_name;
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        prepared_mutations_commands.emplace(prepared_mutation_file_name, commands);
     }
-    Int64 version = startMutation(std::move(*prepared), query_context);
+
+    Int64 version = 0;
+    {
+        SCOPE_EXIT({
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            prepared_mutations_commands.erase(prepared_mutation_file_name);
+        });
+        version = startMutation(std::move(*prepared), query_context);
+    }
 
     if (query_context->getSettingsRef()[Setting::mutations_sync] > 0 || query_context->getCurrentTransaction())
     {
@@ -1843,6 +1864,11 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
         if (parts_to_do > 0)
             result.emplace(entry.file_name, *entry.commands);
     }
+
+    /// And the mutations that have got their versions but are not registered yet, see `mutate`.
+    for (const auto & [file_name, commands] : prepared_mutations_commands)
+        result.emplace(file_name, commands);
+
     return result;
 }
 
