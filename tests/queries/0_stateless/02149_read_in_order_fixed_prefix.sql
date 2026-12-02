@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
+SET force_primary_key_reverse_order = 0;
+
 SET max_threads=0;
 SET read_in_order_use_sliced_pool = 0; -- this test pins the reading thread per part; the setting is randomized by the test runner
 -- Do not lower `max_threads = auto` to the fair share of CPU slots under concurrent queries: the pipeline shape depends on it.

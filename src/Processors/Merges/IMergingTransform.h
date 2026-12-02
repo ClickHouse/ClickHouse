@@ -45,6 +45,7 @@ public:
     void disableInputReadAhead() { input_read_ahead = false; }
 
     Status prepare() override;
+    Status prepare(const UpdatedInputPorts & updated_inputs, const UpdatedOutputPorts & updated_outputs) override;
 
 protected:
     virtual void onNewInput(); /// Is called when new input is added. Only if have_all_inputs = false.
@@ -76,13 +77,21 @@ private:
     };
 
     VectorWithMemoryTracking<InputState> input_states;
+    /// Input ports sorted by address with their indices, to find an updated port while waiting for the first chunks.
+    VectorWithMemoryTracking<std::pair<const InputPort *, size_t>> input_port_to_num;
+    size_t num_uninitialized_inputs = 0;
     std::atomic<bool> have_all_inputs;
     bool is_initialized = false;
     UInt64 limit_hint = 0;
     bool always_read_till_end = false;
     bool input_read_ahead = true;
 
-    IProcessor::Status prepareInitializeInputs();
+    /// `updated_inputs` is nullptr when the caller does not know which inputs changed.
+    Status prepareImpl(const UpdatedInputPorts * updated_inputs);
+    Status prepareInitializeInputs(const UpdatedInputPorts * updated_inputs);
+    /// Called for an input that is not initialized yet. Returns true when it no longer has to be waited for:
+    /// it delivered its first chunk or finished.
+    bool tryInitializeInput(size_t input_num);
 };
 
 /// Implementation of MergingTransform using IMergingAlgorithm.
