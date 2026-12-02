@@ -534,7 +534,6 @@ static SortDescription getSortDescriptionForOutputHeader(
 
     if (input_order_info && !enable_vertical_final)
     {
-        // output_stream.sort_scope = DataStream::SortScope::Stream;
         const size_t used_prefix_of_sorting_key_size = input_order_info->used_prefix_of_sorting_key_size;
         if (sort_description.size() > used_prefix_of_sorting_key_size)
             sort_description.resize(used_prefix_of_sorting_key_size);
@@ -6315,7 +6314,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// already run, and the deferred-after-FINAL case above has been applied.
     if (context->getSettingsRef()[Setting::apply_string_filters_during_scan]
         && query_info.prewhere_info
-        && query_info.prewhere_info->need_filter)
+        && query_info.prewhere_info->need_filter
+        /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
+        && !(mutations_snapshot && mutations_snapshot->hasPatchParts()))
     {
         reader_settings.string_value_filters = extractStringValueFilters(
             query_info.prewhere_info->prewhere_actions,

@@ -274,7 +274,7 @@ void MergeTreeDataPartWriterOnDisk::serializePrimaryIndexRow(const Block & index
     auto & index_stream = compress_primary_key ? *index_source_hashing_stream : *index_file_hashing_stream;
 
     for (size_t i = 0; i < index_block.columns(); ++i)
-        index_serializations[i]->serializeBinary(*index_block.getByPosition(i).column, row, index_stream, {});
+        index_serializations[i]->serializeBinary(*index_block.getByPosition(i).column, row, index_stream, getDefaultFormatSettings());
 }
 
 void MergeTreeDataPartWriterOnDisk::savePrimaryIndexRowInMemory(const Block & index_block, size_t row)
