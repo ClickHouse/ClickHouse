@@ -1,12 +1,12 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <base/types.h>
 
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <vector>
 
 namespace DB
 {
@@ -144,7 +144,7 @@ private:
     std::atomic<UInt64> rows_since_last_preview{0};
     std::atomic<UInt64> bytes_since_last_preview{0};
     std::atomic<UInt64> last_preview_ns{0};
-    std::vector<std::unique_ptr<std::mutex>> participant_mutexes;
+    VectorWithMemoryTracking<std::unique_ptr<std::mutex>> participant_mutexes;
 
     static UInt64 clockNanoseconds();
 };
