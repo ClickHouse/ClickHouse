@@ -61,7 +61,7 @@ DataTypePtr makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(const Da
         return type;
 
     /// `Nullable` cannot wrap a `SimpleAggregateFunction`, so the subcolumn of one has its storage type.
-    return makeNullableOrLowCardinalityNullableSafe(getSimpleAggregateFunctionStorageType(type));
+    return makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(type));
 }
 
 ColumnPtr mergeNullMaps(ColumnPtr lhs, const ColumnPtr & rhs)

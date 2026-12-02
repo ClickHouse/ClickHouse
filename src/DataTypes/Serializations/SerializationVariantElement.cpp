@@ -469,7 +469,7 @@ SerializationVariantElement::VariantSubcolumnCreator::specializeForSelectedSubco
 
 DataTypePtr SerializationVariantElement::VariantSubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return make_nullable ? makeNullableOrLowCardinalityNullableSafe(getSimpleAggregateFunctionStorageType(prev)) : prev;
+    return make_nullable ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(prev)) : prev;
 }
 
 SerializationPtr SerializationVariantElement::VariantSubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const
