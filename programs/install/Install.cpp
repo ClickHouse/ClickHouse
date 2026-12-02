@@ -131,12 +131,12 @@ static void forwardCommandOutput(int child_stdout, int child_stderr)
 {
     struct Stream
     {
-        int from;
-        int to;
+        int from = -1;
+        int to = -1;
         bool open = true;
     };
     std::array<Stream, 2> streams{{{child_stdout, STDOUT_FILENO}, {child_stderr, STDERR_FILENO}}};
-    std::array<char, 16384> buf;
+    std::array<char, 16384> buf{};
 
     while (streams[0].open || streams[1].open)
     {
