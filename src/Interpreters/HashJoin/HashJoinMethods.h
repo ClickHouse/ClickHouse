@@ -1,6 +1,5 @@
 #pragma once
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
@@ -17,15 +16,6 @@ template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
 public:
-    /// Inserts the rows of a stored block into `table`, allocating in the arena of build stream `stream`.
-    static BuildResult insertFromBlockImpl(HashJoin & join, HashJoinTable & table, const HashJoinTable::InsertRows & rows, size_t stream);
-
-    static JoinResultPtr joinBlockImpl(
-        const HashJoin & join,
-        Block block,
-        const Block & block_with_columns_to_add,
-        bool is_join_get = false);
-
     static JoinResultPtr joinBlockImpl(
         const HashJoin & join,
         ScatteredBlock block,
