@@ -957,9 +957,9 @@ public:
     /// whether to arm the transaction's publish fence (`Transaction::setPublishFenceEpoch`).
     virtual bool hasLeaderElection() const { return false; }
 
-    /// Removes the snapshot of this table from the query-scoped snapshot cache of
-    /// `enable_shared_storage_snapshot_in_query`, so that the next `getStorageSnapshot` in the query
-    /// takes a fresh one. Holders of the removed snapshot keep it.
+    /// Removes the snapshot and the metadata of this table from the query-scoped caches of
+    /// `enable_shared_storage_snapshot_in_query`, so that the next reads in the query take fresh ones.
+    /// Holders of the removed snapshot keep it.
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
@@ -2153,6 +2153,11 @@ public:
     static MergingParams getMergingParamsForPatchParts();
 
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
+
+    /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
+    /// of the parts it patches, so it must not change a column that a TTL expression depends on.
+    static std::expected<void, PreformattedMessage> supportsLightweightUpdateOfColumns(
+        const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context);
 
     /// TODO: make enabled by default in the next release if no problems found.
     bool allowRemoveStaleMovingParts() const;
