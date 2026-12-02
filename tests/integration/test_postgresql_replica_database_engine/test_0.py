@@ -486,3 +486,70 @@ if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
     cluster.shutdown()
+
+
+def test_slot_is_advanced_on_empty_batches(started_cluster):
+    """The slot must advance when only WAL outside the publication is produced.
+
+    `consume()` peeks the changes and, when there are none, commits and returns. Before this
+    fix it did not move the slot at that point, so `confirmed_flush_lsn` stayed at the last
+    delivered batch. Everything that writes WAL without publishing anything (catalogs,
+    autovacuum, other databases, logical messages) could then never be recycled while the
+    replication was idle.
+    """
+    pg_manager.create_postgres_table("slot_advance_test")
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+    )
+    check_tables_are_synchronized(instance, "slot_advance_test")
+
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+    )
+    cursor = conn.cursor()
+
+    def slot_lsn():
+        # Both the legacy and the schema-aware slot names end with `_ch_replication_slot`;
+        # the temporary slot is excluded by the exact suffix.
+        cursor.execute(
+            "SELECT confirmed_flush_lsn FROM pg_replication_slots "
+            "WHERE database = 'postgres_database' "
+            "AND slot_name LIKE '%slot_advance_test%_ch_replication_slot'"
+        )
+        rows = cursor.fetchall()
+        assert len(rows) == 1, rows
+        return rows[0][0]
+
+    def slots_diff(new_lsn, old_lsn):
+        cursor.execute("SELECT pg_wal_lsn_diff(%s, %s)::bigint", (new_lsn, old_lsn))
+        return int(cursor.fetchone()[0])
+
+    lsn_before = slot_lsn()
+
+    # Logical messages are WAL records but not published changes: pgoutput only delivers them
+    # when the `messages` option is set, so the peek keeps returning empty batches.
+    for i in range(50):
+        cursor.execute(
+            "SELECT pg_logical_emit_message(true, 'slot_advance_test', %s)",
+            (f"message {i} " + "x" * 200,),
+        )
+
+    deadline = time.time() + 30
+    lsn_after = lsn_before
+    while time.time() < deadline:
+        lsn_after = slot_lsn()
+        if slots_diff(lsn_after, lsn_before) > 0:
+            break
+        time.sleep(0.5)
+
+    assert slots_diff(lsn_after, lsn_before) > 0, (
+        "replication slot did not advance although there was nothing to deliver: "
+        f"confirmed_flush_lsn is still {lsn_after}, was {lsn_before}"
+    )
+
+    # Advancing must not skip published changes: a row written afterwards is still replicated.
+    pg_manager.execute("INSERT INTO slot_advance_test VALUES (1, 1)")
+    check_tables_are_synchronized(instance, "slot_advance_test")
