@@ -8,15 +8,12 @@
 #include <DataTypes/Serializations/ISerialization.h>
 
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string_view>
 
 namespace DB
 {
-
-using ValueSizeMap = std::map<std::string, double>;
 
 class CompressedReadBufferFromFile;
 struct FormatSettings;
