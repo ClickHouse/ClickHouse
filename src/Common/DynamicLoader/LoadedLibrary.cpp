@@ -453,8 +453,22 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section)
 
     for (uint64_t offset : needed_name_offsets)
         needed_libraries.push_back(stringAt(offset));
+    /// Each `DT_RUNPATH` / `DT_RPATH` entry is a colon-separated list of directories.
+    /// Empty components are skipped rather than treated as the current directory.
     for (uint64_t offset : run_path_offsets)
-        run_paths.push_back(stringAt(offset));
+    {
+        const std::string list = stringAt(offset);
+        size_t begin = 0;
+        while (begin <= list.size())
+        {
+            size_t end = list.find(':', begin);
+            if (end == std::string::npos)
+                end = list.size();
+            if (end > begin)
+                run_paths.push_back(list.substr(begin, end - begin));
+            begin = end + 1;
+        }
+    }
     if (has_shared_object_name)
         shared_object_name = stringAt(shared_object_name_offset);
 
@@ -589,8 +603,10 @@ const Symbol * LoadedLibrary::findDefinedSymbol(const char * name, const Version
                 exact_match = &symbol;
                 return true;
             }
-            /// A default (non-hidden) definition is an acceptable fallback if no exact version matches.
-            if (!is_hidden && best_default == nullptr)
+            /// Like the system dynamic linker, a versioned reference may only fall back to a non-hidden
+            /// definition that carries no version name at all. A definition with a different version name
+            /// is a different ABI and must not be bound (the system linker reports "version not found").
+            if (candidate_version == nullptr && !is_hidden && best_default == nullptr)
                 best_default = &symbol;
         }
         else

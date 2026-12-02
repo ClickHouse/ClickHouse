@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -523,8 +524,10 @@ TEST(DynamicLoader, NestedOpenFromInitializerIsRejected)
         GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
 
     recorded_events.clear();
-    DynamicLoader loader;
-    reentrant_loader = &loader;
+    /// The loader lives on the heap, so the global pointer used by the initializer never refers to stack memory.
+    auto loader_holder = std::make_unique<DynamicLoader>();
+    DynamicLoader & loader = *loader_holder;
+    reentrant_loader = loader_holder.get();
     reentrant_path = (directory / "reentrant_dependency.so").string();
     SCOPE_EXIT({ reentrant_loader = nullptr; });
     loader.provideSymbol("host_reenter", reinterpret_cast<void *>(&hostReenter));
@@ -569,7 +572,7 @@ TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
         bool patched = false;
         for (size_t i = 0; i < header.program_header_count && !patched; ++i)
         {
-            const auto offset = static_cast<std::streamoff>(header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader));
+            const auto offset = static_cast<std::streamoff>(header.program_header_offset) + static_cast<std::streamoff>(i * sizeof(DB::DynamicLinker::ProgramHeader));
             DB::DynamicLinker::ProgramHeader segment{};
             stream.seekg(offset);
             stream.read(reinterpret_cast<char *>(&segment), sizeof(segment));
@@ -586,4 +589,127 @@ TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
 
     DynamicLoader loader;
     EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+/// `getSymbol` on a thread-local variable returns the instance of the calling thread, as `dlsym` does.
+TEST(DynamicLoader, ThreadLocalSymbolAddress)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls_symbol";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __thread int tls_variable = 100;
+        int * tls_variable_address(void) { return &tls_variable; }
+    )";
+    if (!compileSharedObject(compiler, directory, "tls_symbol", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "tls_symbol.so").string());
+
+    auto address_function = loader.getSymbol<int * (*)()>(library, "tls_variable_address");
+    ASSERT_NE(address_function, nullptr);
+    auto * variable = loader.getSymbol<int *>(library, "tls_variable");
+    ASSERT_NE(variable, nullptr);
+    EXPECT_EQ(variable, address_function());
+    EXPECT_EQ(*variable, 100);
+
+    int * other_thread_variable = nullptr;
+    int * other_thread_expected = nullptr;
+    std::thread worker([&]
+    {
+        other_thread_variable = loader.getSymbol<int *>(library, "tls_variable");
+        other_thread_expected = address_function();
+    });
+    worker.join();
+    EXPECT_EQ(other_thread_variable, other_thread_expected);
+    EXPECT_NE(other_thread_variable, variable);
+
+    loader.close(library);
+}
+
+
+/// A run path is a colon-separated list of directories; a dependency may be in any of them.
+TEST(DynamicLoader, RunPathWithSeveralDirectories)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_run_path_list";
+    fs::create_directories(directory / "first");
+    fs::create_directories(directory / "second");
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory / "second", "libvalue", "int value(void) { return 5; }", "-Wl,-soname,libvalue.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern int value(void);
+        int plugin_value(void) { return value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "plugin", plugin_source,
+            "-Wl,--enable-new-dtags -Wl,-rpath,'$ORIGIN/first:$ORIGIN/second'", (directory / "second" / "libvalue.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "plugin.so").string());
+    auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+    ASSERT_NE(plugin_value, nullptr);
+    EXPECT_EQ(plugin_value(), 5);
+    loader.close(library);
+}
+
+
+/// A reference to `foo@V1` must not be bound to a definition `foo@@V2` of a different version.
+TEST(DynamicLoader, VersionedReferenceIsNotBoundToAnotherVersion)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_versions";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    {
+        std::ofstream(directory / "v1.map") << "V1 { global: versioned_value; local: *; };";
+        std::ofstream(directory / "v2.map") << "V2 { global: versioned_value; local: *; };";
+    }
+
+    const std::string provider_source = "int versioned_value(void) { return 1; }";
+    if (!compileSharedObject(compiler, directory, "libversioned", provider_source,
+            "-Wl,-soname,libversioned.so -Wl,--version-script=" + (directory / "v1.map").string()))
+        GTEST_SKIP() << "cannot compile a versioned shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern int versioned_value(void);
+        int plugin_value(void) { return versioned_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "plugin", plugin_source,
+            "-Wl,-rpath,'$ORIGIN'", (directory / "libversioned.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    {
+        DynamicLoader loader;
+        LoadedLibrary * library = loader.open((directory / "plugin.so").string());
+        auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+        ASSERT_NE(plugin_value, nullptr);
+        EXPECT_EQ(plugin_value(), 1);
+        loader.close(library);
+    }
+
+    /// Replace the provider with one that only defines `versioned_value@@V2`.
+    if (!compileSharedObject(compiler, directory, "libversioned", provider_source,
+            "-Wl,-soname,libversioned.so -Wl,--version-script=" + (directory / "v2.map").string()))
+        GTEST_SKIP() << "cannot compile a versioned shared object on this platform";
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open((directory / "plugin.so").string()), DB::Exception);
 }

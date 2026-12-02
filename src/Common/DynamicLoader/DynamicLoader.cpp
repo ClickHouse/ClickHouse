@@ -392,7 +392,15 @@ void * DynamicLoader::getSymbol(LoadedLibrary * library, const std::string & nam
         queue.pop_front();
 
         if (ResolvedSymbol resolved = current->lookup(name.c_str(), VersionRequirement{}))
+        {
+            /// The value of a thread-local symbol is an offset inside the module's per-thread block, not an
+            /// address: return the instance that belongs to the calling thread, as `dlsym` does.
+            if (resolved.symbol->isThreadLocal())
+                return getThreadLocalAddress(ThreadLocalStorageIndex{
+                    .module_id = resolved.library->threadLocalStorageModuleID(),
+                    .offset = resolved.symbol->value});
             return resolved.finalAddress();
+        }
 
         for (LoadedLibrary * dependency : current->dependencyList())
             if (seen.insert(dependency).second)
