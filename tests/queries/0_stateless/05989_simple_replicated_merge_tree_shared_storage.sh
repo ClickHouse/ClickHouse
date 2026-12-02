@@ -17,12 +17,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_simple_replicated_merge_tree=1 --ast_fuzzer_any_query=0 --ignore_drop_queries_probability=0"
 
 disk_path="${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/"
-zookeeper_path="/clickhouse/tables/${CLICKHOUSE_DATABASE}/shared_storage"
 
 function table_def()
 {
     local name=$1 replica=$2 disk_options=$3
-    echo "$name (key UInt64, value String) ENGINE = SimpleReplicatedMergeTree('${zookeeper_path}', '${replica}') ORDER BY key PARTITION BY key % 2
+    echo "$name (key UInt64, value String) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/shared_storage', '${replica}') ORDER BY key PARTITION BY key % 2
     SETTINGS table_disk = true, disk = disk(
         name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_${name}', ${disk_options}
         type = object_storage, object_storage_type = local, metadata_type = plain_rewritable, path = '${disk_path}')"
