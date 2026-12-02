@@ -21,6 +21,7 @@ PEER_PORT_FILE="${CLICKHOUSE_TMP}/05995_peer_${CLICKHOUSE_DATABASE}.port"
 rm -f "$PEER_PORT_FILE"
 
 cat > "$PEER_SCRIPT" <<'EOF'
+import functools
 import os
 import re
 import shlex
@@ -157,11 +158,14 @@ def skip_block(reader, compressed):
         reader.varuint()  # The number of rows.
 
 
+@functools.lru_cache(maxsize=None)
+def compress(content):
+    """The frame of a compressed block has a checksum, so let `clickhouse-compressor` make it."""
+    return subprocess.run(compressor + ["--none"], input=content, capture_output=True, check=True).stdout
+
+
 def data_packet(packet_type, content, compressed):
-    if compressed:
-        # The frame of a compressed block has a checksum, so let `clickhouse-compressor` make it.
-        content = subprocess.run(compressor + ["--none"], input=content, capture_output=True, check=True).stdout
-    return varuint(packet_type) + string(b"") + content
+    return varuint(packet_type) + string(b"") + (compress(content) if compressed else content)
 
 
 def answer(query, compressed):
