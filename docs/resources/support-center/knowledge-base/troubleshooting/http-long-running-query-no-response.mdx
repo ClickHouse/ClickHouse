@@ -86,9 +86,11 @@ Things to know:
 
 ## What `wait_end_of_query` does and does not do {#what-wait-end-of-query-does-and-does-not-do}
 
-The URL parameter `wait_end_of_query=1` (the [`http_wait_end_of_query`](/reference/settings/session-settings/http#http_wait_end_of_query) setting) makes the server [buffer the response](/concepts/features/connect-to-clickhouse/protocols/http#response-buffering), so that the status code and the headers are sent after the query has finished. This matters for queries that return rows: an error in the middle of the query is then reported with a proper HTTP status instead of inside a `200` response.
+The URL parameter `wait_end_of_query=1` (the [`http_wait_end_of_query`](/reference/settings/session-settings/http#http_wait_end_of_query) setting) makes the server [buffer the response](/concepts/features/connect-to-clickhouse/protocols/http#response-buffering). When progress headers are disabled, it also delays the status code and headers until the query has finished. This matters for queries that return rows: an error in the middle of the query is then reported with a proper HTTP status instead of inside a `200` response.
 
-It does not help with an idle connection. Nothing is sent while the query runs, and an `INSERT ... SELECT` has no result to buffer, so its response is written when the query ends with or without this parameter.
+Progress headers take precedence over this delay. With `send_progress_in_http_headers=1`, the first progress header starts the `200` response before the query finishes, even with `wait_end_of_query=1`. If the query fails after that, check the `X-ClickHouse-Exception-Code` response header and the response body instead of trusting the status code.
+
+With progress headers disabled, `wait_end_of_query` does not help with an idle connection. Nothing is sent while the query runs, and an `INSERT ... SELECT` has no result to buffer, so its response is written when the query ends with or without this parameter. With progress headers enabled, those headers keep the connection active but commit the status code early.
 
 ## About server-side timeouts {#about-server-side-timeouts}
 
