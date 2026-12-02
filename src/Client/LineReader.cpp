@@ -1,4 +1,5 @@
 #include <Client/LineReader.h>
+#include <IO/PlatformFileIO.h>
 #include <Common/StringUtils.h>
 #include <base/scope_guard.h>
 
@@ -416,6 +417,34 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
 LineReader::InputStatus LineReader::readOneLine(const String & prompt)
 {
     input.clear();
+
+#if defined(OS_WINDOWS)
+    /// A console in cooked mode does not deliver UTF-8 through a narrow read, even with the input code page set
+    /// to `CP_UTF8` (see `readConsoleAsUTF8`), so `std::getline` on `std::cin` can get NUL bytes in place of
+    /// non-ASCII characters. Read the console through `platformRead`, which takes UTF-16 and converts it.
+    if (&input_stream == &std::cin)
+    {
+        auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(in_fd));
+        if (DWORD console_mode = 0; handle != INVALID_HANDLE_VALUE && GetFileType(handle) == FILE_TYPE_CHAR
+            && GetConsoleMode(handle, &console_mode))
+        {
+            output_stream << prompt << std::flush;
+            while (true)
+            {
+                char c = 0;
+                const Int64 res = platformRead(in_fd, &c, 1);
+                /// The end of the stream ends the input, as for `std::getline`, even after a partial line.
+                if (res <= 0)
+                    return ABORT;
+                if (c == '\n')
+                    break;
+                input += c;
+            }
+            trimTrailingWhitespace(input);
+            return INPUT_LINE;
+        }
+    }
+#endif
 
     {
         output_stream << prompt;
