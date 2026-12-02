@@ -68,8 +68,7 @@ protected:
         char * const words = mask->grow(maskBytesOf(rows));
         GPU::evaluateGPUExpression(
             predicate.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device_batch->stream());
-        device_batch->holdMemory(std::move(mask));
-        device_batch->applyFilter({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
+        device_batch->applyFilter({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows}, std::move(mask));
 
         if (only_mask)
         {

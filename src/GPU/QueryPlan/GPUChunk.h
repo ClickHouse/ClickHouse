@@ -47,18 +47,17 @@ public:
 
     const std::vector<GPU::DeviceColumnView> & columns() const { return device_columns; }
     const GPU::DeviceColumnView & column(size_t position) const;
-    void addColumn(const GPU::DeviceColumnView & column);
+    /// A column of the rows, of the memory that `memory` holds: kept until the chunk is gone, as a `ColumnPtr` on the CPU.
+    void addColumn(const GPU::DeviceColumnView & column, std::shared_ptr<const void> memory);
 
     /// The rows the columns keep: all of them, unless a filter masked some out.
     GPU::DeviceBitmask filterMask() const { return filter_mask; }
-    /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask tells which are kept.
-    void applyFilter(GPU::DeviceBitmask mask);
+    /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask, of the memory that
+    /// `memory` holds, tells which are kept.
+    void applyFilter(GPU::DeviceBitmask mask, std::shared_ptr<const void> memory);
     /// The rows the mask keeps, compacted into a chunk of their own on the stream of this one, which it holds; none if it
     /// keeps none. The stream is waited for, to count the rows.
     GPUChunkPtr filtered() const;
-
-    /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
-    void holdMemory(std::shared_ptr<const void> memory);
 
 
     /// Makes `to` the stream of the chunk: the work queued on it from now on waits on the device for the work queued on the
@@ -66,13 +65,14 @@ public:
     void switchStream(std::shared_ptr<GPU::StreamPtr> to);
 
 private:
-    /// The stream the chunk was made on, which outlives what is held, and the one it is on now.
+    /// The stream the chunk was made on, which outlives the memory of its columns, and the one it is on now.
     const std::shared_ptr<GPU::StreamPtr> allocation_stream;
     std::shared_ptr<GPU::StreamPtr> current_stream;
     const size_t num_rows;
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask filter_mask;
-    std::vector<std::shared_ptr<const void>> held;
+    /// Of the columns and the mask: what holds the memory they view, freed in the order of the stream the chunk was made on.
+    std::vector<std::shared_ptr<const void>> memory_of_columns;
 };
 
 /// An expression that a processor evaluates over the rows of chunks, its kernel loaded until the streams of the chunks are

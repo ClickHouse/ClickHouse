@@ -77,8 +77,8 @@ protected:
             char * const data = values->grow(rows * GPU::sizeOf(expression.value_type));
             GPU::evaluateGPUExpression(
                 expression, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, data, device_batch->stream());
-            device_batch->holdMemory(std::move(values));
-            device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = expression.value_type, .data = data, .rows = rows});
+            const GPU::DeviceFixedColumn values_column{.element_type = expression.value_type, .data = data, .rows = rows};
+            device_batch->addColumn(values_column, std::move(values));
         }
         chunk = toChunk(device_batch);
     }
