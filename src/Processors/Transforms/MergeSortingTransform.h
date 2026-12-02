@@ -77,6 +77,8 @@ private:
     size_t largest_chunk_bytes = 0;
     /// Set when a re-merge at the lowered threshold did not pay off; the full threshold is used from then on.
     bool use_full_remerge_threshold = false;
+    /// Set together with it until the next re-merge: that one waits for this many bytes in total, kept chunk counted.
+    size_t fallback_window_bytes = 0;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
