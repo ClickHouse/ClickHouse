@@ -523,6 +523,8 @@ namespace DB
     REGULAR(keeper_never_pause_appending_entries) \
     PAUSEABLE(keeper_changelog_readahead_park_armed) \
     PAUSEABLE(keeper_changelog_readahead_pre_drain) \
+    PAUSEABLE(pulsar_streaming_pause_before_insert) \
+    PAUSEABLE(pulsar_streaming_pause_after_insert_resolution) \
     PAUSEABLE(object_storage_source_pause_before_virtual_columns) \
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
@@ -541,6 +543,7 @@ namespace DB
     REGULAR(replicated_database_status_finished_node_missing) \
     REGULAR(replicated_database_status_finished_node_fallback_get_fault) \
     PAUSEABLE_ONCE(rmt_cancel_removed_parts_check_pause_in_gap) \
+    PAUSEABLE_ONCE(distinct_sorted_stream_transform_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_pause) \
     PAUSEABLE_ONCE(limit_by_transform_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_after_loop_pause) \

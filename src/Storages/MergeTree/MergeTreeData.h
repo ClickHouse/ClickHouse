@@ -770,9 +770,9 @@ public:
     /// The same as above but does not hold vector of data parts.
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
-    /// Removes the snapshot of this table from the query-scoped snapshot cache of
-    /// `enable_shared_storage_snapshot_in_query`, so that the next `getStorageSnapshot` in the query
-    /// takes a fresh one. Holders of the removed snapshot keep it.
+    /// Removes the snapshot and the metadata of this table from the query-scoped caches of
+    /// `enable_shared_storage_snapshot_in_query`, so that the next reads in the query take fresh ones.
+    /// Holders of the removed snapshot keep it.
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
@@ -1810,16 +1810,12 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
-    /// Whether a new lightweight update can be executed. In addition to `supportsPatchParts`, it requires
-    /// `enable_block_number_column` and `enable_block_offset_column` to be enabled in the definition of the table
-    /// and not only by the server configuration: only then it is known that all parts were written with them.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
 
-    /// Whether the table may have patch parts, according to the settings in effect.
-    std::expected<void, PreformattedMessage> supportsPatchParts() const;
-
-    /// Whether the setting is enabled in the definition of the table (the SETTINGS clause), under any of its names.
-    static bool isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name);
+    /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
+    /// of the parts it patches, so it must not change a column that a TTL expression depends on.
+    static std::expected<void, PreformattedMessage> supportsLightweightUpdateOfColumns(
+        const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context);
 
     /// TODO: make enabled by default in the next release if no problems found.
     bool allowRemoveStaleMovingParts() const;

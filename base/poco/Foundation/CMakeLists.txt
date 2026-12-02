@@ -40,7 +40,6 @@ set (SRCS
     src/Bugcheck.cpp
     src/ByteOrder.cpp
     src/Channel.cpp
-    src/Checksum.cpp
     src/Clock.cpp
     src/CompressedLogFile.cpp
     src/Condition.cpp
@@ -54,7 +53,6 @@ set (SRCS
     src/Debugger.cpp
     src/DeflatingStream.cpp
     src/DirectoryIterator.cpp
-    src/DirectoryIteratorStrategy.cpp
     src/Environment.cpp
     src/Error.cpp
     src/ErrorHandler.cpp
@@ -62,7 +60,6 @@ set (SRCS
     src/EventArgs.cpp
     src/EventChannel.cpp
     src/Exception.cpp
-    src/FIFOBufferStream.cpp
     src/File.cpp
     src/FileChannel.cpp
     src/FileStream.cpp
@@ -72,11 +69,6 @@ set (SRCS
     src/FormattingChannel.cpp
     src/FPEnvironment.cpp
     src/Glob.cpp
-    src/Hash.cpp
-    src/HashStatistic.cpp
-    src/HexBinaryDecoder.cpp
-    src/HexBinaryEncoder.cpp
-    src/InflatingStream.cpp
     src/JSONString.cpp
     src/LineEndingConverter.cpp
     src/LocalDateTime.cpp
@@ -88,8 +80,6 @@ set (SRCS
     src/Message.cpp
     src/Mutex.cpp
     src/NamedEvent.cpp
-    src/NamedMutex.cpp
-    src/NestedDiagnosticContext.cpp
     src/NoDumpAllocator.cpp
     src/Notification.cpp
     src/NotificationCenter.cpp
@@ -103,7 +93,6 @@ set (SRCS
     src/PatternFormatter.cpp
     src/Pipe.cpp
     src/PipeImpl.cpp
-    src/PriorityNotificationQueue.cpp
     src/Process.cpp
     src/PurgeStrategy.cpp
     src/Random.cpp
@@ -114,11 +103,8 @@ set (SRCS
     src/Runnable.cpp
     src/RWLock.cpp
     src/Semaphore.cpp
-    src/SharedLibrary.cpp
-    src/SharedMemory.cpp
     src/SignalHandler.cpp
     src/SimpleFileChannel.cpp
-    src/SortedDirectoryIterator.cpp
     src/SplitterChannel.cpp
     src/Stopwatch.cpp
     src/StreamChannel.cpp
@@ -127,16 +113,12 @@ set (SRCS
     src/String.cpp
     src/StringTokenizer.cpp
     src/SyslogChannel.cpp
-    src/TeeStream.cpp
     src/TemporaryFile.cpp
-    src/TextBufferIterator.cpp
     src/TextConverter.cpp
     src/TextEncoding.cpp
     src/TextIterator.cpp
     src/Thread.cpp
     src/ThreadLocal.cpp
-    src/ThreadTarget.cpp
-    src/TimedNotificationQueue.cpp
     src/Timespan.cpp
     src/Timestamp.cpp
     src/Timezone.cpp
