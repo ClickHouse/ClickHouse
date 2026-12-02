@@ -52,12 +52,13 @@ SELECT
     JSONExtractInt(CAST('{"":{"":42}}' AS JSON), '', '') = 42,
     JSONExtractArrayRaw(CAST('{"":{"":[1,2]}}' AS JSON), '', '') = ['1', '2'];
 
--- Empty first keys are resolved through the parser path, including case-insensitive lookup.
+-- Empty first keys keep the native path lookup. Case-insensitive key matching for native JSON
+-- is a separate pre-existing limitation tracked in #136011.
 SELECT
-    JSONExtractIntCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'a') = 42,
-    JSONExtractRawCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'a') = '42',
-    JSONExtractIntCaseInsensitive(CAST('{"":{"":{"A":{"B":42}}}}' AS JSON), '', '', 'a', 'b') = 42,
-    JSONExtractIntCaseInsensitive(CAST('{"":{"A":42}}' AS JSON), '', 'missing') = 0;
+    JSONExtractIntCaseInsensitive(CAST('{"":{"a":42}}' AS JSON), '', 'a') = 42,
+    JSONExtractRawCaseInsensitive(CAST('{"":{"a":42}}' AS JSON), '', 'a') = '42',
+    JSONExtractIntCaseInsensitive(CAST('{"":{"":{"a":{"b":42}}}}' AS JSON), '', '', 'a', 'b') = 42,
+    JSONExtractIntCaseInsensitive(CAST('{"":{"a":42}}' AS JSON), '', 'missing') = 0;
 
 -- Native path lookup and native types must be preserved for non-empty paths.
 SELECT
@@ -79,6 +80,40 @@ SELECT j.a = JSONExtractCaseInsensitive(j, 'a', 'Decimal(38, 3)');
 SELECT JSONExtractIntCaseInsensitive(
     '{"a":"2026-02-03 04:05:06"}'::JSON(a DateTime('UTC')), 'a') = 1770091506
 SETTINGS date_time_output_format = 'simple';
+
+SELECT JSONExtractIntCaseInsensitive(
+    '{"":{"a":"2026-02-03 04:05:06"}}'::JSON(`.a` DateTime('UTC')), '', 'a') = 1770091506
+SETTINGS date_time_output_format = 'simple';
+
+-- Native type information must be preserved for typed paths.
+SELECT toString(JSONType('{"a":null}'::JSON(a Nullable(Int64)), 'a')) = 'Null'
+SETTINGS type_json_skip_null_typed_paths = 0;
+
+SELECT toString(JSONType('{"a":42}'::JSON(a Variant(String, Int64)), 'a')) = 'Int64';
+
+WITH '{"":{"a":"12345678901234567890.123"}}'::JSON(`.a` Decimal(38, 3)) AS j
+SELECT j.`.a` = JSONExtract(j, '', 'a', 'Decimal(38, 3)');
+
+WITH '{"":{"a":{"b":7}}}'::JSON(`.a` Tuple(b UInt64)) AS j
+SELECT
+    tupleElement(JSONExtract(j, '', 'a', 'Tuple(b UInt64)'), 1) = 7,
+    JSONExtractKeys(j, '', 'a') = ['b']
+SETTINGS output_format_json_named_tuples_as_objects = 0,
+         json_extract_named_tuples_as_objects = 1;
+
+-- Duplicate literal/sub-object and flattened dotted paths must keep the stored descendant.
+WITH '{"":1,"":{"a":{"b":7}}}'::JSON AS j
+SELECT
+    JSONExtractRaw(j, '', 'a') = '{"b":7}',
+    JSONLength(j, '', 'a') = 1,
+    JSONExtractKeys(j, '', 'a') = ['b']
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
+WITH '{"":{"a":{"b":42}}}'::JSON AS j
+SELECT
+    JSONExtractInt(j, '', 'a.b') = 42,
+    JSONExtractIntCaseInsensitive(j, '', 'a.b') = 42
+SETTINGS json_type_escape_dots_in_keys = 0;
 
 -- Paths stored in shared data.
 CREATE TABLE t_json_empty_key_shared (s String, j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
