@@ -21,12 +21,14 @@ function cleanup()
 }
 trap cleanup EXIT
 
+# `merge_tree_min_bytes_per_task_for_remote_reading` = 0 lifts the cap on the reading threads of the cost model,
+# which otherwise declines a read this small before the plan with parallel replicas is built.
 SETTINGS="enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 1,
+    automatic_parallel_replicas_min_bytes_per_replica = 0,
     automatic_parallel_replicas_undecided_retry_after_executions = 0, serialize_query_plan = 0, max_threads = 1,
-    merge_tree_min_bytes_per_task_for_remote_reading = 1024, max_rows_to_read = 0,
+    merge_tree_min_bytes_per_task_for_remote_reading = 0, max_rows_to_read = 0,
     apply_mutations_on_fly = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0"
 
 # $1: the name of the case, $2: the query, without its outer `SETTINGS`, $3: the value of
