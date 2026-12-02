@@ -6,7 +6,7 @@ keywords: ['vercel', 'marketplace', 'billing', 'postgres', 'next.js', 'integrati
 doc_type: 'guide'
 ---
 
-The ClickHouse integration in the [Vercel Marketplace](https://vercel.com/marketplace/clickhouse) lets you create ClickHouse databases from Vercel and connect them to your Vercel projects. Vercel injects the connection details into your projects as environment variables, and you pay through your Vercel invoice.
+The ClickHouse integration in the [Vercel Marketplace](https://vercel.com/marketplace/clickhouse) lets you create ClickHouse Cloud services and Managed Postgres databases from Vercel and connect them to your Vercel projects. Vercel injects the connection details into your projects as environment variables, and you pay through your Vercel invoice.
 
 ## Overview {#overview}
 
@@ -17,11 +17,16 @@ The integration offers two products:
 | ClickHouse | A ClickHouse Cloud service for analytics | AWS |
 | Postgres | A ClickHouse Managed Postgres database | AWS |
 
-Vercel owns the account. For an organization created through the Vercel Marketplace:
+For an organization created through the Vercel Marketplace:
 
-- Vercel owns sign-in, members and roles, the plan and billing.
+- Vercel manages sign-in, members and roles, the plan and billing.
 - You can't use SAML SSO or invite members from ClickHouse Cloud. Members come from your Vercel team.
 - Other ClickHouse Cloud products, such as ClickStack, Langfuse and Inference, can't be enabled.
+
+## Prerequisites {#prerequisites}
+
+- A Vercel team.
+- A role in that team that can install integrations.
 
 ## Quick start: ClickHouse {#quick-start-clickhouse}
 
@@ -29,12 +34,12 @@ Vercel owns the account. For an organization created through the Vercel Marketpl
 
 <Step title="Install the integration" id="clickhouse-install">
 
-Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the terms and choose a plan.
+Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the [terms](https://clickhouse.com/legal/clickhouse-general-terms-and-conditions) and choose a plan.
 
 </Step>
 <Step title="Create a resource" id="clickhouse-create-resource">
 
-Select **ClickHouse**, then create the resource. Vercel creates a ClickHouse Cloud service in AWS for your installation.
+Select **ClickHouse**, choose a region, then create the resource. ClickHouse creates a ClickHouse Cloud service in that AWS region for your installation. The region can't be changed after creation.
 
 </Step>
 <Step title="Connect a project" id="clickhouse-connect-project">
@@ -104,7 +109,7 @@ If you haven't already, install the [ClickHouse integration](https://vercel.com/
 </Step>
 <Step title="Create a resource" id="postgres-create-resource">
 
-Select **Postgres**, then create the resource. Vercel creates a Managed Postgres database in AWS.
+Select **Postgres**, choose a region, then create the resource. ClickHouse creates a Managed Postgres database in that AWS region. The region can't be changed after creation.
 
 </Step>
 <Step title="Connect a project" id="postgres-connect-project">
@@ -178,7 +183,11 @@ Its **Deploy with Vercel** button provisions a database and deploys a todo list.
 | Run queries, manage tables, users and settings of a service | ClickHouse Cloud console |
 | View usage and monitor a service | ClickHouse Cloud console |
 
-To open the console, select **Open in ClickHouse** on the resource page in Vercel. The console signs you in with your Vercel account. Vercel sets Admin or read-only access when a member is added and whenever their Vercel role changes. A member removed in the console comes back the next time they open ClickHouse from Vercel. Manage members and roles in Vercel.
+To open the console, select **Open in ClickHouse** on the resource page in Vercel. The console signs you in with your Vercel account. ClickHouse sets a member's access when they're added and whenever their Vercel role changes: members whose Vercel role can manage integrations get Admin, and Billing and Viewer members get read-only access. A member removed in the console comes back the next time they open ClickHouse from Vercel. Manage members and roles in Vercel.
+
+## Plans and pricing {#plans-and-pricing}
+
+The integration offers the Basic, Scale and Enterprise plans. A plan covers the whole installation: its ClickHouse services and Postgres databases share one plan and one bill. For what each plan includes and costs, see [pricing](https://clickhouse.com/pricing).
 
 ## Change plan {#change-plan}
 
@@ -190,13 +199,13 @@ A downgrade can be refused while the organization uses features of the higher pl
 
 Uninstalling the integration deletes the resources of the installation, so back up the data you need first.
 
-Within 24 hours, ClickHouse reports the final invoice, if there is one, and tells Vercel that the deletion is complete. A new installation is blocked until then.
+After you uninstall, Vercel keeps the installation for up to 24 hours, so ClickHouse can send the final invoice for usage up to that point. Until then, you may not be able to install the integration again.
 
 ## Invoicing {#invoicing}
 
-Vercel invoices you for ClickHouse usage. Besides the monthly invoice, you receive a threshold invoice each time the month's bill, after trial credits, reaches another USD 1,000 (the default).
+Vercel invoices you for ClickHouse usage. Besides the monthly invoice, you receive a threshold invoice each time the month's bill, after any credits, reaches another USD 1,000.
 
-One bill period can therefore have more than one invoice. All invoices appear in Vercel.
+One bill period can therefore have more than one invoice. All invoices appear in Vercel. Charges appear in Vercel only once they're invoiced. To see current usage, open the ClickHouse Cloud console.
 
 ## Troubleshooting {#troubleshooting}
 
@@ -206,7 +215,7 @@ Vercel shows a new resource as ready at once, while the ClickHouse service or th
 
 ### I can't install the integration again {#reinstall-blocked}
 
-A new installation is blocked while the old one is being deleted. This lasts up to 24 hours after you uninstall, until ClickHouse reports the final invoice, if there is one, and confirms the deletion to Vercel. Then install again. See [Uninstall and reinstall](#uninstall-and-reinstall).
+While the old installation is being deleted, you may not be able to install the integration again. This lasts up to 24 hours after you uninstall, until ClickHouse sends the final invoice. Then install again. See [Uninstall and reinstall](#uninstall-and-reinstall).
 
 ### A project doesn't have the environment variables {#missing-environment-variables}
 
@@ -216,6 +225,6 @@ Check that the resource is connected to the project, and that the variables are 
 
 Vercel owns sign-in and members of the organization. Add or remove members in your Vercel team.
 
-### I need help {#support}
+## Support {#support}
 
-Contact [ClickHouse support](https://clickhouse.com/support) for service issues. For account, plan and invoice questions about your Vercel installation, start with Vercel.
+Contact [ClickHouse support](https://clickhouse.com/support/program) for service issues, to dispute a charge or to ask for a refund. For account and plan questions about your Vercel installation, start with Vercel.
