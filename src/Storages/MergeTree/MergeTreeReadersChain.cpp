@@ -909,7 +909,8 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             if (sorting_key_columns.contains(column_name_in_patch))
                 continue;
 
-            if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
+            if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch)
+                && !patch_reader->extractsSubcolumn(column.name))
                 continue;
 
             /// Add requested column name, not the column name in patch, for correct applying patches.

@@ -474,6 +474,7 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
+    result.patch_subcolumns_to_extract.resize(patch_parts.size());
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
@@ -492,6 +493,16 @@ void addPatchPartsColumns(
 
             if (!patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
+
+            /// The type of a patch part can lack a subcolumn of the type in storage (the codes of a `Quantized` codec).
+            if (column_in_storage.isSubcolumn()
+                && !patch_part_columns.hasColumnOrSubcolumn(
+                    GetColumnsOptions::All, Nested::concatenateName(column_name_in_patch, column_in_storage.getSubcolumnName())))
+            {
+                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
+                result.patch_subcolumns_to_extract[i].push_back(column_in_storage);
+                continue;
+            }
 
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
