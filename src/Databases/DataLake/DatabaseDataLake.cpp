@@ -1246,13 +1246,37 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         return nullptr;
     const auto & engine = *create.storage->engine;
 
-    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
-    if (engine.arguments && !engine.arguments->children.empty())
-        return nullptr;
-
     const auto engine_storage_type = getIcebergEngineStorageType(engine.name);
     if (!engine_storage_type)
         return nullptr;
+
+    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
+    if (engine.arguments && !engine.arguments->children.empty())
+    {
+        /// The storage factory publishes the table in the catalog, but this database reads it back with the engine
+        /// arguments inherited from the database definition, not with the ones given here. Validate them first,
+        /// so that a rejected database definition does not get a table that it can neither read nor drop.
+        if (table_definition_mode == LoadingStrictnessLevel::CREATE)
+        {
+            const auto settings_version = database_settings.get();
+            const DatabaseDataLakeSettings & settings = *settings_version;
+            const auto catalog = getCatalog();
+
+            /// The arguments are parsed according to the storage type, the value of the location does not matter.
+            /// Take the location the catalog would assign, if it is on the same storage as the table engine writes to.
+            /// Otherwise the arguments are validated when the created table is loaded.
+            const auto new_table_metadata = tryGetNewTableMetadata(settings, *catalog, create.getTable());
+            if (new_table_metadata)
+            {
+                auto storage_type = catalog->getStorageType();
+                if (!storage_type)
+                    storage_type = DataLake::tryParseStorageTypeFromString(new_table_metadata->getLocation());
+                if (storage_type == engine_storage_type)
+                    checkInheritedEngineArguments(settings, *catalog, *new_table_metadata, context_);
+            }
+        }
+        return nullptr;
+    }
 
     auto catalog = getCatalog();
     if (!catalog->writesInitialMetadata())
