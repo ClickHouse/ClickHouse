@@ -27,7 +27,7 @@ CLEANUP="cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_p
 function count_in_state()
 {
     local table=$1 state=$2 extra=$3 want=$4 res pause='' deadline=$((SECONDS + 30))
-    while :
+    while clickhouse_test_time_left
     do
         res=$($CLICKHOUSE_CLIENT -m -q "$pause
             SELECT count() FROM system.parts
@@ -86,7 +86,7 @@ $CLICKHOUSE_CLIENT --query_id "${T}_holder" --function_sleep_max_microseconds_pe
     SETTINGS max_block_size = 1, max_threads = 1, query_plan_lift_up_array_join = 0" >/dev/null 2>&1 &
 holder_pid=$!
 reading=0 pause='' deadline=$((SECONDS + 30))
-while :
+while clickhouse_test_time_left
 do
     reading=$($CLICKHOUSE_CLIENT -m -q "$pause
         SELECT count() FROM system.processes WHERE query_id = '${T}_holder' AND read_rows > 0")
