@@ -227,8 +227,8 @@ struct IdentifierResolveContext
     /// Allow to check CTEs during table identifier resolution
     bool allow_to_check_cte = true;
 
-    /// Allow to check parent scopes during identifier resolution
-    bool allow_to_check_parent_scopes = true;
+    /// Allow to check the scopes of enclosing queries. The scopes up to the nearest query scope, such as lambdas, are always checked.
+    bool allow_to_check_enclosing_queries = true;
 
     /// Allow to check database catalog during table identifier resolution
     bool allow_to_check_database_catalog = true;
@@ -256,7 +256,7 @@ struct IdentifierResolveContext
         return allow_to_check_join_tree
             && allow_to_check_aliases
             && allow_to_check_cte
-            && allow_to_check_parent_scopes
+            && allow_to_check_enclosing_queries
             && allow_to_check_database_catalog
             && allow_to_resolve_subquery_during_identifier_resolution
             && allow_to_resolve_niladic_functions
