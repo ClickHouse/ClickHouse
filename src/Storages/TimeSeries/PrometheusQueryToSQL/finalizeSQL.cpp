@@ -197,11 +197,11 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), timestamp result_timestamp_type, value Float64[, histograms <type>]')
+                /// SELECT * FROM null('tags Map(String, String), timestamp result_timestamp_type, value Float64[, histograms <type>]')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                String structure = fmt::format("{} Array(Tuple(String, String)), {} {}, {} Float64",
+                String structure = fmt::format("{} Map(String, String), {} {}, {} Float64",
                     ColumnNames::Tags,
                     ColumnNames::Timestamp, context.result_timestamp_type->getName(),
                     ColumnNames::Value);
@@ -215,7 +215,7 @@ namespace
 
             case StoreMethod::CONST_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        <scalar_value> AS value
 
@@ -227,7 +227,7 @@ namespace
 
             case StoreMethod::SINGLE_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        value::Float64 AS value
                 /// FROM <subquery>
@@ -240,7 +240,7 @@ namespace
 
             case StoreMethod::SCALAR_GRID:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        values[1]::Float64 AS value
                 /// FROM <scalar_grid>
@@ -292,10 +292,10 @@ namespace
 
         if (!tags)
         {
-            /// materialize([]::Array(Tuple(String, String))) AS tags
+            /// materialize(map()::Map(String, String)) AS tags
             tags = makeASTFunction(
                 "materialize",
-                makeASTFunction("CAST", make_intrusive<ASTLiteral>(Array{}), make_intrusive<ASTLiteral>("Array(Tuple(String, String))")));
+                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
             tags->setAlias(ColumnNames::Tags);
         }
 
@@ -351,11 +351,11 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), samples Array(Tuple(result_timestamp_type, Float64))[, histograms <type>]')
+                /// SELECT * FROM null('tags Map(String, String), samples Array(Tuple(result_timestamp_type, Float64))[, histograms <type>]')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                String structure = fmt::format("{} Array(Tuple(String, String)), {} Array(Tuple({}, Float64))",
+                String structure = fmt::format("{} Map(String, String), {} Array(Tuple({}, Float64))",
                     ColumnNames::Tags,
                     samples_outer_column_name, context.result_timestamp_type->getName());
                 if (resultHasHistogramsColumn(context))
@@ -368,7 +368,7 @@ namespace
 
             case StoreMethod::CONST_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           arrayResize([], <count_of_time_steps>, <scalar_value>)) AS samples
 
@@ -383,7 +383,7 @@ namespace
 
             case StoreMethod::SINGLE_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           arrayResize([], <count_of_time_steps>, value::Float64)) AS samples
                 /// FROM <subquery>
@@ -399,7 +399,7 @@ namespace
 
             case StoreMethod::SCALAR_GRID:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           values::Array(Float64)) AS samples
                 /// FROM <scalar_grid>
@@ -521,10 +521,10 @@ namespace
 
         if (!tags)
         {
-            /// materialize([]::Array(Tuple(String, String))) AS tags
+            /// materialize(map()::Map(String, String)) AS tags
             tags = makeASTFunction(
                 "materialize",
-                makeASTFunction("CAST", make_intrusive<ASTLiteral>(Array{}), make_intrusive<ASTLiteral>("Array(Tuple(String, String))")));
+                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
             tags->setAlias(ColumnNames::Tags);
         }
 
