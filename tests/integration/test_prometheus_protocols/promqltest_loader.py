@@ -123,7 +123,7 @@ class EvalCase:
     has_scalar: bool = False
     native_histogram: bool = False
     load_with_nhcb: bool = False
-    native_hist_series: list[tuple[dict[str, str], str, float]] = field(default_factory=list)
+    native_hist_series: list[tuple[dict[str, str], str, tuple[float, ...]]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
     unparsed_expected: bool = False
     stale_markers: bool = False
@@ -131,14 +131,33 @@ class EvalCase:
     def required_native_histogram_kinds(self) -> frozenset[str]:
         kinds: set[str] = set()
         if self.native_hist_series:
-            eval_max_s = self.end_s if self.kind == "range" else self.time_s
-            ignores_future_bound = bool(re.search(r"\boffset\s+-|@", self.expr))
-            selectors = parse_selectors(self.expr)
-            for matchers in selectors:
-                for labels, kind, min_ts_s in self.native_hist_series:
-                    if not ignores_future_bound and min_ts_s > eval_max_s:
+            eval_start = self.start_s if self.kind == "range" else self.time_s
+            eval_end = self.end_s if self.kind == "range" else self.time_s
+            for (
+                matchers,
+                range_s,
+                offset_s,
+                subq_extra_s,
+                unbounded,
+            ) in _parse_selector_windows(self.expr):
+                for labels, kind, timestamps_s in self.native_hist_series:
+                    if not selector_matches(matchers, labels):
                         continue
-                    if selector_matches(matchers, labels):
+                    if unbounded or -math.inf in timestamps_s:
+                        kinds.add(kind)
+                        continue
+                    hi = eval_end - offset_s
+                    if range_s is not None:
+                        lo = eval_start - offset_s - range_s - subq_extra_s
+                        in_scope = (
+                            any(lo <= ts <= hi for ts in timestamps_s)
+                            if subq_extra_s > 0.0
+                            else any(lo < ts <= hi for ts in timestamps_s)
+                        )
+                    else:
+                        lo = eval_start - offset_s - 300.0 - subq_extra_s
+                        in_scope = any(lo <= ts <= hi for ts in timestamps_s)
+                    if in_scope:
                         kinds.add(kind)
         for spec in self.expected_series:
             for sample in spec.samples:
@@ -186,7 +205,7 @@ class Scenario:
     file_name: str
     line: int
     commands: list[LoadBlock | EvalCase]
-    native_hist_series: list[tuple[dict[str, str], str, float]] = field(default_factory=list)
+    native_hist_series: list[tuple[dict[str, str], str, tuple[float, ...]]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
     load_with_nhcb: bool = False
 
@@ -301,9 +320,51 @@ def parse_metric_and_labels(ident: str) -> tuple[str, dict[str, str]]:
     return name, labels
 
 
-def parse_selectors(expr: str) -> list[list[tuple[str, str, str]]]:
-    """Split a query into vector selectors, each a list of (label, op, value) matchers."""
-    selectors: list[list[tuple[str, str, str]]] = []
+def _strip_quoted_strings(expr: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(expr):
+        char = expr[i]
+        if char in "\"'`":
+            out.append(" ")
+            i += 1
+            while i < len(expr) and expr[i] != char:
+                i += 2 if expr[i] == "\\" else 1
+            i += 1
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def _parse_selector_windows(
+    expr: str,
+) -> list[tuple[list[tuple[str, str, str]], Optional[float], float, float, bool]]:
+    stripped = _strip_quoted_strings(expr)
+    unbounded_expr = bool(re.search(r"@|\boffset\s+-", stripped, re.IGNORECASE))
+    subq_extra_s = 0.0
+    for subq in re.finditer(
+        r"\[([^\[\]]*:[^\[\]]*)\](?:\s+offset\b\s+([+-]?)([^\s()\[\]{},]+))?",
+        stripped,
+        re.IGNORECASE,
+    ):
+        range_part = subq.group(1).split(":", 1)[0].strip()
+        try:
+            subq_extra_s += parse_duration(range_part)
+        except PromqltestParseError:
+            unbounded_expr = True
+        if subq.group(3):
+            if subq.group(2) == "-":
+                unbounded_expr = True
+            else:
+                try:
+                    subq_extra_s += parse_duration(subq.group(3))
+                except PromqltestParseError:
+                    unbounded_expr = True
+
+    selectors: list[
+        tuple[list[tuple[str, str, str]], Optional[float], float, float, bool]
+    ] = []
     i = 0
     while i < len(expr):
         char = expr[i]
@@ -330,9 +391,48 @@ def parse_selectors(expr: str) -> list[list[tuple[str, str, str]]]:
                 for label, op, value in _MATCHER_RE.findall(expr[i:end])
             )
             i = end
-        if matchers:
-            selectors.append(matchers)
+        if not matchers:
+            continue
+        range_s: Optional[float] = None
+        offset_s = 0.0
+        unbounded = unbounded_expr
+        j = i
+        while j < len(expr) and expr[j].isspace():
+            j += 1
+        if j < len(expr) and expr[j] == "[":
+            close_b = expr.find("]", j + 1)
+            if close_b < 0:
+                unbounded = True
+            else:
+                inner = expr[j + 1 : close_b].strip()
+                if ":" not in inner:
+                    try:
+                        range_s = parse_duration(inner)
+                    except PromqltestParseError:
+                        unbounded = True
+                    i = close_b + 1
+                    j = i
+                    while j < len(expr) and expr[j].isspace():
+                        j += 1
+        off_m = re.match(
+            r"offset\b\s+([+-]?)([^\s()\[\]{},]+)", expr[j:], re.IGNORECASE
+        )
+        if off_m:
+            if off_m.group(1) == "-":
+                unbounded = True
+            else:
+                try:
+                    offset_s = parse_duration(off_m.group(2))
+                except PromqltestParseError:
+                    unbounded = True
+            i = j + off_m.end()
+        selectors.append((matchers, range_s, offset_s, subq_extra_s, unbounded))
     return selectors
+
+
+def parse_selectors(expr: str) -> list[list[tuple[str, str, str]]]:
+    """Split a query into vector selectors, each a list of (label, op, value) matchers."""
+    return [matchers for matchers, *_ in _parse_selector_windows(expr)]
 
 
 def selector_matches(matchers: list[tuple[str, str, str]], labels: dict[str, str]) -> bool:
@@ -737,17 +837,20 @@ def _split_eval_header(rest: str) -> tuple[str, str, dict[str, float]]:
 
 
 def _add_native_hist_series(
-    entries: list[tuple[dict[str, str], str, float]],
+    entries: list[tuple[dict[str, str], str, tuple[float, ...]]],
     labels: dict[str, str],
     kind: str,
-    min_ts_s: float,
+    timestamps_s: tuple[float, ...],
 ) -> None:
     for idx, (existing_labels, existing_kind, existing_ts) in enumerate(entries):
         if existing_labels == labels and existing_kind == kind:
-            if min_ts_s < existing_ts:
-                entries[idx] = (labels, kind, min_ts_s)
+            entries[idx] = (
+                labels,
+                kind,
+                tuple(sorted(set(existing_ts) | set(timestamps_s))),
+            )
             return
-    entries.append((labels, kind, min_ts_s))
+    entries.append((labels, kind, tuple(sorted(set(timestamps_s)))))
 
 
 def parse_test_file(path: Path) -> list[Scenario]:
@@ -841,35 +944,44 @@ def parse_test_file(path: Path) -> list[Scenario]:
                         if not kinds:
                             kinds = {"cbh" if "schema:-53" in nxt else "exp"}
                         for kind in sorted(kinds):
-                            min_s = min(
-                                (
-                                    (sample.offset_index * interval) / NS_PER_SECOND
-                                    for sample in series.samples
-                                    if not sample.missing
-                                    and sample.native_histogram
-                                    and sample.histogram is not None
-                                    and ("cbh" if sample.histogram.schema == -53 else "exp") == kind
-                                ),
-                                default=-math.inf,
+                            ts_vals = tuple(
+                                sorted(
+                                    {
+                                        (sample.offset_index * interval) / NS_PER_SECOND
+                                        for sample in series.samples
+                                        if not sample.missing
+                                        and sample.native_histogram
+                                        and sample.histogram is not None
+                                        and ("cbh" if sample.histogram.schema == -53 else "exp")
+                                        == kind
+                                    }
+                                )
                             )
                             _add_native_hist_series(
-                                current.native_hist_series, labels, kind, min_s
+                                current.native_hist_series,
+                                labels,
+                                kind,
+                                ts_vals or (-math.inf,),
                             )
                     elif with_nhcb and not series.start_timestamp:
                         nhcb_labels = nhcb_series_labels(series)
                         if nhcb_labels is not None:
-                            min_s = min(
-                                (
-                                    (sample.offset_index * interval) / NS_PER_SECOND
-                                    for sample in series.samples
-                                    if not sample.missing
-                                    and not sample.native_histogram
-                                    and sample.value is not None
-                                ),
-                                default=-math.inf,
+                            ts_vals = tuple(
+                                sorted(
+                                    {
+                                        (sample.offset_index * interval) / NS_PER_SECOND
+                                        for sample in series.samples
+                                        if not sample.missing
+                                        and not sample.native_histogram
+                                        and sample.value is not None
+                                    }
+                                )
                             )
                             _add_native_hist_series(
-                                current.native_hist_series, nhcb_labels, "cbh", min_s
+                                current.native_hist_series,
+                                nhcb_labels,
+                                "cbh",
+                                ts_vals or (-math.inf,),
                             )
                     if series.start_timestamp:
                         current.start_ts_metric_names.add(series.metric)
@@ -1365,11 +1477,16 @@ def _histogram_http_json_unverifiable(hist: HistogramSample) -> bool:
     if hist.schema == -53:
         pos_nz = {k for k, cnt in hist.positive if cnt != 0.0}
         return pos_nz != set(range(len(hist.custom_values) + 1))
-    if not (hist.zero_count > 0.0 and math.isfinite(hist.zero_threshold)):
+    if not (
+        hist.zero_count > 0.0
+        and math.isfinite(hist.zero_threshold)
+        and hist.zero_threshold >= 0.0
+    ):
         return True
+    lower_floor = max(0.0, hist.zero_threshold)
     return not any(
         cnt != 0.0
-        and 0.0
+        and lower_floor
         < _get_bound_exponential(idx - 1, hist.schema)
         < _get_bound_exponential(idx, hist.schema)
         < sys.float_info.max
@@ -1397,9 +1514,13 @@ def _expected_histogram_buckets(
     for idx, cnt in hist.negative:
         if cnt == 0.0:
             continue
-        lower = -_get_bound_exponential(idx, hist.schema)
-        upper = -_get_bound_exponential(idx - 1, hist.schema)
-        buckets.append((1, lower, upper, cnt))
+        lo_pos = _get_bound_exponential(idx - 1, hist.schema)
+        hi_pos = _get_bound_exponential(idx, hist.schema)
+        if hist.zero_threshold > 0.0:
+            if hi_pos <= hist.zero_threshold:
+                continue
+            lo_pos = max(lo_pos, hist.zero_threshold)
+        buckets.append((1, -hi_pos, -lo_pos, cnt))
     if hist.zero_count > 0.0:
         buckets.append((3, -hist.zero_threshold, hist.zero_threshold, hist.zero_count))
     for idx, cnt in hist.positive:
@@ -1407,6 +1528,10 @@ def _expected_histogram_buckets(
             continue
         lower = _get_bound_exponential(idx - 1, hist.schema)
         upper = _get_bound_exponential(idx, hist.schema)
+        if hist.zero_threshold > 0.0:
+            if upper <= hist.zero_threshold:
+                continue
+            lower = max(lower, hist.zero_threshold)
         buckets.append((0, lower, upper, cnt))
     buckets.sort(key=lambda b: (b[1], b[2], b[0]))
     return buckets
@@ -1504,32 +1629,64 @@ def parse_http_result(
         return None, f"{expected_type} expected, got resultType={result_type!r}"
 
     rows: list[dict[str, Any]] = []
+    seen_keys: set[tuple[tuple[str, str], ...]] = set()
     for item in result:
         if not isinstance(item, dict):
             return None, f"malformed {expected_type} item"
-        metric = item.get("metric") or {}
+        metric = item.get("metric")
+        if metric is None:
+            metric = {}
+        elif not isinstance(metric, dict):
+            return None, f"malformed metric in {expected_type} item"
+        key = tuple(sorted(metric.items()))
+        if key in seen_keys:
+            return None, f"duplicate series in result: {metric}"
+        seen_keys.add(key)
         if kind == "instant":
+            if item.get("histogram") is not None and item.get("value") is not None:
+                return None, f"vector item has both value and histogram for {metric}"
             row: dict[str, Any] = {"metric": metric}
-            for key, is_hist in (("histogram", True), ("value", False)):
-                if item.get(key) is not None:
-                    parsed, err = _parse_http_pair(item[key], is_hist=is_hist, metric=metric)
+            for field_key, is_hist in (("histogram", True), ("value", False)):
+                if item.get(field_key) is not None:
+                    parsed, err = _parse_http_pair(
+                        item[field_key], is_hist=is_hist, metric=metric
+                    )
                     if err is not None:
                         return None, err
-                    row["timestamp"], row[key] = parsed
+                    row["timestamp"], row[field_key] = parsed
             if "histogram" not in row and "value" not in row:
                 return None, f"malformed value for {metric}"
             rows.append(row)
             continue
         series_rows: list[dict[str, Any]] = []
-        for field_name, row_key, is_hist in (("values", "value", False), ("histograms", "histogram", True)):
-            for pair in item.get(field_name) or []:
+        for field_name, row_key, is_hist in (
+            ("values", "value", False),
+            ("histograms", "histogram", True),
+        ):
+            raw_points = item.get(field_name)
+            if raw_points is None:
+                continue
+            if not isinstance(raw_points, list):
+                return None, f"malformed {field_name} for {metric}"
+            for pair in raw_points:
                 parsed, err = _parse_http_pair(pair, is_hist=is_hist, metric=metric)
                 if err is not None:
                     return None, err
-                series_rows.append({"metric": metric, "timestamp": parsed[0], row_key: parsed[1]})
-        series_rows.sort(key=lambda r: r["timestamp"])
+                series_rows.append(
+                    {"metric": metric, "timestamp": parsed[0], row_key: parsed[1]}
+                )
+        if not series_rows:
+            return None, f"empty matrix item for {metric}"
         rows.extend(series_rows)
     return rows, None
+
+
+def _row_ts_seconds(row: dict[str, Any]) -> Optional[float]:
+    raw_ts = row["timestamp"]
+    if isinstance(raw_ts, (int, float)):
+        return round(float(raw_ts), 6)
+    sec = _sql_ts_to_seconds(str(raw_ts))
+    return round(sec, 6) if sec is not None else None
 
 
 def _compare_sample(
@@ -1628,31 +1785,36 @@ def _compare_rows(
             f"series set mismatch: {len(actual_order)} vs {len(expected_order)}",
         )
     for key, spec in expected_series.items():
-        actual_ts = []
         actual_rows = actual_series.get(key, [])
-        for row in actual_rows:
-            raw_ts = row["timestamp"]
-            if isinstance(raw_ts, (int, float)):
-                sec: Optional[float] = float(raw_ts)
-            else:
-                sec = _sql_ts_to_seconds(str(raw_ts))
-            if sec is None:
-                return "failed", f"unparseable timestamp {raw_ts}"
-            actual_ts.append(round(sec, 6))
+        actual_floats = [r for r in actual_rows if r.get("histogram") is None]
+        actual_hists = [r for r in actual_rows if r.get("histogram") is not None]
         want_samples = [sample for sample in spec.samples if not sample.missing]
-        want_ts = [
-            round(case.start_s + sample.offset_index * case.step_s, 6)
-            for sample in want_samples
-        ]
-        if actual_ts != want_ts:
-            return (
-                "failed",
-                f"timestamp mismatch for {dict(key)}: {actual_ts} vs {want_ts}",
-            )
-        for ts, row, sample in zip(actual_ts, actual_rows, want_samples):
-            mismatch = _compare_sample(row, sample, key, ts=ts)
-            if mismatch is not None:
-                return "failed", mismatch
+        want_floats = [s for s in want_samples if s.histogram is None]
+        want_hists = [s for s in want_samples if s.histogram is not None]
+
+        for kind_label, got_rows, expected_samples in (
+            ("timestamp", actual_floats, want_floats),
+            ("histogram timestamp", actual_hists, want_hists),
+        ):
+            actual_ts: list[float] = []
+            for row in got_rows:
+                sec = _row_ts_seconds(row)
+                if sec is None:
+                    return "failed", f"unparseable timestamp {row['timestamp']}"
+                actual_ts.append(sec)
+            want_ts = [
+                round(case.start_s + sample.offset_index * case.step_s, 6)
+                for sample in expected_samples
+            ]
+            if actual_ts != want_ts:
+                return (
+                    "failed",
+                    f"{kind_label} mismatch for {dict(key)}: {actual_ts} vs {want_ts}",
+                )
+            for ts, row, sample in zip(actual_ts, got_rows, expected_samples):
+                mismatch = _compare_sample(row, sample, key, ts=ts)
+                if mismatch is not None:
+                    return "failed", mismatch
     return "passed", ""
 
 

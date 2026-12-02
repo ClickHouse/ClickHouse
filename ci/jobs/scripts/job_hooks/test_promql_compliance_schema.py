@@ -356,12 +356,29 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
     )
     assert promqltest._expected_histogram_buckets(neg_zero_hist) == [(0, 0.5, 1.0, 1.0)]
 
+    clipped_exp_hist = promqltest.HistogramSample(
+        schema=-1,
+        zero_threshold=0.5,
+        zero_count=2.0,
+        positive=[(-1, 3.0), (0, 10.0)],
+        negative=[(-1, 4.0), (0, 5.0)],
+    )
+    assert promqltest._expected_histogram_buckets(clipped_exp_hist) == [
+        (1, -1.0, -0.5, 5.0),
+        (3, -0.5, 0.5, 2.0),
+        (0, 0.5, 1.0, 10.0),
+    ]
+
     for unverifiable_id in (
         "native_histograms.test:6",
         "native_histograms.test:176",
         "native_histograms.test:1596",
-        "native_histograms.test:1936",
-        "native_histograms.test:2201",
+        "native_histograms.test:2073",
+        "native_histograms.test:2243",
+        "native_histograms.test:2246",
+        "native_histograms.test:2266",
+        "native_histograms.test:2269",
+        "native_histograms.test:2338",
     ):
         assert promqltest.classify_eval(_eval_by_id(unverifiable_id)) == "excluded_assertion"
 
@@ -370,6 +387,9 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
     )
     assert promqltest._histogram_http_json_unverifiable(
         promqltest.HistogramSample(schema=0, zero_threshold=0.5, zero_count=0.0, positive=[(0, 1.0)])
+    )
+    assert promqltest._histogram_http_json_unverifiable(
+        promqltest.HistogramSample(schema=0, zero_threshold=0.5, zero_count=2.0, positive=[(0, 10.0)])
     )
 
     empty_vector = {"resultType": "vector", "result": []}
@@ -389,6 +409,66 @@ def test_compare_http_eval_scores_json_histograms(tmp_path: Path):
     }
     status, _ = promqltest.compare_http_eval(mixed_case, float_only_mixed, None)
     assert status == "unsupported"
+
+    mixed_ok = {
+        "resultType": "matrix",
+        "result": [
+            {
+                "metric": {"__name__": "mixed_hist"},
+                "values": [[0, "1"]],
+                "histograms": [
+                    [
+                        60,
+                        {
+                            "count": "4",
+                            "sum": "5",
+                            "buckets": [
+                                [0, "0.5", "1", "1"],
+                                [0, "1", "2", "2"],
+                                [0, "2", "4", "1"],
+                            ],
+                        },
+                    ]
+                ],
+            }
+        ],
+    }
+    assert promqltest.compare_http_eval(mixed_case, mixed_ok, None) == ("passed", "")
+
+    range_case = _eval_by_id("native_histograms.test:1234")
+    supported = frozenset({"exp", "cbh"})
+    ordered_matrix = {
+        "resultType": "matrix",
+        "result": [{"metric": {}, "values": [[0, "2"], [360, "2"], [720, "3"]]}],
+    }
+    assert promqltest.compare_http_eval(
+        range_case, ordered_matrix, None, supported_nh_kinds=supported
+    ) == ("passed", "")
+
+    reversed_matrix = {
+        "resultType": "matrix",
+        "result": [{"metric": {}, "values": [[720, "3"], [360, "2"], [0, "2"]]}],
+    }
+    assert (
+        promqltest.compare_http_eval(
+            range_case, reversed_matrix, None, supported_nh_kinds=supported
+        )[0]
+        == "failed"
+    )
+
+    duplicate_series_matrix = {
+        "resultType": "matrix",
+        "result": [
+            {"metric": {}, "values": [[0, "2"]]},
+            {"metric": {}, "values": [[360, "2"], [720, "3"]]},
+        ],
+    }
+    assert (
+        promqltest.compare_http_eval(
+            range_case, duplicate_series_matrix, None, supported_nh_kinds=supported
+        )[0]
+        == "failed"
+    )
 
 
 def test_sql_literal_escapes_backslashes_and_expect_fail_rejects_parse_errors():
@@ -446,7 +526,7 @@ def test_compare_http_eval_gates_dropped_native_histogram_inputs():
     for eval_id, payload in (
         ("operators.test:978", empty_vector),
         ("operators.test:980", empty_matrix),
-        ("functions.test:1570", empty_vector),
+        ("functions.test:1831", empty_vector),
     ):
         assert promqltest.compare_http_eval(
             _eval_by_id(eval_id), payload, None, supported_nh_kinds=frozenset()
@@ -481,6 +561,31 @@ def test_compare_http_eval_gates_dropped_native_histogram_inputs():
     assert (
         promqltest.compare_http_eval(
             future_case, empty_vector, None, supported_nh_kinds=frozenset()
+        )[0]
+        == "unsupported"
+    )
+
+    changes_boundary_case = _eval_by_id("functions.test:90")
+    assert changes_boundary_case.required_native_histogram_kinds() == frozenset()
+    assert promqltest.compare_http_eval(
+        changes_boundary_case, empty_vector, None, supported_nh_kinds=frozenset()
+    ) == ("passed", "")
+
+    absent_over_time_case = _eval_by_id("functions.test:2145")
+    assert absent_over_time_case.required_native_histogram_kinds() == frozenset()
+    absent_one = {
+        "resultType": "vector",
+        "result": [{"metric": {}, "value": [absent_over_time_case.time_s, "1"]}],
+    }
+    assert promqltest.compare_http_eval(
+        absent_over_time_case, absent_one, None, supported_nh_kinds=frozenset()
+    ) == ("passed", "")
+
+    absent_subquery_case = _eval_by_id("functions.test:2148")
+    assert absent_subquery_case.required_native_histogram_kinds() == frozenset({"exp"})
+    assert (
+        promqltest.compare_http_eval(
+            absent_subquery_case, absent_one, None, supported_nh_kinds=frozenset()
         )[0]
         == "unsupported"
     )
