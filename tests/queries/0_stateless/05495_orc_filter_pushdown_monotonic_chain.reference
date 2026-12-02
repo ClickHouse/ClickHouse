@@ -51,6 +51,8 @@ date default	1
 date default pruned	10000
 timestamp default	1
 timestamp default pruned	10000
+date column default	1
+timestamp column default	1
 epoch	2500	1970-01-01 00:00:00.000000000	1970-01-01 00:00:00.000800000
 epoch	2500	1970-01-01 00:00:00.000000000	1970-01-01 00:00:00.000800000
 epoch read	6000

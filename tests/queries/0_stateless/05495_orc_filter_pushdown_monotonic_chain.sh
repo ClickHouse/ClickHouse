@@ -131,6 +131,11 @@ SELECT 'timestamp default', count() FROM file(currentDatabase() || '_05495_dt_nu
     SETTINGS input_format_null_as_default = 1;
 SELECT 'timestamp default pruned', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9)') WHERE indexHint(toDate(ts) = '1970-01-01')
     SETTINGS input_format_null_as_default = 1;
+-- A NULL read as a column DEFAULT.
+SELECT 'date column default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32 DEFAULT ''2020-03-15'', ts DateTime64(9)')
+    WHERE toStartOfMonth(d) = '2020-03-01' SETTINGS input_format_null_as_default = 1;
+SELECT 'timestamp column default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9) DEFAULT ''2020-03-15 00:00:00''')
+    WHERE toStartOfHour(ts) = '2020-03-15 00:00:00' SETTINGS input_format_null_as_default = 1;
 
 -- Timestamps around the epoch.
 INSERT INTO FUNCTION file(currentDatabase() || '_05495_epoch.orc', ORC)
