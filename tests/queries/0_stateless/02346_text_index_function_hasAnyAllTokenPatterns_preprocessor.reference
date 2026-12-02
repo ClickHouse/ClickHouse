@@ -50,3 +50,7 @@ hasAnyTokenLike(msg, 12%)	8	8	8
 hasAnyTokenLike(msg, charg%)	0	0	0
 Parts: 1 | Granules: 8
 Granules: 8/8
+-- a case mapping with a postprocessor: the raw values, the index is not used
+hasAnyTokenLike(msg, charg%)	0	0	0	0
+hasAnyTokenLike(msg, Charg%)	8	8	8
+hasAllTokenLike(msg, [charg%])	0	0
