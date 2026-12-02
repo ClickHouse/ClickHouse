@@ -20,8 +20,6 @@
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
 #include <QueryPipeline/BlockIO.h>
-#include <Parsers/ParserQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ExternalQueryBuilder.h>
@@ -35,7 +33,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
 }
 
 namespace
@@ -109,9 +106,14 @@ std::string ClickHouseDictionarySource::getUpdateFieldAndDate()
     if (update_time != std::chrono::system_clock::from_time_t(0))
     {
         time_t hr_time = std::chrono::system_clock::to_time_t(update_time) - configuration.update_lag;
-        std::string str_time = DateLUT::instance().timeToString(hr_time);
+        /// A column that can hold text (its type name contains `String` or `Dynamic`) is compared with local wall-clock text,
+        /// any other type with a Unix timestamp (the same instant in any time zone), zero-padded because a shorter number can
+        /// be rejected or read as `YYYYMMDD`.
+        std::string bound = fmt::format(
+            "if(toTypeName({0}) LIKE '%String%' OR toTypeName({0}) LIKE '%Dynamic%', '{1}', '{2:010}')",
+            configuration.update_field, DateLUT::instance().timeToString(hr_time), std::max<time_t>(hr_time, 0));
         update_time = std::chrono::system_clock::now();
-        return query_builder->composeUpdateQuery(configuration.update_field, str_time);
+        return query_builder->composeUpdateQueryWithBound(configuration.update_field, bound);
     }
 
     update_time = std::chrono::system_clock::now();
@@ -163,26 +165,6 @@ std::string ClickHouseDictionarySource::toString() const
     return "ClickHouse: " + configuration.db + '.' + configuration.table + (where.empty() ? "" : ", where: " + where);
 }
 
-namespace
-{
-
-/// The query text comes from the dictionary definition (possibly a `CREATE DICTIONARY` written by a user
-/// who has no other privileges), and for a local source it is executed as an `internal` query on behalf
-/// of the configured user. So only a `SELECT` is allowed: any other statement (`CREATE TABLE`, ...)
-/// would run with the access checks of `internal` queries skipped.
-void checkQueryIsSelect(const String & query, const char * description, const char * error_message)
-{
-    const char * query_begin = query.data();
-    const char * query_end = query.data() + query.size();
-    ParserQuery parser(query_end);
-    ASTPtr ast = parseQuery(parser, query_begin, query_end, description, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-
-    if (!ast || ast->getQueryKind() != IAST::QueryKind::Select)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
-}
-
-}
-
 ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 {
     /// Copy context because results of scalar subqueries potentially could be cached
@@ -205,7 +187,7 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
 
     auto context_copy = createQueryContext();
 
-    checkQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
+    checkDictionaryQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
 
     if (configuration.is_local)
     {
@@ -231,7 +213,7 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
 {
     LOG_TRACE(log, "Performing invalidate query");
 
-    checkQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+    checkDictionaryQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
 
     auto context_copy = createQueryContext();
     context_copy->setCurrentQueryId("");
@@ -251,11 +233,10 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
         return result;
     }
 
-    /// We pass empty block to RemoteQueryExecutor, because we don't know the structure of the result.
-    auto invalidate_sample_block = std::make_shared<const Block>(Block{});
-    QueryPipeline pipeline(std::make_shared<RemoteSource>(
-        std::make_shared<RemoteQueryExecutor>(pool, request, invalidate_sample_block, context_copy), false, false, false));
-    return readInvalidateQuery(pipeline);
+    /// The structure of the result is not known in advance, so the executor gets no header
+    /// and is read directly, not through a `RemoteSource`.
+    RemoteQueryExecutor executor(pool, request, SharedHeader{}, context_copy);
+    return readInvalidateQuery(executor);
 }
 
 void registerDictionarySourceClickHouse(DictionarySourceFactory & factory);
@@ -291,7 +272,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             configuration.emplace(Configuration{
                 .host = host,
                 .user = named_collection->getAnyOrDefault<String>({"user", "username"}, "default"),
-                .password = named_collection->getOrDefault<String>("password", ""),
+                .password = named_collection->getOrDefault<SecretString>("password"),
                 .proto_send_chunked = named_collection->getOrDefault<String>("proto_send_chunked", "notchunked"),
                 .proto_recv_chunked = named_collection->getOrDefault<String>("proto_recv_chunked", "notchunked"),
                 .quota_key = named_collection->getOrDefault<String>("quota_key", ""),
@@ -317,7 +298,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             configuration.emplace(Configuration{
                 .host = host,
                 .user = config.getString(settings_config_prefix + ".user", "default"),
-                .password = config.getString(settings_config_prefix + ".password", ""),
+                .password = SecretString(config.getString(settings_config_prefix + ".password", "")),
                 .proto_send_chunked = config.getString(settings_config_prefix + ".proto_caps.send", "notchunked"),
                 .proto_recv_chunked = config.getString(settings_config_prefix + ".proto_caps.recv", "notchunked"),
                 .quota_key = config.getString(settings_config_prefix + ".quota_key", ""),
@@ -339,7 +320,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         {
             /// We should set user info even for the case when the dictionary is loaded in-process (without TCP communication).
             Session session(global_context, ClientInfo::Interface::LOCAL);
-            session.authenticate(configuration->user, configuration->password, Poco::Net::SocketAddress{});
+            session.authenticate(configuration->user, String(configuration->password), Poco::Net::SocketAddress{});
             context = session.makeQueryContext();
         }
         else
@@ -351,6 +332,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         }
 
         context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        /// The source query is stored in the dictionary definition: its table names are read as written.
+        context->setAllowCompoundTableIdentifierQualification(false);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");
