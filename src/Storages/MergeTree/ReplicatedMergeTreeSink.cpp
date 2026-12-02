@@ -868,9 +868,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         log_entry.quorum = getQuorumSize(total_replicas_count);
         log_entry.new_part_format = part->getFormat();
 
-        if (!is_async_insert && !deduplication_hashes.empty() && deduplicate)
+        /// An async part has one id per squashed insert; only a failed quorum reads them.
+        if (!deduplication_hashes.empty() && deduplicate && (!is_async_insert || log_entry.quorum))
         {
-            chassert(deduplication_hashes.size() == 1);
+            chassert(is_async_insert || deduplication_hashes.size() == 1);
             log_entry.deduplication_block_ids = deduplication_block_ids;
         }
 
@@ -883,13 +884,13 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto sleep_before_commit_for_tests = [&] ()
     {
-        auto sleep_before_commit_local_part_in_replicated_table_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms];
-        if (sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds())
-        {
-            LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}",
-                     part->name, sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-            sleepForMilliseconds(sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-        }
+        const UInt64 sleep_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms].totalMilliseconds();
+        if (!sleep_ms)
+            return;
+        LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}", part->name, sleep_ms);
+        /// Ends at server shutdown, which waits for asynchronous inserts before it shuts down the tables.
+        for (UInt64 slept_ms = 0; slept_ms < sleep_ms && !context->isShutdownCalled(); slept_ms += 100)
+            sleepForMilliseconds(std::min<UInt64>(100, sleep_ms - slept_ms));
     };
 
     auto commit_new_part_stage = [&]() -> CommitRetryContext::Stages

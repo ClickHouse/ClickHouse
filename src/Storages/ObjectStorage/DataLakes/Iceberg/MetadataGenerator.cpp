@@ -295,8 +295,9 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     {
         summary->set(Iceberg::f_deleted_data_files, std::to_string(removals.data_files));
         summary->set(Iceberg::f_deleted_records, std::to_string(removals.records));
-        summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
     }
+    if (removals.files_size != 0)
+        summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
     if (removals.position_delete_files != 0)
     {
         summary->set(Iceberg::f_removed_delete_files, std::to_string(removals.position_delete_files));
@@ -323,7 +324,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         Int64 next_row_id = metadata_object->has(Iceberg::f_next_row_id) && !metadata_object->isNull(Iceberg::f_next_row_id)
             ? metadata_object->getValue<Int64>(Iceberg::f_next_row_id)
             : 0;
-        /// `added-rows` and the table's `next-row-id` are set by `generateManifestList`, which assigns the row ids.
+        /// `added-rows` and the table's `next-row-id` are set by `Snapshot::writeManifestList`, which assigns the row ids.
         new_snapshot->set(Iceberg::f_first_row_id, next_row_id);
     }
 

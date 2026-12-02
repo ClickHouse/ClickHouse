@@ -66,7 +66,6 @@ private:
     bool profile_processors = false;
     /// system.opentelemetry_span_log
     bool trace_processors = false;
-    bool trace_cpu_scheduling = false;
 
     std::atomic<IProcessor::CancelReason> cancel_reason = IProcessor::CancelReason::NotCancelled;
     std::atomic_bool cancelled_reading = false;
@@ -80,9 +79,7 @@ private:
     std::once_flag cancel_exception_once;
     std::exception_ptr cancel_exception;
 
-    /// This queue can grow a lot and lead to OOM, so it is allocated through a tracking
-    /// allocator that throws instead of overcommitting.
-    using Queue = DevectorQueueWithMemoryTracking<IProcessor *>;
+    using Queue = ExecutingGraph::Queue;
 
     void initializeExecution(size_t num_threads, bool concurrency_control); /// Initialize executor contexts and task_queue.
     void finalizeExecution(); /// Check all processors are finished.
