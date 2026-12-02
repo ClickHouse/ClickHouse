@@ -422,7 +422,7 @@ SETTINGS optimize_global_in_by_sharding_key = 0, enable_add_distinct_to_in_subqu
 SELECT DISTINCT s
 FROM l_dist_float_05995
 WHERE s GLOBAL IN (SELECT rs FROM r_dist_float_05995)
-SETTINGS optimize_global_in_by_sharding_key = 1, enable_add_distinct_to_in_subqueries = 0, optimize_distributed_group_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1, max_rows_to_transfer = 0;
+SETTINGS optimize_global_in_by_sharding_key = 1, enable_add_distinct_to_in_subqueries = 0, optimize_distributed_group_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1, max_rows_to_transfer = 1;
 
 SELECT 'empty_remote_db_resolves_on_shard';
 -- Must read `default.r_local_empty_db_05995` (3 keys per shard = 6), NOT the decoy in currentDatabase() (30 keys per shard = 60).
