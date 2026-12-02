@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# A commit overwrites a `version-hint.text` that names no metadata file version instead of failing after it is published.
+# https://github.com/ClickHouse/ClickHouse/issues/135471
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+TABLE="t_${CLICKHOUSE_DATABASE}"
+TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
+HINT="${TABLE}/metadata/version-hint.text"
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1"
+
+write_hint()
+{
+    $CH --query "INSERT INTO TABLE FUNCTION file('${HINT}', RawBLOB, 'value String') SELECT '$1' SETTINGS engine_file_truncate_on_insert = 1"
+}
+
+check()
+{
+    echo "hint: $($CH --query "SELECT * FROM file('${HINT}', RawBLOB)")"
+    $CH --query "SELECT arraySort(groupArray(id)) FROM icebergLocal('${TABLE_PATH}', SETTINGS iceberg_use_version_hint = 1)"
+}
+
+# The table finds the latest metadata file by listing, but advances an existing hint.
+$CH --query "
+    CREATE TABLE ${TABLE} (id Int64) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet');
+    INSERT INTO ${TABLE} VALUES (1);"
+
+write_hint 'not-a-version'
+$CH --send_logs_level=error --query "INSERT INTO ${TABLE} VALUES (2)" && echo "INSERT succeeded"
+check
+
+write_hint 'not-a-version'
+$CH --send_logs_level=error --query "ALTER TABLE ${TABLE} DELETE WHERE id = 1" && echo "ALTER succeeded"
+check
+
+$CH --query "DROP TABLE ${TABLE}"
+rm -rf "${TABLE_PATH}"
