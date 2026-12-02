@@ -44,8 +44,7 @@ std::string AsynchronousReadBufferFromFileDescriptor::getFileName() const
     return "(fd = " + toString(fd) + ")";
 }
 
-
-std::future<IAsynchronousReader::Result> AsynchronousReadBufferFromFileDescriptor::asyncReadInto(char * data, size_t size, Priority priority)
+IAsynchronousReader::Request AsynchronousReadBufferFromFileDescriptor::make_read_request(char * data, size_t size, Priority priority)
 {
     IAsynchronousReader::Request request;
     request.descriptor = std::make_shared<IAsynchronousReader::LocalFileDescriptor>(fd);
@@ -55,8 +54,17 @@ std::future<IAsynchronousReader::Result> AsynchronousReadBufferFromFileDescripto
     request.priority = Priority{base_priority.value + priority.value};
     request.ignore = bytes_to_ignore;
     request.direct_io = direct_io;
+    return request;
+}
 
-    return reader.submit(request);
+std::future<IAsynchronousReader::Result> AsynchronousReadBufferFromFileDescriptor::asyncReadInto(char * data, size_t size, Priority priority)
+{
+    return reader.submit(make_read_request(data, size, priority));
+}
+
+IAsynchronousReader::Result AsynchronousReadBufferFromFileDescriptor::syncReadInto(char * data, size_t size, Priority priority)
+{
+    return reader.execute(make_read_request(data, size, priority));
 }
 
 

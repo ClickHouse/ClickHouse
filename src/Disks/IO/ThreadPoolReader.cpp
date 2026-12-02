@@ -2,12 +2,14 @@
 #include <future>
 #include <fcntl.h>
 #include <unistd.h>
+
 #include <IO/preadNoWait.h>
+#include <IO/SynchronousReader.h>
 #include <Poco/Event.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
@@ -45,7 +47,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 ThreadPoolReader::ThreadPoolReader(size_t pool_size, size_t queue_size_)
@@ -197,9 +198,9 @@ std::future<IAsynchronousReader::Result> ThreadPoolReader::submit(Request reques
     }, *pool, ThreadName::READ_THREAD_POOL, request.priority);
 }
 
-IAsynchronousReader::Result ThreadPoolReader::execute(Request /* request */)
+IAsynchronousReader::Result ThreadPoolReader::execute(Request request)
 {
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method `execute` not implemented for ThreadpoolReader");
+    return SynchronousReader::read(request);
 }
 
 void ThreadPoolReader::wait()

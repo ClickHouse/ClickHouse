@@ -98,7 +98,9 @@ private:
                 || bytes_to_ignore >= *file_size - file_offset_of_buffer_end);
     }
 
+    IAsynchronousReader::Request make_read_request(char * data, size_t size, Priority priority);
     std::future<IAsynchronousReader::Result> asyncReadInto(char * data, size_t size, Priority priority);
+    IAsynchronousReader::Result syncReadInto(char * data, size_t size, Priority priority);
 
     const std::string query_id;
     const std::string current_reader_id;
