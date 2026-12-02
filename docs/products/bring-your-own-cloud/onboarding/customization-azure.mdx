@@ -7,17 +7,24 @@ description: 'Deploy ClickHouse BYOC into your existing Azure virtual network'
 doc_type: 'reference'
 ---
 
+import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
+
+
 ## Customer-managed VNet (BYO-VNet) for Azure {#customer-managed-vnet-azure}
+
 
 <Note>
 Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before following the steps below.
 </Note>
 
+
 If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the network — so the onboarding role does not need `Microsoft.Network` write access.
+
 
 <Steps>
 <Step title="Configure your existing virtual network" id="configure-existing-vnet">
 Pre-create the following subnets in a single VNet, in the region where the BYOC infrastructure will run. All four subnets must belong to the same VNet.
+
 
 | Subnet | Purpose | Minimum size | Delegation | Other requirements |
 |--------|---------|--------------|------------|--------------------|
@@ -26,7 +33,9 @@ Pre-create the following subnets in a single VNet, in the region where the BYOC 
 | apiserver | AKS API Server VNet Integration | `/28` | `Microsoft.ContainerService/managedClusters` | dedicated to this purpose; no other resources |
 | privatelink | Private Link Service for private connectivity | `/28` | none | `privateLinkServiceNetworkPolicies = Disabled` |
 
+
 Pods receive real VNet IP addresses with Azure CNI, so every ClickHouse replica consumes addresses from the pod subnet. The sizes above are the minimums validated during onboarding; choose larger subnets for deployments you expect to grow.
+
 
 Ensure the Kubernetes **service CIDR** (default `10.0.0.0/16` unless you override it) does **not** overlap the VNet address space or any of the subnets above, or in-cluster service IPs will collide with pod and node IPs.
 </Step>
@@ -34,74 +43,15 @@ Ensure the Kubernetes **service CIDR** (default `10.0.0.0/16` unless you overrid
 **Egress**
 Both the node **and** pod subnets need an outbound path, matching the cluster's outbound type:
 
+
 - `userAssignedNATGateway` (default): attach a NAT gateway to **both** the node and pod subnets. AKS rejects cluster creation if the pod subnet is not associated with a NAT gateway.
 - `userDefinedRouting`: attach a route table with a `0.0.0.0/0` route to your firewall or network virtual appliance on both subnets.
 
+
 Outbound internet access (directly or via the NAT gateway / firewall) is required so that ClickHouse BYOC components can register with the Tailscale control plane — which provides secure, zero-trust networking for private management operations without inbound public access — and pull container images that are not mirrored into the BYOC registry. A VNet with no outbound path will not finish provisioning.
+
 
 **DNS Resolution**
 Ensure your VNet has working DNS resolution and doesn't block, interfere with, or overwrite standard DNS names. ClickHouse BYOC relies on DNS to resolve Tailscale control servers and ClickHouse service endpoints. If DNS is unavailable or misconfigured, BYOC services may fail to connect or operate properly.
 </Step>
 <Step title="Configure your Azure subscription" id="configure-azure-subscription">
-The initial BYOC setup provisions the ClickHouse provisioner as an Enterprise Application (service principal) in your tenant and assigns it a least-privilege custom role scoped to your subscription, using the [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) module.
-
-For a BYO-VNet setup, set `include_vpc_write_permissions = false` so that ClickHouse does not receive permissions to create, modify, or delete your customer-managed VNet. ClickHouse retains read and join access to the VNet and its subnets.
-
-```hcl
-terraform {
-  required_providers {
-    azuread = { source = "hashicorp/azuread" }
-    azurerm = { source = "hashicorp/azurerm" }
-  }
-}
-
-variable "tenant_id" {
-  type        = string
-  description = "The Azure tenant ID"
-}
-
-variable "subscription_id" {
-  type        = string
-  description = "The Azure subscription ID to onboard"
-}
-
-provider "azuread" {
-  tenant_id = var.tenant_id
-}
-
-provider "azurerm" {
-  resource_provider_registrations = "none"
-  tenant_id                       = var.tenant_id
-  subscription_id                 = var.subscription_id
-  features {}
-}
-
-module "clickhouse_onboarding" {
-  source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/azure?ref=<version>"
-  include_vpc_write_permissions = false
-}
-```
-
-Replace `<version>` with the latest tag from the module's [releases page](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) — always use the latest release.
-
-<Note>
-Storage accounts, the AKS cluster, and the compute resources required for running ClickHouse aren't included in this initial setup. They are provisioned in a later step. While you manage your VNet, ClickHouse Cloud still requires permissions to create and manage the AKS cluster, managed identities, storage accounts, and other essential resources in your subscription.
-</Note>
-</Step>
-<Step title="Set up BYOC infrastructure" id="set-up-byoc-infrastructure">
-<Note>
-When you start provisioning, ClickHouse Cloud automatically runs [pre-flight validation](/products/bring-your-own-cloud/onboarding/standard#preflight-validation) against your VNet before it creates anything. If a subnet is missing, too small, missing its delegation or egress path, or the service CIDR overlaps the VNet, setup is halted with the specific issues to fix.
-</Note>
-In the ClickHouse Cloud console, when setting up new infrastructure:
-
-1. Choose to use your existing virtual network.
-2. Enter your **VNet ID**.
-3. Enter the **node**, **pod**, **apiserver**, and **privatelink** subnet IDs you configured earlier.
-4. Confirm the outbound type (`userAssignedNATGateway` or `userDefinedRouting`) matches how you configured egress.
-5. Begin provisioning.
-
-New region setup can take up to 40 minutes.
-</Step>
-</Steps>
-
-Once your infrastructure is running, see [BYOC Azure private networking setup](/products/bring-your-own-cloud/onboarding/network-azure) to connect privately over VNet peering or Private Link.
