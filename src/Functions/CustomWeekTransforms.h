@@ -35,8 +35,28 @@ struct WeekTransformer
     void vector(
         const FromVectorType & vec_from, ToVectorType & vec_to, ModeSpec spec, const DateLUTImpl & time_zone, size_t input_rows_count) const
     {
-        using ValueType = typename ToVectorType::value_type;
         vec_to.resize(input_rows_count);
+
+        /// The loop is compiled separately for weeks that start on Monday, the first day of most modes, so that the
+        /// arithmetic on the day of the week folds away for it (see `daysSinceStartOfWeek`). The other first days, of
+        /// the Sunday modes and from `week_functions_starting_day`, share a loop that reads the days from a table.
+        if (spec.first_weekday == 1)
+            vectorWithFirstWeekday<1>(vec_from, vec_to, spec, time_zone, input_rows_count);
+        else
+            vectorWithFirstWeekday<0>(vec_from, vec_to, spec, time_zone, input_rows_count);
+    }
+
+private:
+    /// `constant_first_weekday` is the first day of `spec`, or 0 if it is not known at compile time. `NO_INLINE` keeps the
+    /// two loops apart: once inlined into one function, the compiler merges them back into one with a variable first day.
+    template <UInt8 constant_first_weekday, typename FromVectorType, typename ToVectorType, typename ModeSpec>
+    NO_INLINE void vectorWithFirstWeekday(
+        const FromVectorType & vec_from, ToVectorType & vec_to, ModeSpec spec, const DateLUTImpl & time_zone, size_t input_rows_count) const
+    {
+        using ValueType = typename ToVectorType::value_type;
+
+        if constexpr (constant_first_weekday != 0)
+            spec.first_weekday = constant_first_weekday;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -47,7 +67,6 @@ struct WeekTransformer
         }
     }
 
-private:
     const Transform transform;
 };
 

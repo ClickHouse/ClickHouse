@@ -691,8 +691,7 @@ private:
                 if constexpr ((unit == IntervalKind::Kind::Week || unit == IntervalKind::Kind::Month)
                     && std::is_same_v<TimeColumnType, ColumnDateTime> && std::is_same_v<ResultDataType, DataTypeDateTime>)
                 {
-                    /// `toFirstDayOfWeek` starts the week on Monday.
-                    if (num_units == 1 && (unit == IntervalKind::Kind::Month || first_weekday == 1))
+                    if (num_units == 1)
                     {
                         UInt32 min_time = std::numeric_limits<UInt32>::max();
                         for (size_t i = 0; i != size; ++i)
@@ -701,7 +700,7 @@ private:
                             min_time = std::min(min_time, t);
                             Int64 res = 0;
                             if constexpr (unit == IntervalKind::Kind::Week)
-                                res = time_zone.toFirstDayOfWeek(t);
+                                res = first_weekday == 1 ? time_zone.toFirstDayOfWeek(t) : time_zone.toFirstDayOfWeek(t, first_weekday);
                             else
                                 res = time_zone.toFirstDayOfMonth(t);
                             result_data[i] = saturatingResultCast<saturate, typename ResultDataType::FieldType>(res);

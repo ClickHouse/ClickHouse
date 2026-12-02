@@ -97,11 +97,31 @@ enum class FirstWeekRule : UInt8
     ContainsJanuary1,
 };
 
-/// The number of days from `first_weekday` to `day_of_week`, 0-6. Both number the days 1 = Monday ... 7 = Sunday,
-/// as `toDayOfWeek` does.
+/// `days[first_weekday][day_of_week]` is the number of days from `first_weekday` to `day_of_week`, 0-6. Both number the
+/// days 1 = Monday ... 7 = Sunday; row and column 0 are unused.
+struct DaysSinceStartOfWeekTable
+{
+    UInt8 days[8][8] = {};
+};
+
+inline constexpr DaysSinceStartOfWeekTable days_since_start_of_week_table = []
+{
+    DaysSinceStartOfWeekTable res;
+    for (UInt8 first_weekday = 1; first_weekday <= 7; ++first_weekday)
+        for (UInt8 day_of_week = 1; day_of_week <= 7; ++day_of_week)
+            res.days[first_weekday][day_of_week] = static_cast<UInt8>((day_of_week + 7 - first_weekday) % 7);
+    return res;
+}();
+
+/// The number of days from `first_weekday` to `day_of_week`, 0-6, both 1 = Monday ... 7 = Sunday as in `toDayOfWeek`.
 constexpr UInt8 daysSinceStartOfWeek(UInt8 day_of_week, UInt8 first_weekday)
 {
-    return static_cast<UInt8>((day_of_week + 7 - first_weekday) % 7);
+    /// Weeks from Monday need no wrap-around, so this folds to a simple subtraction in the loop compiled for Monday
+    /// (see `WeekTransformer`).
+    if (first_weekday == 1)
+        return static_cast<UInt8>(day_of_week - 1);
+    /// Other days read a table which is one load per value; no modulo 7 or conditional branches.
+    return days_since_start_of_week_table.days[first_weekday][day_of_week];
 }
 
 /// How week functions number weeks: the day a week starts on, the week number range, and which week is week 1.
@@ -712,6 +732,27 @@ public:
             return lut[i - (lut[i].day_of_week - 1)].date;
     }
 
+    /// Round down to the start of the first day of the week that starts on `first_weekday`, 1 = Monday ... 7 = Sunday.
+    template <typename DateOrTime>
+    [[nodiscard]] Time toFirstDayOfWeek(DateOrTime v, UInt8 first_weekday) const
+    {
+        if constexpr (may_be_out_of_lut_range<DateOrTime>)
+            if (unlikely(isOutOfLUTRange(v)))
+                return dateOfDayIndex(outOfRangeDayIndex(v) - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
+
+        const LUTIndex i = toLUTIndex(v);
+        const UInt8 days_since_start = daysSinceStartOfWeek(lut[i].day_of_week, first_weekday);
+        /// The lookup table starts on a Monday, so a week that starts on another day can start before the lookup table,
+        /// where `LUTIndex` arithmetic would wrap around to its end.
+        if (unlikely(i.toUnderType() < days_since_start))
+            return dateOfDayIndex(static_cast<Int64>(i.toUnderType()) - days_since_start);
+
+        if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
+            return saturated(lut[i - days_since_start].date);
+        else
+            return lut[i - days_since_start].date;
+    }
+
     template <typename DateOrTime>
     [[nodiscard]] auto toFirstDayNumOfWeek(DateOrTime v) const
     {
@@ -1147,7 +1188,8 @@ public:
     [[nodiscard]] UInt8 toDayOfWeek(DateOrTime v, WeekDaySpec spec) const
     {
         const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), spec.first_weekday);
-        return spec.zero_based ? days_since_start : static_cast<UInt8>(days_since_start + 1);
+        /// An addend rather than a conditional, so that for a Monday week it folds with the `- 1` of `daysSinceStartOfWeek`.
+        return static_cast<UInt8>(days_since_start + (spec.zero_based ? 0 : 1));
     }
 
     template <typename DateOrTime>
@@ -1187,12 +1229,16 @@ public:
                 return static_cast<Int32>(shifted >= 0 ? shifted / 7 : -((-shifted + 6) / 7));
             }
 
-        const LUTIndex i = toLUTIndex(v);
-        /// The day number of the start of the next week, `7 - days_since_start` (1 to 7) days away, divided by 7. It is
-        /// computed on the day number, not on the `LUTIndex`: an index past the end of the lookup table is clamped to
-        /// its last day, 2299-12-31, which is a week too early when weeks start on Thursday to Sunday.
-        const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(i), first_weekday);
-        return (toDayNum(i).toUnderType() + (7 - days_since_start)) / 7;
+        /// The day number of the start of the next week divided by 7, truncated towards zero as `/` truncates. The
+        /// weeks start on the days `anchor + 7 * n`, where `anchor` is the first `first_weekday` on or after 1970-01-01
+        /// (day 0, a Thursday): day 4 for Monday, day 3 for Sunday. The next week starts on day `7 * next_week + anchor`,
+        /// and dividing that by 7 gives `next_week`, or `next_week + 1` for a negative day with a nonzero `anchor`.
+        /// It is computed from the `LUTIndex`, which is not negative: index 0 is day -25567 = 4 - 7 * 3653. This needs
+        /// neither the day of the week from the lookup table nor arithmetic on it with a `first_weekday` that is not a
+        /// constant at compile time, as it is not when it comes from `week_functions_starting_day`.
+        const UInt32 anchor = (first_weekday + 3) % 7;
+        const Int32 next_week = static_cast<Int32>((toLUTIndex(v).toUnderType() + 11 - anchor) / 7) - 3653;
+        return next_week < 0 && anchor != 0 ? next_week + 1 : next_week;
     }
 
     /// Get year that contains most of the current week. Week begins at monday.
@@ -1460,11 +1506,12 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
                 return dayNumOfDayIndex(outOfRangeDayIndex(v) - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
 
+        /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
         const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return (days_since_start != 0) ? DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start))) : toDayNum(v);
+            return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
         else
-            return (days_since_start != 0) ? ExtendedDayNum(v - days_since_start) : toDayNum(v);
+            return ExtendedDayNum(v - days_since_start);
     }
 
     /// The last day of the week that starts on `first_weekday`, 1 = Monday ... 7 = Sunday.
@@ -1480,12 +1527,13 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
                 return dayNumOfDayIndex(outOfRangeDayIndex(v) + 6 - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
 
+        /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
         const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
         v += 6;
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return (days_since_start != 0) ? DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start))) : toDayNum(v);
+            return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
         else
-            return (days_since_start != 0) ? ExtendedDayNum(v - days_since_start) : toDayNum(v);
+            return ExtendedDayNum(v - days_since_start);
     }
 
     /// Calculate days in one year.
