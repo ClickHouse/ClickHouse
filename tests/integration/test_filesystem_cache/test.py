@@ -2125,6 +2125,10 @@ cache_dynamic_settings_config = """
                 <idle_client_ttl_sec>{idle_client_ttl_sec}</idle_client_ttl_sec>
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
                 <keep_free_space_state_lock_timeout_ms>{keep_free_space_state_lock_timeout_ms}</keep_free_space_state_lock_timeout_ms>
+                <keep_free_space_size_ratio>{keep_free_space_size_ratio}</keep_free_space_size_ratio>
+                <keep_free_space_elements_ratio>{keep_free_space_elements_ratio}</keep_free_space_elements_ratio>
+                <keep_free_space_remove_batch>{keep_free_space_remove_batch}</keep_free_space_remove_batch>
+                <keep_free_space_eviction_threads>{keep_free_space_eviction_threads}</keep_free_space_eviction_threads>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
                 <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
@@ -2160,6 +2164,10 @@ DYNAMIC_SETTINGS_BASELINE = {
     "idle_client_ttl_sec": 604800,
     "idle_client_check_interval_sec": 0,
     "keep_free_space_state_lock_timeout_ms": 1000,
+    "keep_free_space_size_ratio": 0,
+    "keep_free_space_elements_ratio": 0,
+    "keep_free_space_remove_batch": 250,
+    "keep_free_space_eviction_threads": 1,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
     "invalidated_entries_cleanup_threshold": 1000,
@@ -2176,6 +2184,10 @@ DYNAMIC_SETTINGS_CHANGED = {
     "idle_client_ttl_sec": 120,
     "idle_client_check_interval_sec": 7,
     "keep_free_space_state_lock_timeout_ms": 250,
+    "keep_free_space_size_ratio": 0.1,
+    "keep_free_space_elements_ratio": 0.2,
+    "keep_free_space_remove_batch": 100,
+    "keep_free_space_eviction_threads": 4,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
     "invalidated_entries_cleanup_threshold": 500,
@@ -2209,6 +2221,10 @@ def test_dynamic_settings_apply(cluster):
         "idle_client_ttl_sec",
         "idle_client_check_interval_sec",
         "keep_free_space_state_lock_timeout_ms",
+        "keep_free_space_size_ratio",
+        "keep_free_space_elements_ratio",
+        "keep_free_space_remove_batch",
+        "keep_free_space_eviction_threads",
     ]
 
     def assert_logged(before, after):

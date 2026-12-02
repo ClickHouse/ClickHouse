@@ -607,19 +607,17 @@ void FileCache::initializeImpl(bool load_metadata)
         throw;
     }
 
-    if (keep_current_size_to_max_ratio != 1 || keep_current_elements_to_max_ratio != 1)
-    {
-        eviction_pool = std::make_unique<ThreadPool>(
-            CurrentMetrics::FilesystemCacheEvictionThreads,
-            CurrentMetrics::FilesystemCacheEvictionThreadsActive,
-            CurrentMetrics::FilesystemCacheEvictionThreadsScheduled,
-            /* max_threads */keep_up_free_space_eviction_threads,
-            /* max_free_threads */0,
-            /* queue_size */keep_up_free_space_eviction_threads);
+    eviction_pool = std::make_unique<ThreadPool>(
+        CurrentMetrics::FilesystemCacheEvictionThreads,
+        CurrentMetrics::FilesystemCacheEvictionThreadsActive,
+        CurrentMetrics::FilesystemCacheEvictionThreadsScheduled,
+        /* max_threads */keep_up_free_space_eviction_threads,
+        /* max_free_threads */0,
+        /* queue_size */keep_up_free_space_eviction_threads);
 
-        keep_up_free_space_ratio_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(StorageID::createEmpty(), log->name(), [this] { freeSpaceRatioKeepingThreadFunc(); });
+    keep_up_free_space_ratio_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(StorageID::createEmpty(), log->name(), [this] { freeSpaceRatioKeepingThreadFunc(); });
+    if (isFreeSpaceRatioKeepingEnabled())
         keep_up_free_space_ratio_task->schedule();
-    }
 
     if (drop_cache_threads > 1)
     {
@@ -1597,9 +1595,18 @@ struct EvictionBatch
 using EvictionBatchPtr = std::shared_ptr<EvictionBatch>;
 }
 
+bool FileCache::isFreeSpaceRatioKeepingEnabled() const
+{
+    return keep_current_size_to_max_ratio != 1 || keep_current_elements_to_max_ratio != 1;
+}
+
 void FileCache::freeSpaceRatioKeepingThreadFunc()
 {
     if (shutdown)
+        return;
+
+    /// Not rescheduled here: a settings reload which sets a ratio schedules the task again.
+    if (!isFreeSpaceRatioKeepingEnabled())
         return;
 
     fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
@@ -1685,7 +1692,8 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     /// - CANNOT_EVICT: bailed out early (could not acquire the state lock, or shutdown).
     auto status = IFileCachePriority::CollectStatus::SUCCESS;
 
-    const size_t queue_capacity = std::max<size_t>(2 * keep_up_free_space_eviction_threads, 2);
+    const size_t eviction_threads = keep_up_free_space_eviction_threads.load(std::memory_order_relaxed);
+    const size_t queue_capacity = std::max<size_t>(2 * eviction_threads, 2);
     /// Pipeline: the collector (this thread) pushes candidate batches to pending_eviction_queue;
     /// N removers evict them (delete files) and forward to pending_finalization_queue, which the
     /// collector drains and finalizes.
@@ -1737,7 +1745,13 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 
     try
     {
-        for (size_t i = 0; i < keep_up_free_space_eviction_threads; ++i)
+        if (eviction_pool->getMaxThreads() != eviction_threads)
+        {
+            eviction_pool->setMaxThreads(eviction_threads);
+            eviction_pool->setQueueSize(eviction_threads);
+        }
+
+        for (size_t i = 0; i < eviction_threads; ++i)
         {
             eviction_pool->scheduleOrThrowOnError([&]
             {
@@ -2830,6 +2844,28 @@ void FileCache::assertCacheCorrectness()
 #endif
 }
 
+namespace
+{
+/// Calls `apply` with the new value of `setting` if it differs from the actual one; returns whether it did.
+template <typename Setting, typename Apply>
+bool applyChangedSetting(
+    const Setting & setting, std::string_view setting_name,
+    const FileCacheSettings & new_settings, FileCacheSettings & actual_settings,
+    const LoggerPtr & log, Apply && apply)
+{
+    if (new_settings[setting] == actual_settings[setting])
+        return false;
+
+    apply(new_settings[setting].value);
+
+    LOG_INFO(log, "Changed {} from {} to {}",
+             setting_name, actual_settings[setting].value, new_settings[setting].value);
+
+    actual_settings[setting] = new_settings[setting];
+    return true;
+}
+}
+
 void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, FileCacheSettings & actual_settings)
 {
     if (!is_initialized || shutdown || new_settings == actual_settings)
@@ -2981,16 +3017,34 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
             idle_client_eviction_job.wake();
     }
 
-    if (new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms] != actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms])
-    {
-        keep_up_free_space_state_lock_timeout_ms.store(new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms], std::memory_order_relaxed);
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_state_lock_timeout_ms, "keep_free_space_state_lock_timeout_ms",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_state_lock_timeout_ms.store(value, std::memory_order_relaxed); });
 
-        LOG_INFO(log, "Changed keep_free_space_state_lock_timeout_ms from {} to {}",
-                 actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms].value,
-                 new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms].value);
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_remove_batch, "keep_free_space_remove_batch",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_remove_batch.store(value, std::memory_order_relaxed); });
 
-        actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms] = new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms];
-    }
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_eviction_threads, "keep_free_space_eviction_threads",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_eviction_threads.store(value, std::memory_order_relaxed); });
+
+    const bool size_ratio_changed = applyChangedSetting(
+        FileCacheSetting::keep_free_space_size_ratio, "keep_free_space_size_ratio",
+        new_settings, actual_settings, log,
+        [&](double value) { keep_current_size_to_max_ratio.store(1 - value); });
+
+    const bool elements_ratio_changed = applyChangedSetting(
+        FileCacheSetting::keep_free_space_elements_ratio, "keep_free_space_elements_ratio",
+        new_settings, actual_settings, log,
+        [&](double value) { keep_current_elements_to_max_ratio.store(1 - value); });
+
+    /// Starts the task if it was not running, and makes a running one apply the new ratio now.
+    if ((size_ratio_changed || elements_ratio_changed) && isFreeSpaceRatioKeepingEnabled())
+        keep_up_free_space_ratio_task->schedule();
 
     if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
         || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
