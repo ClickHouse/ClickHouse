@@ -61,6 +61,6 @@ DROP TABLE t_rm_2 SYNC;
 SYSTEM WAIT BLOBS CLEANUP 's3_no_cache';
 SYSTEM FLUSH LOGS blob_storage_log;
 SELECT countDistinct(remote_path) = (SELECT count() FROM blobs_rm) FROM system.blob_storage_log
-WHERE event_type = 'Delete' AND remote_path IN (SELECT remote_path FROM blobs_rm);
+WHERE event_type = 'Delete' AND error_code = 0 AND error = '' AND remote_path IN (SELECT remote_path FROM blobs_rm);
 
 DROP TABLE t_keep_1 SYNC;
