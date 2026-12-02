@@ -1701,10 +1701,13 @@ protected:
             if (buf_sizes.sndbuf > 0)
                 connected_session.socket().setSendBufferSize(static_cast<int>(buf_sizes.sndbuf));
 
+#if !defined(OS_WINDOWS)
+            /// A Windows `SOCKET` is not a file descriptor and has no inode, as in `notifySocketInode`.
             const auto fd = connected_session.socket().impl()->sockfd();
             struct stat st; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
             if (fd >= 0 && fstat(fd, &st) == 0)
                 group->updateSocketInode(session, st.st_ino);
+#endif
         }
 
         bool tryReserveStored() override
