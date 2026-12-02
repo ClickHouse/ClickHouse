@@ -6900,6 +6900,19 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
                         new_merging_params.version_column, fmt::join(sorting_key_columns, ", "));
             }
 
+            /// The next load requires the primary key to be a prefix of the target sorting key.
+            const auto target_sorting_key_columns = metadata_for_engine.getSortingKeyColumns();
+            const auto primary_key_columns = metadata_for_engine.getPrimaryKeyColumns();
+            if (primary_key_columns.size() > target_sorting_key_columns.size()
+                || !std::equal(primary_key_columns.begin(), primary_key_columns.end(), target_sorting_key_columns.begin()))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "MODIFY ENGINE to {}MergeTree requires the primary key ({}) to be a prefix of the sorting key "
+                    "that engine uses ({}). Add the missing columns to ORDER BY with 'ALTER TABLE ... MODIFY ORDER BY' first",
+                    new_merging_params.getModeName(),
+                    fmt::join(primary_key_columns, ", "),
+                    fmt::join(target_sorting_key_columns, ", "));
+
             /// registerStorageMergeTree rejects a special-mode MergeTree with projections under
             /// deduplicate_merge_projection_mode = throw; reject here too rather than on the next ATTACH.
             if (new_merging_params.mode != MergingParams::Mode::Ordinary

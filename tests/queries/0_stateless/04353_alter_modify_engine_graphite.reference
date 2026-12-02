@@ -35,6 +35,9 @@ graphite enum time rollup	max_a	1	6	2
 source versioned dimension rejected	VersionedCollapsingMergeTree
 source versioned to summing	SummingMergeTree	k, sign
 source versioned to replacing	ReplacingMergeTree	k, sign
+source versioned primary key rejected	VersionedCollapsingMergeTree	k, ver
+source versioned primary key in order by	MergeTree	k, ver	k, ver
+source versioned primary key rows	1
 temporary rejected	ENGINE = MergeTree
 graphite nullable version accepted	max_a	2020-01-01 00:00:00	1	\N
 graphite nullable version engine	GraphiteMergeTree

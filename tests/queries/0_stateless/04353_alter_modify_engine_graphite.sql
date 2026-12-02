@@ -416,6 +416,27 @@ SELECT 'source versioned to replacing', engine, sorting_key FROM system.tables
     WHERE database = currentDatabase() AND name = 't_source_versioned';
 DROP TABLE t_source_versioned;
 
+-- The primary key must stay a prefix of the target's sorting key, which drops the source's implicit
+-- version column; otherwise the table could not be loaded again. The reload proves the table is intact.
+CREATE TABLE t_source_versioned_pk (k UInt32, sign Int8, ver UInt32)
+    ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY k PRIMARY KEY (k, ver);
+INSERT INTO t_source_versioned_pk VALUES (1, 1, 1);
+ALTER TABLE t_source_versioned_pk MODIFY ENGINE = MergeTree; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_source_versioned_pk MODIFY ENGINE = ReplacingMergeTree(ver); -- { serverError BAD_ARGUMENTS }
+DETACH TABLE t_source_versioned_pk;
+ATTACH TABLE t_source_versioned_pk;
+SELECT 'source versioned primary key rejected', engine, primary_key FROM system.tables
+    WHERE database = currentDatabase() AND name = 't_source_versioned_pk';
+-- With the version column in ORDER BY, the same change is accepted.
+ALTER TABLE t_source_versioned_pk MODIFY ORDER BY (k, ver);
+ALTER TABLE t_source_versioned_pk MODIFY ENGINE = MergeTree;
+DETACH TABLE t_source_versioned_pk;
+ATTACH TABLE t_source_versioned_pk;
+SELECT 'source versioned primary key in order by', engine, sorting_key, primary_key FROM system.tables
+    WHERE database = currentDatabase() AND name = 't_source_versioned_pk';
+SELECT 'source versioned primary key rows', count() FROM t_source_versioned_pk;
+DROP TABLE t_source_versioned_pk;
+
 -- A temporary table is never reloaded, so the new semantics could never take effect.
 CREATE TEMPORARY TABLE t_graphite_temp (key UInt32, v UInt32) ENGINE = MergeTree ORDER BY key;
 ALTER TABLE t_graphite_temp MODIFY ENGINE = ReplacingMergeTree(v); -- { serverError SUPPORT_IS_DISABLED }
