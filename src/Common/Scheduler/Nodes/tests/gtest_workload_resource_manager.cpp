@@ -381,6 +381,43 @@ TEST(SchedulerWorkloadResourceManager, Smoke)
     }
 }
 
+// Requests from several threads of one query pass through every `scheduler` algorithm of a leaf, switched
+// by `CREATE OR REPLACE WORKLOAD`. The real cost differs from the estimate, so `finish` corrects the query state.
+TEST(SchedulerWorkloadResourceManager, SchedulerAlgorithms)
+{
+    constexpr size_t threads = 4;
+    constexpr size_t requests_per_thread = 1000;
+
+    ResourceTest t;
+    t.query("CREATE RESOURCE res1 (WRITE DISK disk, READ DISK disk)");
+    t.query("CREATE WORKLOAD all");
+
+    for (const char * scheduler : {"fair", "las", "priority", "fifo"})
+    {
+        t.query(fmt::format("CREATE OR REPLACE WORKLOAD all SETTINGS scheduler = '{}'", scheduler));
+        ClassifierPtr classifier = t.manager->acquire("all");
+        ResourceLink link = classifier->get("res1");
+        EXPECT_EQ(dynamic_cast<RequestQueue &>(*link.queue).getScheduler(), parseSchedulerAlgorithm(scheduler));
+        std::atomic<size_t> finished{0};
+        /// Joins the workers before the state they use is destroyed, also if scheduling one of them throws.
+        SCOPE_EXIT({ t.wait(); });
+        for (size_t thread = 0; thread < threads; ++thread)
+        {
+            t.async([&]
+            {
+                for (size_t i = 0; i < requests_per_thread; ++i)
+                {
+                    ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), link, 1 + i % 3);
+                    guard.unlock(2);
+                    ++finished;
+                }
+            });
+        }
+        t.wait();
+        EXPECT_EQ(finished, threads * requests_per_thread);
+    }
+}
+
 // Multiple root workloads (workloads created without a parent): each becomes a child of the
 // resource's implicit anonymous root workload, so several SQL roots coexist and are scheduled
 // among each other.
@@ -451,6 +488,47 @@ TEST(SchedulerWorkloadResourceManager, UpdateParentlessWorkloadPriorityReattache
     t.query("CREATE OR REPLACE WORKLOAD b SETTINGS priority = 1");
     EXPECT_TRUE(has_priority_node())
         << "priority change on a parentless workload was not re-positioned under the implicit root";
+}
+
+// A workload may have the same name as an internal node of its parent: the fair node that joins
+// siblings with equal priority is named `p<priority>_fair`. Both orders of creation must work.
+TEST(SchedulerWorkloadResourceManager, WorkloadNamedLikeInternalNode)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE res (WRITE DISK d, READ DISK d)");
+
+    // The internal fair node is created after the workload with the same name
+    t.query("CREATE WORKLOAD x");
+    t.query("CREATE WORKLOAD p1_fair IN x");
+    t.query("CREATE WORKLOAD a IN x SETTINGS priority = 1");
+    t.query("CREATE WORKLOAD b IN x SETTINGS priority = 1");
+
+    // The internal fair node is created before the workload with the same name
+    t.query("CREATE WORKLOAD y");
+    t.query("CREATE WORKLOAD c IN y SETTINGS priority = 2");
+    t.query("CREATE WORKLOAD d IN y SETTINGS priority = 2");
+    t.query("CREATE WORKLOAD p2_fair IN y");
+
+    for (const String & workload : {"p1_fair", "a", "b", "c", "d", "p2_fair"})
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), classifier->get("res"), 1, ResourceGuard::Lock::Defer);
+        guard.lock();
+        guard.consume(1);
+        guard.unlock();
+    }
+
+    t.query("DROP WORKLOAD a");
+    t.query("DROP WORKLOAD p2_fair");
+    for (const String & workload : {"p1_fair", "b", "c", "d"})
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), classifier->get("res"), 1, ResourceGuard::Lock::Defer);
+        guard.lock();
+        guard.consume(1);
+        guard.unlock();
+    }
 }
 
 // The implicit anonymous root workload is exposed by forEachNode so system.scheduler is complete:
@@ -2664,6 +2742,41 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationIncreaseDecrease)
         a2.waitSync();
         a3.waitSync();
     }
+}
+
+// Same as `WorkloadNamedLikeInternalNode` for a space-shared resource: siblings with equal precedence are joined by `p<precedence>_fair`
+TEST(SchedulerWorkloadResourceManager, WorkloadNamedLikeInternalNodeMemoryReservation)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+
+    // The internal fair node is created after the workload with the same name
+    t.query("CREATE WORKLOAD x SETTINGS max_memory = '1Ti'");
+    t.query("CREATE WORKLOAD p1_fair IN x");
+    t.query("CREATE WORKLOAD a IN x SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD b IN x SETTINGS precedence = 1");
+
+    // The internal fair node is created before the workload with the same name
+    t.query("CREATE WORKLOAD y SETTINGS max_memory = '1Ti'");
+    t.query("CREATE WORKLOAD c IN y SETTINGS precedence = 2");
+    t.query("CREATE WORKLOAD d IN y SETTINGS precedence = 2");
+    t.query("CREATE WORKLOAD p2_fair IN y");
+
+    auto allocate = [&] (const String & workload)
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        TestAllocation allocation(classifier->get("memory"), workload, 10);
+        allocation.waitSync();
+    };
+
+    for (const String & workload : {"p1_fair", "a", "b", "c", "d", "p2_fair"})
+        allocate(workload);
+
+    t.query("DROP WORKLOAD a");
+    t.query("DROP WORKLOAD p2_fair");
+    for (const String & workload : {"p1_fair", "b", "c", "d"})
+        allocate(workload);
 }
 
 // Multiple root workloads on a space-shared resource (MEMORY RESERVATION). Each parentless workload
