@@ -177,10 +177,19 @@ void Client::runBackgroundTasks()
 
         if (std::chrono::steady_clock::now() - last_renewal < LEASE_RENEWAL_INTERVAL)
             continue;
-        last_renewal = std::chrono::steady_clock::now();
         VectorWithMemoryTracking<String> holders;
-        for (auto * stream : output_streams)
-            holders.push_back(stream->getClientName());
+        try
+        {
+            for (auto * stream : output_streams)
+                holders.push_back(stream->getClientName());
+        }
+        catch (...)
+        {
+            /// The thread must not stop, as the streams need it: the leases are renewed at the next tick.
+            tryLogCurrentException(log, "Cannot renew the leases of the HDFS files being written");
+            continue;
+        }
+        last_renewal = std::chrono::steady_clock::now();
         lock.unlock();
         for (const auto & holder : holders)
         {
