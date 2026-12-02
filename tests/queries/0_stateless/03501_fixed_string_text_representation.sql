@@ -1,3 +1,5 @@
+-- Tags: no-fasttest
+-- no-fasttest: uses base64Encode, which is not built in the fast test.
 -- FixedString(N, 'representation'): values are stored as N raw bytes and converted from/to Hex, Base64, Base64URL or Base58 text.
 
 SELECT '-- type names';
