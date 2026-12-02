@@ -1,0 +1,19 @@
+UInt8	1	1	1	1	1	1
+Int8	1	1	1	1	1	1
+UInt16	1	1	1	1	1	1
+Int16	1	1	1	1	1	1
+UInt32	1	1	1	1	1	1
+Int32	1	1	1	1	1	1
+UInt64	1	1	1	1	1	1
+Int64	1	1	1	1	1	1
+Int128	1	1	1	1	1	1
+Date	1	1	1	1	1	1
+Date32	1	1	1	1	1	1
+DateTime	1	1	1	1	1	1
+Enum8	1	1	1	1	1	1
+Bool	1	1	1	1	1	1
+Decimal64	1	1
+DateTime64	1	1
+Int64 offset	1
+remote	1
+remote, serialized plan	1

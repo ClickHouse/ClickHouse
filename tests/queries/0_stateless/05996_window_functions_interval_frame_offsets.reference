@@ -1,0 +1,10 @@
+Date, DAY and WEEK	1	1	1
+Date, MONTH, QUARTER and YEAR	1	1	1	1	1	1	1
+Date32, MONTH and YEAR	1	1
+Nullable(Date)	1	1
+Date, both ends	1	1	1	1
+DateTime, fixed length units	1	1	1	1	1	1
+DateTime64	1	1
+view	1
+remote	1
+remote, serialized plan	1
