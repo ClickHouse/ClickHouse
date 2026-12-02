@@ -50,6 +50,35 @@ done
 $CLICKHOUSE_CLIENT --dump-schema="$dbs" --dump-schema-dir="$WORK/dir2" > /dev/null
 diff -r "$WORK/dir" "$WORK/dir2" && echo 'equal'
 
+echo '--- a reader through Remote databases follows the source table'
+# `rc.mv` reads `rz.t` through the chain `rb` -> `rm` -> `rz`, and `ry.mv` reads its own `ry.t` through `rh`.
+run "
+CREATE DATABASE ${D}_rz;
+CREATE TABLE ${D}_rz.t (x UInt8) ENGINE = Memory;
+CREATE DATABASE ${D}_rm ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_rz');
+CREATE DATABASE ${D}_rb ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_rm');
+CREATE DATABASE ${D}_rc;
+CREATE MATERIALIZED VIEW ${D}_rc.mv ENGINE = Memory AS SELECT x FROM ${D}_rb.t;
+CREATE DATABASE ${D}_ry;
+CREATE TABLE ${D}_ry.t (x UInt8) ENGINE = Memory;
+CREATE DATABASE ${D}_rh ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', ${D}_ry);
+CREATE MATERIALIZED VIEW ${D}_ry.mv ENGINE = Memory AS SELECT x FROM ${D}_rh.t;
+"
+rdbs="${D}_rb,${D}_rc,${D}_rh,${D}_rm,${D}_ry,${D}_rz"
+$CLICKHOUSE_CLIENT --dump-schema="$rdbs" > "$WORK/remote.sql"
+heads "$WORK/remote.sql"
+$CLICKHOUSE_CLIENT --dump-schema="$rdbs" --dump-schema-dir="$WORK/remote" > "$WORK/remote_order.txt"
+normalize < "$WORK/remote_order.txt"
+drop "${D}_rb" "${D}_rc" "${D}_rh" "${D}_rm" "${D}_ry" "${D}_rz"
+$CLICKHOUSE_CLIENT --multiquery --queries-file "$WORK/remote.sql"
+echo "replay rc=$?"
+drop "${D}_rb" "${D}_rc" "${D}_rh" "${D}_rm" "${D}_ry" "${D}_rz"
+for file in $(grep -oE '[^ ]+\.sql$' "$WORK/remote_order.txt"); do
+    $CLICKHOUSE_CLIENT --multiquery --queries-file "$file" || echo "replay of $(basename "$file" | normalize) failed"
+done
+$CLICKHOUSE_CLIENT --dump-schema="$rdbs" --dump-schema-dir="$WORK/remote2" > /dev/null
+diff -r "$WORK/remote" "$WORK/remote2" && echo 'equal'
+
 echo '--- a cycle between databases is refused in dir mode only'
 run "
 CREATE DATABASE ${D}_c1;
@@ -64,5 +93,5 @@ echo '--- a file that cannot be opened'
 mkdir -p "$WORK/bad/${D}_z.sql"
 error $CLICKHOUSE_CLIENT --dump-schema="${D}_z" --dump-schema-dir="$WORK/bad"
 
-drop "${D}_a" "${D}_b" "${D}_o" "${D}_z" "${D}_c1" "${D}_c2"
+drop "${D}_a" "${D}_b" "${D}_o" "${D}_z" "${D}_c1" "${D}_c2" "${D}_rb" "${D}_rc" "${D}_rh" "${D}_rm" "${D}_ry" "${D}_rz"
 rm -rf "$WORK"

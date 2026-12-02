@@ -1386,6 +1386,19 @@ void dumpDatabaseSchema(
         }
     }
 
+    /// A table of an `Overlay` or a `Remote` database is its sources' table of that name. The dump reads no addresses, so a
+    /// dumped `Remote` source on any host orders the dump, like the database and table arguments of `remote`.
+    auto read_sources = overlay_sources;
+    for (const auto & db : target_databases)
+    {
+        const auto & create = database_asts.at(db)->as<const ASTCreateQuery &>();
+        const auto * engine = create.storage ? create.storage->engine : nullptr;
+        if (engine && (engine->name == "Remote" || engine->name == "RemoteSecure") && engine->arguments
+            && engine->arguments->children.size() >= 2)
+            if (const auto source = plainName(*engine->arguments->children[1]); source && dumped.contains(*source))
+                read_sources[db].insert(*source);
+    }
+
     VectorWithMemoryTracking<SchemaObject> objects;
     if (!listed_databases.empty())
     {
@@ -1527,21 +1540,39 @@ void dumpDatabaseSchema(
                 continue;
             }
             /// The tables of a dumped external database are not listed, so an edge into it orders only the databases,
-            /// except that a table of an `Overlay` database is its sources' table of that name.
+            /// except that it reaches the source tables in `read_sources`, through chains that can loop.
             const bool listed = index.contains(edge);
             if (!listed && !db->second.is_external)
                 continue;
+            std::set<String> through{edge.first};
+            VectorWithMemoryTracking<String> pending;
             if (listed)
                 kept.insert(edge);
-            else if (auto overlay = overlay_sources.find(edge.first); overlay != overlay_sources.end())
-                for (const auto & source : overlay->second)
-                    if (const QualifiedName table{source, edge.second}; index.contains(table) && owner_of(table) != object.key())
-                        kept.insert(owner_of(table));
-            if (edge.first != object.database)
+            else
+                pending.push_back(edge.first);
+            while (!pending.empty())
             {
-                database_edges[object.database].insert(edge.first);
-                has_cross_database_dependency = true;
+                const auto sources = read_sources.find(pending.back());
+                pending.pop_back();
+                if (sources == read_sources.end())
+                    continue;
+                for (const auto & source : sources->second)
+                {
+                    const QualifiedName table{source, edge.second};
+                    if (!through.insert(source).second)
+                        continue;
+                    if (!index.contains(table))
+                        pending.push_back(source);
+                    else if (owner_of(table) != object.key())
+                        kept.insert(owner_of(table));
+                }
             }
+            for (const auto & database : through)
+                if (database != object.database)
+                {
+                    database_edges[object.database].insert(database);
+                    has_cross_database_dependency = true;
+                }
         }
         object.edges = std::move(kept);
     }

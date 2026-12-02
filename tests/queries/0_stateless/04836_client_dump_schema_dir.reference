@@ -36,6 +36,26 @@ CREATE VIEW d_b.v
 replay rc=0
 --- replaying the files in that order gives the same dump
 equal
+--- a reader through Remote databases follows the source table
+CREATE DATABASE d_rb
+CREATE DATABASE d_rc
+CREATE DATABASE d_rh
+CREATE DATABASE d_rm
+CREATE DATABASE d_ry
+CREATE DATABASE d_rz
+CREATE TABLE d_ry.t
+CREATE TABLE d_rz.t
+CREATE MATERIALIZED VIEW d_rc.mv
+CREATE MATERIALIZED VIEW d_ry.mv
+Dumped database d_rb schema to WORK/remote/d_rb.sql
+Dumped database d_rh schema to WORK/remote/d_rh.sql
+Dumped database d_rm schema to WORK/remote/d_rm.sql
+Dumped database d_ry schema to WORK/remote/d_ry.sql
+Dumped database d_rz schema to WORK/remote/d_rz.sql
+Dumped database d_rc schema to WORK/remote/d_rc.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+replay rc=0
+equal
 --- a cycle between databases is refused in dir mode only
 Cannot dump to `--dump-schema-dir`: these databases have circular cross-database table dependencies, so no file order would replay correctly; use `--dump-schema` without `--dump-schema-dir` instead, which orders individual tables directly. (BAD_ARGUMENTS)
 rc=36
