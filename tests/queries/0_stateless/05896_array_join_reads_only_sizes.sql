@@ -73,6 +73,16 @@ INSERT INTO t_sizes_key VALUES ([1, 2, 3]), ([]), ([4]);
 SELECT count() FROM t_sizes_key ARRAY JOIN arr;
 DROP TABLE t_sizes_key;
 
+SELECT '-- optimize_functions_to_subcolumns = 0: the ARRAY JOIN expression does not change';
+DROP TABLE IF EXISTS t_sizes_off;
+CREATE TABLE t_sizes_off (id UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sizes_off VALUES (1, [1, 2, 3]), (2, []), (3, [4]);
+SELECT count() FROM t_sizes_off ARRAY JOIN arr SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_off ARRAY JOIN arr SETTINGS optimize_functions_to_subcolumns = 0) WHERE explain LIKE '%arrayWithConstant%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM (SELECT id FROM t_sizes_off ARRAY JOIN arr SETTINGS optimize_functions_to_subcolumns = 0)) WHERE explain LIKE '%arrayWithConstant%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_off ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
+DROP TABLE t_sizes_off;
+
 SELECT '-- more than 10^9 elements in a block';
 SELECT sum(length(arrayWithConstant(20000 + number % 2, ()))) FROM numbers(100000) SETTINGS max_block_size = 100000;
 SELECT sum(length(arrayWithConstant(20000 + number % 2, 1))) FROM numbers(100000) SETTINGS max_block_size = 100000; -- { serverError TOO_LARGE_ARRAY_SIZE }

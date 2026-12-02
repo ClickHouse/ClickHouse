@@ -45,5 +45,10 @@ arr
 1
 -- the array is the sorting key
 4
+-- optimize_functions_to_subcolumns = 0: the ARRAY JOIN expression does not change
+4
+0
+0
+1
 -- more than 10^9 elements in a block
 2000050000

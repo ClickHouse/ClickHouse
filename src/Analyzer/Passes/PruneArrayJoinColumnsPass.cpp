@@ -27,6 +27,7 @@ namespace Setting
 {
 
 extern const SettingsBool enable_unaligned_array_join;
+extern const SettingsBool optimize_functions_to_subcolumns;
 
 }
 
@@ -76,6 +77,9 @@ struct ExpressionUsage
 struct ArrayJoinUsage
 {
     ArrayJoinNode * array_join_node = nullptr;
+
+    /// only `FunctionToSubcolumnsPass` reads the sizes without the array
+    bool can_read_only_sizes = false;
 
     /// Keyed by the ARRAY JOIN column name.
     std::unordered_map<std::string, ExpressionUsage> expressions;
@@ -133,6 +137,7 @@ public:
 
         ArrayJoinUsage usage;
         usage.array_join_node = array_join_node;
+        usage.can_read_only_sizes = getSettings()[Setting::optimize_functions_to_subcolumns];
 
         for (const auto & join_expr : array_join_node->getJoinExpressions().getNodes())
         {
@@ -508,7 +513,7 @@ void PruneArrayJoinColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextP
                 continue;
 
             auto & expr_usage = expr_it->second;
-            if (!expr_usage.isUsed() && keepOnlyArraySizes(*column_node, context))
+            if (usage.can_read_only_sizes && !expr_usage.isUsed() && keepOnlyArraySizes(*column_node, context))
                 continue;
 
             if (expr_usage.fully_used || !expr_usage.hasNested())
