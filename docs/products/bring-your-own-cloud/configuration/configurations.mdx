@@ -73,7 +73,7 @@ For AWS deployments, the Kubernetes API server can be reached privately over [AW
 Tailscale as the private connection to the EKS API server is deprecated. On AWS, use [AWS VPC Lattice](#k8s-api-private-connection-vpc-lattice) instead. If your AWS deployment uses Tailscale for private Kubernetes API access today, contact ClickHouse Support to migrate to VPC Lattice.
 </Warning>
 
-When a private API endpoint is enabled, ClickHouse management services connect to the Kubernetes API server through the same Tailscale zero-trust network used for troubleshooting access. On GCP, Tailscale carries deployment tooling, monitoring, and troubleshooting, while management services use the DNS-based endpoint — see [GCP private control-plane endpoint](#k8s-api-private-connection-gcp). See [Tailscale Private Network](/products/bring-your-own-cloud/reference/network-security#tailscale-private-network) for details on how this connection works.
+When a private API endpoint is enabled, ClickHouse management services connect to the Kubernetes API server through the same Tailscale zero-trust network used for troubleshooting access. On GCP, Tailscale carries monitoring and troubleshooting, while management services and deployment tooling use the DNS-based endpoint — see [GCP private control-plane endpoint](#k8s-api-private-connection-gcp). See [Tailscale Private Network](/products/bring-your-own-cloud/reference/network-security#tailscale-private-network) for details on how this connection works.
 
 <Note>
 If you rely solely on Tailscale for private connectivity, there is a risk that ClickHouse Support will lose access to your environment if the Tailscale agent becomes unavailable. This could delay troubleshooting or support response times.
