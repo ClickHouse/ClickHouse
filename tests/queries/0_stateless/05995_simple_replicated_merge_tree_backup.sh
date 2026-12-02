@@ -74,7 +74,8 @@ $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     DROP TABLE r2 SYNC;
 "
 
-# The definition of a table in a backup has the `{uuid}` macro in the path in Keeper instead of the UUID of the table,
+# The path in Keeper of the table contains the UUID of the table literally (a path with the `{uuid}` macro is stored as is,
+# and it does not need the replacement). The definition of the table in a backup has the `{uuid}` macro instead of the UUID,
 # so the restored table has its own path, and it is not a replica of the original table.
 UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 
@@ -82,7 +83,7 @@ $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     DROP TABLE IF EXISTS t SYNC;
     DROP TABLE IF EXISTS t_restored SYNC;
 
-    CREATE TABLE t UUID '$UUID' (key UInt64) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/{uuid}', 'r1') ORDER BY key;
+    CREATE TABLE t UUID '$UUID' (key UInt64) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/$UUID', 'r1') ORDER BY key;
     INSERT INTO t SELECT number FROM numbers(10);
 
     BACKUP TABLE t TO Disk('backups', '$BACKUP_OF_TABLE_WITH_UUID') FORMAT Null;
