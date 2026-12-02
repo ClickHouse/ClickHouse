@@ -247,6 +247,7 @@ DateLUT::DateLUT()
               "`Fixed/UTC±HH:MM:SS`.");
 
     default_impl.store(&getImplementation(default_time_zone), std::memory_order_release);
+    utc_impl = &getImplementation("UTC");
 }
 
 
