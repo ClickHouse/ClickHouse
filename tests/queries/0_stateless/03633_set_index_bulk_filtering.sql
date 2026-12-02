@@ -53,11 +53,11 @@ SELECT count() FROM tbulk_or WHERE a IN (1, 2, 3) AND (b = 7 OR c = 9) SETTINGS 
 
 -- One value per granule, so the set's min/max pre-check prunes granules and records partial results.
 DROP TABLE IF EXISTS tbulk_or_c;
-CREATE TABLE tbulk_or_c (k UInt64, a UInt32, s LowCardinality(Nullable(String)), sn Nullable(String), b UInt64, c UInt64,
-    INDEX ia a TYPE set(0) GRANULARITY 1, INDEX is s TYPE set(0) GRANULARITY 1, INDEX isn sn TYPE set(0) GRANULARITY 1, INDEX ib b TYPE bloom_filter GRANULARITY 1, INDEX ic c TYPE bloom_filter GRANULARITY 1)
+CREATE TABLE tbulk_or_c (k UInt64, a UInt32, s LowCardinality(Nullable(String)), sn Nullable(String), an Nullable(UInt32), b UInt64, c UInt64,
+    INDEX ia a TYPE set(0) GRANULARITY 1, INDEX is s TYPE set(0) GRANULARITY 1, INDEX isn sn TYPE set(0) GRANULARITY 1, INDEX ian an TYPE set(0) GRANULARITY 1, INDEX ib b TYPE bloom_filter GRANULARITY 1, INDEX ic c TYPE bloom_filter GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
-INSERT INTO tbulk_or_c SETTINGS max_insert_threads = 1 SELECT number, intDiv(number, 8) % 10, if(number % 64 = 3, NULL, toString(intDiv(number, 8) % 10)), if(number % 64 = 3, NULL, toString(intDiv(number, 8) % 10)), intHash64(number) % 100, intHash64(number + 1) % 100 FROM numbers(8000);
+INSERT INTO tbulk_or_c SETTINGS max_insert_threads = 1 SELECT number, intDiv(number, 8) % 10, if(number % 64 = 3, NULL, toString(intDiv(number, 8) % 10)), if(number % 64 = 3, NULL, toString(intDiv(number, 8) % 10)), if(number % 64 = 3, NULL, intDiv(number, 8) % 10), intHash64(number) % 100, intHash64(number + 1) % 100 FROM numbers(8000);
 SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 'tbulk_or_c' AND active;
 
 -- Only the pre-check prunes `s`.
@@ -88,12 +88,17 @@ SELECT count() FROM tbulk_or_c WHERE (s IN ('1', '2', '3') OR isNull(s)) AND (b 
 SELECT count() FROM tbulk_or_c WHERE (s IN ('1', '2', '3') OR isNull(s)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c4_dr1_b0';
 SELECT count() FROM tbulk_or_c WHERE (s IN ('1', '2', '3') OR isNull(s)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c4_dr1_b1';
 
--- The same on `Nullable` without `LowCardinality`, in bulk.
+-- The same on `Nullable(String)`, still per granule, and on `Nullable(UInt32)`, in bulk.
 SELECT count() FROM tbulk_or_c WHERE (sn IN ('1', '2', '3') OR isNull(sn)) AND (b = 7 OR c = 9) SETTINGS use_skip_indexes = 0;
 SELECT count() FROM tbulk_or_c WHERE (sn IN ('1', '2', '3') OR isNull(sn)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_c5_dr0_b0';
 SELECT count() FROM tbulk_or_c WHERE (sn IN ('1', '2', '3') OR isNull(sn)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_c5_dr0_b1';
 SELECT count() FROM tbulk_or_c WHERE (sn IN ('1', '2', '3') OR isNull(sn)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c5_dr1_b0';
 SELECT count() FROM tbulk_or_c WHERE (sn IN ('1', '2', '3') OR isNull(sn)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c5_dr1_b1';
+SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_c6_dr0_b0';
+SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_c6_dr0_b1';
+SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c6_dr1_b0';
+SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c6_dr1_b1';
 
 -- A bounded `set(N)` index is still evaluated per granule with an `OR`. 8 rows per granule, so it never overflows.
 DROP TABLE IF EXISTS tbulk_or_n;
@@ -129,13 +134,14 @@ SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(tupleElement
 
 -- An index column named like the internal granule number column.
 DROP TABLE IF EXISTS tbulk_or_g;
-CREATE TABLE tbulk_or_g (k UInt64, _granule_num UInt64, b UInt64,
+CREATE TABLE tbulk_or_g (k UInt64, _granule_num UInt32, b UInt64,
     INDEX ig _granule_num TYPE set(0) GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO tbulk_or_g SETTINGS max_insert_threads = 1 SELECT number, 1000000 + intDiv(number, 8) % 7, number % 5 FROM numbers(800);
 SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0;
 SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1;
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0;
 
 SYSTEM FLUSH LOGS query_log;
 

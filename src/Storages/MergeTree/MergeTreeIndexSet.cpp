@@ -175,11 +175,15 @@ MergeTreeIndexBulkGranulesSet::MergeTreeIndexBulkGranulesSet(
     for (size_t i = 0; i < num_columns; ++i)
         serializations[i] = block.getByPosition(i).type->getDefaultSerialization();
 
+    String granule_num_name = "_granule_num";
+    while (block.has(granule_num_name))
+        granule_num_name += '_';
+
     block.insert(ColumnWithTypeAndName
     {
         ColumnUInt64::create(),
         std::make_shared<DataTypeUInt64>(),
-        "_granule_num"
+        granule_num_name
     });
 }
 
@@ -466,9 +470,9 @@ std::string MergeTreeIndexConditionSet::getDescription() const
 bool MergeTreeIndexConditionSet::bulkFilteringPreservesPartialDisjunctions() const
 {
     return max_rows == 0
-        && std::ranges::none_of(
+        && std::ranges::all_of(
                index_data_types,
-               [](const DataTypePtr & type) { return anyInTypeTree(*type, [](const IDataType & subtype) { return subtype.lowCardinality(); }); });
+               [](const DataTypePtr & type) { return !type->lowCardinality() && removeNullable(type)->isValueRepresentedByNumber(); });
 }
 
 MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(
