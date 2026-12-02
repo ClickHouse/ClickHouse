@@ -4337,7 +4337,7 @@ void Changelog::writeThread()
                 batch_append_ok = current_writer->appendRecord(buildRecord(append_log->index, append_log->log_entry));
                 if (!batch_append_ok)
                     durable_write_ceiling = std::min(durable_write_ceiling, append_log->index - 1);
-                else if (append_log->index == durable_write_ceiling + 1)
+                else if (append_log->index - 1 == durable_write_ceiling)
                     durable_write_ceiling = append_log->index;
                 ++pending_appends;
             }
