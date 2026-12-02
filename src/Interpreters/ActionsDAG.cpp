@@ -472,7 +472,7 @@ void ActionsDAG::Node::updateOwnHash(
         };
 
         if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
-            hash_capture(function_capture->getCapture(), function_capture->getAcionsDAG());
+            hash_capture(function_capture->getCapture(), function_capture->getActionsDAGForSemanticAnalysis());
 
         /// The same lambda can arrive as the value of a constant column instead of as the node's function.
         if (column && result_type && WhichDataType(result_type).isFunction())
@@ -483,12 +483,11 @@ void ActionsDAG::Node::updateOwnHash(
             if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
             {
                 if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
-                    hash_capture(function_expression->getCapture(), function_expression->getAcionsDAG());
+                    hash_capture(function_expression->getCapture(), function_expression->getActionsDAGForSemanticAnalysis());
             }
         }
     }
 
-    hash_state.update(is_function_compiled);
     hash_state.update(is_deterministic_constant);
 
     if (column)
@@ -5207,7 +5206,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, registry.for_cache_key, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header);
+        function_expression->getActionsDAGForSemanticAnalysis().serialize(out, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5564,7 +5563,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, registry.for_cache_key, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header);
+                function_capture->getActionsDAGForSemanticAnalysis().serialize(out, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)
