@@ -9,8 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getToGridAggregateFunctionArguments.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/scalarToAST.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -37,8 +36,8 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
         || arguments[2].store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
-    auto smoothing_factor = scalarToAST(std::move(arguments[1]), context);
-    auto trend_factor = scalarToAST(std::move(arguments[2]), context);
+    auto smoothing_factor = getGridAggregateFunctionScalarArgument(std::move(arguments[1]), context);
+    auto trend_factor = getGridAggregateFunctionScalarArgument(std::move(arguments[2]), context);
 
     checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, smoothing_factor, "smoothing factor", context);
     checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, trend_factor, "trend factor", context);
@@ -64,7 +63,7 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     /// For each grid point it returns the last smoothed value of the window (NULL if the window has fewer than two samples).
     /// Each factor is either one number or, for a factor varying with the evaluation time, an array with one number per
     /// grid point.
-    ASTs aggregate_function_arguments = getToGridAggregateFunctionArguments(range_argument, context);
+    ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
     aggregate_function_arguments.push_back(std::move(smoothing_factor.ast));
     aggregate_function_arguments.push_back(std::move(trend_factor.ast));
 

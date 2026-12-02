@@ -5,7 +5,7 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Common/Exception.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/scalarToAST.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <base/defines.h>
 
 
@@ -31,7 +31,7 @@ const PrometheusQueryTree::Offset * getFixedAtModifier(const SQLQueryPiece & arg
 void checkNoTimeVaryingArgumentWithFixedAt(
     const PrometheusQueryTree::Node * function_node,
     const SQLQueryPiece & range_argument,
-    const ScalarAST & scalar_argument,
+    const GridAggregateFunctionScalarArgument & scalar_argument,
     std::string_view argument_description,
     const ConverterContext & context)
 {

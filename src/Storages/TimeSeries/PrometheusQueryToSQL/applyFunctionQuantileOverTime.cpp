@@ -10,8 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getToGridAggregateFunctionArguments.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/scalarToAST.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -46,11 +45,11 @@ SQLQueryPiece applyFunctionQuantileOverTime(
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
 
     /// The level goes last: it may register a scalar subquery, which is left unused if the result is found empty above.
-    auto quantile_level = scalarToAST(std::move(arguments[0]), context);
+    auto quantile_level = getGridAggregateFunctionScalarArgument(std::move(arguments[0]), context);
     if (!quantile_level.ast)
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
-    ASTs aggregate_function_arguments = getToGridAggregateFunctionArguments(range_argument, context);
+    ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
 
     checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, quantile_level, "quantile", context);
 

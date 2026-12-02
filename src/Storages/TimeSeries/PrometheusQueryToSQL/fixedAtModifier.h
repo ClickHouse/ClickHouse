@@ -8,7 +8,7 @@ namespace DB::PrometheusQueryToSQL
 {
 
 struct ConverterContext;
-struct ScalarAST;
+struct GridAggregateFunctionScalarArgument;
 
 /// A range function whose range-vector argument carries a fixed @ modifier, e.g. `rate(v[5m] @ 1600000000)`, is
 /// step-invariant: PromQL evaluates it once for the window frozen at the fixed timestamp and repeats the result at
@@ -29,7 +29,7 @@ const PrometheusQueryTree::Offset * getFixedAtModifier(const SQLQueryPiece & arg
 void checkNoTimeVaryingArgumentWithFixedAt(
     const PrometheusQueryTree::Node * function_node,
     const SQLQueryPiece & range_argument,
-    const ScalarAST & scalar_argument,
+    const GridAggregateFunctionScalarArgument & scalar_argument,
     std::string_view argument_description,
     const ConverterContext & context);
 

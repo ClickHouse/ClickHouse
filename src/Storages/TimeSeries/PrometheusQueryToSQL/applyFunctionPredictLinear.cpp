@@ -12,8 +12,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getToGridAggregateFunctionArguments.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/scalarToAST.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 #include <iterator>
@@ -37,7 +36,7 @@ struct HorizonShift
 };
 
 /// Calculates the predictions `intercept + slope * horizon` from the result of timeSeriesLinearRegressionToGrid.
-ASTPtr makePredictions(ASTPtr && regression, ScalarAST && prediction_offset, const std::optional<HorizonShift> & horizon_shift)
+ASTPtr makePredictions(ASTPtr && regression, GridAggregateFunctionScalarArgument && prediction_offset, const std::optional<HorizonShift> & horizon_shift)
 {
     /// The result of timeSeriesLinearRegressionToGrid is the tuple `(intercept, slope)` for every grid point, so:
     /// arrayMap((r[, t][, i]) -> r.1 + r.2 * <horizon>, <regression>[, <horizons>][, range(<grid_size>)])
@@ -117,11 +116,11 @@ SQLQueryPiece applyFunctionPredictLinear(
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
 
     /// The horizon goes last: it may register a scalar subquery, which is left unused if the result is found empty above.
-    auto prediction_offset = scalarToAST(std::move(arguments[1]), context);
+    auto prediction_offset = getGridAggregateFunctionScalarArgument(std::move(arguments[1]), context);
     if (!prediction_offset.ast)
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
-    ASTs aggregate_function_arguments = getToGridAggregateFunctionArguments(range_argument, context);
+    ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
 
     /// A fixed @ on the range vector freezes the sample window, and an offset shifts it back.
     const auto * fixed_at_node = getFixedAtModifier(range_argument);
