@@ -575,7 +575,8 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
 std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const
 {
     if (!filter_actions_dag
-        || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()))
+        || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()
+            && !columns_description.hasDefaults()))
         return filter_actions_dag;
     if (formatReadsHivePartitionColumns())
         return nullptr;
@@ -583,7 +584,7 @@ std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std:
     auto is_added_after_format = [&](const String & name)
     {
         return hive_partition_columns_to_read_from_file_path.contains(name) || requested_virtual_columns.contains(name)
-            || columns_added_after_format.contains(name);
+            || columns_added_after_format.contains(name) || hasDefaultOfColumnOrParent(name);
     };
 
     auto reads_added_column = [&](const ActionsDAG::Node * atom)
