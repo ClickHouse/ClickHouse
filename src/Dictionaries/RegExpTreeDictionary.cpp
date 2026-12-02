@@ -85,7 +85,7 @@ namespace
         ReadBufferFromString buffer(raw);
         auto col = data_type->createColumn();
         auto serialization = data_type->getDefaultSerialization();
-        serialization->deserializeWholeText(*col, buffer, FormatSettings{});
+        serialization->deserializeWholeText(*col, buffer, getDefaultFormatSettings());
         return (*col)[0];
     }
     catch (...)
