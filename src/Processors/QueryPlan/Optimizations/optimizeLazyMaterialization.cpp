@@ -740,9 +740,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     ListWithMemoryTracking<ActionsDAG> lazy_steps;
     /// Each element of `main_steps` and `lazy_steps` is split from the step at the same position here, whose description
     /// it takes. The steps stay in the plan until `replaceNodeWithPlan` below.
-    auto split_steps = steps_to_split | std::views::reverse;
+    auto steps_to_split_reverse = steps_to_split | std::views::reverse;
 
-    for (const auto & step_to_split : split_steps)
+    for (const auto & step_to_split : steps_to_split_reverse)
     {
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(step_to_split.step))
         {
@@ -784,7 +784,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         main_plan.addStep(std::move(main_global_offset_step));
     }
 
-    auto main_split_step = split_steps.begin();
+    /// Every step of `steps_to_split` is split into one element of `main_steps` and one of `lazy_steps`.
+    chassert(main_steps.size() == steps_to_split.size() && lazy_steps.size() == steps_to_split.size());
+
+    auto main_split_step = steps_to_split_reverse.begin();
     for (auto & step : main_steps)
     {
         QueryPlanStepPtr new_step;
@@ -866,7 +869,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     convertLogicalJoinToPhysical(*result_plan.getRootNode(), nodes, settings);
 
-    auto lazy_split_step = split_steps.begin();
+    auto lazy_split_step = steps_to_split_reverse.begin();
     while (!lazy_steps.empty())
     {
         auto dag = std::move(lazy_steps.front());
