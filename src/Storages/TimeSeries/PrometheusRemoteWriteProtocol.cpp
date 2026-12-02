@@ -331,7 +331,7 @@ std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
     return selected;
 }
 
-/// The columns makeBlock() and makePrometheusHistogramsBlock() name. Known without refusing anything, so the grant
+/// The columns `makeBlock` and `makePrometheusHistogramsBlock` name. Known without refusing anything, so the grant
 /// they imply can be checked before anything that would describe the target table.
 Names columnsToWrite(
     std::span<const prometheus::TimeSeries * const> time_series,

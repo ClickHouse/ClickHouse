@@ -10,6 +10,8 @@ from .prometheus_test_utils import (
     convert_time_series_to_protobuf,
     execute_query_via_http_api,
     get_response_to_remote_write,
+    remote_pb2,
+    types_pb2,
 )
 
 cluster = ClickHouseCluster(__file__)
@@ -354,6 +356,70 @@ def test_remote_write_over_distributed():
         node.ip_address, 9093, "/api/v1/query", "count(dist_metric)", evaluation_time
     )
     assert f'"{len(HOSTS)}"' in http_result
+
+
+def test_remote_write_over_distributed_drops_native_histograms():
+    """A Distributed table passes no native histograms to its shards, even to shards storing them: they are
+    dropped and counted, while the float samples of the same request are written."""
+    histogram = types_pb2.Histogram(
+        count_int=1,
+        sum=1,
+        positive_spans=[types_pb2.BucketSpan(offset=0, length=1)],
+        positive_deltas=[1],
+        timestamp=START_TIME * 1000,
+    )
+    write_request = remote_pb2.WriteRequest()
+    for metric_name, host, samples in [
+        ("dist_histograms_only", "h0", {}),
+        ("dist_histograms_and_samples", "h1", {START_TIME * 1000: 1.0}),
+    ]:
+        time_series = write_request.timeseries.add()
+        time_series.labels.extend(
+            [types_pb2.Label(name="__name__", value=metric_name), types_pb2.Label(name="host", value=host)]
+        )
+        time_series.histograms.append(histogram)
+        for timestamp_ms, value in samples.items():
+            time_series.samples.append(types_pb2.Sample(timestamp=timestamp_ms, value=value))
+
+    def event(name):
+        return int(node.query(f"SELECT sum(value) FROM system.events WHERE event = '{name}'"))
+
+    def stored(metric_name, column):
+        return int(
+            node.query(
+                "SELECT "
+                + " + ".join(
+                    f"(SELECT sum(length({column})) FROM timeSeriesSamples({shard_db}.ts_local) WHERE id IN "
+                    f"(SELECT id FROM timeSeriesTags({shard_db}.ts_local) WHERE metric_name = '{metric_name}'))"
+                    for shard_db in ("shard_0", "shard_1")
+                )
+            )
+        )
+
+    histograms_before = event("PrometheusRemoteWriteHistograms")
+    dropped_before = event("PrometheusRemoteWriteDroppedHistograms")
+    response = get_response_to_remote_write(node.ip_address, 9093, "/dist/write", write_request)
+    assert response.status_code == 204, response.text
+
+    assert stored("dist_histograms_and_samples", "samples") == 1
+    assert stored("dist_histograms_and_samples", "histograms") == 0
+    # A series with histograms only has nothing left to write, so it gets no row of the tags table either.
+    assert count_on_the_shards("prom_dist", "dist_histograms_only") == 0
+    assert event("PrometheusRemoteWriteHistograms") == histograms_before + 2
+    assert event("PrometheusRemoteWriteDroppedHistograms") == dropped_before + 2
+
+    # A request of exemplars only writes nothing, and is accepted.
+    exemplars_before = event("PrometheusRemoteWriteDroppedExemplars")
+    exemplar_request = remote_pb2.WriteRequest()
+    time_series = exemplar_request.timeseries.add()
+    time_series.labels.extend(
+        [types_pb2.Label(name="__name__", value="dist_exemplar_only"), types_pb2.Label(name="host", value="h2")]
+    )
+    time_series.exemplars.append(types_pb2.Exemplar(value=1.0, timestamp=START_TIME * 1000))
+    response = get_response_to_remote_write(node.ip_address, 9093, "/dist/write", exemplar_request)
+    assert response.status_code == 204, response.text
+    assert count_on_the_shards("prom_dist", "dist_exemplar_only") == 0
+    assert event("PrometheusRemoteWriteDroppedExemplars") == exemplars_before + 1
 
 
 def test_remote_write_over_distributed_ignores_async_insert():
