@@ -853,21 +853,31 @@ void NetCDFBlockInputFormat::getElementIndexes(
     for (size_t i = 0; i < num_axes; ++i)
         index += positions[i] * state.strides[i];
 
+    /// The axes of length one never change their position, so they are skipped when moving from
+    /// row to row. Otherwise every row would cycle through all of them, and a file with many unit
+    /// dimensions would take time proportional to their number for every row. The axes of length
+    /// two and more are at most 64, because the number of rows is their product.
+    VectorWithMemoryTracking<size_t> moving_axes;
+    for (size_t i = 0; i < num_axes; ++i)
+        if (layout.row_axis_lengths[i] > 1)
+            moving_axes.push_back(i);
+
     for (UInt64 row = 0; row < count; ++row)
     {
         indexes[row] = index;
 
         /// Move to the next row: increment the index along the last axis and carry over.
-        for (size_t i = num_axes; i > 0; --i)
+        for (size_t j = moving_axes.size(); j > 0; --j)
         {
-            ++positions[i - 1];
-            index += state.strides[i - 1];
+            size_t i = moving_axes[j - 1];
+            ++positions[i];
+            index += state.strides[i];
 
-            if (positions[i - 1] < layout.row_axis_lengths[i - 1])
+            if (positions[i] < layout.row_axis_lengths[i])
                 break;
 
-            index -= state.strides[i - 1] * layout.row_axis_lengths[i - 1];
-            positions[i - 1] = 0;
+            index -= state.strides[i] * layout.row_axis_lengths[i];
+            positions[i] = 0;
         }
     }
 }
@@ -1092,8 +1102,10 @@ Chunk NetCDFBlockInputFormat::read()
                     "Cannot insert NULL value into a column `{}` of type '{}'",
                     result_header.getByPosition(i).name, requested_type->getName());
 
+            /// The default of the type, not of the column: for `Enum` the zero of the underlying
+            /// integer column is not a valid value.
             auto column = requested_type->createColumn();
-            column->insertManyDefaults(count);
+            requested_type->insertManyDefaultsInto(*column, count);
             result.push_back(std::move(column));
             if (format_settings.defaults_for_omitted_fields)
                 block_missing_values.setBits(i, count);
