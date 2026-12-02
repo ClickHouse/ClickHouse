@@ -4932,13 +4932,12 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreases)
     for (size_t i = 0; i < 4; ++i)
         add(i);
 
-    /// Fewer hits than make a buffer half full, so that only `dumpQueue` applies them.
     hit(0);
 
     hit(1);
     cache->removeFileSegment(keys[1], 0, user.user_id);
 
-    ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 2u);
+    /// Applies the hits, unless the first run of the maintenance task already did.
     cache->dumpQueue();
     ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
 
@@ -4996,15 +4995,22 @@ TEST_F(FileCacheTest, FileCacheMaintenanceAppliesPriorityIncreases)
             FileSegment::complete(std::move(segment), /*allow_background_download=*/false, /*force_shrink_to_downloaded_size=*/false);
         }
 
-        auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
-        holder->front().increasePriority();
+        auto hit_and_wait_until_applied = [&]
+        {
+            auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
+            holder->front().increasePriority();
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-        while (cache->getPendingPriorityIncreasesApprox() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (cache->getPendingPriorityIncreasesApprox() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
+        };
 
-        holder.reset();
+        /// The first run of the maintenance task applies everything pending, whatever the delay. It has run once the
+        /// first hit is applied, so the second hit checks what applies it.
+        hit_and_wait_until_applied();
+        hit_and_wait_until_applied();
+
         cache.reset();
         fs::remove_all(cache_path);
     };
