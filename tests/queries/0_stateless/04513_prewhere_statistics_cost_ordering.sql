@@ -277,7 +277,7 @@ DROP TABLE t_prewhere_cost_patched_subcolumn;
 
 -- A column that no part stores is computed from its default expression, here from `payload`.
 DROP TABLE IF EXISTS t_prewhere_cost_missing_default;
-CREATE TABLE t_prewhere_cost_missing_default (p UInt8, a UInt64 CODEC(NONE), payload FixedString(32) CODEC(NONE), bm UInt8 MATERIALIZED 2 * (cityHash64(payload) % 2))
+CREATE TABLE t_prewhere_cost_missing_default (p UInt8, a UInt64 CODEC(NONE), payload FixedString(32) CODEC(NONE))
 ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 1000, ratio_of_defaults_for_sparse_serialization = 1, min_compress_block_size = 65536, max_compress_block_size = 1048576, auto_statistics_types = 'basic';
 SYSTEM STOP MERGES t_prewhere_cost_missing_default;
@@ -294,71 +294,4 @@ FROM (
     SETTINGS move_all_conditions_to_prewhere = 0, min_marks_per_part_to_load_statistics = 0
 ) WHERE explain LIKE '%Prewhere filter column%';
 
-SELECT '-- the condition on the column that no part stores is charged for reading payload';
-SELECT position(explain, 'bitTest(__table1.a,') > 0 AND position(explain, 'bitTest(__table1.a,') < position(explain, 'bitTest(__table1.u,')
-FROM (
-    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(u, 0) AND bitTest(a, 0)
-    SETTINGS min_marks_per_part_to_load_statistics = 0
-) WHERE explain LIKE '%Prewhere filter column%';
-
-SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(u, 0) AND bitTest(a, 0);
-
-ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN b UInt8 DEFAULT 1 + 2 * (cityHash64(payload) % 2);
-ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN unested UInt8 DEFAULT b;
-ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN ustored UInt8 DEFAULT bm;
-
-SELECT '-- and so is a condition on a column whose default reads another column that no part stores';
-SELECT position(explain, 'bitTest(__table1.a,') > 0 AND position(explain, 'bitTest(__table1.a,') < position(explain, 'bitTest(__table1.unested,')
-FROM (
-    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(unested, 0) AND bitTest(a, 0)
-    SETTINGS min_marks_per_part_to_load_statistics = 0
-) WHERE explain LIKE '%Prewhere filter column%';
-
-SELECT '-- but not for the default of a column that the parts store';
-SELECT position(explain, 'bitTest(__table1.ustored,') > 0 AND position(explain, 'bitTest(__table1.ustored,') < position(explain, 'bitTest(__table1.a,')
-FROM (
-    EXPLAIN actions = 1 SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0)
-    SETTINGS min_marks_per_part_to_load_statistics = 0
-) WHERE explain LIKE '%Prewhere filter column%';
-
-ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN ucomputed UInt16 DEFAULT length(repeat(toString(bm), 512));
-
-SELECT '-- and for the functions of the default, which read only a cheap column here';
-SELECT position(explain, 'bitTest(__table1.a,') > 0 AND position(explain, 'bitTest(__table1.a,') < position(explain, 'equals(__table1.ucomputed,')
-FROM (
-    EXPLAIN actions = 1 SELECT count() FROM t_prewhere_cost_missing_default WHERE ucomputed = 512 AND bitTest(a, 0)
-    SETTINGS min_marks_per_part_to_load_statistics = 0
-) WHERE explain LIKE '%Prewhere filter column%';
-
-SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(unested, 0) AND bitTest(a, 0);
-SELECT sum(cityHash64(payload)) FROM t_prewhere_cost_missing_default WHERE bitTest(a, 0) AND bitTest(ustored, 0);
-SELECT count() FROM t_prewhere_cost_missing_default WHERE ucomputed = 512 AND bitTest(a, 0);
-
-SET allow_introspection_functions = 1;
-ALTER TABLE t_prewhere_cost_missing_default ADD COLUMN udemangled String DEFAULT demangle(toString(p));
-INSERT INTO t_prewhere_cost_missing_default (p, a, payload)
-SELECT 16, cityHash64(number), concat(sipHash128(number, 1), sipHash128(number, 2))::FixedString(32) FROM numbers(999);
-SET allow_introspection_functions = 0;
-
-SELECT '-- the default of a column that the read Compact part stores is not built';
-SELECT count() FROM t_prewhere_cost_missing_default WHERE p = 16 AND bitTest(a, 0) AND udemangled != 'absent'
-SETTINGS min_marks_per_part_to_load_statistics = 0;
-
 DROP TABLE t_prewhere_cost_missing_default;
-
-DROP TABLE IF EXISTS t_prewhere_cost_pending_alter;
-SET allow_introspection_functions = 1;
-CREATE TABLE t_prewhere_cost_pending_alter (a UInt64, n String, `n.s` String DEFAULT demangle(toString(a)), u String DEFAULT demangle(toString(a)))
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, share_nested_offsets = 0, auto_statistics_types = 'basic';
-INSERT INTO t_prewhere_cost_pending_alter SELECT number, 'x', 'stored', 'stored' FROM numbers(2000);
-SYSTEM STOP MERGES t_prewhere_cost_pending_alter;
-SET mutations_sync = 0, alter_sync = 0;
-ALTER TABLE t_prewhere_cost_pending_alter DROP COLUMN n, RENAME COLUMN u TO w;
-SET allow_introspection_functions = 0;
-
-SELECT '-- nor that of a column the part stores under a pending DROP of `n` or a pending RENAME';
-SELECT count() FROM t_prewhere_cost_pending_alter WHERE `n.s` != 'absent' AND a < 100 SETTINGS min_marks_per_part_to_load_statistics = 0;
-SELECT count() FROM t_prewhere_cost_pending_alter WHERE w != 'absent' AND a < 100 SETTINGS min_marks_per_part_to_load_statistics = 0;
-
-DROP TABLE t_prewhere_cost_pending_alter;

@@ -21,7 +21,6 @@ namespace DB
 {
 
 class ASTFunction;
-class ColumnsDescription;
 class MergeTreeData;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -42,12 +41,10 @@ class MergeTreeWhereOptimizer : private boost::noncopyable
 public:
     /// `column_sizes_` are compressed and `column_decoded_sizes_` decoded sizes of the same columns.
     /// `column_sizes_rows_` is the number of rows they describe, or 0 if they describe all rows.
-    /// `columns_stored_in_no_part_` are the columns that no part being read stores, so they are computed from their defaults.
     MergeTreeWhereOptimizer(
         UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
         UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes_,
         UInt64 column_sizes_rows_,
-        NameSet columns_stored_in_no_part_,
         const StorageSnapshotPtr & storage_snapshot,
         ConditionSelectivityEstimatorPtr estimator_,
         const Names & queried_columns_,
@@ -74,9 +71,6 @@ public:
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
         const ActionsDAG * existing_prewhere_actions = nullptr);
-
-    /// The table columns that the default expression of `column` reads, empty if it has none.
-    static NameSet getDefaultInputs(const ColumnsDescription & columns, const String & column);
 
 private:
     struct Condition
@@ -199,8 +193,6 @@ private:
 
     [[nodiscard]] double approximateBytesPerRow(
         const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns) const;
-    [[nodiscard]] double approximateBytesPerRowOfMissingDefaults(
-        const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns, const ContextPtr & context) const;
     [[nodiscard]] double approximateBytesPerRowAndColumn(
         const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const String & column) const;
 
@@ -242,7 +234,6 @@ private:
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes;
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes;
     const UInt64 column_sizes_rows;
-    const NameSet columns_stored_in_no_part;
     UInt64 total_size_of_queried_columns = 0;
     UInt64 total_rows = 0;
 };

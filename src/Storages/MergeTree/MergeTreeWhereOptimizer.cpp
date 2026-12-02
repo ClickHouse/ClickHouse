@@ -3,7 +3,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
-#include <Databases/enableAllExperimentalSettings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -19,7 +18,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/extractStringValueFilters.h>
-#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -215,7 +213,6 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_decoded_sizes_,
     UInt64 column_sizes_rows_,
-    NameSet columns_stored_in_no_part_,
     const StorageSnapshotPtr & storage_snapshot,
     ConditionSelectivityEstimatorPtr estimator_,
     const Names & queried_columns_,
@@ -234,7 +231,6 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , column_sizes{std::move(column_sizes_)}
     , column_decoded_sizes{std::move(column_decoded_sizes_)}
     , column_sizes_rows{column_sizes_rows_}
-    , columns_stored_in_no_part{std::move(columns_stored_in_no_part_)}
 {
     for (const auto & name : queried_columns)
     {
@@ -894,8 +890,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             {
                 double bytes_per_row = approximateBytesPerRow(cost_sizes, cost_rows, cond.table_columns);
                 if (decoded_cost)
-                    bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes)
-                        + approximateBytesPerRowOfMissingDefaults(cost_sizes, cost_rows, cond.table_columns, where_optimizer_context.context);
+                    bytes_per_row += approximateBytesPerRowOfFunctions(cond.nodes);
                 cond.bytes_per_rejected_row = bytes_per_row * static_cast<double>(total_rows) / rejected_rows;
             }
 
@@ -1092,60 +1087,6 @@ double MergeTreeWhereOptimizer::approximateBytesPerRow(
         bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, column);
 
     return bytes_per_row;
-}
-
-double MergeTreeWhereOptimizer::approximateBytesPerRowOfMissingDefaults(
-    const UnorderedMapWithMemoryTracking<std::string, UInt64> & sizes, UInt64 rows, const NameSet & columns, const ContextPtr & context) const
-{
-    /// `sizes` has the columns that the defaults read too.
-    const auto & columns_description = storage_metadata->getColumns();
-    NamesAndTypesList missing;
-    for (const auto & name : columns)
-        if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-            column && columns_stored_in_no_part.contains(column->getNameInStorage()))
-            missing.emplace_back(column->getNameInStorage(), column->getTypeInStorage());
-    if (missing.empty())
-        return 0;
-
-    Block stored;
-    for (const auto & [name, size] : sizes)
-        if (auto column = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-            column && !columns_stored_in_no_part.contains(column->getNameInStorage()))
-            stored.insert({column->type, name});
-
-    /// Computed as the reader computes a column that no part stores, see `IMergeTreeReader::evaluateMissingDefaults`.
-    auto context_for_defaults = Context::createCopy(context);
-    enableAllExperimentalSettings(context_for_defaults);
-    auto dag = evaluateMissingDefaults(stored, missing, columns_description, context_for_defaults);
-    if (!dag)
-        return 0;
-    dag->removeUnusedActions(missing.getNames());
-
-    double bytes_per_row = 0;
-    for (const auto * input : dag->getInputs())
-        if (!columns.contains(input->result_name))
-            bytes_per_row += approximateBytesPerRowAndColumn(sizes, rows, input->result_name);
-
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> visited;
-    for (const auto * output : dag->getOutputs())
-        addBytesPerRowOfFunctions(*output, visited, bytes_per_row);
-    return bytes_per_row;
-}
-
-NameSet MergeTreeWhereOptimizer::getDefaultInputs(const ColumnsDescription & columns, const String & column)
-{
-    NameSet inputs;
-    const auto column_in_storage = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
-    const auto column_default = column_in_storage ? columns.getDefault(column_in_storage->getNameInStorage()) : std::nullopt;
-    if (!column_default || !column_default->expression)
-        return inputs;
-
-    IdentifierNameSet identifiers;
-    column_default->expression->collectIdentifierNames(identifiers);
-    for (const auto & identifier : identifiers)
-        if (columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier))
-            inputs.insert(identifier);
-    return inputs;
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(
