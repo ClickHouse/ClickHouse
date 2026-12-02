@@ -34,3 +34,8 @@ WITH
 SELECT from_array = from_arguments,
        mapContains(from_array, 'a'),
        mapContains(from_arguments, 'a');
+
+SELECT 'Trailing zero bytes of String values are kept:';
+
+SELECT hex(timeSeriesTagsToMap([('a', concat('x', char(0)))])['a']),
+       hex(timeSeriesTagsToMap([], 'a', concat('x', char(0)))['a']);
