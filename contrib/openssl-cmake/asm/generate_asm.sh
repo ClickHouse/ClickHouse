@@ -3,9 +3,10 @@ set -euo pipefail
 
 OPENSSL_SOURCE_DIR="${1:-${OPENSSL_SOURCE_DIR:-$(pwd)/../../openssl}}"
 OPENSSL_BINARY_DIR="${2:-${OPENSSL_BINARY_DIR:-$(pwd)}}"
-# The x86_64 perlasm scripts pick the instruction sets to emit by probing `$CC`. Only the GNU
-# assembler probe enables AVX-512 (e.g. in `chacha-x86_64.s`); with clang the paths are dropped.
-CC="${CC:-gcc}"
+# The x86_64 perlasm scripts pick the instruction sets to emit by probing the version of `$CC`.
+# ClickHouse is built with clang, and the fork teaches the probes of `chacha-x86_64.pl` and
+# `poly1305-x86_64.pl` that its integrated assembler supports AVX-512.
+CC="${CC:-clang}"
 
 mkdir_and_run() {
     local file_in="$1"
@@ -141,5 +142,6 @@ done
 # `OPENSSL_cpuid_setup` before the sanitizer runtime is initialized, and every binary dies at startup.
 # `OPENSSL_init_crypto` calls `OPENSSL_cpuid_setup` anyway (`ossl_init_base`), so drop the hook.
 for file in crypto/x86_64cpuid.s crypto/s390xcpuid.S; do
-    sed -i '/^\.section[[:space:]]*\.init$/{N;/\n[[:space:]]*\(call\|brasl[[:space:]]*%r14,\)[[:space:]]*OPENSSL_cpuid_setup$/d}' "$OPENSSL_BINARY_DIR/$file"
+    # Not `sed -i`, which takes different arguments in GNU and BSD sed.
+    perl -0pi -e 's/^\.section[ \t]*\.init\n[ \t]*(?:call|brasl[ \t]*%r14,)[ \t]*OPENSSL_cpuid_setup\n//mg' "$OPENSSL_BINARY_DIR/$file"
 done
