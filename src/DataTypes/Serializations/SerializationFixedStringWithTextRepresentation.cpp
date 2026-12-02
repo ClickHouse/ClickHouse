@@ -5,6 +5,7 @@
 #include <Common/Base58.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -13,7 +14,6 @@
 #include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <base/hex.h>
 
 #include "config.h"
 

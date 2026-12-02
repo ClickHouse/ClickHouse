@@ -2122,7 +2122,7 @@ public:
     /// - FixedString(N) or the same FixedString(N, 'representation') - directly;
     /// - String - the string is parsed from the text representation (once, if it is a constant).
     /// Returns nullptr if none of the arguments is a FixedString with a text representation other than 'Raw'.
-    ColumnPtr executeFixedStringWithTextRepresentation(
+    [[nodiscard]] ColumnPtr executeFixedStringWithTextRepresentation(
         const ColumnWithTypeAndName & left,
         const ColumnWithTypeAndName & right,
         size_t input_rows_count) const
