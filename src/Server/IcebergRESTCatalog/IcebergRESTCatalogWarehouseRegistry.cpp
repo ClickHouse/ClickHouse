@@ -133,6 +133,10 @@ IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCata
     const auto path = keeper_config.warehousePath(name);
     zookeeper->createAncestors(path);
 
+    /// Definition of an existing warehouse is not used. Its location and role are not checked.
+    if (zookeeper->exists(path))
+        return CreateResult::AlreadyExists;
+
     /// Each create bumps version of parent node. Version is read before the overlap check.
     Coordination::Stat parent_stat;
     zookeeper->sync(keeper_config.zookeeper_path);

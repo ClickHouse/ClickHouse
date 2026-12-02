@@ -1754,11 +1754,13 @@ def test_warehouse_management_grants(started_cluster):
     assert_sql_denied(create_query)
     assert_rest_denied(create_warehouse(warehouse, base_location, auth=auth, expected_code=403))
     assert_rest_denied(catalog_request("GET", WAREHOUSES_URL, auth=auth, expected_code=403))
+    assert_rest_denied(catalog_request("GET", warehouse_url, auth=auth, expected_code=403))
 
     # Each operation has its own grant.
     node.query(f"GRANT CREATE ICEBERG WAREHOUSE, SHOW ICEBERG WAREHOUSES ON *.* TO {user}")
     node.query(create_query, user=user)
     catalog_request("GET", WAREHOUSES_URL, auth=auth)
+    catalog_request("GET", warehouse_url, auth=auth)
     assert_rest_denied(catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=403))
     assert_sql_denied(drop_query)
     assert_rest_denied(delete_warehouse(warehouse, auth=auth, expected_code=403))
@@ -1791,6 +1793,12 @@ def test_warehouse_sql(started_cluster):
     # `IF NOT EXISTS` accepts an existing warehouse.
     assert "already exists" in node.query_and_get_error(create_query)
     node.query(f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS {settings}")
+
+    # Settings of an existing warehouse are not used. A location that overlaps another warehouse is accepted.
+    node.query(
+        f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS base_location = '{BASE_LOCATION}', role_arn = '{CREDENTIAL['role_arn']}'"
+    )
+    assert stored_warehouse_definition(warehouse) == stored
 
     # Settings are checked.
     assert "Unknown setting" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS {settings}, foo = 'bar'")
