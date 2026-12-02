@@ -392,17 +392,14 @@ void DistributedSink::waitForJobs()
 }
 
 
-ThreadPool::Job
+NamedJob
 DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards)
 {
-    auto thread_group = CurrentThread::getGroup();
-    return [this, thread_group, &job, &current_block, num_shards]()
+    return attachedJob(ThreadName::DISTRIBUTED_SINK, [this, &job, &current_block, num_shards]()
     {
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
-
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -571,7 +568,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
         job.blocks_written += 1;
         job.rows_written += rows;
-    };
+    });
 }
 
 
