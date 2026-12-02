@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- FINAL over a table whose sorting key was changed by ALTER: the data parts written with the previous
 -- sorting key are not sorted by the current one, and FINAL has to give what a merge with the current key gives.
 

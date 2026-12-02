@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- A partition can be attached from another table if every version of the sorting key means the same keys in both tables.
 -- The keys are compared, not the way they were written: a previous primary key that was not written explicitly
 -- is the same as one that repeats the previous sorting key.

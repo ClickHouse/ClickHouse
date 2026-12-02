@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- The data parts written before a change of the keys keep the version of the keys they were written with.
 -- What can be done with such a part depends on its keys, not on the mere fact that its version is not the current one:
 -- after a change of the primary key alone, its rows are still sorted by the sorting key of the table.

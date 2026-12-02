@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- After ALTER TABLE ... MODIFY ORDER BY to an arbitrary key, the data parts written before it are sorted by the previous key.
 -- A read that has to be in the order of the sorting key anyway sorts the rows of such parts:
 -- with parallel replicas (all the replicas have to choose the same coordination mode, whatever parts they have),

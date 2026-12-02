@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-shared-merge-tree
+# no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

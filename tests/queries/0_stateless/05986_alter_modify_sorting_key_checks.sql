@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- What ALTER TABLE ... MODIFY ORDER BY / MODIFY PRIMARY KEY to arbitrary keys checks before it changes the keys.
 
 SET allow_experimental_modify_sorting_key = 1;

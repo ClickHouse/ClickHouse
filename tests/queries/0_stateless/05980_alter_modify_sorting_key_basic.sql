@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- ALTER TABLE ... MODIFY ORDER BY to an arbitrary sorting key: the existing data parts keep their order
 -- and their primary index until merges rewrite them, and queries are correct all the time.
 

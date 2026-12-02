@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY ORDER BY to arbitrary keys yet
+
 -- A merge sorts its source parts that have a previous sorting key. The consecutive ones are sorted together,
 -- and the rows with equal values of the sorting key stay in the order of the parts, as in a merge of sorted parts:
 -- ReplacingMergeTree without a version keeps the row of the last part.
