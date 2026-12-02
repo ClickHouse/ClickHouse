@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/ArrayJoinAction.h>
@@ -647,8 +648,11 @@ void ExpressionActions::linearizeActions(
             arguments.emplace_back(argument);
         }
 
+        UnorderedMapWithMemoryTracking<size_t, size_t> arguments_per_position;
+        for (const auto & argument : arguments)
+            ++arguments_per_position[argument.pos];
         for (auto & argument : arguments)
-            argument.unique_in_action = std::ranges::count(arguments, argument.pos, &ExpressionActions::Argument::pos) == 1;
+            argument.unique_in_action = arguments_per_position[argument.pos] == 1;
 
         if (node->type == ActionsDAG::ActionType::INPUT)
         {
@@ -697,8 +701,9 @@ void ExpressionActions::linearizeActions(
     }
 
     result_position_is_last_use.resize(result_positions.size());
-    for (size_t i = 0; i < result_positions.size(); ++i)
-        result_position_is_last_use[i] = std::find(result_positions.begin() + i + 1, result_positions.end(), result_positions[i]) == result_positions.end();
+    UnorderedSetWithMemoryTracking<size_t> used_later;
+    for (size_t i = result_positions.size(); i > 0; --i)
+        result_position_is_last_use[i - 1] = used_later.insert(result_positions[i - 1]).second;
 
     for (const auto * input : inputs)
     {
