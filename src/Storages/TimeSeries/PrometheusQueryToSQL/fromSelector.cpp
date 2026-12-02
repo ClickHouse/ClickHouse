@@ -44,10 +44,17 @@ namespace
 
         const auto & remote_storage_id = context.distributed->remote_time_series_storage_id;
         auto selector_function = makeASTFunction("timeSeriesSelector");
-        /// An empty database name means each shard uses its own default database.
+        /// An empty database name means each shard uses its own default database. Then the table is passed as
+        /// an identifier, because a string argument is split at a dot into a database and a table.
         if (remote_storage_id.hasDatabase())
+        {
             selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.database_name));
-        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.getTableName()));
+            selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.getTableName()));
+        }
+        else
+        {
+            selector_function->arguments->children.push_back(make_intrusive<ASTIdentifier>(remote_storage_id.getTableName()));
+        }
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
         selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
         selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
