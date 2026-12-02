@@ -340,6 +340,19 @@ DataTypePtr getStoredDataType(const String & name)
     return getStoredDataType(parseQuery(parser, name, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
 }
 
+DataTypePtr tryGetStoredDataType(const String & name)
+{
+    if (!name.contains("SimpleAggregateFunction"))
+        return DataTypeFactory::instance().tryGet(name);
+
+    ParserDataType parser;
+    String error;
+    const char * begin = name.data();
+    ASTPtr ast = tryParseQuery(parser, begin, begin + name.size(), error, false, "data type", false,
+        DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
+    return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
+}
+
 void registerDataTypeDomainSimpleAggregateFunction(DataTypeFactory & factory)
 {
     factory.registerDataTypeCustom("SimpleAggregateFunction", create, DataTypeFactory::Case::Sensitive, Documentation{

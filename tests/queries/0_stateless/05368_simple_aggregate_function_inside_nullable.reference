@@ -51,3 +51,10 @@
 3	1	2	Nullable(UInt64)	[3]	{'a':3}
 7	0
 1	1	1	1	1	1
+42	SimpleAggregateFunction(sum, Nullable(UInt64))
+42
+42
+42
+1	42
+42
+42

@@ -9,7 +9,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
@@ -871,9 +871,9 @@ namespace JSONUtils
 
         NameAndTypePair name_and_type;
         if (first_field_name == "name" && second_field_name == "type")
-            name_and_type = {first_field_value, DataTypeFactory::instance().get(second_field_value)};
+            name_and_type = {first_field_value, getStoredDataType(second_field_value)};
         else if (second_field_name == "name" && first_field_name == "type")
-            name_and_type = {second_field_value, DataTypeFactory::instance().get(first_field_value)};
+            name_and_type = {second_field_value, getStoredDataType(first_field_value)};
         else
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -902,14 +902,14 @@ namespace JSONUtils
 
         if (first_field_and_value.first == "name" && second_field_and_value.first == "type")
         {
-            auto type = DataTypeFactory::instance().tryGet(second_field_and_value.second);
+            auto type = tryGetStoredDataType(second_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {first_field_and_value.second, type};
         }
         else if (second_field_and_value.first == "name" && first_field_and_value.first == "type")
         {
-            auto type = DataTypeFactory::instance().tryGet(first_field_and_value.second);
+            auto type = tryGetStoredDataType(first_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {second_field_and_value.second, type};

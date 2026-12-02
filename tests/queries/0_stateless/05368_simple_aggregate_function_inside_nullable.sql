@@ -100,3 +100,10 @@ SELECT dictGet('dr', 'v', toUInt64(1), toDate('2024-01-10')), dictGet('dr', 'v',
 CREATE TABLE cb (v Variant(SimpleAggregateFunction(sumWithOverflow, Bool), String), d Dynamic, t Nullable(Tuple(x SimpleAggregateFunction(sumWithOverflow, Bool)))) ENGINE = Memory;
 INSERT INTO cb SELECT CAST(toUInt8(2), 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, CAST(x, 'Dynamic'), tuple(x);
 SELECT toUInt16(2) IN (SELECT v.`SimpleAggregateFunction(sumWithOverflow, Bool)` FROM cb), toUInt16(2) IN (SELECT d.`SimpleAggregateFunction(sumWithOverflow, Bool)` FROM cb), toUInt16(2) IN (SELECT t.x FROM cb), toUInt16(2) IN (SELECT variantElement(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)') FROM cb), toUInt16(2) IN (SELECT dynamicElement(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)') FROM cb), toUInt16(2) IN (SELECT tupleElement(t, 'x') FROM cb);
+SELECT v, toTypeName(v) FROM format(TSVWithNamesAndTypes, 'v\nNullable(SimpleAggregateFunction(sum, UInt64))\n42\n');
+SELECT * FROM format(CSVWithNamesAndTypes, 'v SimpleAggregateFunction(sum, Nullable(UInt64))', '"v"\n"Nullable(SimpleAggregateFunction(sum, UInt64))"\n42\n');
+SELECT * FROM format(TSV, 'v\nNullable(SimpleAggregateFunction(sum, UInt64))\n42\n');
+SELECT * FROM format(RowBinaryWithNamesAndTypes, unhex('0101762e4e756c6c61626c652853696d706c6541676772656761746546756e6374696f6e2873756d2c2055496e7436342929002a00000000000000'));
+SELECT * FROM format(RowBinaryWithNamesAndTypes, unhex('02016b017603232e0373756d00010401000000002a00000000000000')) SETTINGS input_format_binary_decode_types_in_binary_format = 1;
+SELECT * FROM format(JSON, 'v SimpleAggregateFunction(sum, Nullable(UInt64))', '{"meta": [{"name": "v", "type": "Nullable(SimpleAggregateFunction(sum, UInt64))"}], "data": [{"v": 42}]}');
+SELECT * FROM format(JSONColumnsWithMetadata, 'v SimpleAggregateFunction(sum, Nullable(UInt64))', '{"meta": [{"name": "v", "type": "Nullable(SimpleAggregateFunction(sum, UInt64))"}], "data": {"v": [42]}}');
