@@ -242,9 +242,9 @@ ConstantNode::ConstantNode(ColumnConstPtr constant_column_)
     : ConstantNode(constant_column_, applyVisitor(FieldToDataType(), (*constant_column_)[0]))
 {}
 
-ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_)
+ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_, bool keep_variant_alternatives_)
     : IQueryTreeNode(children_size)
-    , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_)))
+    , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_), keep_variant_alternatives_))
 {}
 
 ConstantNode::ConstantNode(Field value_)
@@ -259,13 +259,13 @@ ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, Query
     , is_deterministic(is_deterministic_)
 {}
 
-ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, DataTypePtr value_data_type)
+ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, DataTypePtr value_data_type, bool keep_variant_alternatives)
 {
     if (canDeferColumn(value, *value_data_type))
         return std::make_shared<DeferredValue>(std::move(value), std::move(value_data_type));
 
     auto converted_value = convertFieldToTypeOrThrow(value, *value_data_type);
-    if (containsVariant(*value_data_type))
+    if (keep_variant_alternatives && containsVariant(*value_data_type))
     {
         auto column = value_data_type->createColumn();
         insertKeepingVariantAlternatives(*column, *value_data_type, converted_value);

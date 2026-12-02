@@ -12,3 +12,6 @@ SELECT [1, 'ClickHouse'] AS array, toTypeName(array) FROM remote('127.0.0.{1,2}'
 SELECT [1, 'ClickHouse', 256] AS array, toTypeName(array), array.UInt8, array.UInt16, array.String;
 SELECT [-1, 'ClickHouse', 256] AS array, toTypeName(array), array.Int8, array.UInt16, array.String;
 SELECT [1, 'ClickHouse', [2, 'ClickHouse', 300]] AS array, array.UInt8, array.String, array.`Array(Variant(String, UInt16, UInt8))`;
+
+-- Rebuilt tuple constants with a typed `Variant` keep their alternative.
+SELECT tuple(CAST(toDate('2026-11-30') + number, 'Variant(Date, UInt16)')) = tuple(CAST(toDate('2026-11-30'), 'Variant(Date, UInt16)')) FROM numbers(2);
