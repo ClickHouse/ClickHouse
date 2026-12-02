@@ -884,12 +884,18 @@ void produce(
             if (!target_type)
                 return;
 
-            const bool nullable = target_type->isNullable();
+            /// `LowCardinality(Nullable(String))` is nullable as well, although `isNullable` of `LowCardinality` is false.
+            const bool nullable = removeLowCardinality(target_type)->isNullable();
             auto strings = ColumnString::create();
             auto null_map = ColumnUInt8::create();
             for (size_t record_index : row_records)
             {
                 const std::optional<String> & value = get(batch.records[record_index]);
+                /// A `NULL` key or value (e.g. a tombstone) is not replaced by an empty string, which is a different record.
+                if (!value && !nullable)
+                    throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::INCORRECT_DATA,
+                        "A record with a NULL {} cannot be written into the topic {}, where the column `{}` is `{}`",
+                        name, topic.name, name, target_type->getName());
                 strings->insertData(value ? value->data() : "", value ? value->size() : 0);
                 null_map->insertValue(!value);
             }
@@ -925,8 +931,13 @@ void produce(
             {
                 for (const auto & [header_key, header_value] : batch.records[record_index].headers)
                 {
+                    /// The headers are stored in `Map(String, String)`, where a NULL value is not distinguished from an empty one.
+                    if (!header_value)
+                        throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::INCORRECT_DATA,
+                            "A record with the header {} without a value cannot be written into the topic {}: "
+                            "the values of the headers are not nullable", quoteString(header_key), topic.name);
                     keys->insertData(header_key.data(), header_key.size());
-                    values->insertData(header_value ? header_value->data() : "", header_value ? header_value->size() : 0);
+                    values->insertData(header_value->data(), header_value->size());
                     ++offset;
                 }
                 offsets->getData().push_back(offset);
@@ -1041,13 +1052,28 @@ void createTopic(
     String ttl;
     for (const auto & [config_name, config_value] : configs)
     {
-        if (config_name == "retention.ms" && config_value)
+        /// A config without a value is the default one.
+        if (!config_value)
+            continue;
+
+        if (config_name == "retention.ms")
         {
             Int64 retention_ms = 0;
             if (!tryParse(retention_ms, *config_value))
                 throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Invalid value of `retention.ms`: {}", *config_value);
             if (retention_ms > 0)
                 ttl = fmt::format(" TTL toDateTime(timestamp) + toIntervalSecond({})", 1 + (retention_ms - 1) / 1000);
+        }
+        else if (config_name == "cleanup.policy" && *config_value == "delete")
+        {
+            /// The records are deleted by retention, which is what the topics do.
+        }
+        else
+        {
+            /// The other configs are not applied, so the topic is not created rather than created without them.
+            throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS,
+                "The config {} = {} of a topic is not supported, only `retention.ms` and `cleanup.policy` = `delete` are",
+                quoteString(config_name), quoteString(*config_value));
         }
     }
 

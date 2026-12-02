@@ -129,7 +129,9 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
     part_minmax_index_columns = 'with_block_number_offset';
 ```
 
-The topic name is the name of the table in the database set by `kafka_protocol.database`, or `database.table` for a table in another database. A client can create and delete topics with the `CreateTopics` and `DeleteTopics` requests, which run `CREATE TABLE` and `DROP TABLE` queries. A table created this way has the structure shown above, and the `retention.ms` config of a topic becomes the table `TTL`.
+The topic name is the name of the table in the database set by `kafka_protocol.database`, or `database.table` for a table in another database. A client can create and delete topics with the `CreateTopics` and `DeleteTopics` requests, which run `CREATE TABLE` and `DROP TABLE` queries. A table created this way has the structure shown above, and the `retention.ms` config of a topic becomes the table `TTL`. The other configs of a topic are not supported: a request with them (except `cleanup.policy` = `delete`, which is what the topics do) fails with the error `INVALID_CONFIG`.
+
+A record with a `NULL` key or value is rejected with the error `INVALID_RECORD` if the column `key` or `value` is not nullable, and so is a record with a header without a value, because the values of `headers` are not nullable.
 
 If the table does not have the columns `key`, `timestamp`, or `headers`, these fields of the records written by producers are not stored, and the records read by consumers have no key, the timestamp `-1`, and no headers.
 

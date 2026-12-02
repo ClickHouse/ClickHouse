@@ -121,11 +121,17 @@ def gzip_compress(data):
     return compressor.compress(data) + compressor.flush()
 
 
-def record_batch(values, compress=False):
-    """A record batch of the message format v2 with the values of the records, optionally compressed with gzip."""
+def record_batch(values, compress=False, keys=None, headers=None):
+    """A record batch of the message format v2 with the values of the records, optionally compressed with gzip.
+    The keys of the records are `None` by default, and the headers of a record are a list of (name, value)."""
     records = b""
     for i, value in enumerate(values):
-        record = b"\x00" + varint(0) + varint(i) + varbytes(None) + varbytes(value) + varint(0)
+        key = keys[i] if keys else None
+        record_headers = headers[i] if headers else []
+        encoded_headers = varint(len(record_headers))
+        for name, header_value in record_headers:
+            encoded_headers += varbytes(name.encode()) + varbytes(header_value)
+        record = b"\x00" + varint(0) + varint(i) + varbytes(key) + varbytes(value) + encoded_headers
         records += varint(len(record)) + record
     if compress:
         records = gzip_compress(records)
