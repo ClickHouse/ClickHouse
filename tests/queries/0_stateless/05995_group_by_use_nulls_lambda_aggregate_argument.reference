@@ -235,3 +235,20 @@ an argument of a lambda that only looks like the key
 [[10],[11],[12]]
 [[11]]
 [[12]]
+subquery
+0	UInt64
+0	UInt64
+1	UInt64
+1	UInt64
+0	UInt64
+0	UInt64
+1	UInt64
+1	UInt64
+0	UInt64
+0	UInt64
+1	UInt64
+1	UInt64
+0
+0
+1
+1

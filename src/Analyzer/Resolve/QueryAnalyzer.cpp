@@ -5336,26 +5336,31 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
 
     auto & arguments = function_node.getArguments().getNodes();
 
-    /// The same initial types as when the function is resolved.
-    DataTypes argument_types;
-    argument_types.reserve(arguments.size());
+    /// Not every argument of a function without lambdas has a type, for example, the subquery of the `in` function.
     bool has_lambda_arguments = false;
-
     for (const auto & argument : arguments)
     {
-        if (const auto * lambda_node = argument->as<LambdaNode>())
+        if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
         {
             has_lambda_arguments = true;
-            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
-        }
-        else
-        {
-            argument_types.push_back(argument->getResultType());
+            break;
         }
     }
 
     if (!has_lambda_arguments)
         return;
+
+    /// The same initial types as when the function is resolved.
+    DataTypes argument_types;
+    argument_types.reserve(arguments.size());
+
+    for (const auto & argument : arguments)
+    {
+        if (const auto * lambda_node = argument->as<LambdaNode>())
+            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
+        else
+            argument_types.push_back(argument->getResultType());
+    }
 
     FunctionFactory::instance().get(function_node.getFunctionName(), context)->getLambdaArgumentTypes(argument_types);
 
