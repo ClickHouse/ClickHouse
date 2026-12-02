@@ -400,8 +400,23 @@ HashJoinResult::HashJoinResult(
 
 HashJoinResult::~HashJoinResult() = default;
 
-/// A `ColumnReplicated` column shares its nested column with every chunk cut from the same block, so it is charged its
-/// rows' share of the nested column, at most the whole nested column.
+/// The bytes of the column's rows if materialized, at most its nested column, which every chunk cut from the block shares.
+static size_t getReplicatedColumnBytes(const ColumnReplicated & column)
+{
+    const auto & nested = column.getNestedColumn();
+    const size_t nested_bytes = nested->allocatedBytes();
+    const size_t rows = column.size();
+    if (rows >= nested->size())
+        return nested_bytes;
+    if (nested->valuesHaveFixedSize())
+        return std::min(nested_bytes, nested->sizeOfValueIfFixed() * rows);
+
+    size_t bytes = 0;
+    for (size_t row = 0; row < rows && bytes < nested_bytes; ++row)
+        bytes += column.byteSizeAt(row);
+    return std::min(nested_bytes, bytes);
+}
+
 static size_t getAvgBytesPerRow(const Block & block)
 {
     const size_t rows = block.rows();
@@ -414,11 +429,7 @@ static size_t getAvgBytesPerRow(const Block & block)
         if (!column.column)
             continue;
         if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.column.get()))
-        {
-            const auto & nested = replicated->getNestedColumn();
-            if (!nested->empty())
-                bytes += std::min(nested->allocatedBytes(), nested->allocatedBytes() / nested->size() * rows);
-        }
+            bytes += getReplicatedColumnBytes(*replicated);
         else
             bytes += column.column->allocatedBytes();
     }
@@ -462,7 +473,13 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         limit_bytes_per_key = properties.max_joined_block_bytes;
     }
 
-    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + getAvgBytesPerRow(scattered_block->getSourceBlock());
+    size_t avg_bytes_per_row = 0;
+    if (properties.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
+    {
+        if (!left_bytes_per_row)
+            left_bytes_per_row = getAvgBytesPerRow(scattered_block->getSourceBlock());
+        avg_bytes_per_row = properties.avg_joined_bytes_per_row + *left_bytes_per_row;
+    }
     auto num_lhs_rows = numLeftRowsForNextBlock(next_row, offsets, properties.max_joined_block_rows, properties.max_joined_block_bytes, avg_bytes_per_row);
 
     if (num_lhs_rows == 0 || (next_row == 0 && num_lhs_rows >= scattered_block->rows()))
