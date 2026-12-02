@@ -486,14 +486,20 @@ void processEqualKeyCursors(
     size_t result_begin = result_cursor.row;
     size_t result_end = result_cursor.run_end;
 
-    UInt128 min_identity = result_cursor.identityAt(result_begin);
-    UInt128 max_identity = min_identity;
+    UInt128 min_identity = 0;
+    UInt128 max_identity = 0;
 
-    for (size_t i = result_begin + 1; i < result_end; ++i)
+    if (std::ranges::any_of(equal_cursors, [&](size_t cursor_idx) { return cursors[cursor_idx].sorted_by_identity; }))
     {
-        UInt128 identity = result_cursor.identityAt(i);
-        min_identity = std::min(min_identity, identity);
-        max_identity = std::max(max_identity, identity);
+        min_identity = result_cursor.identityAt(result_begin);
+        max_identity = min_identity;
+
+        for (size_t i = result_begin + 1; i < result_end; ++i)
+        {
+            UInt128 identity = result_cursor.identityAt(i);
+            min_identity = std::min(min_identity, identity);
+            max_identity = std::max(max_identity, identity);
+        }
     }
 
     /// Only patch rows within the identity range of the main rows of the run can match.
