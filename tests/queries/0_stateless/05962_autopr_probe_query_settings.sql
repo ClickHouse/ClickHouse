@@ -31,6 +31,42 @@ SETTINGS parallel_replicas_plan_based = 1, log_comment = 'probe_where_plan_1';
 SELECT count() FROM t_autopr_probe_settings WHERE id < 100000 * (2 + getSetting('automatic_parallel_replicas_mode'))
 SETTINGS parallel_replicas_plan_based = 1, log_comment = 'probe_where_plan_2';
 
+-- A subquery that resets the setting to its default sees the default, not the outer query's value.
+SELECT * FROM
+(
+    SELECT sum(id) AS s FROM t_autopr_probe_settings WHERE id < 1000000
+    HAVING s > 400000000000 + 100000000000 * getSetting('force_primary_key')
+    SETTINGS force_primary_key = DEFAULT
+)
+SETTINGS force_primary_key = 1, log_comment = 'probe_reset_1';
+SELECT * FROM
+(
+    SELECT sum(id) AS s FROM t_autopr_probe_settings WHERE id < 1000000
+    HAVING s > 400000000000 + 100000000000 * getSetting('force_primary_key')
+    SETTINGS force_primary_key = DEFAULT
+)
+SETTINGS force_primary_key = 1, log_comment = 'probe_reset_2';
+
+-- The same in a scalar subquery. Its plan matches the statistics collected by the first query of the test, so it is
+-- decided on them at once.
+SELECT sum(id) FROM t_autopr_probe_settings
+HAVING sum(id) > 1000000000000 * (SELECT getSetting('automatic_parallel_replicas_mode') SETTINGS automatic_parallel_replicas_mode = DEFAULT)
+SETTINGS log_comment = 'probe_reset_scalar_1';
+SELECT sum(id) FROM t_autopr_probe_settings
+HAVING sum(id) > 1000000000000 * (SELECT getSetting('automatic_parallel_replicas_mode') SETTINGS automatic_parallel_replicas_mode = DEFAULT)
+SETTINGS log_comment = 'probe_reset_scalar_2';
+
+-- `getSetting` is not folded in the condition of `ASOF JOIN`, so the replicas evaluate it themselves: the inequality
+-- excludes every row with an equal key, and no row of `r` is joined.
+SELECT sum(r.id) FROM t_autopr_probe_settings AS l
+ASOF LEFT JOIN t_autopr_probe_settings AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
+SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_prefer_local_join = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
+    automatic_parallel_replicas_max_duplicated_read_ratio = 1, join_algorithm = 'hash', log_comment = 'probe_asof_1';
+SELECT sum(r.id) FROM t_autopr_probe_settings AS l
+ASOF LEFT JOIN t_autopr_probe_settings AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
+SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_prefer_local_join = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
+    automatic_parallel_replicas_max_duplicated_read_ratio = 1, join_algorithm = 'hash', log_comment = 'probe_asof_2';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, ProfileEvents['AutoParallelReplicasApplied'] AS applied

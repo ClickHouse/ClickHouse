@@ -84,9 +84,7 @@ private:
 
         std::string_view setting_name{column->getDataAt(0)};
         Field setting_value;
-        if (const auto * query_value = getContext()->tryGetQueryValueOfOverriddenSetting(setting_name))
-            setting_value = *query_value;
-        else if (mode == ErrorHandlingMode::Exception)
+        if (mode == ErrorHandlingMode::Exception)
             setting_value = getContext()->getSettingsRef().get(setting_name);
         else
         {

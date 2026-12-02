@@ -358,6 +358,7 @@ namespace Setting
     extern const SettingsBool filesystem_cache_enable_background_download_during_fetch;
     extern const SettingsBool filesystem_cache_prefer_bigger_buffer_size;
     extern const SettingsBool filesystem_cache_verbose_logging;
+    extern const SettingsBool force_primary_key;
     extern const SettingsBool http_make_head_request;
     extern const SettingsUInt64 http_max_fields;
     extern const SettingsUInt64 http_max_field_name_size;
@@ -1738,7 +1739,6 @@ ContextData::ContextData(const ContextData &o) :
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
-    query_values_of_overridden_settings(o.query_values_of_overridden_settings),
     totals_without_storage_access(o.totals_without_storage_access),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
@@ -4083,26 +4083,6 @@ SettingsChanges enforceConstraintsAlongProfileChanges(const ContextPtr & context
 }
 }
 
-void Context::setQueryValuesOfOverriddenSettings(SettingsChanges values)
-{
-    query_values_of_overridden_settings = std::make_shared<const SettingsChanges>(std::move(values));
-}
-
-const Field * Context::tryGetQueryValueOfOverriddenSetting(std::string_view name) const
-{
-    return query_values_of_overridden_settings ? query_values_of_overridden_settings->tryGet(name) : nullptr;
-}
-
-void Context::forgetQueryValueOfOverriddenSetting(std::string_view name)
-{
-    /// Shared with the contexts this one was copied from, so it is replaced rather than changed.
-    if (!query_values_of_overridden_settings || !query_values_of_overridden_settings->tryGet(name))
-        return;
-    auto values = std::make_shared<SettingsChanges>(*query_values_of_overridden_settings);
-    values->removeSetting(name);
-    query_values_of_overridden_settings = std::move(values);
-}
-
 void Context::setSettings(const Settings & settings_)
 {
     std::lock_guard lock(mutex);
@@ -4119,7 +4099,6 @@ void Context::setSettingWithLock(std::string_view name, const String & value, co
         return;
     }
     settings->set(name, value);
-    forgetQueryValueOfOverriddenSetting(name);
     if (name == COMPATIBILITY_SETTING_NAME)
         restrictSettingsChangedByCompatibilityWithLock(lock);
     if (ContextAccessParams::dependsOnSettingName(name))
@@ -4135,7 +4114,6 @@ void Context::setSettingWithLock(std::string_view name, const Field & value, con
         return;
     }
     settings->set(name, value);
-    forgetQueryValueOfOverriddenSetting(name);
     if (name == COMPATIBILITY_SETTING_NAME)
         restrictSettingsChangedByCompatibilityWithLock(lock);
     if (ContextAccessParams::dependsOnSettingName(name))
@@ -10565,13 +10543,25 @@ UInt64 Context::getAutomaticParallelReplicasMode(const Settings & settings_ref)
     return settings_ref[Setting::automatic_parallel_replicas_mode];
 }
 
+UInt64 Context::getAutomaticParallelReplicasMode() const
+{
+    if (is_automatic_parallel_replicas_probe || getClientInfo().collaborate_with_initiator)
+        return 0;
+    return getAutomaticParallelReplicasMode(getSettingsRef());
+}
+
+bool Context::forcesPrimaryKey() const
+{
+    return getSettingsRef()[Setting::force_primary_key] && !is_automatic_parallel_replicas_probe;
+}
+
 bool Context::isParallelReplicasEnabled() const
 {
     const auto & settings_ref = getSettingsRef();
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && !(settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
              && !getClientInfo().collaborate_with_initiator
-             && getAutomaticParallelReplicasMode(settings_ref) != 0);
+             && getAutomaticParallelReplicasMode() != 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const
@@ -10582,7 +10572,7 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode() == 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicas() const
