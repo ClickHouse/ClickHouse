@@ -1016,10 +1016,6 @@ if (TARGET ch_rust::vortex)
     target_link_libraries(dbms PRIVATE ch_rust::vortex)
 endif ()
 
-if (TARGET ch_contrib::sha3iuf)
-    target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
-endif()
-
 if (TARGET ch_contrib::arrow_flight_proto)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
 endif()
