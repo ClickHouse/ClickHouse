@@ -1288,6 +1288,11 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
     updateThreadsValues(new_merge_threads, new_temporary_data_merge_threads, params, settings);
 
+    /// See the comment in `AggregatingStep::transformPipeline`: a whole-query size hint must not be used for the
+    /// per-block hash tables of `group_by_each_block_no_merge`, and their sizes must not replace that hint.
+    if (params.group_by_each_block_no_merge)
+        params.stats_collecting_params.disable();
+
     auto & normal_parts_pipeline = pipelines.front();
     auto & projection_parts_pipeline = pipelines.back();
 
