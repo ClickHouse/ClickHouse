@@ -907,46 +907,41 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     using Maps = typename Handling::Maps;
     static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
     MatchAdder<Handling> adder(data);
-    auto search = [&]<bool track_hits>(size_t start, size_t end)
+    constexpr bool check_period = fast_path && std::is_same_v<Lookup, FingerprintLookup>;
+    ProbePeriodCandidate period;
+    if constexpr (check_period)
+        period = nominateProbePeriod(data);
+    bool found [[maybe_unused]] = false;
+    for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
-        bool found = false;
-        for (size_t begin = start; begin < end; begin += data.search_batch_rows)
+        const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
+        const size_t first = data.batch_first_row + begin;
+        Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
+            {.table = *data.tables[0],
+             .disjunct = data.left_block_state.disjuncts[0],
+             .rows = {.first = first, .rows = nullptr, .size = size},
+             .enable_prefetch = data.added_columns.enable_prefetch},
+            [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
+            {
+                if (!result.isFound())
+                    return adder.addMiss(begin + i);
+                if constexpr (check_period)
+                    found = true;
+                size_t key_offset = 0;
+                if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+                    key_offset = result.getOffset();
+                adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
+            });
+        if constexpr (check_period)
         {
-            const size_t size = std::min(data.search_batch_rows, end - begin);
-            const size_t first = data.batch_first_row + begin;
-            Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
-                {.table = *data.tables[0],
-                 .disjunct = data.left_block_state.disjuncts[0],
-                 .rows = {.first = first, .rows = nullptr, .size = size},
-                 .enable_prefetch = data.added_columns.enable_prefetch},
-                [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
-                {
-                    if (!result.isFound())
-                        return adder.addMiss(begin + i);
-                    if constexpr (track_hits)
-                        found = true;
-                    size_t key_offset = 0;
-                    if constexpr (Handling::used_flag_action != UsedFlagAction::None)
-                        key_offset = result.getOffset();
-                    adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
-                });
-        }
-        return found;
-    };
-    if constexpr (fast_path && std::is_same_v<Lookup, FingerprintLookup>)
-    {
-        const auto period = nominateProbePeriod(data);
-        if (period.rows)
-        {
-            if (search.template operator()<true>(0, period.rows) || !period.suffixEqualsPrefix(data.batch_rows))
-                search.template operator()<false>(period.rows, data.batch_rows);
-            else
+            if (!found && begin + size == period.rows && period.suffixEqualsPrefix(data.batch_rows))
+            {
                 for (size_t i = period.rows; i < data.batch_rows; ++i)
                     adder.addMiss(i);
-            return adder.finish();
+                break;
+            }
         }
     }
-    search.template operator()<false>(0, data.batch_rows);
     return adder.finish();
 }
 
