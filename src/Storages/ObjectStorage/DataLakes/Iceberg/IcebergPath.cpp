@@ -1,8 +1,9 @@
-#include <filesystem>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Common/Exception.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/StringUtils.h>
@@ -241,6 +242,21 @@ bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const
     return path_namespace != blob_storage.namespace_name && path_namespace != table_location_namespace;
 }
 
+IcebergPathFromMetadata IcebergPathFromMetadata::makeStorageIdentity(const ObjectStoragePtr & storage, const String & key)
+{
+    const auto type = storage->getType();
+    /// All local storages share one filesystem, where symlinks name one file by many paths, so a local file is named
+    /// by its canonical path, which has no NUL byte unlike the identities of other storages.
+    if (type == ObjectStorageType::Local)
+        return IcebergPathFromMetadata(std::filesystem::weakly_canonical(
+            std::filesystem::absolute(resolvePathRelativelyToBase(key, storage->getCommonKeyPrefix()))).string());
+    /// A filesystem names `a/./b`, `a//b` and `a/b/` as `a/b`; an object key is a byte string.
+    const String object_key = type == ObjectStorageType::HDFS
+        ? String(trimTrailingSlashes(std::filesystem::path(key).lexically_normal().string()))
+        : key;
+    return IcebergPathFromMetadata(storage->getDescription() + '\0' + storage->getObjectsNamespace() + '\0' + object_key);
+}
+
 IcebergPathResolver::IcebergPathResolver(String table_location_, String table_root_, BlobStorageDescription blob_storage_)
     : table_location(trimTrailingSlashes(table_location_))
     , table_root(trimTrailingSlashes(table_root_))
@@ -347,7 +363,7 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
         ErrorCodes::BAD_ARGUMENTS,
         "Cannot resolve the path '{}' of an Iceberg table file: it is outside the table location '{}' and is not under the table "
         "path '{}'",
-        metadata_path.serialize(),
+        metadata_path,
         table_location,
         table_root);
 }

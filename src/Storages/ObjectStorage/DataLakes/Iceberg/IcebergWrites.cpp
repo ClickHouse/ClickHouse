@@ -28,6 +28,7 @@
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/identity.h>
+#include <IO/CompressionMethod.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -49,6 +50,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <base/Decimal.h>
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
@@ -326,7 +328,8 @@ IcebergWriteSession::IcebergWriteSession(
     std::shared_ptr<DataLake::ICatalog> catalog_,
     const Iceberg::PersistentTableComponents & persistent_table_components_,
     const StorageID & table_id_,
-    std::optional<Int32> planned_schema_id_)
+    std::optional<Int32> planned_schema_id_,
+    std::shared_ptr<ExternalStorageCache> external_storages_)
     : sample_block(sample_block_)
     , object_storage(object_storage_)
     , format_settings(format_settings_)
@@ -338,6 +341,7 @@ IcebergWriteSession::IcebergWriteSession(
     , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
     , data_lake_settings(configuration_->getDataLakeSettings())
     , write_format(configuration_->format)
+    , external_storages(std::move(external_storages_))
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
@@ -522,6 +526,7 @@ MultipleFileWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::Part
         data_file_uploads,
         path_resolver,
         object_storage,
+        *external_storages,
         context,
         format_settings,
         write_format,
@@ -949,13 +954,13 @@ bool IcebergWriteSession::initializeMetadata()
                 snapshot.addManifest(manifest);
             snapshot.carryOverParentManifests();
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
-            snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
+            snapshot.writeManifestListToObjectStorage(object_storage, *external_storages, resolver, context);
         }
 
         if (write_column_sketches)
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 column_sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
-                context);
+                *external_storages, context);
 
         {
             fiu_do_on(FailPoints::iceberg_writes_cleanup,

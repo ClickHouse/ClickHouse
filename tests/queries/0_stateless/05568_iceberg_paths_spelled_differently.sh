@@ -41,13 +41,14 @@ create_table b "INSERT INTO t VALUES (1), (2), (3);"
 # A wrong resolution into the original table cannot succeed by accident.
 rm -rf src
 
+# A path outside the location is read where it names, not re-rooted at the table directory.
 echo "file:/// location, file:/ manifest list outside the table directory"
 mkdir -p a/warehouse/shared
 mv a/warehouse/db/t/metadata/snap-*.avro a/warehouse/shared/
 edit_metadata a "
 m['location'] = 'file:///src/warehouse/db/t'
 for s in m['snapshots']:
-    s['manifest-list'] = 'file:/src/warehouse/shared/' + s['manifest-list'].rsplit('/', 1)[1]
+    s['manifest-list'] = 'file:${PWD}/a/warehouse/shared/' + s['manifest-list'].rsplit('/', 1)[1]
 "
 local_query "SELECT x FROM icebergLocal('a/warehouse/db/t') ORDER BY x"
 
@@ -55,6 +56,7 @@ echo "file:/ location"
 edit_metadata a2 "m['location'] = 'file:/src/warehouse/db/t'"
 local_query "SELECT x FROM icebergLocal('a2/warehouse/db/t') ORDER BY x"
 
+# The manifests still name their files `/b/warehouse/db/t/...`: an absolute path, which a relative location does not re-root.
 echo "relative location, manifest list outside the table directory"
 mkdir -p b/warehouse/shared
 mv b/warehouse/db/t/metadata/snap-*.avro b/warehouse/shared/
@@ -63,18 +65,17 @@ m['location'] = 'b/warehouse/db/t'
 for s in m['snapshots']:
     s['manifest-list'] = 'b/warehouse/shared/' + s['manifest-list'].rsplit('/', 1)[1]
 "
-local_query "SELECT x FROM icebergLocal('b/warehouse/db/t') ORDER BY x"
+local_query "SELECT x FROM icebergLocal('b/warehouse/db/t') ORDER BY x" 2>&1 \
+    | grep -oE 'Cannot open file /b/warehouse/db/t/metadata/|FILE_DOESNT_EXIST' | sort -u
 
+# Another storage is read where the path names it, so the read fails on the missing bucket.
 echo "a path in another storage"
 edit_metadata d "
 m['location'] = 'file:///src/warehouse/db/t'
 for s in m['snapshots']:
     s['manifest-list'] = 's3://bucket/x/' + s['manifest-list'].rsplit('/', 1)[1]
 "
-error=$(local_query "SELECT x FROM icebergLocal('d/warehouse/db/t')" 2>&1)
-echo "${error}" | grep -oE '^Code: [0-9]+' | head -1
-# The message names the path, the table location and the table path.
-echo "${error}" | grep -q "s3://bucket/x/snap-.*file:///src/warehouse/db/t.*d/warehouse/db/t" && echo "message ok"
+local_query "SELECT x FROM icebergLocal('d/warehouse/db/t')" 2>&1 | grep -qE '^Code: [0-9]+' && echo "error"
 
 # $1: table directory. Prints whether the manifest bounds of `file_path` of the only position delete file are equal,
 # then rewrites the file so that it names data files as `hdfs://namenode:8020/...`.

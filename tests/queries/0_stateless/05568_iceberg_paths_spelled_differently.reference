@@ -7,12 +7,10 @@ file:/ location
 2
 3
 relative location, manifest list outside the table directory
-1
-2
-3
+Cannot open file /b/warehouse/db/t/metadata/
+FILE_DOESNT_EXIST
 a path in another storage
-Code: 36
-message ok
+error
 position deletes of one data file in the default file system
 equal bounds	1
 [1,3]
