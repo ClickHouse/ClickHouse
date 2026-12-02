@@ -2748,6 +2748,7 @@ def test_mv_modify_query_replays_on_replica_without_target_column(started_cluste
         "SELECT as_select FROM system.tables WHERE database = 'modify_query_db' AND name = 'mv'"
     )
     assert not dummy_node.contains_in_log("DDLWorker(modify_query_db): Unexpected error")
+    assert dummy_node.query("SELECT count() FROM system.databases WHERE name = 'modify_query_db_broken_tables'") == "0\n"
 
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE modify_query_db SYNC")

@@ -47,6 +47,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
@@ -585,6 +586,18 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     }
 }
 
+/// The storage that an `ALTER` of `storage` changes: an `Alias` forwards it to the last table of its chain.
+StoragePtr resolveAlteredStorage(const StoragePtr & storage, const ContextPtr & context)
+{
+    auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load);
+    if (!alias)
+        return storage;
+    const auto chain = alias->getTargetChain();
+    if (chain.empty())
+        return nullptr;
+    return DatabaseCatalog::instance().tryGetTable(StorageID(chain.back().first, chain.back().second), context);
+}
+
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -989,10 +1002,15 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         /// The new query is checked against the columns of the `TO` table, so the outcome reveals their names.
         if (command.type == ASTAlterCommand::MODIFY_QUERY)
         {
-            if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load); view && !view->hasInnerTable())
+            auto view = castStorage<StorageMaterializedView>(resolveAlteredStorage(storage, getContext()), DeferredTable::Load);
+            if (view && !view->hasInnerTable())
             {
                 const auto target_id = view->getTargetTableId();
                 required_access.emplace_back(AccessType::SHOW_COLUMNS, target_id.database_name, target_id.table_name);
+                /// An `Alias` reports the columns of its target, so seeing them takes the privilege on every table it resolves through.
+                if (auto target_alias = castStorage<StorageAlias>(view->tryGetTargetTable(), DeferredTable::Load))
+                    for (const auto & [database, table] : target_alias->getTargetChain())
+                        required_access.emplace_back(AccessType::SHOW_COLUMNS, database, table);
             }
         }
     }

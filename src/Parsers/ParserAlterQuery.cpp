@@ -3597,7 +3597,7 @@ SELECT * FROM mv;
 
 When the same statement changes the SQL security with `MODIFY SQL SECURITY`, these grants are required for the new SQL security instead of the old one.
 
-For a materialized view with a `TO` table, the new query is checked against the columns of that table, so the statement also requires `SHOW COLUMNS` on it. Any grant on the columns of that table, such as `INSERT`, includes it.
+For a materialized view with a `TO` table, the new query is checked against the columns of that table, so the statement also requires `SHOW COLUMNS` on it and, when it is an `Alias`, on every table the alias resolves through, also when the view is altered through an `Alias`. Any grant on the columns of a table, such as `INSERT`, includes it.
 
 With `ON CLUSTER`, the statement is authorized on the host where it runs, so that host must have the view. Otherwise the statement fails with `UNKNOWN_TABLE`.
 
