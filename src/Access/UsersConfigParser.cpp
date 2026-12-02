@@ -142,7 +142,7 @@ namespace
         const String & user_name)
     {
         static const std::unordered_set<std::string_view> auth_type_keys = {
-            "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
+            "no_password", "password", "password_sha256_hex", "password_sha256_salt", "password_scram_sha256_hex",
             "password_scram_sha256_salt", "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
             "ssh_keys", "http_authentication"
         };
@@ -188,10 +188,13 @@ namespace
         const auto password_sha256_hex_config = auth_method_path + ".password_sha256_hex";
         bool has_password_sha256_hex = config.has(password_sha256_hex_config);
 
+        /// A salt is not an authentication type by itself: it belongs to the hash element of the same type.
+        const auto password_sha256_salt_config = auth_method_path + ".password_sha256_salt";
+        bool has_password_sha256_salt = config.has(password_sha256_salt_config);
+
         const auto scram_password_config = auth_method_path + ".password_scram_sha256_hex";
         bool has_scram_password_sha256_hex = config.has(scram_password_config);
 
-        /// The salt is not an authentication type by itself: it belongs to `password_scram_sha256_hex`.
         const auto scram_password_salt_config = auth_method_path + ".password_scram_sha256_salt";
         bool has_scram_password_sha256_salt = config.has(scram_password_salt_config);
 
@@ -231,6 +234,11 @@ namespace
                 "'ldap', 'kerberos', 'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.",
                 user_name, auth_method_path);
 
+        if (has_password_sha256_salt && !has_password_sha256_hex)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_sha256_salt' can be specified only together with 'password_sha256_hex' for user {} in path {}.",
+                user_name, auth_method_path);
+
         if (has_scram_password_sha256_salt && !has_scram_password_sha256_hex)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "'password_scram_sha256_salt' can be specified only together with 'password_scram_sha256_hex' for user {} in path {}.",
@@ -255,12 +263,17 @@ namespace
         {
             const auto password = config.getString(password_sha256_hex_config);
             auth_data = createPasswordAuthData(AuthenticationType::SHA256_PASSWORD, password, otp_secret, validate, true);
+            /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`:
+            /// the hash is `SHA256(password || salt)`, with the salt appended as the string written here.
+            if (has_password_sha256_salt)
+                auth_data.setSalt(config.getString(password_sha256_salt_config));
         }
         else if (has_scram_password_sha256_hex)
         {
             const auto password = config.getString(scram_password_config);
             auth_data = createPasswordAuthData(AuthenticationType::SCRAM_SHA256_PASSWORD, password, otp_secret, validate, true);
-            /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`.
+            /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`:
+            /// the salt is base64-encoded, and the hash is PBKDF2-HMAC-SHA256 over the decoded salt with 4096 iterations.
             if (has_scram_password_sha256_salt)
                 auth_data.setSalt(config.getString(scram_password_salt_config));
         }
