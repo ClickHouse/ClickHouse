@@ -102,6 +102,34 @@ SELECT count() FROM tbulk_or_n WHERE a IN (1, 2, 3) AND (b = 7 OR c = 9) SETTING
 SELECT count() FROM tbulk_or_n WHERE a IN (1, 2, 3) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_n2_dr1_b0';
 SELECT count() FROM tbulk_or_n WHERE a IN (1, 2, 3) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_n2_dr1_b1';
 
+-- `toFixedString` throws on 'long', which only the granules dropped by the pre-check hold, also in LowCardinality dictionaries.
+-- A compact part: a wide part's shared dictionary would reach the query itself.
+DROP TABLE IF EXISTS tbulk_or_lc;
+CREATE TABLE tbulk_or_lc (k UInt64, s LowCardinality(String), t Tuple(LowCardinality(String)), b UInt64,
+    INDEX is (s, t) TYPE set(0) GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = '10Gi', add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
+INSERT INTO tbulk_or_lc SETTINGS max_insert_threads = 1 SELECT number, if(intDiv(number, 8) % 2, 'long', 'a'), tuple(if(intDiv(number, 8) % 2, 'long', 'a')), number % 5 FROM numbers(800);
+
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(s, 1) = 'a' AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_l1_dr0_b0';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(s, 1) = 'a' AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_l1_dr0_b1';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(s, 1) = 'a' AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_l1_dr1_b0';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(s, 1) = 'a' AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_l1_dr1_b1';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(tupleElement(t, 1), 1) = 'a' AND (b = 1 OR b = 3) SETTINGS optimize_functions_to_subcolumns = 0, secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_l2_dr0_b0';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(tupleElement(t, 1), 1) = 'a' AND (b = 1 OR b = 3) SETTINGS optimize_functions_to_subcolumns = 0, secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_l2_dr0_b1';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(tupleElement(t, 1), 1) = 'a' AND (b = 1 OR b = 3) SETTINGS optimize_functions_to_subcolumns = 0, secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_l2_dr1_b0';
+SELECT count() FROM tbulk_or_lc WHERE s != 'long' AND toFixedString(tupleElement(t, 1), 1) = 'a' AND (b = 1 OR b = 3) SETTINGS optimize_functions_to_subcolumns = 0, secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_l2_dr1_b1';
+
+-- An index column named like the internal granule number column.
+DROP TABLE IF EXISTS tbulk_or_g;
+CREATE TABLE tbulk_or_g (k UInt64, _granule_num UInt64, b UInt64,
+    INDEX ig _granule_num TYPE set(0) GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
+INSERT INTO tbulk_or_g SETTINGS max_insert_threads = 1 SELECT number, 1000000 + intDiv(number, 8) % 7, number % 5 FROM numbers(800);
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0;
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1;
+
 SYSTEM FLUSH LOGS query_log;
 
 -- Per query and path: whether bulk filtering ran, and whether it selected the same marks.
@@ -126,12 +154,12 @@ SELECT q, dr, maxIf(sm, bulk = 0) = maxIf(sm, bulk = 1) AS same_marks
 FROM
 (
     SELECT
-        extract(log_comment, '^03633_(c[0-9])_') AS q,
+        extract(log_comment, '^03633_([cl][0-9])_') AS q,
         toUInt8(extract(log_comment, '_dr([01])_')) AS dr,
         toUInt8(extract(log_comment, '_b([01])$')) AS bulk,
         ProfileEvents['SelectedMarks'] AS sm
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^03633_c[0-9]_dr[01]_b[01]$')
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^03633_[cl][0-9]_dr[01]_b[01]$')
 )
 GROUP BY q, dr
 ORDER BY q, dr;
@@ -140,12 +168,12 @@ SELECT q, dr, maxIf(fe, bulk = 0) - maxIf(fe, bulk = 1) >= 100 AS bulk_mode
 FROM
 (
     SELECT
-        extract(log_comment, '^03633_(c[234])_') AS q,
+        extract(log_comment, '^03633_(c[234]|l[12])_') AS q,
         toUInt8(extract(log_comment, '_dr([01])_')) AS dr,
         toUInt8(extract(log_comment, '_b([01])$')) AS bulk,
         ProfileEvents['FunctionExecute'] AS fe
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^03633_c[234]_dr[01]_b[01]$')
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^03633_(c[234]|l[12])_dr[01]_b[01]$')
 )
 GROUP BY q, dr
 ORDER BY q, dr;
@@ -175,3 +203,5 @@ WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_da
 DROP TABLE tbulk_or;
 DROP TABLE tbulk_or_c;
 DROP TABLE tbulk_or_n;
+DROP TABLE tbulk_or_lc;
+DROP TABLE tbulk_or_g;

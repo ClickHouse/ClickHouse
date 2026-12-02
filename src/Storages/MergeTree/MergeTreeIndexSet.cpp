@@ -510,7 +510,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         for (size_t i = 0; i < num_index_columns; ++i)
             index_columns[i] = block.getByPosition(i).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
 
-        const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByName("_granule_num").column).getData();
+        const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByPosition(num_index_columns).column).getData();
         IColumn::Filter filter(block_size, 1);
         Hyperrectangle hyperrectangle;
         hyperrectangle.reserve(num_index_columns);
@@ -539,8 +539,15 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         {
             for (size_t i = 0; i < block.columns(); ++i)
             {
-                auto & column = block.getByPosition(i).column;
-                column = column->filter(filter, -1);
+                auto & elem = block.getByPosition(i);
+                elem.column = elem.column->filter(filter, -1);
+                /// `filter` keeps a LowCardinality dictionary whole and `actions` evaluate it, so keep only the remaining values.
+                if (anyInTypeTree(*elem.type, [](const IDataType & type) { return type.lowCardinality(); }))
+                {
+                    auto compacted = elem.column->cloneEmpty();
+                    compacted->insertRangeFrom(*elem.column, 0, elem.column->size());
+                    elem.column = std::move(compacted);
+                }
             }
 
             block_size = block.rows();
@@ -548,6 +555,9 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
                 return whole_range();
         }
     }
+
+    /// The granule numbers are the last column, taken by position because an index column can have the same name.
+    const ColumnPtr granule_num_column = block.getByPosition(block.columns() - 1).column;
 
     /// Calculate the condition expression on top of every element of every set.
     actions->execute(block);
@@ -574,7 +584,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
 
     const auto & filter_result = col_uint8->getData();
     /// The column containing the corresponding granule nums. We will take the granules where the filter is true.
-    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByName("_granule_num").column).getData();
+    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*granule_num_column).getData();
 
     /// We will iterate over the range of granules and check if there is at least one elemnent from the sets passing the filter.
     /// But if there are no set elements at all, it means no info, and the granule will also pass.
