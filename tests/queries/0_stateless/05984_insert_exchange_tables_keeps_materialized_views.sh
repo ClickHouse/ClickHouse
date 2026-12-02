@@ -39,9 +39,12 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE tgt2 AS src2;
     CREATE TABLE dst2 AS src2;
     CREATE MATERIALIZED VIEW mv2 TO dst2 AS SELECT id FROM src2;"
-(for i in $(seq 1 100); do echo "INSERT INTO src2 VALUES ($i);"; done) \
+(for i in $(seq 1 30); do echo "INSERT INTO src2 VALUES ($i);"; done) \
     | $CLICKHOUSE_CLIENT --async_insert 0 --ignore-error 2>&1 | grep -o 'Code: [0-9]*' | grep -v 'Code: 741' &
-(for _ in $(seq 1 50); do echo "EXCHANGE TABLES src2 AND tgt2;"; done) | $CLICKHOUSE_CLIENT &
+inserts_pid=$!
+while kill -0 "$inserts_pid" 2>/dev/null; do
+    (for _ in $(seq 1 100); do echo "EXCHANGE TABLES src2 AND tgt2;"; done) | $CLICKHOUSE_CLIENT
+done
 wait
 $CLICKHOUSE_CLIENT -q "SELECT (SELECT count() FROM dst2) = (SELECT count() FROM src2) + (SELECT count() FROM tgt2), (SELECT count() FROM dst2) > 0"
 
