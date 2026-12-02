@@ -1,5 +1,5 @@
 -- `optimize_push_subcolumns_into_subqueries`: a storage that can read only tuple elements (`file`) gets a named
--- tuple element pushed into it, but no other subcolumn, and a `UNION` source is left alone.
+-- tuple element pushed into it, but no other subcolumn.
 
 SET enable_analyzer = 1;
 

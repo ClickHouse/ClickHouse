@@ -290,7 +290,8 @@ void addQueryTreePasses(
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
     bool view_source_in_subqueries,
-    bool allow_compound_table_identifier_qualification)
+    bool allow_compound_table_identifier_qualification,
+    size_t subquery_depth)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
         only_analyze,
@@ -313,7 +314,7 @@ void addQueryTreePasses(
     /// Push subcolumn access into subqueries to enable subcolumn pruning.
     /// Must run after FunctionToSubcolumnsPass which creates getSubcolumn calls.
     /// This pass also removes the original base columns that become unused after optimization.
-    manager.addPass(std::make_unique<SubcolumnPushdownPass>());
+    manager.addPass(std::make_unique<SubcolumnPushdownPass>(subquery_depth));
 
     manager.addPass(std::make_unique<ConvertLogicalExpressionToCNFPass>());
     manager.addPass(std::make_unique<RegexpFunctionRewritePass>());

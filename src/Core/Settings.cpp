@@ -6463,7 +6463,7 @@ Only a direct subcolumn access (`tup.a`, `getSubcolumn(tup, 'a')`) is pushed. A 
 
 The optimization is not applied when it would change the rows the subquery produces, for example when the subquery uses `DISTINCT`, `GROUP BY`, `LIMIT BY` or window functions.
 
-Only a subquery that is a single `SELECT` and is the only table expression of the outer query is rewritten. A subquery or a CTE that is a `UNION`, or a subquery joined with other tables, still reads the whole column.
+A `SELECT` or `UNION ALL` subquery can be rewritten when it is the only table expression of the outer query. A `UNION ALL` arm that cannot read the subcolumn separately extracts it from the whole column. This also applies when a view reader requests a subcolumn from its defining query.
 
 Possible values:
 

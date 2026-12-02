@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/SubcolumnPushdownPass.h>
 
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -21,6 +22,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Storages/IStorage.h>
@@ -39,6 +41,7 @@ namespace Setting
 {
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsUInt64 max_subquery_depth;
     extern const SettingsBool optimize_push_subcolumns_into_subqueries;
 }
 
@@ -456,6 +459,14 @@ bool isSourceQuerySafeToRewrite(const QueryNode & source_query)
         && !source_query.hasInterpolate();
 }
 
+bool isRewritableUnion(const UnionNode & node)
+{
+    return node.getUnionMode() == SelectUnionMode::UNION_ALL
+        && !node.isRecursiveCTE()
+        && !node.isMaterialized()
+        && !node.isCorrelated();
+}
+
 using NodeSet = std::unordered_set<const IQueryTreeNode *>;
 
 void collectSubcolumnAccessesExposedToAggregation(const QueryTreeNodePtr & node, const QueryTreeNodes & group_by_keys, NodeSet & exposed)
@@ -617,11 +628,11 @@ public:
 
     void visitImpl(QueryTreeNodePtr & node)
     {
-        /// Track all columns that reference QueryNode sources (needed to update sources after cloning)
+        /// Track all columns that reference subquery sources (needed to update sources after cloning)
         if (auto * column_node = node->as<ColumnNode>())
         {
             auto column_source = column_node->getColumnSourceOrNull();
-            if (column_source && column_source->as<QueryNode>())
+            if (column_source && isQueryOrUnionNode(column_source.get()))
                 all_columns_by_source[column_source.get()].push_back(column_node);
         }
 
@@ -664,10 +675,6 @@ public:
         if (column_source.get() != rewritable_source)
             return;
 
-        auto * query_source = column_source->as<QueryNode>();
-        if (!query_source)
-            return;
-
         const String & base_column_name = column_node->getColumnName();
         const String subcolumn_name = subcolumn_name_node->getValue().safeGet<String>();
         const auto & column_type = column_node->getResultType();
@@ -677,7 +684,7 @@ public:
         auto [validation_it, inserted] = validated_subcolumns.try_emplace(std::make_pair(base_column_name, subcolumn_name));
         auto & validation = validation_it->second;
         if (inserted || !(validation.column_type == column_type || validation.column_type->equals(*column_type)))
-            validation = validateSubcolumnAccess(*query_source, base_column_name, subcolumn_name, column_type);
+            validation = validateSubcolumnAccess(base_column_name, subcolumn_name, column_type);
 
         if (!validation.subcolumn_type)
             return;
@@ -714,13 +721,16 @@ private:
         size_t projection_index = 0;
     };
 
-    static SubcolumnValidation validateSubcolumnAccess(
-        const QueryNode & query_source, const String & base_column_name, const String & subcolumn_name, const DataTypePtr & column_type)
+    SubcolumnValidation validateSubcolumnAccess(
+        const String & base_column_name, const String & subcolumn_name, const DataTypePtr & column_type)
     {
         SubcolumnValidation result{.column_type = column_type, .subcolumn_type = nullptr, .projection_index = 0};
         const String full_subcolumn_name = base_column_name + "." + subcolumn_name;
 
-        const auto & source_projection_columns = query_source.getProjectionColumns();
+        const auto * query_source = rewritable_source->as<QueryNode>();
+        if (!query_source && !union_columns)
+            union_columns = rewritable_source->as<UnionNode &>().computeProjectionColumns();
+        const auto & source_projection_columns = query_source ? query_source->getProjectionColumns() : *union_columns;
 
         /// Adding a projection column under a name the source query already exposes would shadow it.
         for (const auto & source_projection_column : source_projection_columns)
@@ -732,17 +742,29 @@ private:
         /// Find the matching projection column in the source query. The match has to be done on the
         /// name the source query exposes the column under, which is what the outer query refers to -
         /// it is not necessarily the name of the underlying column (`SELECT v AS u FROM t`).
-        const auto & projection_nodes = query_source.getProjection().getNodes();
-        for (size_t i = 0; i < projection_nodes.size() && i < source_projection_columns.size(); ++i)
+        for (size_t i = 0; i < source_projection_columns.size(); ++i)
         {
             if (source_projection_columns[i].name != base_column_name)
                 continue;
 
-            const auto * proj_column = projection_nodes[i]->as<ColumnNode>();
+            const ColumnNode * proj_column = nullptr;
+            if (query_source)
+            {
+                const auto & projection_nodes = query_source->getProjection().getNodes();
+                if (i >= projection_nodes.size())
+                    return result;
 
-            /// Only a plain column reference can be turned into a subcolumn reference
-            if (!proj_column)
+                /// Only a plain column reference can be turned into a subcolumn reference
+                proj_column = projection_nodes[i]->as<ColumnNode>();
+                if (!proj_column)
+                    return result;
+            }
+            else if (!source_projection_columns[i].type->equals(*column_type))
+            {
+                /// The replacement extracts from the union's type. A reference typed differently
+                /// by the outer query must keep its original extraction.
                 return result;
+            }
 
             /// The column type must support this subcolumn (e.g., Tuple has .a, Map has .keys/.values).
             /// The type is computed only here, after the cheap checks above: for a wide `Tuple` it is expensive
@@ -752,7 +774,7 @@ private:
                 return result;
 
             /// Verify this can actually be optimized
-            if (!tryCreateSubcolumnProjectionNode(proj_column, subcolumn_name, subcolumn_type, query_source.getContext()))
+            if (query_source && !tryCreateSubcolumnProjectionNode(proj_column, subcolumn_name, subcolumn_type, query_source->getContext()))
                 return result;
 
             result.subcolumn_type = std::move(subcolumn_type);
@@ -765,6 +787,7 @@ private:
 
     NodeSet nodes_to_skip;
     const IQueryTreeNode * rewritable_source;
+    std::optional<NamesAndTypes> union_columns;
     std::map<std::pair<String, String>, SubcolumnValidation> validated_subcolumns;
     std::unordered_map<IQueryTreeNode *, std::vector<SubcolumnAccess>> subcolumn_accesses_by_source;
     std::unordered_map<IQueryTreeNode *, std::vector<ColumnNode *>> all_columns_by_source;
@@ -790,10 +813,121 @@ size_t countColumnReferences(const QueryTreeNodePtr & node, const IQueryTreeNode
     return count;
 }
 
-/// Try to clone the target QueryNode if it IS the join_tree root.
+using SubcolumnsByName = std::unordered_map<String, SubcolumnAccess *>;
+
+/// Extract after the arm has chosen its rows and after the UNION's positional type conversion.
+std::shared_ptr<QueryNode> projectUnionArm(
+    const QueryTreeNodePtr & arm, const NamesAndTypes & union_columns, const SubcolumnsByName & subcolumns,
+    const ContextPtr & union_context)
+{
+    const auto * query = arm->as<QueryNode>();
+    if (!query)
+        return {};
+
+    const auto & columns = query->getProjectionColumns();
+    if (columns.size() != union_columns.size())
+        return {};
+
+    NameSet names;
+    for (const auto & column : columns)
+    {
+        if (subcolumns.contains(column.name) || !names.insert(column.name).second)
+            return {};
+    }
+
+    const auto & arm_context = query->getContext();
+    auto projection = std::make_shared<QueryNode>(Context::createCopy(arm_context));
+    projection->getJoinTreeNode() = arm;
+    arm->as<QueryNode &>().setIsSubquery(true);
+
+    const auto source = static_pointer_cast<ITableExpressionNode>(arm);
+    auto & expressions = projection->getProjection().getNodes();
+    NamesAndTypes output;
+    std::unordered_set<size_t> replaced;
+    for (const auto & [_, access] : subcolumns)
+        replaced.insert(access->projection_index);
+
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        if (replaced.contains(i))
+            continue;
+        expressions.push_back(std::make_shared<ColumnNode>(columns[i], source));
+        output.push_back(columns[i]);
+    }
+
+    for (const auto & [name, access] : subcolumns)
+    {
+        size_t index = access->projection_index;
+        const auto & type = union_columns[index].type;
+        QueryTreeNodePtr value = std::make_shared<ColumnNode>(columns[index], source);
+        if (!columns[index].type->equals(*type))
+            value = createCastFunction(std::move(value), type, union_context);
+
+        expressions.push_back(createResolvedFunction(
+            arm_context, "getSubcolumn", {std::move(value), std::make_shared<ConstantNode>(access->subcolumn_name)}));
+        output.emplace_back(name, access->subcolumn_type);
+    }
+
+    projection->resolveProjectionColumns(std::move(output));
+    return projection;
+}
+
+/// Match the depth check in `Planner.cpp` (buildPlannerContext). Only FROM subqueries
+/// add a level here. UNION arms share their parent's depth.
+bool fitsSubqueryDepth(const IQueryTreeNode & node, size_t depth)
+{
+    const auto * query = node.as<QueryNode>();
+    const auto * source = node.as<UnionNode>();
+    if (!query && !source)
+        return true;
+
+    const auto & context = query ? query->getContext() : source->getContext();
+    size_t limit = context->getSettingsRef()[Setting::max_subquery_depth];
+    if (limit && depth > limit)
+        return false;
+
+    if (source)
+        return std::ranges::all_of(source->getQueries().getNodes(),
+            [&](const auto & arm) { return fitsSubqueryDepth(*arm, depth); });
+
+    if (!query->getJoinTreeNode())
+        return true;
+    return std::ranges::all_of(extractTableExpressions(query->getJoinTreeNodeTyped()),
+        [&](const auto & table) { return fitsSubqueryDepth(*table, depth + 1); });
+}
+
+bool pushSubcolumns(QueryTreeNodePtr & query_tree_node, const ContextPtr & context, size_t depth);
+
+bool rewriteUnionArms(UnionNode & source, const SubcolumnsByName & subcolumns, size_t depth)
+{
+    if (subcolumns.empty())
+        return false;
+
+    const auto columns = source.computeProjectionColumns();
+    auto & arms = source.getQueries().getNodes();
+    bool pushed = false;
+    for (auto & arm : arms)
+    {
+        /// The extra SELECT must fit within the depth limit. A correlated subquery can
+        /// inherit that depth even when it appears outside FROM.
+        if (containsCorrelatedSubquery(arm) || !fitsSubqueryDepth(*arm, depth + 1))
+            return false;
+
+        auto projection = projectUnionArm(arm, columns, subcolumns, source.getContext());
+        if (!projection)
+            return false;
+
+        QueryTreeNodePtr new_arm = projection;
+        pushed |= pushSubcolumns(new_arm, projection->getContext(), depth);
+        arm = std::move(new_arm);
+    }
+    return pushed;
+}
+
+/// Try to clone the target subquery if it IS the join_tree root.
 /// We must clone to avoid modifying shared nodes (e.g., CTEs referenced multiple times).
 /// Returns nullptr if cloning is not possible or not needed.
-TableExpressionNodePtr tryCloneTopLevelQueryNode(QueryTreeNodePtr & join_tree, const TableExpressionNodePtr & target)
+TableExpressionNodePtr tryCloneTopLevelQueryNode(const QueryTreeNodePtr & join_tree, const TableExpressionNodePtr & target)
 {
     /// join_tree must exist
     if (!join_tree)
@@ -808,37 +942,41 @@ TableExpressionNodePtr tryCloneTopLevelQueryNode(QueryTreeNodePtr & join_tree, c
     if (join_tree->as<JoinNode>())
         return nullptr;
 
-    auto clone = static_pointer_cast<ITableExpressionNode>(join_tree->clone());
-    join_tree = clone;
-    return clone;
+    return static_pointer_cast<ITableExpressionNode>(join_tree->clone());
 }
 
-}
-
-void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+bool pushSubcolumns(QueryTreeNodePtr & query_tree_node, const ContextPtr & context, size_t depth)
 {
     auto * root_query_node = query_tree_node->as<QueryNode>();
 
     /// This pass only works on query nodes (SELECT statements)
     if (!root_query_node)
-        return;
+        return false;
 
     if (!context->getSettingsRef()[Setting::optimize_push_subcolumns_into_subqueries])
-        return;
+        return false;
 
     /// Only the source that is the root of the join tree can be rewritten (see `tryCloneTopLevelQueryNode`):
     /// a subquery or a CTE, not a table, a table function or a `JOIN`.
-    /// We can only push down into QueryNode sources (subqueries), not tables directly.
     /// Tables are already handled by FunctionToSubcolumnsPass.
-    /// A `UnionNode` source is not supported: every branch would have to be rewritten in the same way.
     auto & join_tree = root_query_node->getJoinTreeNode();
-    const auto * rewritable_source = join_tree ? join_tree->as<QueryNode>() : nullptr;
-    if (!rewritable_source)
-        return;
+    if (!join_tree)
+        return false;
 
-    /// Rewriting the projection must not change which rows the source query produces.
-    if (!isSourceQuerySafeToRewrite(*rewritable_source))
-        return;
+    if (const auto * source_query = join_tree->as<QueryNode>())
+    {
+        /// Rewriting the projection must not change which rows the source query produces.
+        if (!isSourceQuerySafeToRewrite(*source_query))
+            return false;
+    }
+    else
+    {
+        /// Set operations beyond `UNION ALL` need the original row for comparison.
+        /// Recursive, materialized and correlated unions have consumers outside this rewrite.
+        const auto * source_union = join_tree->as<UnionNode>();
+        if (!source_union || !isRewritableUnion(*source_union))
+            return false;
+    }
 
     /// Collect all subcolumn accesses of the rewritable source and all columns grouped by source, except
     /// the accesses evaluated after an aggregation and those of correlated columns.
@@ -854,7 +992,7 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
 
     /// Nothing to optimize if no subcolumn accesses were found
     if (subcolumn_accesses_by_source.empty())
-        return;
+        return false;
 
     /// The collector records only the accesses of the root of the join tree, not those of sources in nested scopes,
     /// e.g. a scalar subquery inside the source's projection. Those must not be touched here: cloning the outer
@@ -862,50 +1000,36 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     /// dangle afterwards. Only the join tree of the cloned source is revisited by the recursive `run` below.
     auto source_it = subcolumn_accesses_by_source.find(join_tree.get());
     if (source_it == subcolumn_accesses_by_source.end())
-        return;
+        return false;
 
     IQueryTreeNode * original_source_ptr = source_it->first;
     auto & accesses = source_it->second;
 
     /// Skip empty access lists (shouldn't happen, but defensive check)
     if (accesses.empty())
-        return;
+        return false;
 
     /// Get the source from any access (they all reference the same source)
     auto column_source = accesses[0].column_node->getColumnSourceOrNull();
 
     /// Source must still be valid (weak pointer might have expired)
     if (!column_source)
-        return;
+        return false;
 
     /// Clone the source to avoid modifying shared nodes
     auto cloned_source = tryCloneTopLevelQueryNode(join_tree, column_source);
 
     /// Skip if cloning failed (e.g., the join tree is a JOIN)
     if (!cloned_source)
-        return;
-
-    /// Update all columns that reference the original source to point to the cloned source.
-    /// This is necessary because columns not involved in subcolumn access (e.g., `id` in
-    /// `SELECT id, data.a FROM view`) would otherwise be left with orphaned sources.
-    auto it = all_columns_by_source.find(original_source_ptr);
-    if (it != all_columns_by_source.end())
-    {
-        for (auto * col : it->second)
-            col->setColumnSource(cloned_source);
-    }
+        return false;
 
     auto * cloned_query_source = cloned_source->as<QueryNode>();
-
-    /// Cloned source must be a QueryNode to modify its projection
-    if (!cloned_query_source)
-        return;
 
     /// Get unique subcolumns to add (deduplicate by full_subcolumn_name).
     /// Multiple accesses to the same subcolumn (e.g., tup.a used twice) share one projection column.
     /// The flattened name is not injective: `getSubcolumn(p, 'a.b')` and `` getSubcolumn(`p.a`, 'b') `` are both `p.a.b`.
     /// Accesses of different subcolumns under the same name are left alone, they would all read one of them.
-    std::unordered_map<String, SubcolumnAccess *> unique_subcolumns;
+    SubcolumnsByName unique_subcolumns;
     std::unordered_set<String> ambiguous_subcolumns;
     for (auto & access : accesses)
     {
@@ -921,13 +1045,12 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     /// been rewritten into a subcolumn reference - otherwise the outer query would still ask for a
     /// column that the source no longer produces (`SELECT tup, tup.a FROM (SELECT tup FROM t)`).
     std::unordered_map<String, size_t> total_references_by_base_column;
+    auto it = all_columns_by_source.find(original_source_ptr);
     if (it != all_columns_by_source.end())
     {
         for (const auto * col : it->second)
             ++total_references_by_base_column[col->getColumnName()];
     }
-
-    auto & cloned_projection_nodes = cloned_query_source->getProjection().getNodes();
 
     /// A subcolumn is pushed down only if the whole column is no longer needed afterwards. Otherwise the
     /// source would read the subcolumn in addition to the whole column, from which `getSubcolumn` extracts it
@@ -950,9 +1073,10 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
             continue;
 
         bool still_needed = total_references_by_base_column[access.base_column_name] != pushable_references_by_base_column[access.base_column_name];
-        if (!still_needed && access.projection_index < cloned_projection_nodes.size())
+        if (!still_needed && cloned_query_source)
         {
-            if (const auto * proj_column = cloned_projection_nodes[access.projection_index]->as<ColumnNode>())
+            const auto & projection_nodes = cloned_query_source->getProjection().getNodes();
+            if (const auto * proj_column = projection_nodes[access.projection_index]->as<ColumnNode>())
             {
                 auto proj_source = proj_column->getColumnSourceOrNull();
                 still_needed = countColumnReferences(cloned_source, proj_source.get(), proj_column->getColumnName()) != 1;
@@ -964,6 +1088,33 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     }
 
     std::erase_if(unique_subcolumns, [&](const auto & entry) { return base_columns_still_needed.contains(entry.second->base_column_name); });
+
+    auto * cloned_union = cloned_source->as<UnionNode>();
+    if (cloned_union && !rewriteUnionArms(*cloned_union, unique_subcolumns, depth + 1))
+        return false;
+
+    join_tree = cloned_source;
+    /// Update all columns that reference the original source to point to the cloned source.
+    /// This is necessary because columns not involved in subcolumn access (e.g., `id` in
+    /// `SELECT id, data.a FROM view`) would otherwise be left with orphaned sources.
+    if (it != all_columns_by_source.end())
+    {
+        for (auto * col : it->second)
+            col->setColumnSource(cloned_source);
+    }
+
+    if (cloned_union)
+    {
+        for (auto & access : accesses)
+        {
+            if (unique_subcolumns.contains(access.full_subcolumn_name))
+                *access.node_to_replace = std::make_shared<ColumnNode>(
+                    NameAndTypePair{access.full_subcolumn_name, access.subcolumn_type}, cloned_source);
+        }
+        return true;
+    }
+
+    auto & cloned_projection_nodes = cloned_query_source->getProjection().getNodes();
 
     /// Candidate base columns to drop, mapped to their index in the source projection.
     std::unordered_map<String, size_t> removal_candidates;
@@ -1059,7 +1210,15 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     /// `SELECT tup.a FROM (SELECT tup FROM (SELECT tup FROM t))` has to read only `tup.a` from `t`.
     /// Each level clones its own source, so this terminates at the depth of the nested subqueries.
     QueryTreeNodePtr cloned_source_node = cloned_source;
-    run(cloned_source_node, context);
+    pushSubcolumns(cloned_source_node, context, depth + 1);
+    return !subcolumn_to_new_index.empty();
+}
+
+}
+
+void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+{
+    pushSubcolumns(query_tree_node, context, subquery_depth);
 }
 
 }
