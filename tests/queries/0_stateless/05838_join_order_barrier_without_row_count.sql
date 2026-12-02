@@ -5,6 +5,9 @@
 SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'auto',
     use_hash_table_stats_for_join_reordering = 0, enable_join_runtime_filters = 0, enable_join_transitive_predicates = 0,
     enable_parallel_replicas = 0, explain_query_plan_default = 'legacy';
+-- By default nothing is assumed about a filter that neither the index nor statistics estimate. Most cases below turn the
+-- assumption on.
+SET query_plan_join_order_default_filter_selectivity = 0.2;
 
 CREATE TABLE orders (o_orderkey Int32, o_custkey Int32) ENGINE = MergeTree ORDER BY o_orderkey SETTINGS auto_statistics_types = '';
 CREATE TABLE customer (c_custkey Int32, c_nationkey Int32) ENGINE = MergeTree ORDER BY c_custkey SETTINGS auto_statistics_types = '';
@@ -45,7 +48,7 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SETTINGS query_plan_join_order_default_filter_selectivity = 0.5)
 WHERE explain LIKE '%Join: %';
 
-SELECT 'with 0 nothing is assumed: the filtered tables have no row count and the joins are as written';
+SELECT 'with 0, the default, nothing is assumed: the filtered tables have no row count and the joins are as written';
 SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT count() FROM orders JOIN customer ON c_custkey = o_custkey JOIN nation ON c_nationkey = n_nationkey WHERE o_custkey < 15000
     SETTINGS query_plan_join_order_default_filter_selectivity = 0)

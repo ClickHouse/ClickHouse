@@ -3378,14 +3378,16 @@ When set to 1, a random seed is generated, when set to a value > 1, that value i
 This is intended for testing to find errors caused by different join orderings.
 )", EXPERIMENTAL, \
         {"26.4", 0, 0, "New setting to randomize join order statistics for testing."}) \
-DECLARE(Double, query_plan_join_order_default_filter_selectivity, 0.2, R"(
-The share of rows assumed to pass a filter on a `MergeTree` table when no index prunes data by the filter and there are no [column statistics](/reference/engines/table-engines/mergetree-family/mergetree#column-statistics) to estimate it. The join order optimizer uses the resulting number of rows, and `EXPLAIN` shows it as `guess`.
+DECLARE(Double, query_plan_join_order_default_filter_selectivity, 0, R"(
+The share of rows assumed to pass a filter on a `MergeTree` table when no index prunes data by the filter and there are no [column statistics](/reference/engines/table-engines/mergetree-family/mergetree#column-statistics) to estimate it.
 
-A join of two tables does not use an assumed number of rows: it keeps the sides written in the query, and `EXPLAIN` shows no estimate for such a table.
+With 0, the default, nothing is assumed: such a table has no estimated number of rows, and the joins above it keep the order and the sides written in the query.
 
-Possible values: from 0 to 1. With 0 nothing is assumed: such a table has no estimated number of rows, and the joins above it keep the order and the sides written in the query.
+With a value above 0, the join order optimizer uses the resulting number of rows, and `EXPLAIN` shows it as `guess`. A join of two tables does not use an assumed number of rows: it keeps the sides written in the query, and `EXPLAIN` shows no estimate for such a table. The assumed number of rows is also the row estimate of the join input for other decisions about the join, for example whether to add a runtime filter and which hash table layout to use.
+
+Possible values: from 0 to 1.
 )", 0, \
-        {"26.12", 0., 0.2, "New setting. A table with a filter that neither an index nor column statistics estimate had no estimated number of rows."}) \
+        {"26.12", 0., 0., "New setting. A table with a filter that neither an index nor column statistics estimate has no estimated number of rows, unless the setting is above 0."}) \
     \
     DECLARE(Bool, enable_join_transitive_predicates, true, R"(
 Infer transitive equi-join predicates from existing join conditions.

@@ -2,11 +2,7 @@ Expression ((Project names + Projection))
   Aggregating
     Expression (((Before GROUP BY + ) + Post Join Actions))
       Join (JOIN FillRightFirst)
-        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
-          Aggregating
-            Expression ((Before GROUP BY + Change column names to column identifiers))
-              ReadFromMergeTree (default.test)
-        Expression ((Right Pre Join Actions + Post Join Actions))
+        Expression ((Left Pre Join Actions + Post Join Actions))
           Join (JOIN FillRightFirst)
             Expression (Left Pre Join Actions)
               Filter ((WHERE + (Change column names to column identifiers + (Project names + Projection))))
@@ -19,3 +15,7 @@ Expression ((Project names + Projection))
                 Aggregating
                   Expression ((Before GROUP BY + Change column names to column identifiers))
                     ReadFromMergeTree (default.test)
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + Change column names to column identifiers))
+              ReadFromMergeTree (default.test)
