@@ -39,7 +39,7 @@ TIMEOUT_MINIMIZATION = 60 * 60
 NO_CHANGES_MSG = "Nothing to run"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
-FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
+FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
 RUNNER_OUTPUT = "/test_output"
 
 
@@ -103,6 +103,7 @@ def generate_dictionary(
     # The libFuzzer dictionary (all.dict) lists every function, data type and
     # keyword known to the server. It is generated here from the release binary,
     # so it never drifts from the actual SQL grammar (see tests/fuzz/update_dict.sh).
+    # The same binary writes the seeds of `vortex_format_fuzzer` (tests/fuzz/generate_format_seeds.sh).
     clickhouse_bin = fuzzers_path / "clickhouse"
     assert clickhouse_bin.exists(), "ClickHouse release binary not found"
     original_mode = clickhouse_bin.stat().st_mode
@@ -123,9 +124,9 @@ def generate_dictionary(
         f'-e CLICKHOUSE_BIN="/fuzzers/clickhouse" '
         f'-e OUTPUT_DIR="/fuzzers" '
         f"{image} "
-        f"bash /repo/tests/fuzz/update_dict.sh"
+        f"bash -c 'bash /repo/tests/fuzz/update_dict.sh && bash /repo/tests/fuzz/generate_format_seeds.sh'"
     )
-    logging.info("Generating fuzzer dictionary: %s", cmd)
+    logging.info("Generating fuzzer dictionary and seeds: %s", cmd)
     try:
         subprocess.check_call(cmd, shell=True)
     finally:
@@ -533,7 +534,7 @@ def main():
                 zfd.extractall(seed_corpus_path)
 
     # A minimization run replays an existing corpus, which libFuzzer takes no
-    # dictionary for, and is given no release binary to generate one from.
+    # dictionary or seeds for, and is given no release binary to generate them from.
     if not args.minimize_only:
         generate_dictionary(fuzzers_path, repo_path, docker_image)
 
