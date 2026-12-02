@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: a named collection that is created by a query exists only on the server
+# that the test talks to, so the other replicas of a Replicated database cannot create the table.
 
 # A table that is created from the `oracle` table function with a named collection depends on the collection:
 # the collection cannot be dropped while the table exists.

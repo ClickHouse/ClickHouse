@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: with the setting access_control_improvements.enable_read_write_grants disabled
+# (the default) a replicated access storage round-trips the user through serialized SQL, which rewrites
+# READ ON ORACLE into the old-style grant on the whole source, so the user can write as well.
 
 # The grants that the `oracle` table function and the `Oracle` table engine need from a user:
 # `READ ON ORACLE` to read and to get the structure, `WRITE ON ORACLE` to insert, and both to create a table.
