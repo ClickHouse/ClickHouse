@@ -605,7 +605,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorChunks(
     auto get_tags = [&](size_t chunk) -> const IColumn &
     {
         const auto & block = chunks[chunk][positions[chunk].block];
-        return typeid_cast<const ColumnArray &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
+        return *block.getByName(TimeSeriesColumnNames::Tags).column;
     };
 
     bool first_series = true;
