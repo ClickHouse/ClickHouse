@@ -824,13 +824,19 @@ def test_table_ddl_rejects_readonly(started_cluster):
 
     response = commit_table(ns, "existing", [], [], auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
-    # A commit is a data change, so `allow_ddl = 0` does not block it.
+    # A commit without schema updates is a data change, so `allow_ddl = 0` does not block it.
     commit_table(ns, "existing", [], [], auth=("no_ddl_user", ""))
 
     change = [table_change(ns, "existing", [], [])]
     response = commit_transaction(change, auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
     commit_transaction(change, auth=("no_ddl_user", ""))
+
+    # A schema update changes the columns, so `allow_ddl = 0` blocks it.
+    schema_update = [{"action": "set-current-schema", "schema-id": 0}]
+    commit_table(ns, "existing", [], schema_update, auth=("no_ddl_user", ""), expected_code=403)
+    change = [table_change(ns, "existing", [], schema_update)]
+    commit_transaction(change, auth=("no_ddl_user", ""), expected_code=403)
 
     assert list_tables(ns) == ["existing"]
 

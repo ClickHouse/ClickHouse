@@ -12,6 +12,9 @@ namespace DB::IcebergRESTCatalog
 
 bool isCreateCommit(const Poco::JSON::Array & requirements);
 
+/// Schema updates change table columns, so they need DDL access.
+bool hasSchemaUpdates(const Poco::JSON::Array & updates);
+
 /// Checks CommitTableRequest `requirements`. Returns the reason of the first failed requirement, if any.
 std::expected<void, String> checkTableRequirements(const Poco::JSON::Object & metadata, const Poco::JSON::Array & requirements);
 

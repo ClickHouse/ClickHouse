@@ -535,6 +535,17 @@ void setOnce(Poco::JSON::Object::Ptr & target, Poco::JSON::Object::Ptr value, co
 
 }
 
+bool hasSchemaUpdates(const Poco::JSON::Array & updates)
+{
+    for (const auto & update : updates)
+    {
+        const auto action = getString(*getUpdateObject(update), f_action);
+        if (action == f_add_schema || action == f_set_current_schema)
+            return true;
+    }
+    return false;
+}
+
 void applyTableUpdatesToJSON(Poco::JSON::Object & metadata, const Poco::JSON::Array & updates, const String & current_metadata_location)
 {
     /// Read before the updates, which change the metadata in place.

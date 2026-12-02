@@ -933,6 +933,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
     Poco::JSON::Array::Ptr requirements;
     Poco::JSON::Array::Ptr updates;
     bool create_commit = false;
+    bool schema_change = false;
     try
     {
         const auto json = Poco::JSON::Parser().parse(request.body).extract<Poco::JSON::Object::Ptr>();
@@ -940,6 +941,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         updates = getArray(*json, "updates");
         if (!pointer)
             create_commit = isCreateCommit(*requirements);
+        else
+            schema_change = hasSchemaUpdates(*updates);
     }
     catch (const Exception & e)
     {
@@ -959,6 +962,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
             return makeNoSuchTableError(ns, table);
         return handleStagedCreateCommit(request, ns, table, *updates);
     }
+
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
 
     const auto prepared = prepareTableCommit(request.warehouse, ns, table, *pointer, *requirements, *updates);
     if (!prepared)
@@ -1055,9 +1061,15 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     checkNotReadonly(request.user_context, "commit transaction");
 
     std::vector<TableChange> changes;
+    bool schema_change = false;
     try
     {
         changes = parseTableChanges(request.body);
+        for (const auto & change : changes)
+        {
+            if (hasSchemaUpdates(*change.updates))
+                schema_change = true;
+        }
     }
     catch (const Exception & e)
     {
@@ -1069,6 +1081,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     {
         return makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText());
     }
+
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
 
     /// Check every table before writing anything, so a rejected table needs no cleanup.
     std::vector<PreparedTableCommit> prepared;
