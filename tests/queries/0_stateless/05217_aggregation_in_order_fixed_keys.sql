@@ -296,12 +296,12 @@ WHERE event_date >= yesterday() AND query_id = id AND name = 'DistinctSortedStre
 
 DROP TABLE t_distinct_in_order_fixed_keys;
 
--- Every run starts with the key the previous run ended with and holds it only once, so a last-key cache
--- carried from one run into the next would skip that row.
+-- Every run is one row, and every second run holds the key of the run before it in either sort direction,
+-- so a last-key cache carried from one run into the next would skip that run.
 
 DROP TABLE IF EXISTS t_distinct_in_order_run_boundary;
 CREATE TABLE t_distinct_in_order_run_boundary (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a;
-INSERT INTO t_distinct_in_order_run_boundary SELECT intDiv(number, 2), intDiv(number + 1, 2) AS b, b * 7 FROM numbers(1000);
+INSERT INTO t_distinct_in_order_run_boundary SELECT number, intDiv(number, 2) AS b, b * 7 FROM numbers(1000);
 
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT DISTINCT a, b, c FROM t_distinct_in_order_run_boundary
     SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1,
